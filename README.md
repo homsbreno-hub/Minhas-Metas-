@@ -34,3 +34,5 @@ Antes de alterar produção: revisar o diff, testar em cópia, obter backup tran
 ## Ajuste de apresentação em revisão
 
 IA planejada destacada na apresentação com aviso de desenvolvimento; painel destaca recebido + programado e amplia o objetivo geral, sem alterar registros ou regras de cálculo. Este ajuste posterior ainda aguarda instalação no PythonAnywhere.
+
+O destaque do prazo mostra os dias incluindo hoje, com incentivo conforme o progresso projetado (90% ou mais: proximidade explicitamente ligada ao programado). Prazo encerrado e meta recebida têm mensagens próprias. Apenas apresentação; não altera o vencimento ou a regra de conclusão.
