@@ -31,8 +31,8 @@ Dados financeiros, histórico privado, anexos, sessões, senhas, chaves e config
 
 Antes de alterar produção: revisar o diff, testar em cópia, obter backup transacional do SQLite e dos arquivos, conferir integridade e registrar a versão instalada. Mudanças em dados e regras financeiras exigem autorização do proprietário. Cada atualização de código deve ser versionada; publicação é uma etapa separada.
 
-## Ajuste de apresentação em revisão
+## Ajuste de apresentação publicado
 
-Assistente de IA destacado na apresentação, com apoio conversacional às metas; painel destaca recebido + programado e amplia o objetivo geral, sem alterar registros ou regras de cálculo. Este ajuste posterior ainda aguarda instalação no PythonAnywhere.
+Assistente de IA destacado na apresentação, com apoio conversacional às metas; painel destaca recebido + programado e amplia o objetivo geral, sem alterar registros ou regras de cálculo. Este ajuste foi instalado e recarregado no PythonAnywhere em 20/11/2026. A chamada pública e o bloqueio anônimo da API foram conferidos no endereço real; o proprietário deve conferir o painel após entrar.
 
 O destaque do prazo mostra os dias incluindo hoje, com incentivo conforme o progresso projetado (90% ou mais: proximidade explicitamente ligada ao programado). Prazo encerrado e meta recebida têm mensagens próprias. Apenas apresentação; não altera o vencimento ou a regra de conclusão.
