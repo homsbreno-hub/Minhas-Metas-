@@ -36,3 +36,7 @@ Antes de alterar produção: revisar o diff, testar em cópia, obter backup tran
 Assistente de IA destacado na apresentação, com apoio conversacional às metas; painel destaca recebido + programado e amplia o objetivo geral, sem alterar registros ou regras de cálculo. Este ajuste foi instalado e recarregado no PythonAnywhere em 20/11/2026. A chamada pública e o bloqueio anônimo da API foram conferidos no endereço real; o proprietário deve conferir o painel após entrar.
 
 O destaque do prazo mostra os dias incluindo hoje, com incentivo conforme o progresso projetado (90% ou mais: proximidade explicitamente ligada ao programado). Prazo encerrado e meta recebida têm mensagens próprias. Apenas apresentação; não altera o vencimento ou a regra de conclusão.
+
+## Revisão visual posterior: layout vivo
+
+Prévia local da apresentação com cabeçalho verde profundo, leão ampliado, profundidade de fundo, chamada da IA em destaque e ajustes de tipografia e celular. Duas legendas solicitadas pelo proprietário foram removidas; demais textos preservados por comparação. Código e dados do painel não mudaram. Instalação desta revisão visual ainda pendente no PythonAnywhere.
