@@ -40,3 +40,7 @@ O destaque do prazo mostra os dias incluindo hoje, com incentivo conforme o prog
 ## Ajuste de texto publicado
 
 O proprietário cancelou a proposta de novo layout. O CSS permanece idêntico ao publicado. A revisão remove somente as frases “Seus registros são pessoais. O painel só abre com sua senha.” e “Uma prévia das funções. Nenhum registro pessoal é exibido aqui.”, sem alterar autenticação ou dados. Remoção instalada e aplicação recarregada no PythonAnywhere em 20/11/2026. HTML e CSS publicados conferidos com os arquivos revisados, descontando os dois recursos injetados pelo servidor.
+
+## Resumo compacto em revisão
+
+Ajuste apenas de `experience.js` e `experience.css`: valor recebido + programado em destaque moderado, composição em duas colunas, meta geral e dias em texto discreto e detalhes complementares expansíveis. Nenhum valor financeiro, prazo ou cálculo foi alterado. A contagem do topo explicita a inclusão do dia atual. Prévia local com dados fictícios conferida em 320, 375 e 1280 pixels, sem rolagem lateral; 17 testes Python e 5 JavaScript aprovados. Publicação desta revisão no PythonAnywhere ainda pendente.
