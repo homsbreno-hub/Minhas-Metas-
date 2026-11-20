@@ -37,6 +37,6 @@ Assistente de IA destacado na apresentação, com apoio conversacional às metas
 
 O destaque do prazo mostra os dias incluindo hoje, com incentivo conforme o progresso projetado (90% ou mais: proximidade explicitamente ligada ao programado). Prazo encerrado e meta recebida têm mensagens próprias. Apenas apresentação; não altera o vencimento ou a regra de conclusão.
 
-## Ajuste de texto pendente
+## Ajuste de texto publicado
 
-O proprietário cancelou a proposta de novo layout. O CSS permanece idêntico ao publicado. A revisão remove somente as frases “Seus registros são pessoais. O painel só abre com sua senha.” e “Uma prévia das funções. Nenhum registro pessoal é exibido aqui.”, sem alterar autenticação ou dados. Instalação ainda pendente no PythonAnywhere.
+O proprietário cancelou a proposta de novo layout. O CSS permanece idêntico ao publicado. A revisão remove somente as frases “Seus registros são pessoais. O painel só abre com sua senha.” e “Uma prévia das funções. Nenhum registro pessoal é exibido aqui.”, sem alterar autenticação ou dados. Remoção instalada e aplicação recarregada no PythonAnywhere em 20/11/2026. HTML e CSS publicados conferidos com os arquivos revisados, descontando os dois recursos injetados pelo servidor.
