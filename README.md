@@ -30,3 +30,7 @@ Os testes usam dados fictícios. Consulte [HOSPEDAGEM.md](HOSPEDAGEM.md) para op
 Dados financeiros, histórico privado, anexos, sessões, senhas, chaves e configuração efetiva ficam fora do Git. `config.example.json` é somente exemplo, com agenda e seed vazios. Nunca substituir o banco publicado pela cópia de desenvolvimento nem executar importação sobre uma base existente.
 
 Antes de alterar produção: revisar o diff, testar em cópia, obter backup transacional do SQLite e dos arquivos, conferir integridade e registrar a versão instalada. Mudanças em dados e regras financeiras exigem autorização do proprietário. Cada atualização de código deve ser versionada; publicação é uma etapa separada.
+
+## Ajuste de apresentação em revisão
+
+IA planejada destacada na apresentação com aviso de desenvolvimento; painel destaca recebido + programado e amplia o objetivo geral, sem alterar registros ou regras de cálculo. Este ajuste posterior ainda aguarda instalação no PythonAnywhere.

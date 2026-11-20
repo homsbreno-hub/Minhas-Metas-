@@ -62,3 +62,6 @@ html{scroll-padding-top:84px}button,a,input,select,textarea,summary{touch-action
 .cloud-owner .hero-breakdown{font-size:13px;line-height:1.6}
 .cloud-owner .muted-note{font-size:12px;line-height:1.65}
 @media(max-width:600px){.cloud-owner .command-numbers>span:first-child{font-size:11px}.cloud-owner .hero-breakdown{font-size:12px}.cloud-owner .muted-note{font-size:12px}}
+
+/* Meta pessoal em destaque; a projeção mantém recebido e programado separados. */
+.command-goal{display:flex;flex-direction:column;align-items:flex-start;margin-top:20px;gap:6px}.command-goal small{font-size:10px;letter-spacing:2px;color:var(--color-inverse-muted)}.command-goal strong{font-size:clamp(36px,5vw,64px);line-height:1.05;font-weight:800;letter-spacing:-2px;color:var(--color-achievement,#e6b64f)}.command-goal>span{font-size:12px;color:var(--color-inverse-muted)}.goal-ring span{max-width:100px;text-align:center;line-height:1.4}.command-room .command-progress{align-items:center}@media(max-width:600px){.command-goal{margin-top:16px;gap:5px}.command-goal strong{font-size:38px;letter-spacing:-1.2px}.command-goal small{font-size:9px;letter-spacing:1px}.command-goal>span{font-size:11px;line-height:1.5}.goal-ring span{font-size:9px;max-width:65px}}@media(max-width:360px){.command-goal strong{font-size:32px}.goal-ring span{font-size:8px;max-width:52px}}
