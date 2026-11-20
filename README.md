@@ -4,7 +4,7 @@ Aplicação pessoal de metas financeiras: Python 3.13, WSGI, SQLite e interface 
 
 ## Estado da versão
 
-Evolução de 20/11/2026 validada em ambiente isolado. A publicação desta versão no PythonAnywhere permanece pendente; um commit no GitHub não atualiza a hospedagem automaticamente.
+Evolução de 20/11/2026 testada em ambiente isolado e publicada no PythonAnywhere. Página pública, abertura do formulário de senha e bloqueio da API sem sessão conferidos no endereço real. O login com a senha pessoal permanece para validação pelo proprietário. Um commit no GitHub não atualiza a hospedagem automaticamente.
 
 - Apresentação pública em verde e dourado, com o leão da identidade original; números pessoais e APIs exigem senha.
 - Meta mensal considera somente freelance. A meta geral continua acumulando entre meses.
