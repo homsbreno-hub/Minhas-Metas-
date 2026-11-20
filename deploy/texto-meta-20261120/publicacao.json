@@ -1,0 +1,10 @@
+{
+  "date": "2026-11-20",
+  "scope": "Somente texto: esclarece quanto falta conquistar considerando o programado. Sem alteracao de calculos ou dados.",
+  "file": "static/experience.js",
+  "sha256": "5931d404312d405249852ae524b558f8596e24523e1a4e695c6b796c8fd38564",
+  "backup": "/home/Behoms/backups/antes-texto-meta-20261120T142823Z",
+  "database_preserved": true,
+  "integrity": "ok",
+  "rollback": "Restaurar somente static/experience.js de arquivos.zip do backup e fazer Reload; nao restaurar o banco para desfazer esta troca de texto."
+}
