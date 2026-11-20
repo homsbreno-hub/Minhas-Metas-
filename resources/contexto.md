@@ -1,0 +1,1 @@
+As metas são entradas recebidas; a base operacional prevalece. RT166: comanda final dividida por 11. A+: valor fechado.

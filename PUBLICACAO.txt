@@ -1,0 +1,1 @@
+Código sem lançamentos nem credenciais. O pacote de dados é privado. Não compartilhar o arquivo de migração. A conta PythonAnywhere gratuita precisa de renovação mensal.

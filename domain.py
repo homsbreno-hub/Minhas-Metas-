@@ -1,0 +1,561 @@
+"""Regras e persistência. Sem dependências externas e sem chamadas de IA."""
+from __future__ import annotations
+
+import calendar
+import json
+import re
+import sqlite3
+import uuid
+from contextlib import contextmanager
+from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from zoneinfo import ZoneInfo
+from calculations import calendar_progress, goal_totals, shift_amounts
+
+TZ = ZoneInfo("America/Sao_Paulo")
+
+
+def today():
+    return datetime.now(TZ).date().isoformat()
+
+
+def money(value):
+    """Entrada monetária em reais, com ponto ou vírgula decimal."""
+    value = str(value).strip().replace("R$", "").replace(" ", "")
+    if "," in value:
+        value = value.replace(".", "").replace(",", ".")
+    elif re.fullmatch(r"\d{1,3}(?:\.\d{3})+", value):
+        value = value.replace(".", "")
+    try:
+        n = Decimal(value)
+        if not n.is_finite() or n <= 0 or n > 10000000:
+            raise ValueError("Informe um valor positivo válido.")
+        if n != n.quantize(Decimal("0.01")):
+            raise ValueError("Use no máximo duas casas decimais.")
+        return int(n * 100)
+    except (InvalidOperation, TypeError):
+        raise ValueError("Não consegui identificar esse valor.") from None
+
+
+def brl(cents):
+    return "R$ " + f"{cents / 100:,.2f}".replace(",", "_").replace(".", ",").replace("_", ".")
+
+
+def iso_day(value):
+    try:
+        return date.fromisoformat(str(value)).isoformat()
+    except (TypeError, ValueError):
+        raise ValueError("Informe uma data válida.") from None
+
+
+def local_time(day, time):
+    iso_day(day)
+    try:
+        return datetime.fromisoformat(f"{day}T{time}").replace(tzinfo=TZ)
+    except (TypeError, ValueError):
+        raise ValueError("Informe um horário válido, como 18:10.") from None
+
+
+from operations import Operations
+
+
+class Store(Operations):
+    def __init__(self, folder, config):
+        self.folder = Path(folder)
+        self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.db_path = self.folder / "metas.sqlite3"
+        self.config = config
+        with self.connection() as db:
+            db.executescript("""
+            CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS ledger(
+              id TEXT PRIMARY KEY, source TEXT NOT NULL, label TEXT NOT NULL,
+              amount_cents INTEGER NOT NULL CHECK(amount_cents>0),
+              status TEXT NOT NULL CHECK(status IN ('scheduled','pending','received')),
+              received_on TEXT, due_on TEXT, shift_id TEXT UNIQUE,
+              created_at TEXT NOT NULL, request_key TEXT UNIQUE NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS shifts(
+              id TEXT PRIMARY KEY, started_at TEXT NOT NULL, ended_at TEXT,
+              status TEXT NOT NULL CHECK(status IN ('open','closed')),
+              workplace_id TEXT NOT NULL DEFAULT 'rt166', source TEXT NOT NULL DEFAULT 'RT166',
+              rate_cents INTEGER NOT NULL DEFAULT 2200, fixed_cents INTEGER NOT NULL DEFAULT 0,
+              commission_divisor INTEGER, expected_end_at TEXT
+            );
+            CREATE TABLE IF NOT EXISTS workplaces(
+              id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL,
+              mode TEXT NOT NULL CHECK(mode IN ('hourly','fixed')),
+              amount_cents INTEGER NOT NULL CHECK(amount_cents>=0), commission_divisor INTEGER
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS one_open_shift ON shifts(status) WHERE status='open';
+            CREATE TABLE IF NOT EXISTS tickets(
+              id TEXT PRIMARY KEY, shift_id TEXT NOT NULL REFERENCES shifts(id),
+              total_cents INTEGER NOT NULL CHECK(total_cents>0), ticket_ref TEXT,
+              photo_ids TEXT NOT NULL, created_at TEXT NOT NULL,
+              UNIQUE(shift_id,ticket_ref)
+            );
+            CREATE TABLE IF NOT EXISTS photos(
+              id TEXT PRIMARY KEY, sha256 TEXT UNIQUE NOT NULL, filename TEXT NOT NULL,
+              mime TEXT NOT NULL, created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS proposals(
+              id TEXT PRIMARY KEY, payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+              created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS messages(
+              id INTEGER PRIMARY KEY AUTOINCREMENT, role TEXT NOT NULL, text TEXT NOT NULL,
+              photo_ids TEXT NOT NULL, proposal_id TEXT, created_at TEXT NOT NULL,
+              request_key TEXT UNIQUE
+            );
+            CREATE TABLE IF NOT EXISTS payment_checks(
+              id TEXT PRIMARY KEY, entry_id TEXT NOT NULL REFERENCES ledger(id),
+              checked_on TEXT NOT NULL, received INTEGER NOT NULL CHECK(received IN (0,1))
+            );
+            CREATE TABLE IF NOT EXISTS job_dates(entry_id TEXT PRIMARY KEY REFERENCES ledger(id),work_on TEXT NOT NULL);
+            """)
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("INSERT OR IGNORE INTO workplaces VALUES('rt166','RT166','hourly',2200,11)")
+            db.execute("INSERT OR IGNORE INTO workplaces VALUES('aplus','A+ Gastronomia','fixed',0,NULL)")
+            if not db.execute("SELECT value FROM meta WHERE key='seeded'").fetchone():
+                for i, row in enumerate(config["seed"]):
+                    db.execute("INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)", (
+                        uuid.uuid4().hex, row["source"], row["label"], row["amount_cents"],
+                        row["status"], row["received_on"], row["due_on"], None,
+                        datetime.now(TZ).isoformat(), f"seed:{i}"
+                    ))
+                db.execute("INSERT INTO meta VALUES('seeded','1')")
+            db.commit()
+        self.init_operations()
+        self.db_path.chmod(0o600)
+
+    @contextmanager
+    def connection(self):
+        db = sqlite3.connect(self.db_path, timeout=15)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        try:
+            yield db
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def shift_summary(self, db, shift, now=None):
+        shift = dict(shift)
+        tickets = [dict(r) for r in db.execute("SELECT * FROM tickets WHERE shift_id=? ORDER BY created_at", (shift["id"],))]
+        total = sum(r["total_cents"] for r in tickets)
+        settlement = db.execute('SELECT total_cents FROM shift_settlements WHERE shift_id=?',(shift['id'],)).fetchone()
+        if settlement: total=settlement['total_cents']
+        divisor = shift["commission_divisor"]
+        started = datetime.fromisoformat(shift["started_at"])
+        ended = datetime.fromisoformat(shift["ended_at"]) if shift["ended_at"] else (now or datetime.now(TZ))
+        minutes = max(0, int((ended - started).total_seconds() // 60))
+        amounts = shift_amounts(minutes, shift["rate_cents"], shift["fixed_cents"], total, divisor)
+        expected = datetime.fromisoformat(shift["expected_end_at"]) if shift["expected_end_at"] else None
+        projected_minutes = max(0, int((expected - started).total_seconds() // 60)) if expected else None
+        projected_total = shift_amounts(projected_minutes, shift["rate_cents"], shift["fixed_cents"], total, divisor)["total_cents"] if projected_minutes is not None else None
+        return {**dict(shift), "tickets": tickets, "sales_cents": total, **amounts, "minutes": minutes,
+                "projected_total_cents": projected_total}
+
+    def snapshot(self, day=None):
+        day = iso_day(day or today())
+        month = day[:7]
+        last = calendar.monthrange(int(day[:4]), int(day[5:7]))[1]
+        month_end = f"{month}-{last:02}"
+        with self.connection() as db:
+            db.execute("BEGIN")
+            ledger = [dict(r) for r in db.execute("SELECT * FROM ledger ORDER BY created_at DESC,id")]
+            dates = {r["entry_id"]: r["work_on"] for r in db.execute("SELECT * FROM job_dates")}
+            shift_dates = {r["id"]: r["started_at"][:10] for r in db.execute("SELECT id,started_at FROM shifts")}
+            versions = {r["entry_id"]:dict(r) for r in db.execute("SELECT * FROM entry_versions")}
+            notes = {r['entry_id']:r['notes'] for r in db.execute('SELECT * FROM entry_notes')} if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entry_notes'").fetchone() else {}
+            schedule = [{"id":r["id"],"revision":r["revision"],**json.loads(r["payload"])} for r in db.execute("SELECT * FROM agenda")]
+            proposal_versions={r['proposal_id']:r['revision'] for r in db.execute('SELECT * FROM proposal_versions')}
+            pending_proposals = [{**json.loads(r["payload"]),"id":r["id"],"status":r["status"],"revision":proposal_versions.get(r['id'],0)} for r in db.execute("SELECT * FROM proposals WHERE status='pending'")]
+            seed_rows = {f"seed:{i}": row for i, row in enumerate(self.config["seed"])}
+            shift_rows = {r["id"]: dict(r) for r in db.execute("SELECT * FROM shifts")}
+            for row in ledger:
+                seed = seed_rows.get(row["request_key"], {})
+                if row.get("shift_id") in shift_rows:
+                    summary = self.shift_summary(db, shift_rows[row["shift_id"]])
+                    row["shift_detail"] = {"minutes": summary["minutes"], "started_at": summary["started_at"], "ended_at": summary["ended_at"], "rate_cents": summary["rate_cents"], "hourly_cents": summary["hourly_cents"], "commission_cents": summary["commission_cents"], "sales_cents": summary["sales_cents"], "tickets": [{"id": t["id"], "created_at": t["created_at"], "total_cents": t["total_cents"]} for t in summary["tickets"]]}
+                row["work_on"] = dates.get(row["id"]) or shift_dates.get(row["shift_id"]) or seed.get("work_on")
+                version = versions.get(row["id"], {})
+                row["revision"] = version.get("revision", 0)
+                row['notes'] = notes.get(row['id'],'')
+                row["status"] = version.get("status_override") or row["status"]
+                row["received_date_exact"] = bool(version["exact_date"]) if version.get("exact_date") is not None else not (seed.get("status") == "received")
+            messages = [dict(r) for r in db.execute("SELECT * FROM messages ORDER BY id DESC LIMIT 50")][::-1]
+            for msg in messages:
+                msg["photo_ids"] = json.loads(msg["photo_ids"])
+                msg["proposal"] = None
+                if msg["proposal_id"]:
+                    p = db.execute("SELECT * FROM proposals WHERE id=?", (msg["proposal_id"],)).fetchone()
+                    if p:
+                        msg["proposal"] = {**json.loads(p["payload"]),"id": p["id"], "status": p["status"],"revision":proposal_versions.get(p['id'],0)}
+            opened = db.execute("SELECT * FROM shifts WHERE status='open'").fetchone()
+            active = self.shift_summary(db, opened) if opened else None
+            workplaces = [dict(r) for r in db.execute("SELECT * FROM workplaces ORDER BY name")]
+            monthly_goals = {**self.config["monthly_goals"], **{r["key"].split(":",1)[1]:int(r["value"]) for r in db.execute("SELECT key,value FROM meta WHERE key LIKE 'monthly_goal:%'")}}
+        period = self.goal_period(day)
+        start, deadline = period["goal_start"], period["deadline"]
+        target = monthly_goals.get(month)
+        totals = goal_totals(ledger, day, start, deadline, self.config["goal_cents"], target)
+        with self.connection() as db:
+            checked_today = {r["entry_id"] for r in db.execute("SELECT entry_id FROM payment_checks WHERE checked_on=? AND received=0", (day,))}
+        due = [r for r in ledger if r["status"] in ("pending","scheduled") and r["due_on"] and r["due_on"] <= day]
+        for row in due:
+            row["checked_today"] = row["id"] in checked_today
+        return {"date": day, "month": month, "month_end": month_end, "due": due,
+                "workplaces": workplaces, "schedule": schedule, "pending_proposals":pending_proposals,
+                "owner": self.config["owner"], "goal_cents": self.config["goal_cents"],
+                **period, **totals, "monthly_target_cents": target,
+                "ledger": ledger, "active_shift": active, "messages": messages, "monthly_goals":monthly_goals}
+
+    def goal_period(self, day=None):
+        day = iso_day(day or today())
+        with self.connection() as db:
+            settings = {r["key"]: r["value"] for r in db.execute("SELECT key,value FROM meta WHERE key IN ('goal_start','goal_start_estimated')")}
+        start = settings.get("goal_start", self.config["goal_start"])
+        estimated = settings.get("goal_start_estimated", str(bool(self.config.get("goal_start_estimated", False))).lower()) == "true"
+        deadline = self.config["goal_deadline"]
+        return {"goal_start": start, "goal_start_estimated": estimated, "deadline": deadline,
+                **calendar_progress(start, deadline, day)}
+
+    def update_goal_start(self, value, estimated=False):
+        start = iso_day(value)
+        if start > min(today(), self.config["goal_deadline"]):
+            raise ValueError("O início precisa ser uma data até hoje e anterior ao prazo final.")
+        if not isinstance(estimated, bool):
+            raise ValueError("Informe se a data é aproximada.")
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for key, value in (("goal_start", start), ("goal_start_estimated", str(estimated).lower())):
+                db.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+        return self.goal_period()
+
+    def update_monthly_goal(self, month, amount):
+        if not isinstance(month,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}",month): raise ValueError("Informe o mes da meta.")
+        iso_day(month+"-01")
+        value=money(amount)
+        with self.connection() as db:
+            db.execute("INSERT INTO meta VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",("monthly_goal:"+month,str(value)))
+        return self.snapshot()
+
+    def report(self, filters=None, day=None):
+        filters = filters or {}
+        state = self.snapshot(day)
+        start = iso_day(filters.get("from") or state["goal_start"])
+        end = iso_day(filters.get("to") or state["deadline"])
+        if start > end:
+            raise ValueError("A data inicial precisa ser anterior ou igual à data final.")
+        basis = filters.get("basis", "payment")
+        status = filters.get("status", "all")
+        source = str(filters.get("source") or "")
+        sources = sorted({r["source"] for r in state["ledger"]} | {r["name"] for r in state["workplaces"]}, key=str.casefold)
+        if basis not in ("payment", "work") or status not in ("all", "received", "pending", "scheduled", "cancelled"):
+            raise ValueError("Escolha uma opção válida para o filtro.")
+        if source and source not in sources:
+            raise ValueError("Empresa não encontrada. Escolha uma das empresas cadastradas.")
+        include_unknown = filters.get("include_undated", start == state["goal_start"] and end == state["deadline"])
+        if not isinstance(include_unknown, bool):
+            raise ValueError("Informe se deseja incluir valores sem data exata.")
+        selected, unknown = [], []
+        for row in state["ledger"]:
+            if source and row["source"] != source or status != "all" and row["status"] != status:
+                continue
+            was_received = row["status"] == "received" or row["status"] == "cancelled" and bool(row["received_on"])
+            when = row["work_on"] if basis == "work" else row["received_on"] if was_received and row["received_date_exact"] else row["due_on"] if not was_received else None
+            item = {**row, "report_date": when}
+            if when is None:
+                if basis == "payment" and was_received and row["received_on"]:
+                    known_month = row["received_on"][:7]
+                    month_start = known_month + "-01"
+                    month_last = calendar.monthrange(int(known_month[:4]), int(known_month[5:7]))[1]
+                    month_end = f"{known_month}-{month_last:02}"
+                    if end < month_start or start > month_end:
+                        continue
+                unknown.append(item)
+                if include_unknown:
+                    selected.append(item)
+            elif start <= when <= end:
+                selected.append(item)
+        selected.sort(key=lambda row: (row["report_date"] is not None, row["report_date"] or "", row["created_at"]), reverse=True)
+
+        def totals(rows):
+            result = {f"{s}_cents": sum(r["amount_cents"] for r in rows if r["status"] == s) for s in ("received", "pending", "scheduled")}
+            result.update(mapped_cents=sum(r["amount_cents"] for r in rows if r["status"] != "cancelled"), count=len(rows),
+                          undated_cents=sum(r["amount_cents"] for r in rows if r["report_date"] is None and r["status"] != "cancelled"))
+            return result
+
+        companies = [{"source": company, **totals([r for r in selected if r["source"] == company])} for company in sources if any(r["source"] == company for r in selected)]
+        companies.sort(key=lambda row: (-row["received_cents"], -row["mapped_cents"], row["source"]))
+        return {"filters": {"from": start, "to": end, "basis": basis, "status": status, "source": source, "include_undated": include_unknown},
+                "sources": sources, "totals": totals(selected), "undated": totals(unknown), "companies": companies, "rows": selected}
+
+    def message(self, role, text, photo_ids=None, proposal_id=None, request_key=None):
+        with self.connection() as db:
+            db.execute("INSERT OR IGNORE INTO messages(role,text,photo_ids,proposal_id,created_at,request_key) VALUES(?,?,?,?,?,?)",
+                       (role, text, json.dumps(photo_ids or []), proposal_id, datetime.now(TZ).isoformat(), request_key))
+
+    def proposal(self, payload):
+        if payload.get("kind") not in ("tickets", "ticket_delete", "start", "close", "receive", "payment", "pending", "scheduled", "not_received"):
+            raise ValueError("Tipo de lançamento não reconhecido.")
+        ident = uuid.uuid4().hex
+        payload={k:v for k,v in payload.items() if k not in ('id','status','revision')}
+        with self.connection() as db:
+            if payload.get("kind")=="tickets" and not payload.get("shift_id"):
+                opened=db.execute("SELECT id FROM shifts WHERE status='open'").fetchone()
+                if opened: payload={**payload,"shift_id":opened["id"]}
+            db.execute("INSERT INTO proposals(id,payload,created_at) VALUES(?,?,?)", (ident, json.dumps(payload), datetime.now(TZ).isoformat()))
+        return ident
+
+    def apply(self, proposal_id, edited_amounts=None, expected_revision=None):
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            p = db.execute("SELECT * FROM proposals WHERE id=?", (proposal_id,)).fetchone()
+            if not p:
+                raise ValueError("Lançamento não encontrado.")
+            if p["status"] == "applied":
+                return "Esse lançamento já foi registrado. Nenhum valor foi duplicado."
+            if p["status"] != "pending":
+                raise ValueError("Esse lançamento foi descartado.")
+            revision=db.execute('SELECT revision FROM proposal_versions WHERE proposal_id=?',(proposal_id,)).fetchone()
+            revision=revision['revision'] if revision else 0
+            if expected_revision is not None and expected_revision!=revision: raise ValueError('Esta proposta foi revisada em outra ação. Atualize e confira antes de confirmar.')
+            a = json.loads(p["payload"])
+            kind = a["kind"]
+            opened = db.execute("SELECT * FROM shifts WHERE status='open'").fetchone()
+            now = datetime.now(TZ).isoformat()
+            day = iso_day(a.get("date") or today())
+            if kind == "start":
+                if opened:
+                    raise ValueError("Já existe um turno em andamento. Encerre-o antes de iniciar outro.")
+                started = local_time(day, a.get("start_time"))
+                place = db.execute("SELECT * FROM workplaces WHERE id=?", (a.get("workplace_id") or "rt166",)).fetchone()
+                if not place: raise ValueError("Cadastre ou selecione o local desse freelance.")
+                rate = place["amount_cents"] if place["mode"] == "hourly" else 0
+                fixed = money(a.get("fixed_amount")) if place["mode"] == "fixed" and a.get("fixed_amount") else place["amount_cents"] if place["mode"] == "fixed" else 0
+                if place["mode"] == "fixed" and fixed <= 0: raise ValueError("Informe o valor combinado para esse turno.")
+                expected = local_time(day, a["expected_end"]) if a.get("expected_end") else None
+                if expected and expected <= started: expected += timedelta(days=1)
+                if started > datetime.now(TZ) + timedelta(minutes=5):
+                    raise ValueError("Esse início ainda está no futuro. Registre quando começar o turno.")
+                shift_id=uuid.uuid4().hex
+                db.execute("INSERT INTO shifts VALUES(?,?,NULL,'open',?,?,?,?,?,?)", (shift_id, started.isoformat(), place["id"], place["name"], rate, fixed, place["commission_divisor"], expected.isoformat() if expected else None))
+                if a.get('agenda_id'):
+                    job=db.execute('SELECT payload FROM agenda WHERE id=?',(a['agenda_id'],)).fetchone()
+                    job=json.loads(job['payload']) if job else None
+                    if not job or job['state']!='confirmed' or job.get('workplace_id')!=place['id'] or job['date']!=day: raise ValueError('Confira o local e a data do trabalho agendado.')
+                    db.execute('INSERT INTO shift_agenda VALUES(?,?)',(shift_id,a['agenda_id']))
+                result = f"Turno na {place['name']} iniciado às {started:%H:%M}. A estimativa já começou; o total só entra nas metas como a receber ao encerrar o turno."
+            elif kind == "tickets":
+                if a.get("shift_id"):
+                    target = db.execute("SELECT * FROM shifts WHERE id=?", (a["shift_id"],)).fetchone()
+                    if not target: raise ValueError("Não encontrei o turno dessas comandas.")
+                elif opened:
+                    target = opened
+                else:
+                    raise ValueError("Registre primeiro o início do turno para vincular as comandas.")
+                if target["workplace_id"] != "rt166":
+                    raise ValueError("O cálculo de comissão por comanda é exclusivo da RT166. Neste local, usamos apenas o pagamento combinado.")
+                photo_ids = a.get("photo_ids", [])
+                if not isinstance(photo_ids, list) or len(photo_ids) > 5 or any(not isinstance(v, str) for v in photo_ids):
+                    raise ValueError("Confira os anexos das comandas.")
+                if photo_ids:
+                    used = {ident for row in db.execute("SELECT photo_ids FROM tickets") for ident in json.loads(row["photo_ids"])}
+                    if used.intersection(photo_ids):
+                        raise ValueError("Essa foto já teve comandas registradas. Não some os mesmos valores novamente.")
+                amounts = edited_amounts if edited_amounts is not None else a.get("amounts", [])
+                if not isinstance(amounts, list) or not 1 <= len(amounts) <= 100:
+                    raise ValueError("Informe entre 1 e 100 comandas.")
+                cents = [money(v) for v in amounts]
+                times = a.get("ticket_times") or []
+                if times and len(times) != len(cents): raise ValueError("Informe um horário para cada comanda.")
+                refs = a.get("ticket_refs") or []
+                for i, value in enumerate(cents):
+                    ref = str(refs[i]).strip()[:100] if i < len(refs) and refs[i] else None
+                    if ref and db.execute("SELECT id FROM tickets WHERE shift_id=? AND ticket_ref=?", (opened["id"], ref)).fetchone():
+                        raise ValueError(f"A comanda {ref} já está nesse turno. Confira a foto antes de repetir.")
+                    created_at = now
+                    if times:
+                        if target["status"] != "closed": raise ValueError("O horário da comanda só pode ser informado em turno já fechado.")
+                        start_dt = datetime.fromisoformat(target["started_at"])
+                        hh, mm = str(times[i]).strip().split(":")[:2]
+                        when = start_dt.replace(hour=int(hh), minute=int(mm), second=0, microsecond=0)
+                        if when < start_dt: when += timedelta(days=1)
+                        created_at = when.isoformat()
+                    db.execute("INSERT INTO tickets VALUES(?,?,?,?,?,?)", (uuid.uuid4().hex, target["id"], value, ref, json.dumps(a.get("photo_ids", [])), created_at))
+                db.execute("DELETE FROM shift_settlements WHERE shift_id=?", (target["id"],))
+                summary = self.shift_summary(db, target)
+                if target["status"] == "closed":
+                    entry = db.execute("SELECT * FROM ledger WHERE shift_id=?", (target["id"],)).fetchone()
+                    if entry is None: raise ValueError("Esse turno não tem lançamento para atualizar.")
+                    if self._effective_entry(db, entry)["status"] == "received": raise ValueError("Esse turno já foi recebido. Edite o recebimento antes de alterar as comandas.")
+                    self._ledger_change(db, entry, {"amount_cents": summary["total_cents"]}, "tickets:" + proposal_id)
+                result = f"Registrei {len(cents)} comanda(s). Comissão acumulada: {brl(summary['commission_cents'])}. Total estimado do turno: {brl(summary['total_cents'])}. Ainda não é dinheiro recebido."
+            elif kind == "ticket_delete":
+                ticket = db.execute("SELECT * FROM tickets WHERE id=?", (a.get("ticket_id"),)).fetchone()
+                if not ticket: raise ValueError("Não encontrei essa comanda. Atualize a tela e tente de novo.")
+                target = db.execute("SELECT * FROM shifts WHERE id=?", (ticket["shift_id"],)).fetchone()
+                db.execute("DELETE FROM tickets WHERE id=?", (ticket["id"],))
+                db.execute("DELETE FROM shift_settlements WHERE shift_id=?", (target["id"],))
+                summary = self.shift_summary(db, target)
+                if target["status"] == "closed":
+                    entry = db.execute("SELECT * FROM ledger WHERE shift_id=?", (target["id"],)).fetchone()
+                    if entry is not None:
+                        if self._effective_entry(db, entry)["status"] == "received": raise ValueError("Esse turno já foi recebido. Edite o recebimento antes de excluir comandas.")
+                        self._ledger_change(db, entry, {"amount_cents": summary["total_cents"]}, "ticket-del:" + proposal_id)
+                result = f"Comanda excluída. Comissão: {brl(summary['commission_cents'])}. Total do turno: {brl(summary['total_cents'])}."
+            elif kind == "close":
+                if not opened:
+                    raise ValueError("Não existe um turno aberto para encerrar.")
+                ended = local_time(day, a.get("end_time"))
+                started = datetime.fromisoformat(opened["started_at"])
+                if ended < started and ended.date() == started.date():
+                    ended += timedelta(days=1)
+                if ended <= started or ended - started > timedelta(hours=36):
+                    raise ValueError("Confira as datas e os horários desse turno.")
+                if ended > datetime.now(TZ) + timedelta(minutes=5):
+                    raise ValueError("A saída informada ainda está no futuro. Use o horário real ao encerrar.")
+                has_tickets=db.execute('SELECT 1 FROM tickets WHERE shift_id=? LIMIT 1',(opened['id'],)).fetchone()
+                if a.get('closed_total') is not None and not has_tickets:
+                    if opened['workplace_id']!='rt166': raise ValueError('Comandas e comissão são exclusivas da RT166.')
+                    raw=str(a['closed_total']).strip()
+                    closed_total=0 if raw in ('0','0,00','0.00','') else money(raw)
+                    db.execute('INSERT INTO shift_settlements VALUES(?,?,?,?)',(opened['id'],closed_total,now,proposal_id))
+                db.execute("UPDATE shifts SET ended_at=?,status='closed' WHERE id=?", (ended.isoformat(), opened["id"]))
+                closed = db.execute("SELECT * FROM shifts WHERE id=?", (opened["id"],)).fetchone()
+                summary = self.shift_summary(db, closed)
+                link=db.execute('SELECT agenda_id FROM shift_agenda WHERE shift_id=?',(opened['id'],)).fetchone()
+                agenda_id=link['agenda_id'] if link else None
+                matches=[]
+                for job in db.execute('SELECT * FROM agenda'):
+                    payload=json.loads(job['payload'])
+                    if payload.get('state')=='confirmed' and payload.get('place')==summary['source'] and payload.get('date')==started.date().isoformat() and (not agenda_id or job['id']==agenda_id): matches.append(payload)
+                existing=None
+                if len(matches)==1 and matches[0].get('entry_id'):
+                    row=db.execute('SELECT * FROM ledger WHERE id=?',(matches[0]['entry_id'],)).fetchone()
+                    if row and self._effective_entry(db,row)['status']!='cancelled': existing=row
+                due=iso_day(a.get('payment_date') or (existing['due_on'] if existing else None) or ended.date().isoformat())
+                label=f"Turno de {started:%d/%m} — {summary['minutes']//60}h{summary['minutes']%60:02}"
+                if existing:
+                    effective=self._effective_entry(db,existing)
+                    if effective['status']=='received' and existing['amount_cents']!=summary['total_cents']: raise ValueError('O valor recebido antecipadamente difere do fechamento. Confira e edite o recebimento antes de encerrar.')
+                    entry_id=existing['id']
+                    self._ledger_change(db,existing,{'amount_cents':summary['total_cents'],'status':'received' if effective['status']=='received' else 'pending','due_on':due,'shift_id':opened['id'],'label':label},'close:'+proposal_id)
+                else:
+                    entry_id=uuid.uuid4().hex
+                    db.execute("INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)", (entry_id, summary["source"],label, summary["total_cents"], "pending", None,due, opened["id"], now, proposal_id))
+                self._link_agenda(db, summary["source"], started.date().isoformat(), entry_id,agenda_id)
+                result = f"Turno encerrado: {brl(summary['hourly_cents'] + summary['fixed_cents'])} pelo trabalho + {brl(summary['commission_cents'])} de comissão = {brl(summary['total_cents'])} a receber. Quando o pagamento entrar, marque como recebido."
+            elif kind == "receive":
+                row = db.execute("SELECT * FROM ledger WHERE id=?", (a.get("entry_id"),)).fetchone()
+                if not row:
+                    raise ValueError("Pagamento não encontrado.")
+                row = self._effective_entry(db, row)
+                if row["status"] == "cancelled": raise ValueError("Este lançamento está cancelado.")
+                if day > today():
+                    raise ValueError("A data de recebimento não pode estar no futuro.")
+                if row["status"] == "received":
+                    result = "Esse pagamento já estava recebido. Não somei novamente."
+                else:
+                    original = db.execute("SELECT * FROM ledger WHERE id=?", (row["id"],)).fetchone()
+                    changes={"status":"received", "received_on":day}
+                    values=edited_amounts if edited_amounts is not None else a.get('amounts')
+                    if values:
+                        if not isinstance(values,list) or len(values)!=1: raise ValueError('Informe um único valor recebido.')
+                        changes['amount_cents']=money(values[0])
+                    self._ledger_change(db, original, changes, proposal_id)
+                    db.execute("INSERT INTO payment_checks VALUES(?,?,?,1)", (uuid.uuid4().hex, row["id"], day))
+                    result = f"Recebimento de {brl(changes.get('amount_cents',row['amount_cents']))} da {row['source']} confirmado."
+            elif kind == "not_received":
+                row = db.execute("SELECT * FROM ledger WHERE id=?", (a.get("entry_id"),)).fetchone()
+                if row: row = self._effective_entry(db, row)
+                if not row or row["status"] not in ("pending", "scheduled"):
+                    raise ValueError("Esse valor não está pendente de pagamento.")
+                db.execute("INSERT INTO payment_checks VALUES(?,?,?,0)", (uuid.uuid4().hex, row["id"], today()))
+                result = f"Registrei que o pagamento da {row['source']} ainda não entrou. O valor permanece a receber; vamos conferir novamente na próxima visita após hoje."
+            else:
+                source = str(a.get("source") or "").strip()[:100]
+                if not source:
+                    raise ValueError("Informe a origem do pagamento.")
+                amounts = edited_amounts if edited_amounts is not None else a.get("amounts", [])
+                if not isinstance(amounts, list) or len(amounts) != 1:
+                    raise ValueError("Informe o valor desse pagamento.")
+                value = money(amounts[0])
+                status = "received" if kind == "payment" else ("scheduled" if kind == "scheduled" else "pending")
+                if status == "received" and day > today():
+                    raise ValueError("A data de recebimento não pode estar no futuro.")
+                entry_id = uuid.uuid4().hex
+                db.execute("INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)", (entry_id, source, str(a.get("label") or "Informado no chat")[:250], value, status, day if status == "received" else None, day if status != "received" else None, None, now, proposal_id))
+                created = db.execute("SELECT * FROM ledger WHERE id=?", (entry_id,)).fetchone()
+                if 'notes' in a:
+                    db.execute('INSERT INTO entry_notes VALUES(?,?)',(entry_id,self._validate_notes(a['notes'])))
+                self._record_change(db, "ledger", entry_id, None, dict(created), 0, proposal_id)
+                if a.get("work_date"):
+                    db.execute("INSERT INTO job_dates VALUES(?,?)", (entry_id, iso_day(a["work_date"])))
+                    if status != "scheduled": self._link_agenda(db, source, a["work_date"], entry_id)
+                result = f"{brl(value)} da {source}: {dict(received='recebido', pending='a receber', scheduled='agendado')[status]} registrado."
+            db.execute("UPDATE proposals SET status='applied' WHERE id=?", (proposal_id,))
+        self.message("assistant", result)
+        return result
+
+    def discard(self, ident):
+        with self.connection() as db:
+            db.execute("UPDATE proposals SET status='discarded' WHERE id=? AND status='pending'", (ident,))
+
+    def edit_proposal(self,ident,changes,expected_revision=None):
+        allowed={'amounts','source','label','date','work_date','workplace_id','start_time','end_time','fixed_amount','expected_end'}
+        if not isinstance(changes,dict) or not set(changes)<=allowed: raise ValueError('Campos de revisão inválidos.')
+        with self.connection() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row=db.execute('SELECT * FROM proposals WHERE id=?',(ident,)).fetchone()
+            if not row or row['status']!='pending': raise ValueError('Esta proposta já foi confirmada ou descartada. Atualize a página.')
+            version=db.execute('SELECT revision FROM proposal_versions WHERE proposal_id=?',(ident,)).fetchone()
+            revision=version['revision'] if version else 0
+            if expected_revision is not None and expected_revision!=revision: raise ValueError('A proposta mudou. Atualize e confira os dados.')
+            payload=json.loads(row['payload']);draft={**payload,**changes}
+            if 'amounts' in changes:
+                values=changes['amounts']
+                if not isinstance(values,list) or not 1<=len(values)<=(100 if payload['kind']=='tickets' else 1): raise ValueError('Confira a quantidade de valores.')
+                for value in values: money(value)
+            for field in ('source','label'):
+                if field in changes:
+                    if not isinstance(changes[field],str) or not changes[field].strip(): raise ValueError('Preencha a origem e a descrição.')
+                    draft[field]=changes[field].strip()[:100 if field=='source' else 250]
+            for field in ('date','work_date'):
+                if changes.get(field): draft[field]=iso_day(changes[field])
+            if changes.get('workplace_id') and not db.execute('SELECT id FROM workplaces WHERE id=?',(changes['workplace_id'],)).fetchone(): raise ValueError('Selecione uma empresa cadastrada.')
+            for field in ('start_time','end_time','expected_end'):
+                if changes.get(field): local_time(draft.get('date') or today(),changes[field])
+            if changes.get('fixed_amount'): money(changes['fixed_amount'])
+            db.execute('UPDATE proposals SET payload=? WHERE id=?',(json.dumps(draft),ident))
+            db.execute('INSERT INTO proposal_versions VALUES(?,?) ON CONFLICT(proposal_id) DO UPDATE SET revision=excluded.revision',(ident,revision+1))
+        return {'id':ident,'revision':revision+1}
+
+    def add_workplace(self, a):
+        name = str(a.get("name") or "").strip()[:100]
+        mode = a.get("mode")
+        if not name or mode not in ("hourly", "fixed"):
+            raise ValueError("Informe o nome e como esse local paga.")
+        amount = money(a.get("amount"))
+        with self.connection() as db:
+            ident = uuid.uuid4().hex
+            db.execute("INSERT INTO workplaces VALUES(?,?,?,?,NULL)", (ident, name, mode, amount))
+        return ident
+
+    def export(self):
+        with self.connection() as db:
+            result = {"version": 2, "exported_at": datetime.now(TZ).isoformat(), "config": {**self.config, **self.goal_period()},
+                    "tables": {name: [dict(r) for r in db.execute(f"SELECT * FROM {name}")] for name in ("meta", "ledger", "shifts", "tickets", "photos", "messages", "proposals", "payment_checks", "workplaces", "job_dates", "entry_versions", "entry_notes", "action_events", "agenda", "shift_settlements", "shift_agenda", "proposal_versions")}}
+            result["config"]["monthly_goals"] = {**self.config["monthly_goals"],**{r["key"].split(":",1)[1]:int(r["value"]) for r in result["tables"]["meta"] if r["key"].startswith("monthly_goal:")}}
+            overrides = {r["entry_id"]:r["status_override"] for r in result["tables"]["entry_versions"] if r["status_override"]}
+            for row in result["tables"]["ledger"]:
+                if row["id"] in overrides:
+                    row["stored_status"] = row["status"]
+                    row["status"] = overrides[row["id"]]
+            return result

@@ -1,0 +1,157 @@
+/* One state for confirmations, projections and reports. No financial values in URLs. */
+let centralBusy=false,centralEpoch=0,centralDialogAction=null,centralUndoTimer;
+const centralPending=new Set();
+function centralButton(label,fn,primary=false){const b=node('button','button'+(primary?' primary':''),label);b.type='button';b.disabled=centralBusy;b.addEventListener('click',fn);return b;}
+function updateEverywhere(){state=MetaPresentation.recalculate(state);render();syncCompanyOptions();if(activeFilters){incomeReport=MetaPresentation.report(state,activeFilters);renderReport();}}
+function centralExit(a){
+ if(prefersReducedMotion())return;
+ const card=[...document.querySelectorAll('.confirmation-card')].find(n=>n.dataset.entryId===a.id);
+ if(!card||!['receive','cancel'].includes(a.action))return;
+ const rect=card.getBoundingClientRect(),ghost=card.cloneNode(true);ghost.inert=true;ghost.setAttribute('aria-hidden','true');Object.assign(ghost.style,{position:'fixed',left:rect.left+'px',top:rect.top+'px',width:rect.width+'px',height:rect.height+'px',zIndex:'30',pointerEvents:'none',margin:'0'});document.body.append(ghost);ghost.animate([{opacity:1,transform:'translateY(0)'},{opacity:0,transform:'translateY(-6px)'}],{duration:140,easing:'ease-out'}).finished.then(()=>ghost.remove());
+}
+function optimisticCommand(a){
+ const row=state.ledger.find(r=>r.id===a.id);
+ if(a.entity!=='agenda'&&row){
+  if(a.action==='receive'){row.status='received';row.received_on=a.date||state.date;row.received_date_exact=true;}
+  if(a.amount){const cents=centralMoney(a.amount);if(cents>0)row.amount_cents=cents;}
+  if(a.action==='reschedule')row.due_on=a.date;
+  if(Object.hasOwn(a,'notes'))row.notes=a.notes.trim();
+  if(a.action==='edit'&&a.date){if(row.status==='received'){row.received_on=a.date;row.received_date_exact=true;}else row.due_on=a.date;}
+  if(a.action==='cancel')row.status='cancelled';row.revision++;
+ }else if(a.entity==='agenda'){
+  const job=state.schedule.find(j=>j.id===a.id);if(!job)return;
+  if(a.action==='cancel')job.state='cancelled';
+  if(a.action==='confirm'){job.state='confirmed';job.status='Confirmado por você';}
+  if(a.start_time){job.start_time=a.start_time;job.time_note='Chegada confirmada: '+a.start_time;}
+  job.revision++;
+ }
+}
+function centralMoney(value){let s=String(value).replace(/R\$|\s/g,'');if(s.includes(','))s=s.replace(/\./g,'').replace(',','.');return Math.round(Number(s)*100);}
+function centralSnapshot(){return structuredClone(state);}
+function centralImpact(a,before){
+ const row=state.ledger.find(r=>r.id===a.id);
+ if(a.action==='receive')return cash(row?.amount_cents||0)+' confirmado. '+(state.monthly_gap_cents===null?'Mais um passo nos R$ 30 mil.':'Faltam '+cash(state.monthly_gap_cents)+' para fechar '+new Date(state.date+'T12:00:00').toLocaleDateString('pt-BR',{month:'long'})+'.');
+ return {notes:'Notas salvas. Os valores e o status foram mantidos.',cancel:'Cancelado. O registro continua no histórico.',reschedule:'Previsão atualizada em todas as metas.',edit:'Dados atualizados.',confirm:'Trabalho confirmado. Ganhos serão registrados depois do turno.',complete:'Trabalho registrado como a receber. Confirme quando o dinheiro entrar.',undo:'Ação desfeita. Valores restaurados.'}[a.action]||'Atualizado.';
+}
+function centralNotice(message,result,before){
+ presentToast(); const box=$('toast');clearTimeout(toastTimer);clearTimeout(centralUndoTimer);box.replaceChildren(node('span','',message));box.className='toast';box.hidden=false;
+ if(result.event_id&&new Date(result.undo_until).getTime()>Date.now()){
+  const undo=centralButton('Desfazer (10s)',()=>undoCentral(result,before));undo.classList.add('undo-button');box.append(undo);
+  const tick=()=>{const seconds=Math.max(0,Math.ceil((new Date(result.undo_until).getTime()-Date.now())/1000));undo.textContent='Desfazer ('+seconds+'s)';undo.disabled=!seconds||centralBusy;if(seconds)centralUndoTimer=setTimeout(tick,250);else{undo.remove();toastTimer=setTimeout(()=>box.hidden=true,1500);}};tick();
+ }else toastTimer=setTimeout(()=>box.hidden=true,6500);
+}
+async function centralCommand(a){
+ if(centralBusy)return;centralBusy=true;centralEpoch++;const before=centralSnapshot();
+ a={...a,request_key:a.request_key||crypto.randomUUID()};
+ centralExit(a);optimisticCommand(a);updateEverywhere();$('due-section').setAttribute('aria-busy','true');
+ try{
+  const result=await api('/api/action',a);state={...state,...result.state};centralBusy=false;updateEverywhere();$('central-error').hidden=true;
+  centralNotice(centralImpact(a,before),result,before);if($('central-dialog').open)$('central-dialog').close();
+ }catch(error){
+  state=before;centralBusy=false;updateEverywhere();
+  try{const canonical=await api('/api/state');if(!centralBusy){state=canonical;updateEverywhere();}}catch{}
+  const box=$('central-error');box.hidden=false;box.replaceChildren(node('span','','Não foi possível confirmar a ação. '+error.message),centralButton('Tentar de novo',()=>centralCommand(a)),centralButton('Atualizar',()=>refresh().then(()=>box.hidden=true).catch(e=>toast(e.message,true))));
+  toast('A ação precisa de conferência. Veja o aviso em Esperando você.',true);
+ }finally{$('due-section').removeAttribute('aria-busy');}
+}
+async function undoCentral(result,before){
+ if(centralBusy)return;centralBusy=true;centralEpoch++;const current=centralSnapshot();
+ for(const row of state.ledger){const old=before.ledger.find(r=>r.id===row.id);if(!old)row.status='cancelled';else if(old.revision!==row.revision)Object.assign(row,old,{revision:row.revision+1});}
+ for(const job of state.schedule){const old=before.schedule.find(r=>r.id===job.id);if(old&&old.revision!==job.revision)Object.assign(job,old,{revision:job.revision+1});}
+ updateEverywhere();
+ try{const saved=await api('/api/action',{action:'undo',event_id:result.event_id,request_key:crypto.randomUUID()});state={...state,...saved.state};centralBusy=false;updateEverywhere();centralNotice('Ação desfeita. Valores restaurados.',{},current);}
+ catch(error){state=current;centralBusy=false;updateEverywhere();toast(error.message,true);}
+}
+function paymentControls(row,compact=false){
+ const root=node('div','payment-actions');
+ if(row.status==='cancelled'){root.append(node('small','muted-note','Cancelado · preservado no histórico'));return root;}
+ const command=(action,extra={})=>centralCommand({action,id:row.id,revision:row.revision,...extra});
+ if(row.status!=='received')root.append(centralButton('Recebi '+cash(row.amount_cents),()=>command('receive'),true));
+ if(row.status!=='received')root.append(centralButton('Confirmar recebimento com data',()=>openReceiptConfirmation(row)));
+ if(!compact&&row.status!=='received'){
+  root.append(centralButton('Outro valor',()=>{
+   const form=node('form','inline-confirm');const input=node('input');input.inputMode='decimal';input.required=true;input.value=(row.amount_cents/100).toFixed(2).replace('.',',');input.setAttribute('aria-label','Valor recebido de '+row.source);
+   const save=node('button','button primary','Confirmar valor');save.type='submit';form.append(input,save,centralButton('Voltar',()=>{form.remove();root.hidden=false;}));
+   form.addEventListener('submit',e=>{e.preventDefault();if(centralMoney(input.value)<=0||!Number.isFinite(centralMoney(input.value))){input.setCustomValidity('Informe um valor positivo.');input.reportValidity();return;}command('receive',{amount:input.value});});input.addEventListener('input',()=>input.setCustomValidity(''));root.after(form);root.hidden=true;input.focus();input.select();
+  }));
+  root.append(centralButton('Mudar data',()=>{
+   const form=node('form','inline-confirm');const input=node('input');input.type='date';input.required=true;input.value=row.due_on;input.setAttribute('aria-label','Nova data prevista de '+row.source);
+   const addDays=n=>{const d=new Date(state.date+'T12:00:00');d.setDate(d.getDate()+n);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');};
+   const save=node('button','button','Salvar data');save.type='submit';form.append(centralButton('Amanhã',()=>command('reschedule',{date:addDays(1)})),centralButton('+7 dias',()=>command('reschedule',{date:addDays(7)})),input,save,centralButton('Voltar',()=>{form.remove();root.hidden=false;}));form.addEventListener('submit',e=>{e.preventDefault();command('reschedule',{date:input.value});});root.after(form);root.hidden=true;input.focus();
+  }));
+ }
+ root.append(centralButton(row.status==='received'?'Editar recebimento':compact?'Editar':'Editar dados',()=>openPaymentEditor(row)));
+ root.append(centralButton(row.status==='received'?'Cancelar registro':'Não vou receber',()=>{
+  const confirm=node('div','inline-confirm cancel-confirm');confirm.append(node('span','','Cancelar '+cash(row.amount_cents)+' de '+row.source+'? O histórico será preservado.'),centralButton('Confirmar cancelamento',()=>command('cancel')),centralButton('Manter registro',()=>{confirm.remove();root.hidden=false;}));root.after(confirm);root.hidden=true;
+ }));return root;
+}
+function centralField(root,label,type,value='',id){const wrap=node('label','field',label),input=node(['select','textarea'].includes(type)?type:'input');if(!['select','textarea'].includes(type))input.type=type;input.value=value;if(id)input.id=id;wrap.append(input);root.append(wrap);return input;}
+function entryNotesField(root,value=''){
+ const notes=centralField(root,'Notas · NF e observações (opcional)','textarea',value,'central-notes');notes.rows=4;notes.maxLength=3000;notes.placeholder='Ex.: NF 12345 emitida em 05/11/2026 — aguardando recebimento';return notes;
+}
+function openEntryNotes(row){
+ const fields=$('central-fields');fields.replaceChildren();text('central-dialog-title',row.source+' · notas');const notes=entryNotesField(fields,row.notes||'');
+ text('central-preview','Notas privadas deste lançamento. Salvar uma nota não confirma pagamento nem altera valores.');
+ centralDialogAction=()=>centralCommand({action:'notes',id:row.id,revision:row.revision,notes:notes.value});text('central-submit','Salvar notas');$('central-dialog').showModal();
+}
+function openReceiptConfirmation(row){
+ const fields=$('central-fields');fields.replaceChildren();text('central-dialog-title',row.source+' · confirmar recebimento');
+ const amount=centralField(fields,'Valor recebido (R$)','text',(row.amount_cents/100).toFixed(2).replace('.',','),'central-amount');amount.inputMode='decimal';amount.required=true;
+ const date=centralField(fields,'Data em que recebeu','date',state.date,'central-date');date.required=true;date.max=state.date;
+ const notes=entryNotesField(fields,row.notes||'');
+ text('central-preview','Previsto para '+dateLabel(row.due_on)+'. Informe o dia em que o dinheiro entrou, mesmo se foi antecipado. A previsão original fica no histórico.');
+ centralDialogAction=()=>centralCommand({action:'receive',id:row.id,revision:row.revision,amount:amount.value,date:date.value,notes:notes.value});text('central-submit','Confirmar recebimento');$('central-dialog').showModal();
+}
+function openPaymentEditor(row){
+ const fields=$('central-fields');fields.replaceChildren();text('central-dialog-title',row.source+' · editar');const amount=centralField(fields,'Valor (R$)','text',(row.amount_cents/100).toFixed(2).replace('.',','),'central-amount');amount.inputMode='decimal';amount.required=true;
+ const date=centralField(fields,row.status==='received'?'Data do recebimento':'Previsão de recebimento','date',row.status==='received'?(row.received_date_exact?row.received_on:''):row.due_on,'central-date');date.required=row.status!=='received'||row.received_date_exact;if(row.status==='received')date.max=state.date;
+ const notes=entryNotesField(fields,row.notes||'');
+ text('central-preview',row.status==='received'&&!row.received_date_exact?'A data importada era uma posição de referência. Ao salvar uma data, ela passa a ser o dia exato informado por você.':'A alteração será aplicada em todas as metas. O histórico fica preservado.');
+ centralDialogAction=()=>centralCommand({action:'edit',id:row.id,revision:row.revision,amount:amount.value,date:date.value,notes:notes.value});text('central-submit','Salvar alterações');$('central-dialog').showModal();
+}
+function scheduleControls(job){
+ const root=node('div','payment-actions');const cmd=(action,extra={})=>centralCommand({entity:'agenda',action,id:job.id,revision:job.revision,...extra});
+ if(job.date===state.date&&job.state==='confirmed'){root.append(centralButton(state.active_shift?'Ver turno':'Iniciar turno',()=>{if(state.active_shift)showView('agenda');else{selectedAgendaId=job.id;openProductShift();}},true));}
+ if(job.date<state.date){root.append(centralButton('Registrar ganhos',()=>openAgendaEditor(job,true),true),centralButton('Não trabalhei',()=>cmd('cancel')));}
+ else if(job.state==='possible')root.append(centralButton('Confirmar trabalho',()=>cmd('confirm'),true),centralButton('Definir local e valor',()=>openAgendaEditor(job)),centralButton('Descartar',()=>cmd('cancel')));
+ else root.append(centralButton(job.start_time?'Editar horário':'Confirmar horário',()=>openAgendaEditor(job)),centralButton('Editar',()=>openAgendaEditor(job)));
+ return root;
+}
+function openAgendaEditor(job,complete=false){
+ const fields=$('central-fields');fields.replaceChildren();text('central-dialog-title',complete?'Como foi o turno?':'Detalhes do trabalho');
+ const select=centralField(fields,'Local','select','','central-place');const empty=node('option','','Selecione o local');empty.value='';select.append(empty);for(const p of state.workplaces){const option=node('option','',p.name);option.value=p.id;select.append(option);}select.value=job.workplace_id||'';select.required=true;
+ const date=centralField(fields,complete?'Previsão de recebimento':'Data do trabalho','date',complete?state.date:job.date,'central-date');date.required=true;
+ const start=centralField(fields,'Chegada'+(complete?'':' (opcional)'),'time',job.start_time||'','central-start');
+ const end=centralField(fields,'Saída','time','','central-end');end.closest('label').hidden=!complete;
+ const payment=centralField(fields,'Previsão de recebimento (se houver valor combinado)','date',job.due_on||'','central-payment');payment.closest('label').hidden=complete;
+ const amount=centralField(fields,'Valor combinado (R$)','text',job.agreed_cents?(job.agreed_cents/100).toFixed(2).replace('.',','):'','central-amount');amount.inputMode='decimal';
+ const tickets=centralField(fields,'Total das comandas fechadas (R$)','text','','central-tickets');tickets.inputMode='decimal';
+ function preview(){const p=state.workplaces.find(r=>r.id===select.value),hourly=p?.mode==='hourly';start.closest('label').hidden=complete&&!hourly;end.closest('label').hidden=!complete||!hourly;amount.closest('label').hidden=complete&&hourly;tickets.closest('label').hidden=!complete||p?.id!=='rt166';start.required=complete&&hourly;end.required=complete&&hourly;amount.required=complete&&!hourly;
+  if(!complete){text('central-preview','Detalhes da agenda não acrescentam renda à projeção oficial. Registre os ganhos após trabalhar.');return;}
+  if(hourly&&start.value&&end.value){let minutes=Number(end.value.slice(0,2))*60+Number(end.value.slice(3))-Number(start.value.slice(0,2))*60-Number(start.value.slice(3));if(minutes<=0)minutes+=1440;const wage=Math.round(minutes*p.amount_cents/60),commission=p.id==='rt166'?Math.round(Math.max(0,centralMoney(tickets.value)||0)/11):0;text('central-preview',Math.floor(minutes/60)+'h'+String(minutes%60).padStart(2,'0')+' × '+cash(p.amount_cents)+'/h'+(p.id==='rt166'?' + comandas ÷ 11 ('+cash(commission)+')':'')+' = '+cash(wage+commission)+' a receber.');}
+  else text('central-preview',hourly?'Informe chegada e saída. Se a saída for menor que a chegada, ela será no dia seguinte.':'Valor fechado, sem comissão. Ainda não é dinheiro recebido.');
+ }
+ for(const input of [select,start,end,amount,tickets])input.addEventListener('input',preview);preview();
+ centralDialogAction=()=>centralCommand({entity:'agenda',action:complete?'complete':'edit',id:job.id,revision:job.revision,workplace_id:select.value,date:date.value,payment_date:payment.value,start_time:start.value,end_time:end.value,amount:amount.value,closed_total:tickets.closest('label').hidden?'':tickets.value});text('central-submit',complete?'Registrar a receber':'Salvar detalhes');$('central-dialog').showModal();
+}
+function renderCentral(){
+ const list=$('due-list');list.replaceChildren();
+ const jobs=state.schedule.filter(j=>!['cancelled','worked'].includes(j.state)&&(j.date<state.date||MetaPresentation.inclusiveDays(j.date,state.date)<=4&&(j.state==='possible'||!j.start_time)));
+ const proposals=state.pending_proposals||[];const count=state.due.length+jobs.length+proposals.length;
+ text('due-count',count+' '+(count===1?'confirmação':'confirmações'));text('pending-badge',count+' esperando você');
+ if(!count){const empty=node('div','central-empty');empty.append(node('span','empty-check','✓'),node('div','','Tudo em dia. Bom trabalho, Breno.'));const next=state.ledger.filter(r=>['pending','scheduled'].includes(r.status)&&r.due_on>state.date).sort((a,b)=>a.due_on.localeCompare(b.due_on))[0];if(next)empty.append(node('small','muted-note','Próximo pagamento: '+next.source+' · '+dateLabel(next.due_on)+'. Você também pode confirmar antecipadamente nos registros.'));list.append(empty);}
+ for(const row of state.due){const card=node('article','confirmation-card');card.dataset.entryId=row.id;const head=node('div','confirmation-head');head.append(node('strong','',row.source),node('strong','confirmation-value',cash(row.amount_cents)));card.append(head,statusBadge(MetaPresentation.status(row,state.date)),node('small','',row.label+' · previsto '+dateLabel(row.due_on)),paymentControls(row),centralButton(row.notes?'Ver / editar notas':'Adicionar notas',()=>openEntryNotes(row)));if(row.notes)card.append(node('small','entry-note-preview',row.notes));list.append(card);}
+ for(const job of jobs){const card=node('article','confirmation-card');card.append(node('strong','',job.place+' · '+dateLabel(job.date)),statusBadge(MetaPresentation.scheduleStatus(job)),node('small','',job.date<state.date?'Como foi o turno?':job.state==='possible'?'Possibilidade próxima · defina seu próximo passo':'Trabalho confirmado · horário a reconfirmar'),scheduleControls(job));list.append(card);}
+ for(const p of proposals){const card=node('article','confirmation-card');card.append(node('small','muted-note','Sugerido pelo assistente · aguarda sua confirmação'),renderProposal(p));list.append(card);}
+}
+async function applyCentralProposal(p,amounts){
+ if(centralBusy)return;centralBusy=true;centralEpoch++;const before=centralSnapshot();
+ if(p.kind==='receive')optimisticCommand({action:'receive',id:p.entry_id,date:p.date,amount:amounts?.[0]||p.amounts?.[0]});
+ state.pending_proposals=(state.pending_proposals||[]).filter(r=>r.id!==p.id);updateEverywhere();
+ try{const result=await api('/api/apply',{id:p.id,revision:p.revision||0,...(amounts?{amounts}:{})});state={...state,...result.state};centralBusy=false;updateEverywhere();centralNotice(result.message,result,before);}
+ catch(error){state=before;centralBusy=false;updateEverywhere();try{const canonical=await api('/api/state');if(!centralBusy){state=canonical;updateEverywhere();}}catch{}toast(error.message+' Você pode tentar confirmar novamente.',true);}
+}
+document.addEventListener('DOMContentLoaded',()=>{
+ $('pending-badge').addEventListener('click',()=>{showView('confirmations');$('central-title').focus({preventScroll:true});});
+ $('central-form').addEventListener('submit',e=>{e.preventDefault();if(centralDialogAction)centralDialogAction();});
+});

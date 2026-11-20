@@ -1,0 +1,9 @@
+data/
+config.json
+.env*
+*.sqlite3*
+__pycache__/
+*.pyc
+.DS_Store
+owner-auth.json
+openai-private.json

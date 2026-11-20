@@ -1,0 +1,239 @@
+"""Comandos auditáveis da central, preservando integralmente o esquema financeiro original."""
+import json
+import uuid
+from datetime import datetime, timedelta
+
+
+class Operations:
+    def init_operations(self):
+        with self.connection() as db:
+            db.executescript('''
+            CREATE TABLE IF NOT EXISTS entry_versions(entry_id TEXT PRIMARY KEY REFERENCES ledger(id),revision INTEGER NOT NULL DEFAULT 0,exact_date INTEGER,status_override TEXT CHECK(status_override IS NULL OR status_override='cancelled'));
+            CREATE TABLE IF NOT EXISTS agenda(id TEXT PRIMARY KEY,payload TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS action_events(id TEXT PRIMARY KEY,request_key TEXT UNIQUE NOT NULL,entity TEXT NOT NULL,entity_id TEXT NOT NULL,before_json TEXT,after_json TEXT NOT NULL,revision INTEGER NOT NULL,created_at TEXT NOT NULL,undo_until TEXT NOT NULL,undone INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS shift_settlements(shift_id TEXT PRIMARY KEY REFERENCES shifts(id),total_cents INTEGER NOT NULL CHECK(total_cents>=0),confirmed_at TEXT NOT NULL,request_key TEXT UNIQUE NOT NULL);
+            CREATE TABLE IF NOT EXISTS shift_agenda(shift_id TEXT PRIMARY KEY REFERENCES shifts(id),agenda_id TEXT NOT NULL REFERENCES agenda(id));
+            CREATE TABLE IF NOT EXISTS proposal_versions(proposal_id TEXT PRIMARY KEY REFERENCES proposals(id),revision INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS entry_notes(entry_id TEXT PRIMARY KEY REFERENCES ledger(id),notes TEXT NOT NULL);
+            ''')
+            for i, row in enumerate(self.config.get('schedule', [])):
+                db.execute('INSERT OR IGNORE INTO agenda(id,payload) VALUES(?,?)', (f'agenda:{i}', json.dumps({**row, 'state':'possible' if row['status']=='Possibilidade' else 'confirmed', 'workplace_id':'rt166' if row['place']=='RT166' else None})))
+
+    def _link_agenda(self, db, source, work_on, entry_id, agenda_id=None):
+        matches=[]
+        for row in db.execute('SELECT * FROM agenda'):
+            payload=json.loads(row['payload'])
+            if payload.get('place')==source and payload.get('date')==work_on and payload.get('state')=='confirmed' and (not agenda_id or row['id']==agenda_id): matches.append((row,payload))
+        if len(matches)==1:
+            row,payload=matches[0];after={**payload,'state':'worked','entry_id':entry_id}
+            db.execute('UPDATE agenda SET payload=?,revision=revision+1 WHERE id=?',(json.dumps(after),row['id']))
+            self._record_change(db,'agenda',row['id'],payload,after,row['revision']+1,'linked:'+entry_id)
+
+    def _record_change(self, db, entity, ident, before, after, revision, key):
+        from domain import TZ
+        now = datetime.now(TZ)
+        event = uuid.uuid4().hex
+        db.execute('INSERT INTO action_events VALUES(?,?,?,?,?,?,?,?,?,0)', (event,key,entity,ident,json.dumps(before) if before is not None else None,json.dumps(after),revision,now.isoformat(),(now+timedelta(seconds=10)).isoformat()))
+        return {'event_id':event,'undo_until':(now+timedelta(seconds=10)).isoformat()}
+
+    def _effective_entry(self, db, row):
+        row=dict(row)
+        v=db.execute('SELECT * FROM entry_versions WHERE entry_id=?',(row['id'],)).fetchone()
+        row['_exact_date']=v['exact_date'] if v else None
+        row['revision']=v['revision'] if v else 0
+        row['_stored_status']=row['status']
+        work=db.execute('SELECT work_on FROM job_dates WHERE entry_id=?',(row['id'],)).fetchone()
+        row['_work_on']=work['work_on'] if work else None
+        note=db.execute('SELECT notes FROM entry_notes WHERE entry_id=?',(row['id'],)).fetchone()
+        row['_notes']=note['notes'] if note else ''
+        if v and v['status_override']: row['status']=v['status_override']
+        return row
+
+    def _ledger_change(self, db, row, changes, key):
+        before=self._effective_entry(db,row)
+        revision=before['revision']+1
+        after={**before,**changes}
+        # Soft cancellation lives in metadata; original ledger constraint and FKs stay intact.
+        stored=after['status'] if after['status']!='cancelled' else before['_stored_status']
+        for col in ('amount_cents','received_on','due_on','label','source','shift_id'):
+            db.execute(f'UPDATE ledger SET {col}=? WHERE id=?',(after[col],row['id']))
+        if '_work_on' in changes:
+            if changes['_work_on']: db.execute('INSERT INTO job_dates VALUES(?,?) ON CONFLICT(entry_id) DO UPDATE SET work_on=excluded.work_on',(row['id'],changes['_work_on']))
+            else: db.execute('DELETE FROM job_dates WHERE entry_id=?',(row['id'],))
+        if '_notes' in changes:
+            db.execute('INSERT INTO entry_notes VALUES(?,?) ON CONFLICT(entry_id) DO UPDATE SET notes=excluded.notes',(row['id'],self._validate_notes(changes['_notes'])))
+        db.execute('UPDATE ledger SET status=? WHERE id=?',(stored,row['id']))
+        exact=changes.get('_exact_date',1 if changes.get('received_on') else before['_exact_date'])
+        db.execute('INSERT INTO entry_versions VALUES(?,?,?,?) ON CONFLICT(entry_id) DO UPDATE SET revision=excluded.revision,exact_date=excluded.exact_date,status_override=excluded.status_override',(row['id'],revision,exact,'cancelled' if after['status']=='cancelled' else None))
+        return self._record_change(db,'ledger',row['id'],before,{**after,'_exact_date':exact,'revision':revision},revision,key)
+
+    @staticmethod
+    def _validate_notes(value):
+        if not isinstance(value,str) or len(value)>3000:
+            raise ValueError('As notas devem ser um texto de até 3.000 caracteres.')
+        return value.strip()
+
+    def command(self, a):
+        from domain import TZ, today, iso_day, money, local_time
+        from calculations import shift_amounts
+        key=a.get('request_key')
+        if not isinstance(key,str) or not 1<=len(key)<=100: raise ValueError('Identificador da ação ausente. Atualize a página.')
+        kind=a.get('action')
+        with self.connection() as db:
+            db.execute('BEGIN IMMEDIATE')
+            old=db.execute('SELECT * FROM action_events WHERE request_key=?',(key,)).fetchone()
+            if old: return {'event_id':old['id'],'undo_until':old['undo_until'] if not old['undone'] else None,'repeated':True}
+            if kind=='undo': return self._undo(db,a)
+            entity=a.get('entity','ledger')
+            if entity=='agenda' and kind=='create':
+                return self._create_agenda(db,a,key)
+            if entity=='ledger':
+                raw=db.execute('SELECT * FROM ledger WHERE id=?',(a.get('id'),)).fetchone()
+                if not raw: raise ValueError('Pagamento não encontrado.')
+                row=self._effective_entry(db,raw)
+                if a.get('revision')!=row['revision']: raise ValueError('Este registro mudou em outra ação. Atualize e confira os dados.')
+                if row['status']=='cancelled' and kind!='notes': raise ValueError('Este lançamento está cancelado. Ele continua no histórico.')
+                if kind=='receive':
+                    if row['status']=='received': raise ValueError('Este pagamento já foi recebido. Atualize a página.')
+                    day=iso_day(a.get('date') or today())
+                    if day>today(): raise ValueError('O recebimento não pode estar no futuro.')
+                    changes={'status':'received','received_on':day}
+                    if a.get('amount') is not None: changes['amount_cents']=money(a['amount'])
+                    if 'notes' in a: changes['_notes']=self._validate_notes(a['notes'])
+                elif kind=='reschedule':
+                    if row['status']=='received': raise ValueError('Pagamento recebido não pode ser remarcado.')
+                    changes={'due_on':iso_day(a.get('date'))}
+                elif kind=='cancel': changes={'status':'cancelled'}
+                elif kind=='notes': changes={'_notes':self._validate_notes(a.get('notes'))}
+                elif kind=='edit':
+                    changes={'amount_cents':money(a.get('amount'))}
+                    if a.get('work_date'): changes['_work_on']=iso_day(a['work_date'])
+                    if a.get('date'):
+                        day=iso_day(a['date'])
+                        if row['status']=='received' and day>today(): raise ValueError('O recebimento não pode estar no futuro.')
+                        changes['received_on' if row['status']=='received' else 'due_on']=day
+                    if 'notes' in a: changes['_notes']=self._validate_notes(a['notes'])
+                else: raise ValueError('Ação não reconhecida.')
+                result=self._ledger_change(db,raw,changes,key)
+                if kind=='receive': db.execute('INSERT INTO payment_checks VALUES(?,?,?,1)',(uuid.uuid4().hex,row['id'],changes['received_on']))
+                return result
+            if entity!='agenda': raise ValueError('Registro não reconhecido.')
+            row=db.execute('SELECT * FROM agenda WHERE id=?',(a.get('id'),)).fetchone()
+            if not row or a.get('revision')!=row['revision']: raise ValueError('Agenda alterada. Atualize antes de continuar.')
+            before=json.loads(row['payload']);after=dict(before)
+            if before['state'] in ('cancelled','worked'): raise ValueError('Este trabalho já foi concluído ou descartado.')
+            if kind=='cancel':
+                after['state']='cancelled'
+                if before.get('entry_id'):
+                    entry=db.execute('SELECT * FROM ledger WHERE id=?',(before['entry_id'],)).fetchone()
+                    if self._effective_entry(db,entry)['status']=='received': raise ValueError('Este trabalho já foi pago. Confira o recebimento antes de cancelar.')
+                    self._ledger_change(db,entry,{'status':'cancelled'},'agenda-ledger:'+key)
+            elif kind in ('confirm','edit'):
+                if kind=='confirm': after.update(state='confirmed',status='Confirmado por você')
+                if a.get('workplace_id'):
+                    place=db.execute('SELECT * FROM workplaces WHERE id=?',(a['workplace_id'],)).fetchone()
+                    if not place: raise ValueError('Selecione um local cadastrado.')
+                    after.update(place=place['name'],workplace_id=place['id'])
+                if a.get('amount'): after['agreed_cents']=money(a['amount'])
+                if a.get('date'): after['date']=iso_day(a['date'])
+                if a.get('start_time'):
+                    local_time(after['date'],a['start_time']);after['start_time']=a['start_time'];after['time_note']='Chegada confirmada: '+a['start_time']
+                if a.get('payment_date'): after['due_on']=iso_day(a['payment_date'])
+                if not after.get('entry_id') and after['state']=='confirmed' and after.get('agreed_cents') and after.get('due_on'):
+                    entry=uuid.uuid4().hex;after['entry_id']=entry
+                    db.execute('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)',(entry,after['place'],'Trabalho agendado de '+after['date'],after['agreed_cents'],'scheduled',None,after['due_on'],None,datetime.now(TZ).isoformat(),'agenda-confirm:'+key))
+                    db.execute('INSERT INTO job_dates VALUES(?,?)',(entry,after['date']))
+                if after.get('entry_id'):
+                    entry=db.execute('SELECT * FROM ledger WHERE id=?',(after['entry_id'],)).fetchone()
+                    effective=self._effective_entry(db,entry)
+                    if effective['status']!='scheduled': raise ValueError('Este trabalho já tem ganhos registrados. Edite pelos registros.')
+                    if before.get('entry_id') and (after.get('place')!=before.get('place') or after.get('agreed_cents')!=before.get('agreed_cents') or after.get('due_on')!=before.get('due_on') or after.get('date')!=before.get('date')):
+                        self._ledger_change(db,entry,{'source':after['place'],'amount_cents':after['agreed_cents'],'due_on':after['due_on'],'_work_on':after['date']},'agenda-ledger:'+key)
+            elif kind=='complete':
+                if before['date']>today(): raise ValueError('O trabalho ainda está no futuro.')
+                place=db.execute('SELECT * FROM workplaces WHERE id=?',(a.get('workplace_id') or before.get('workplace_id'),)).fetchone()
+                if not place: raise ValueError('Selecione o local trabalhado.')
+                if place['mode']=='hourly':
+                    start=local_time(before['date'],a.get('start_time'));end=local_time(before['date'],a.get('end_time'))
+                    if end<=start: end+=timedelta(days=1)
+                    if end>datetime.now(TZ)+timedelta(minutes=5): raise ValueError('A saída ainda está no futuro.')
+                    minutes=int((end-start).total_seconds()//60)
+                    closed=money(a['closed_total']) if a.get('closed_total') else 0
+                    if closed and place['id']!='rt166': raise ValueError('Comissão exclusiva da RT166.')
+                    value=shift_amounts(minutes,place['amount_cents'],0,closed,place['commission_divisor'])['total_cents']
+                else: value=money(a.get('amount'))
+                duplicate=db.execute("SELECT l.* FROM ledger l LEFT JOIN job_dates j ON j.entry_id=l.id LEFT JOIN shifts s ON s.id=l.shift_id WHERE l.source=? AND l.id!=? AND (j.work_on=? OR substr(s.started_at,1,10)=?)",(place['name'],before.get('entry_id',''),before['date'],before['date'])).fetchall()
+                if any(self._effective_entry(db,r)['status']!='cancelled' for r in duplicate): raise ValueError('Já existe um lançamento deste local nesta data. Confira os registros antes de repetir o turno.')
+                due=iso_day(a.get('date'));ident=uuid.uuid4().hex
+                if before.get('entry_id'):
+                    ident=before['entry_id'];entry=db.execute('SELECT * FROM ledger WHERE id=?',(ident,)).fetchone()
+                    if self._effective_entry(db,entry)['status']!='scheduled': raise ValueError('Os ganhos deste trabalho já foram registrados. Confira os registros.')
+                    self._ledger_change(db,entry,{'amount_cents':value,'status':'pending','source':place['name'],'due_on':due},'agenda-ledger:'+key)
+                else:
+                    db.execute('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)',(ident,place['name'],'Trabalho de '+before['date'],value,'pending',None,due,None,datetime.now(TZ).isoformat(),key))
+                    db.execute('INSERT INTO job_dates VALUES(?,?)',(ident,before['date']))
+                after.update(state='worked',entry_id=ident,place=place['name'],workplace_id=place['id'])
+            else: raise ValueError('Ação da agenda não reconhecida.')
+            revision=row['revision']+1
+            db.execute('UPDATE agenda SET payload=?,revision=? WHERE id=?',(json.dumps(after),revision,row['id']))
+            return self._record_change(db,'agenda',row['id'],before,after,revision,key)
+
+    def _undo(self, db, a):
+        from domain import TZ
+        event=db.execute('SELECT * FROM action_events WHERE id=?',(a.get('event_id'),)).fetchone()
+        if not event: raise ValueError('Ação não encontrada.')
+        if event['undone']: return {'repeated':True}
+        if datetime.now(TZ)>datetime.fromisoformat(event['undo_until']): raise ValueError('O prazo de 10 segundos terminou. Você pode editar o registro.')
+        before=json.loads(event['before_json']) if event['before_json'] is not None else None
+        if event['entity']=='ledger':
+            v=db.execute('SELECT revision FROM entry_versions WHERE entry_id=?',(event['entity_id'],)).fetchone()
+            if (v['revision'] if v else 0)!=event['revision']: raise ValueError('O registro recebeu outra alteração. Confira antes de editar.')
+            row=db.execute('SELECT * FROM ledger WHERE id=?',(event['entity_id'],)).fetchone()
+            if before is None:
+                linked=db.execute("SELECT * FROM action_events WHERE request_key=?",('linked:'+row['id'],)).fetchone()
+                if linked:
+                    agenda=db.execute('SELECT * FROM agenda WHERE id=?',(linked['entity_id'],)).fetchone()
+                    if agenda['revision']!=linked['revision']: raise ValueError('A agenda deste registro já mudou. Confira os dados antes de desfazer.')
+                    db.execute('UPDATE agenda SET payload=?,revision=revision+1 WHERE id=?',(linked['before_json'],linked['entity_id']))
+                    db.execute('UPDATE action_events SET undone=1 WHERE id=?',(linked['id'],))
+            result=self._ledger_change(db,row,before if before is not None else {'status':'cancelled'},a['request_key'])
+        else:
+            row=db.execute('SELECT * FROM agenda WHERE id=?',(event['entity_id'],)).fetchone()
+            if row['revision']!=event['revision']: raise ValueError('A agenda recebeu outra alteração. Confira antes de editar.')
+            after=json.loads(event['after_json'])
+            linked=db.execute('SELECT * FROM action_events WHERE request_key=?',('agenda-ledger:'+event['request_key'],)).fetchone()
+            if linked:
+                ledger=db.execute('SELECT * FROM ledger WHERE id=?',(linked['entity_id'],)).fetchone()
+                if self._effective_entry(db,ledger)['revision']!=linked['revision']: raise ValueError('O pagamento deste trabalho já mudou. Confira os registros.')
+                self._ledger_change(db,ledger,json.loads(linked['before_json']),'undo-agenda-ledger:'+a['request_key'])
+                db.execute('UPDATE action_events SET undone=1 WHERE id=?',(linked['id'],))
+            if after.get('entry_id') and not (before or {}).get('entry_id'):
+                ledger=db.execute('SELECT * FROM ledger WHERE id=?',(after['entry_id'],)).fetchone()
+                current=self._effective_entry(db,ledger)
+                if current['revision'] or current['status'] not in ('pending','scheduled'): raise ValueError('O pagamento deste trabalho já mudou. Confira os registros.')
+                self._ledger_change(db,ledger,{'status':'cancelled'},'undo-entry:'+a['request_key'])
+            restored=before if before is not None else {**after,'state':'cancelled'}
+            db.execute('UPDATE agenda SET payload=?,revision=revision+1 WHERE id=?',(json.dumps(restored),row['id']))
+            result=self._record_change(db,'agenda',row['id'],after,restored,row['revision']+1,a['request_key'])
+        db.execute('UPDATE action_events SET undone=1 WHERE id IN (?,?)',(event['id'],result['event_id']))
+        return {'undone':True}
+
+    def _create_agenda(self,db,a,key):
+        from domain import iso_day,money,local_time,TZ
+        date=iso_day(a.get('date'));state=a.get('state','possible')
+        if state not in ('possible','confirmed'): raise ValueError('Escolha possibilidade ou confirmado.')
+        place=db.execute('SELECT * FROM workplaces WHERE id=?',(a.get('workplace_id'),)).fetchone()
+        if state=='confirmed' and not place: raise ValueError('Selecione o local confirmado.')
+        payload={'date':date,'place':place['name'] if place else 'Local a definir','workplace_id':place['id'] if place else None,'state':state,'status':'Possibilidade' if state=='possible' else 'Confirmado por você','time_note':'Horário a reconfirmar'}
+        if a.get('start_time'):
+            local_time(date,a['start_time']);payload.update(start_time=a['start_time'],time_note='Chegada confirmada: '+a['start_time'])
+        if a.get('amount'): payload['agreed_cents']=money(a['amount'])
+        if a.get('payment_date'): payload['due_on']=iso_day(a['payment_date'])
+        if state=='confirmed' and payload.get('agreed_cents'):
+            if not payload.get('due_on'): raise ValueError('Informe a previsão de recebimento do valor combinado.')
+            entry=uuid.uuid4().hex;payload['entry_id']=entry
+            db.execute('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)',(entry,payload['place'],'Trabalho agendado de '+date,payload['agreed_cents'],'scheduled',None,payload['due_on'],None,datetime.now(TZ).isoformat(),key))
+            db.execute('INSERT INTO job_dates VALUES(?,?)',(entry,date))
+        ident=uuid.uuid4().hex
+        db.execute('INSERT INTO agenda VALUES(?,?,0)',(ident,json.dumps(payload)))
+        return self._record_change(db,'agenda',ident,None,payload,0,key)

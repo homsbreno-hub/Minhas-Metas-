@@ -1,0 +1,27 @@
+"""Cálculos puros. Valores em centavos; nenhuma leitura, escrita ou previsão implícita."""
+from datetime import date
+from decimal import Decimal, ROUND_HALF_UP
+
+
+def shift_amounts(minutes, rate_cents, fixed_cents, closed_total_cents, commission_divisor):
+    commission = int((Decimal(closed_total_cents) / Decimal(commission_divisor)).quantize(Decimal("1"), rounding=ROUND_HALF_UP)) if commission_divisor else 0
+    hourly = int((Decimal(minutes) * rate_cents / 60).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    return {"commission_cents": commission, "hourly_cents": hourly,
+            "total_cents": hourly + fixed_cents + commission}
+
+
+def calendar_progress(start, deadline, day):
+    return {"goal_days_remaining": max(0, (date.fromisoformat(deadline) - date.fromisoformat(day)).days),
+            "goal_days_elapsed": max(0, (date.fromisoformat(day) - date.fromisoformat(start)).days)}
+
+
+def goal_totals(ledger, day, start, deadline, goal_cents, monthly_target_cents):
+    month = day[:7]
+    received = sum(r["amount_cents"] for r in ledger if r["status"] == "received" and start <= r["received_on"] <= min(day, deadline))
+    pending = sum(r["amount_cents"] for r in ledger if r["status"] in ("pending", "scheduled") and r["due_on"] and start <= r["due_on"] <= deadline)
+    monthly_received = sum(r["amount_cents"] for r in ledger if r["status"] == "received" and r["received_on"][:7] == month and r["received_on"] <= day and r["source"] != "Felhen")
+    monthly_pending = sum(r["amount_cents"] for r in ledger if r["status"] in ("pending", "scheduled") and r["due_on"] and r["due_on"][:7] == month and r["source"] != "Felhen")
+    return {"received_cents": received, "pending_cents": pending, "mapped_cents": received + pending,
+            "gap_cents": max(0, goal_cents - received - pending), "cash_gap_cents": max(0, goal_cents - received),
+            "monthly_received_cents": monthly_received, "monthly_pending_cents": monthly_pending,
+            "monthly_gap_cents": max(0, monthly_target_cents - monthly_received - monthly_pending) if monthly_target_cents else None}
