@@ -4,7 +4,7 @@ Aplicação pessoal de metas: Python 3.13, WSGI, SQLite e HTML/CSS/JavaScript.
 
 ## Estado em 20/11/2026
 
-A revisão pós-login foi aprovada pelo proprietário e está versionada neste repositório. A instalação desta revisão no PythonAnywhere aguarda o envio manual do pacote; não considerar este commit como prova de publicação. Um commit no GitHub não atualiza a hospedagem automaticamente.
+A revisão pós-login foi aprovada e instalada no PythonAnywhere em 20/11/2026, usando o pacote enviado pelo proprietário como `3.3.3..zip`. O Reload foi concluído. Os 33 arquivos de código foram conferidos contra a revisão aprovada; o banco após Reload corresponde integralmente ao backup e passou na integridade. A página pública respondeu 200, os recursos de apresentação ficaram idênticos e a API sem sessão respondeu 401. A conferência visual do painel com a senha pessoal depende do acesso do proprietário. Um commit no GitHub não atualiza a hospedagem automaticamente.
 
 - Apresentação pública e formulário de senha preservados.
 - Painel, Agenda, Registros, Análises e Empresas e ajustes com ajustes de hierarquia e leitura.
@@ -35,7 +35,7 @@ A meta mensal considera somente freelance; Felhen fica fora dela. A meta geral c
 
 Consulte `HOSPEDAGEM.md` para execução WSGI, backup e migração para outro provedor. Os scripts em `deploy/layout-pos-login/` conferem a base publicada, fazem backup transacional do SQLite e do código, substituem somente cinco arquivos e verificam que o banco permaneceu igual. A reversão restaura apenas o código; não restaura banco antigo nem apaga lançamentos posteriores.
 
-O pacote aprovado é `Nova atualizacao de meta - desktop e celular.zip`, SHA-256 `65321924ab8af5e2efaf6873ab161856ec0be4b6469037ff71d9a644dbcb0ef6`. Fazer upload sozinho não instala a versão. Depois da instalação, fazer Reload na aba Web e conferir acesso anônimo, senha, valores recebidos/programados, abas e simulação.
+O pacote aprovado é `Nova atualizacao de meta - desktop e celular.zip`, SHA-256 `65321924ab8af5e2efaf6873ab161856ec0be4b6469037ff71d9a644dbcb0ef6`. O nome local foi alterado para `3.3.3..zip` no envio; seu conteúdo e SHA-256 conferiram. Fazer upload sozinho não instala a versão. O backup desta instalação está em `/home/Behoms/backups/antes-layout-pos-login-20261120T133025441096Z`. Os scripts auxiliares estão em `/tmp/metas-layout-pos-login-5093t06z`; a cópia permanente fica neste repositório. Para reversão apenas do código, executar `python3 /tmp/metas-layout-pos-login-5093t06z/reverter_layout.py /home/Behoms/backups/antes-layout-pos-login-20261120T133025441096Z` e fazer Reload. Banco e lançamentos posteriores permanecem preservados.
 
 ## Privacidade
 

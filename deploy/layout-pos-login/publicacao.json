@@ -1,0 +1,16 @@
+{
+  "status": "publicado_reload_concluido",
+  "date": "2026-11-20",
+  "uploaded_name": "3.3.3..zip",
+  "package_sha256": "65321924ab8af5e2efaf6873ab161856ec0be4b6469037ff71d9a644dbcb0ef6",
+  "backup": "/home/Behoms/backups/antes-layout-pos-login-20261120T133025441096Z",
+  "scripts": "/tmp/metas-layout-pos-login-5093t06z",
+  "files_updated": 5,
+  "code_files_verified": 33,
+  "bank_identical_to_backup_after_reload": true,
+  "integrity": "ok",
+  "public_page": 200,
+  "anonymous_api": 401,
+  "public_assets_unchanged": true,
+  "personal_login_visual_validation": "pendente_acesso_proprietario"
+}
