@@ -55,3 +55,10 @@ html{scroll-padding-top:84px}button,a,input,select,textarea,summary{touch-action
 
 /* Solicitação de Breno: remover a barra flutuante de progresso ao rolar. */
 #sticky-command{display:none!important}
+/* Visão inicial: totais no topo, detalhes nas seções próprias. */
+.cloud-owner .metrics,.cloud-owner .section-title:has(>#new-job){display:none}
+.cloud-owner .command-room{box-shadow:var(--shadow-card)}
+.cloud-owner .command-numbers>span:first-child{font-size:12px;letter-spacing:1.6px}
+.cloud-owner .hero-breakdown{font-size:13px;line-height:1.6}
+.cloud-owner .muted-note{font-size:12px;line-height:1.65}
+@media(max-width:600px){.cloud-owner .command-numbers>span:first-child{font-size:11px}.cloud-owner .hero-breakdown{font-size:12px}.cloud-owner .muted-note{font-size:12px}}

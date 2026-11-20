@@ -128,7 +128,7 @@ function openAgendaEditor(job,complete=false){
  const tickets=centralField(fields,'Total das comandas fechadas (R$)','text','','central-tickets');tickets.inputMode='decimal';
  function preview(){const p=state.workplaces.find(r=>r.id===select.value),hourly=p?.mode==='hourly';start.closest('label').hidden=complete&&!hourly;end.closest('label').hidden=!complete||!hourly;amount.closest('label').hidden=complete&&hourly;tickets.closest('label').hidden=!complete||p?.id!=='rt166';start.required=complete&&hourly;end.required=complete&&hourly;amount.required=complete&&!hourly;
   if(!complete){text('central-preview','Detalhes da agenda não acrescentam renda à projeção oficial. Registre os ganhos após trabalhar.');return;}
-  if(hourly&&start.value&&end.value){let minutes=Number(end.value.slice(0,2))*60+Number(end.value.slice(3))-Number(start.value.slice(0,2))*60-Number(start.value.slice(3));if(minutes<=0)minutes+=1440;const wage=Math.round(minutes*p.amount_cents/60),commission=p.id==='rt166'?Math.round(Math.max(0,centralMoney(tickets.value)||0)/11):0;text('central-preview',Math.floor(minutes/60)+'h'+String(minutes%60).padStart(2,'0')+' × '+cash(p.amount_cents)+'/h'+(p.id==='rt166'?' + comandas ÷ 11 ('+cash(commission)+')':'')+' = '+cash(wage+commission)+' a receber.');}
+  if(hourly&&start.value&&end.value){let minutes=Number(end.value.slice(0,2))*60+Number(end.value.slice(3))-Number(start.value.slice(0,2))*60-Number(start.value.slice(3));if(minutes<=0)minutes+=1440;const wage=Math.round(minutes*p.amount_cents/60),commission=p.id==='rt166'?Math.round(Math.max(0,centralMoney(tickets.value)||0)/MetaPresentation.commissionDivisor(p,job.date)):0;text('central-preview',Math.floor(minutes/60)+'h'+String(minutes%60).padStart(2,'0')+' × '+cash(p.amount_cents)+'/h'+(p.id==='rt166'?' + comandas '+MetaPresentation.commissionFormula(MetaPresentation.commissionDivisor(p,job.date))+' ('+cash(commission)+')':'')+' = '+cash(wage+commission)+' a receber.');}
   else text('central-preview',hourly?'Informe chegada e saída. Se a saída for menor que a chegada, ela será no dia seguinte.':'Valor fechado, sem comissão. Ainda não é dinheiro recebido.');
  }
  for(const input of [select,start,end,amount,tickets])input.addEventListener('input',preview);preview();
@@ -149,7 +149,7 @@ async function applyCentralProposal(p,amounts){
  if(p.kind==='receive')optimisticCommand({action:'receive',id:p.entry_id,date:p.date,amount:amounts?.[0]||p.amounts?.[0]});
  state.pending_proposals=(state.pending_proposals||[]).filter(r=>r.id!==p.id);updateEverywhere();
  try{const result=await api('/api/apply',{id:p.id,revision:p.revision||0,...(amounts?{amounts}:{})});state={...state,...result.state};centralBusy=false;updateEverywhere();centralNotice(result.message,result,before);}
- catch(error){state=before;centralBusy=false;updateEverywhere();try{const canonical=await api('/api/state');if(!centralBusy){state=canonical;updateEverywhere();}}catch{}toast(error.message+' Você pode tentar confirmar novamente.',true);}
+ catch(error){state=before;centralBusy=false;updateEverywhere();try{const canonical=await api('/api/state');if(!centralBusy){state=canonical;updateEverywhere();}}catch{}toast(error.message+' Confira o painel atualizado antes de repetir.',true);}
 }
 document.addEventListener('DOMContentLoaded',()=>{
  $('pending-badge').addEventListener('click',()=>{showView('confirmations');$('central-title').focus({preventScroll:true});});

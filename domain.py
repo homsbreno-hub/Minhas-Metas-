@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import calendar
+import hashlib
 import json
 import re
 import sqlite3
@@ -11,7 +12,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from zoneinfo import ZoneInfo
-from calculations import calendar_progress, goal_totals, shift_amounts
+from calculations import calendar_progress, goal_totals, shift_amounts, commission_divisor
 
 TZ = ZoneInfo("America/Sao_Paulo")
 
@@ -145,7 +146,7 @@ class Store(Operations):
 
     def shift_summary(self, db, shift, now=None):
         shift = dict(shift)
-        tickets = [dict(r) for r in db.execute("SELECT * FROM tickets WHERE shift_id=? ORDER BY created_at", (shift["id"],))]
+        tickets = [dict(r) for r in db.execute("SELECT * FROM tickets WHERE shift_id=? AND id NOT IN (SELECT ticket_id FROM ticket_cancellations) ORDER BY created_at", (shift["id"],))]
         total = sum(r["total_cents"] for r in tickets)
         settlement = db.execute('SELECT total_cents FROM shift_settlements WHERE shift_id=?',(shift['id'],)).fetchone()
         if settlement: total=settlement['total_cents']
@@ -181,7 +182,7 @@ class Store(Operations):
                 seed = seed_rows.get(row["request_key"], {})
                 if row.get("shift_id") in shift_rows:
                     summary = self.shift_summary(db, shift_rows[row["shift_id"]])
-                    row["shift_detail"] = {"minutes": summary["minutes"], "started_at": summary["started_at"], "ended_at": summary["ended_at"], "rate_cents": summary["rate_cents"], "hourly_cents": summary["hourly_cents"], "commission_cents": summary["commission_cents"], "sales_cents": summary["sales_cents"], "tickets": [{"id": t["id"], "created_at": t["created_at"], "total_cents": t["total_cents"]} for t in summary["tickets"]]}
+                    row["shift_detail"] = {"minutes": summary["minutes"], "started_at": summary["started_at"], "ended_at": summary["ended_at"], "rate_cents": summary["rate_cents"], "fixed_cents": summary["fixed_cents"], "total_cents": summary["total_cents"], "commission_divisor": summary["commission_divisor"], "hourly_cents": summary["hourly_cents"], "commission_cents": summary["commission_cents"], "sales_cents": summary["sales_cents"], "tickets": [{"id": t["id"], "created_at": t["created_at"], "total_cents": t["total_cents"]} for t in summary["tickets"]]}
                 row["work_on"] = dates.get(row["id"]) or shift_dates.get(row["shift_id"]) or seed.get("work_on")
                 version = versions.get(row["id"], {})
                 row["revision"] = version.get("revision", 0)
@@ -304,9 +305,19 @@ class Store(Operations):
     def proposal(self, payload):
         if payload.get("kind") not in ("tickets", "ticket_delete", "start", "close", "receive", "payment", "pending", "scheduled", "not_received"):
             raise ValueError("Tipo de lançamento não reconhecido.")
-        ident = uuid.uuid4().hex
-        payload={k:v for k,v in payload.items() if k not in ('id','status','revision')}
+        key=payload.get('request_key')
+        if key is not None and (not isinstance(key,str) or not 1<=len(key)<=100):
+            raise ValueError('Identificador da ação inválido.')
+        ident = hashlib.sha256(('manual:'+key).encode()).hexdigest() if key else uuid.uuid4().hex
+        payload={k:v for k,v in payload.items() if k not in ('id','status','revision','request_key')}
         with self.connection() as db:
+            db.execute('BEGIN IMMEDIATE')
+            existing=db.execute('SELECT id,payload FROM proposals WHERE id=?',(ident,)).fetchone()
+            if existing:
+                previous=json.loads(existing['payload'])
+                if any(previous.get(k)!=v for k,v in payload.items()):
+                    raise ValueError('Esta intenção já existe com outros dados. Atualize o painel antes de continuar.')
+                return ident
             if payload.get("kind")=="tickets" and not payload.get("shift_id"):
                 opened=db.execute("SELECT id FROM shifts WHERE status='open'").fetchone()
                 if opened: payload={**payload,"shift_id":opened["id"]}
@@ -345,7 +356,7 @@ class Store(Operations):
                 if started > datetime.now(TZ) + timedelta(minutes=5):
                     raise ValueError("Esse início ainda está no futuro. Registre quando começar o turno.")
                 shift_id=uuid.uuid4().hex
-                db.execute("INSERT INTO shifts VALUES(?,?,NULL,'open',?,?,?,?,?,?)", (shift_id, started.isoformat(), place["id"], place["name"], rate, fixed, place["commission_divisor"], expected.isoformat() if expected else None))
+                db.execute("INSERT INTO shifts VALUES(?,?,NULL,'open',?,?,?,?,?,?)", (shift_id, started.isoformat(), place["id"], place["name"], rate, fixed, commission_divisor(place["id"], day, place["commission_divisor"]), expected.isoformat() if expected else None))
                 if a.get('agenda_id'):
                     job=db.execute('SELECT payload FROM agenda WHERE id=?',(a['agenda_id'],)).fetchone()
                     job=json.loads(job['payload']) if job else None
@@ -401,15 +412,18 @@ class Store(Operations):
                 ticket = db.execute("SELECT * FROM tickets WHERE id=?", (a.get("ticket_id"),)).fetchone()
                 if not ticket: raise ValueError("Não encontrei essa comanda. Atualize a tela e tente de novo.")
                 target = db.execute("SELECT * FROM shifts WHERE id=?", (ticket["shift_id"],)).fetchone()
-                db.execute("DELETE FROM tickets WHERE id=?", (ticket["id"],))
-                db.execute("DELETE FROM shift_settlements WHERE shift_id=?", (target["id"],))
+                if db.execute('SELECT 1 FROM shift_settlements WHERE shift_id=?',(target['id'],)).fetchone():
+                    raise ValueError('Este turno usa um total consolidado. Revise o fechamento antes de cancelar uma comanda; nenhum valor foi alterado.')
+                if db.execute('SELECT 1 FROM ticket_cancellations WHERE ticket_id=?',(ticket['id'],)).fetchone():
+                    raise ValueError('Esta comanda já foi cancelada. Atualize a tela.')
+                db.execute('INSERT INTO ticket_cancellations VALUES(?,?,?)',(ticket['id'],now,proposal_id))
                 summary = self.shift_summary(db, target)
                 if target["status"] == "closed":
                     entry = db.execute("SELECT * FROM ledger WHERE shift_id=?", (target["id"],)).fetchone()
                     if entry is not None:
                         if self._effective_entry(db, entry)["status"] == "received": raise ValueError("Esse turno já foi recebido. Edite o recebimento antes de excluir comandas.")
                         self._ledger_change(db, entry, {"amount_cents": summary["total_cents"]}, "ticket-del:" + proposal_id)
-                result = f"Comanda excluída. Comissão: {brl(summary['commission_cents'])}. Total do turno: {brl(summary['total_cents'])}."
+                result = f"Comanda cancelada; original preservado no histórico. Comissão: {brl(summary['commission_cents'])}. Total do turno: {brl(summary['total_cents'])}."
             elif kind == "close":
                 if not opened:
                     raise ValueError("Não existe um turno aberto para encerrar.")
@@ -422,7 +436,7 @@ class Store(Operations):
                 if ended > datetime.now(TZ) + timedelta(minutes=5):
                     raise ValueError("A saída informada ainda está no futuro. Use o horário real ao encerrar.")
                 has_tickets=db.execute('SELECT 1 FROM tickets WHERE shift_id=? LIMIT 1',(opened['id'],)).fetchone()
-                if a.get('closed_total') is not None and not has_tickets:
+                if a.get('closed_total') is not None:
                     if opened['workplace_id']!='rt166': raise ValueError('Comandas e comissão são exclusivas da RT166.')
                     raw=str(a['closed_total']).strip()
                     closed_total=0 if raw in ('0','0,00','0.00','') else money(raw)
@@ -551,7 +565,7 @@ class Store(Operations):
     def export(self):
         with self.connection() as db:
             result = {"version": 2, "exported_at": datetime.now(TZ).isoformat(), "config": {**self.config, **self.goal_period()},
-                    "tables": {name: [dict(r) for r in db.execute(f"SELECT * FROM {name}")] for name in ("meta", "ledger", "shifts", "tickets", "photos", "messages", "proposals", "payment_checks", "workplaces", "job_dates", "entry_versions", "entry_notes", "action_events", "agenda", "shift_settlements", "shift_agenda", "proposal_versions")}}
+                    "tables": {name: [dict(r) for r in db.execute(f"SELECT * FROM {name}")] for name in ("meta", "ledger", "shifts", "tickets", "photos", "messages", "proposals", "payment_checks", "workplaces", "job_dates", "entry_versions", "entry_notes", "action_events", "agenda", "shift_settlements", "shift_agenda", "proposal_versions", "ticket_cancellations")}}
             result["config"]["monthly_goals"] = {**self.config["monthly_goals"],**{r["key"].split(":",1)[1]:int(r["value"]) for r in result["tables"]["meta"] if r["key"].startswith("monthly_goal:")}}
             overrides = {r["entry_id"]:r["status_override"] for r in result["tables"]["entry_versions"] if r["status_override"]}
             for row in result["tables"]["ledger"]:

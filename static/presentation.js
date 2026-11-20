@@ -1,5 +1,17 @@
 (function(root){
   'use strict';
+  const moneyCents=value=>{
+    let raw=String(value).trim().replace(/R\$|\s/g,'');
+    if(!raw)return 0;
+    if(raw.includes(','))raw=raw.replace(/\./g,'').replace(',','.');
+    else if(/^\d{1,3}(?:\.\d{3})+$/.test(raw))raw=raw.replace(/\./g,'');
+    if(!/^\d+(?:\.\d{1,2})?$/.test(raw))return null;
+    const parts=raw.split('.'),cents=Number(parts[0])*100+Number((parts[1]||'').padEnd(2,'0'));
+    return Number.isSafeInteger(cents)&&cents<=1000000000?cents:null;
+  };
+  const isFixedIncome=source=>String(source).trim().toLowerCase()==='felhen';
+  const commissionDivisor=(place,date)=>place.id==='rt166'?(date>='2026-11-13'?33:11):place.commission_divisor;
+  const commissionFormula=divisor=>divisor===33?'÷ 11 ÷ 3':divisor?'÷ '+divisor:'sem comissão';
   const percentage=(value,target)=>target?Math.max(0,Math.min(100,value/target*100)):0;
   const calendarDay=day=>{const [year,month,date]=day.split('-').map(Number);return Date.UTC(year,month-1,date)/86400000;};
   const inclusiveDays=(end,start)=>Math.max(0,calendarDay(end)-calendarDay(start)+1);
@@ -24,8 +36,8 @@
     const rows=state.ledger,active=rows.filter(r=>['pending','scheduled'].includes(r.status));
     const received=rows.filter(r=>r.status==='received'&&r.received_on>=state.goal_start&&r.received_on<=state.date&&r.received_on<=state.deadline).reduce((s,r)=>s+r.amount_cents,0);
     const pending=active.filter(r=>r.due_on&&r.due_on>=state.goal_start&&r.due_on<=state.deadline).reduce((s,r)=>s+r.amount_cents,0);
-    const mr=rows.filter(r=>r.status==='received'&&r.received_on?.slice(0,7)===state.month&&r.received_on<=state.date&&r.source!=='Felhen').reduce((s,r)=>s+r.amount_cents,0);
-    const mp=active.filter(r=>r.due_on?.slice(0,7)===state.month&&r.source!=='Felhen').reduce((s,r)=>s+r.amount_cents,0);
+    const mr=rows.filter(r=>r.status==='received'&&r.received_on?.slice(0,7)===state.month&&r.received_on<=state.date&&!isFixedIncome(r.source)).reduce((s,r)=>s+r.amount_cents,0);
+    const mp=active.filter(r=>r.due_on?.slice(0,7)===state.month&&!isFixedIncome(r.source)).reduce((s,r)=>s+r.amount_cents,0);
     return {...state,received_cents:received,pending_cents:pending,mapped_cents:received+pending,gap_cents:Math.max(0,state.goal_cents-received-pending),cash_gap_cents:Math.max(0,state.goal_cents-received),monthly_received_cents:mr,monthly_pending_cents:mp,monthly_gap_cents:state.monthly_target_cents?Math.max(0,state.monthly_target_cents-mr-mp):null,due:active.filter(r=>r.due_on&&r.due_on<=state.date)};
   };
   const report=(state,filters)=>{
@@ -52,7 +64,7 @@
     const companies=sources.filter(s=>rows.some(r=>r.source===s)).map(source=>({source,...totals(rows.filter(r=>r.source===source))})).sort((a,b)=>b.received_cents-a.received_cents||b.mapped_cents-a.mapped_cents||a.source.localeCompare(b.source));
     return {filters:f,sources,rows,totals:totals(rows),undated:totals(unknown),companies};
   };
-  const api={percentage,inclusiveDays,metrics,status,scheduleStatus,recalculate,report};
+  const api={moneyCents,isFixedIncome,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,scheduleStatus,recalculate,report};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   else root.MetaPresentation=Object.freeze(api);
 })(typeof window!=='undefined'?window:this);

@@ -23,8 +23,8 @@ from server import Handler, ROOT
 
 SESSION_COOKIE='__Host-metas-session'
 SESSION_SECONDS=12*60*60
-LOGIN_HTML='''<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Entrar · Minhas metas</title><link rel="icon" href="/lion-real.png"><link rel="stylesheet" href="/tokens.css"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/cloud.css"><script src="/login.js" defer></script></head><body class="login-page"><main class="login-card"><img src="/lion-real.png" width="64" height="64" alt="Leão real"><p class="eyebrow">SEU PRÓXIMO PASSO</p><h1>Seu painel, Breno.</h1><p>Entre para registrar trabalhos e confirmar recebimentos. As outras pessoas continuam acompanhando pela consulta pública.</p><form id="owner-login"><label class="field">Sua senha<input type="password" id="owner-password" autocomplete="current-password" required minlength="12" maxlength="512"></label><button class="button primary full" type="submit">Entrar no meu painel</button><p id="login-error" role="alert" hidden></p></form><a href="/" class="button quiet">Voltar à consulta pública</a></main></body></html>'''
-CLOUD_ASSETS={'/cloud.js':'cloud.js','/cloud.css':'cloud.css','/login.js':'login.js'}
+LOGIN_HTML=(ROOT/'static'/'landing.html').read_text()
+CLOUD_ASSETS={'/cloud.js':'cloud.js','/cloud.css':'cloud.css','/login.js':'login.js','/landing.css':'landing.css'}
 
 class CloudAgent:
     """Apenas a API configurada na hospedagem. Não procura login ou executável local."""
@@ -145,7 +145,13 @@ class CloudApplication:
             elif not self.insecure and environ.get('wsgi.url_scheme')!='https' and environ.get('HTTP_X_FORWARDED_PROTO')!='https':
                 request.respond(b'',308,extra={'Location':self.origin+path})
             elif method in ('GET','HEAD'):
-                if path=='/entrar':request.respond(LOGIN_HTML.encode(),content_type='text/html; charset=utf-8')
+                if path=='/entrar' or (path=='/' and not owner):
+                    if owner:request.respond(b'',303,extra={'Location':'/'})
+                    else:request.respond(LOGIN_HTML.encode(),content_type='text/html; charset=utf-8')
+                elif not owner and path.startswith('/api/'):
+                    request.respond({'error':'Digite sua senha para acessar seus dados.'},401)
+                elif not owner and path not in ('/landing.css','/login.js','/tokens.css','/style.css','/cloud.css','/lion-real.png','/health'):
+                    request.respond(b'',303,extra={'Location':'/entrar'})
                 elif path in CLOUD_ASSETS:
                     name=CLOUD_ASSETS[path];request.respond((ROOT/'static'/name).read_bytes(),content_type='text/css; charset=utf-8' if name.endswith('.css') else 'text/javascript; charset=utf-8')
                 elif path=='/health':request.respond({'status':'ok','mode':'cloud','owner_authenticated':owner})
@@ -162,7 +168,7 @@ class CloudApplication:
                     raw=environ['wsgi.input'].read(length)
                     data=json.loads(raw)
                     if not isinstance(data,dict):raise ValueError('Envio inválido.')
-                    if path=='/entrar':
+                    if path=='/entrar' or (path=='/' and not owner):
                         new_token=self.auth.login(data.get('password'),environ.get('REMOTE_ADDR','unknown'))
                         request.respond({'ok':True},extra={'Set-Cookie':self.cookie(new_token)})
                     elif not owner:request.respond({'error':'Entre no seu painel para alterar registros.'},401)
@@ -176,7 +182,8 @@ class CloudApplication:
             request.respond({'error':'O registro já existe ou foi atualizado. Recarregue antes de repetir.'},409)
         except Exception:
             request.respond({'error':'Não foi possível concluir. Seus registros anteriores foram preservados.'},500)
-        headers=request.response_headers
+        headers=[(k,v) for k,v in request.response_headers if k.lower()!='cache-control']
+        headers.extend([('Cache-Control','no-store, private'),('X-Robots-Tag','noindex, nofollow'),('Referrer-Policy','no-referrer')])
         if self.origin.startswith('https:'):headers.append(('Strict-Transport-Security','max-age=31536000'))
         start_response(f'{request.status} {HTTPStatus(request.status).phrase}',headers)
         return [b'' if method=='HEAD' else request.wfile.getvalue()]

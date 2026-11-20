@@ -15,6 +15,7 @@ class Operations:
             CREATE TABLE IF NOT EXISTS shift_agenda(shift_id TEXT PRIMARY KEY REFERENCES shifts(id),agenda_id TEXT NOT NULL REFERENCES agenda(id));
             CREATE TABLE IF NOT EXISTS proposal_versions(proposal_id TEXT PRIMARY KEY REFERENCES proposals(id),revision INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS entry_notes(entry_id TEXT PRIMARY KEY REFERENCES ledger(id),notes TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS ticket_cancellations(ticket_id TEXT PRIMARY KEY REFERENCES tickets(id),cancelled_at TEXT NOT NULL,request_key TEXT UNIQUE NOT NULL);
             ''')
             for i, row in enumerate(self.config.get('schedule', [])):
                 db.execute('INSERT OR IGNORE INTO agenda(id,payload) VALUES(?,?)', (f'agenda:{i}', json.dumps({**row, 'state':'possible' if row['status']=='Possibilidade' else 'confirmed', 'workplace_id':'rt166' if row['place']=='RT166' else None})))
@@ -75,7 +76,7 @@ class Operations:
 
     def command(self, a):
         from domain import TZ, today, iso_day, money, local_time
-        from calculations import shift_amounts
+        from calculations import shift_amounts, commission_divisor
         key=a.get('request_key')
         if not isinstance(key,str) or not 1<=len(key)<=100: raise ValueError('Identificador da ação ausente. Atualize a página.')
         kind=a.get('action')
@@ -160,7 +161,7 @@ class Operations:
                     minutes=int((end-start).total_seconds()//60)
                     closed=money(a['closed_total']) if a.get('closed_total') else 0
                     if closed and place['id']!='rt166': raise ValueError('Comissão exclusiva da RT166.')
-                    value=shift_amounts(minutes,place['amount_cents'],0,closed,place['commission_divisor'])['total_cents']
+                    value=shift_amounts(minutes,place['amount_cents'],0,closed,commission_divisor(place['id'],before['date'],place['commission_divisor']))['total_cents']
                 else: value=money(a.get('amount'))
                 duplicate=db.execute("SELECT l.* FROM ledger l LEFT JOIN job_dates j ON j.entry_id=l.id LEFT JOIN shifts s ON s.id=l.shift_id WHERE l.source=? AND l.id!=? AND (j.work_on=? OR substr(s.started_at,1,10)=?)",(place['name'],before.get('entry_id',''),before['date'],before['date'])).fetchall()
                 if any(self._effective_entry(db,r)['status']!='cancelled' for r in duplicate): raise ValueError('Já existe um lançamento deste local nesta data. Confira os registros antes de repetir o turno.')

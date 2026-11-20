@@ -8,7 +8,7 @@
  function analyze(state){
   const live=state.ledger.filter(r=>r.status!=='cancelled');
   const received=live.filter(r=>r.status==='received'&&r.received_on>=state.goal_start&&r.received_on<=state.date&&r.received_on<=state.deadline);
-  const worked=live.filter(r=>r.source!=='Felhen'&&['received','pending'].includes(r.status)&&r.work_on&&r.work_on<=state.date&&(r.shift_id||!/(primeiro lote|pagamento conjunto|sábado \+|sabado \+)/i.test(r.label)));
+  const worked=live.filter(r=>!MetaPresentation.isFixedIncome(r.source)&&['received','pending'].includes(r.status)&&r.work_on&&r.work_on<=state.date&&(r.shift_id||!/(primeiro lote|pagamento conjunto|sábado \+|sabado \+)/i.test(r.label)));
   const names=[...new Set([...state.workplaces.map(p=>p.name),...live.map(r=>r.source)])];
   const sources=names.map(source=>{
    const jobs=worked.filter(r=>r.source===source),credits=jobs.filter(r=>r.status==='received'&&r.received_date_exact&&r.received_on>=r.work_on);
@@ -24,12 +24,12 @@
   const monthEstimate=estimates.filter(j=>j.in_month&&!j.already_mapped&&j.average_cents);
   const previousMonth=addDays(state.month+'-01',-1).slice(0,7);
   const monthRows=live.filter(r=>r.status==='received'&&r.received_on.slice(0,7)===previousMonth&&r.received_on<=state.date);
-  const monthFreelas=monthRows.filter(r=>r.source!=='Felhen');
+  const monthFreelas=monthRows.filter(r=>!MetaPresentation.isFixedIncome(r.source));
   const best=worked.filter(r=>r.status==='received'&&r.received_on.slice(0,7)===previousMonth).sort((a,b)=>b.amount_cents-a.amount_cents)[0]||null;
   const weeks=new Set();for(const row of live){const date=row.work_on&&row.work_on<=state.date?row.work_on:row.status==='received'&&row.received_date_exact?row.received_on:null;if(date){const d=new Date(date+'T12:00:00Z'),dow=(d.getUTCDay()+6)%7;weeks.add(addDays(date,-dow));}}
   const todayWeek=addDays(state.date,-(new Date(state.date+'T12:00:00Z').getUTCDay()+6)%7);
   let cursor=weeks.has(todayWeek)?todayWeek:addDays(todayWeek,-7),streak=0;while(weeks.has(cursor)){streak++;cursor=addDays(cursor,-7);}
-  return {sources,worked,average_cents:average,sample_count:worked.length,turns_remaining:average?Math.ceil(state.gap_cents/average):null,estimates,agenda_count:calendar.length,agenda_estimate_cents:estimates.filter(j=>!j.already_mapped).reduce((n,j)=>n+(j.average_cents||0),0),month_estimate_cents:monthEstimate.reduce((n,j)=>n+j.average_cents,0),month_estimate_count:monthEstimate.length,unknown_payment_count:estimates.filter(j=>!j.expected_on&&!j.already_mapped).length,streak,closing:{month:previousMonth,total_cents:sum(monthRows),freelance_cents:sum(monthFreelas),sources:names.map(source=>({source,total_cents:sum(monthRows.filter(r=>r.source===source))})).filter(s=>s.total_cents),best,goal_contribution:state.goal_cents?sum(monthRows)/state.goal_cents*100:0}};
+  return {sources,worked,average_cents:average,sample_count:worked.length,turns_remaining:average?Math.ceil(state.gap_cents/average):null,estimates,agenda_count:calendar.length,agenda_estimate_cents:estimates.filter(j=>!j.already_mapped).reduce((n,j)=>n+(j.average_cents||0),0),month_estimate_cents:monthEstimate.reduce((n,j)=>n+j.average_cents,0),month_estimate_count:monthEstimate.length,unknown_payment_count:estimates.filter(j=>!j.expected_on&&!j.already_mapped).length,streak,closing:{month:previousMonth,total_cents:sum(monthRows),freelance_cents:sum(monthFreelas),sources:names.filter(source=>!MetaPresentation.isFixedIncome(source)).map(source=>({source,total_cents:sum(monthFreelas.filter(r=>r.source===source))})).filter(s=>s.total_cents),best,goal_contribution:state.goal_cents?sum(monthRows)/state.goal_cents*100:0}};
  }
  function simulate(state,extra,insights){
   extra=Math.max(0,Math.round(extra)||0);const total=state.mapped_cents+extra,gap=Math.max(0,state.goal_cents-total),days=Math.max(1,day(state.deadline)-day(state.date)+1);
@@ -46,7 +46,7 @@
  function achievements(state,insights){
   const received=state.ledger.filter(r=>r.status==='received'&&r.received_on>=state.goal_start&&r.received_on<=state.date);
   const months=[...new Set(received.map(r=>r.received_on.slice(0,7)))].sort();
-  const totals=months.map(month=>({month,total_cents:sum(received.filter(r=>r.source!=='Felhen'&&r.received_on.slice(0,7)===month))}));
+  const totals=months.map(month=>({month,total_cents:sum(received.filter(r=>!MetaPresentation.isFixedIncome(r.source)&&r.received_on.slice(0,7)===month))}));
   const won=totals.filter(m=>state.monthly_goals?.[m.month]&&m.total_cents>=state.monthly_goals[m.month]);
   const completed=totals.filter(m=>m.month<state.month),latest=completed[completed.length-1];
   const record=completed.length>1&&latest.total_cents>Math.max(...completed.slice(0,-1).map(m=>m.total_cents));
