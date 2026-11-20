@@ -1,46 +1,42 @@
 # Minhas metas
 
-Aplicação pessoal de metas financeiras: Python 3.13, WSGI, SQLite e interface HTML/CSS/JavaScript, sem framework obrigatório.
+Aplicação pessoal de metas: Python 3.13, WSGI, SQLite e HTML/CSS/JavaScript.
 
-## Estado da versão
+## Estado em 20/11/2026
 
-Evolução de 20/11/2026 testada em ambiente isolado e publicada no PythonAnywhere. Página pública, abertura do formulário de senha e bloqueio da API sem sessão conferidos no endereço real. O login com a senha pessoal permanece para validação pelo proprietário. Um commit no GitHub não atualiza a hospedagem automaticamente.
+A revisão pós-login foi aprovada pelo proprietário e está versionada neste repositório. A instalação desta revisão no PythonAnywhere aguarda o envio manual do pacote; não considerar este commit como prova de publicação. Um commit no GitHub não atualiza a hospedagem automaticamente.
 
-- Apresentação pública em verde e dourado, com o leão da identidade original; números pessoais e APIs exigem senha.
-- Meta mensal considera somente freelance. A meta geral continua acumulando entre meses.
-- Novos turnos RT166 desde 13/11/2026 usam total vendido com serviço ÷ 11 ÷ 3, além da remuneração por hora. Turnos salvos mantêm o divisor registrado.
-- Cancelamento de comandas preserva o registro original e adiciona metadados de cancelamento.
-- Proteções contra duplicação de intenções manuais e apresentação mais clara de recebido e previsto.
+- Apresentação pública e formulário de senha preservados.
+- Painel, Agenda, Registros, Análises e Empresas e ajustes com ajustes de hierarquia e leitura.
+- Meta geral e dias menores em desktop e celular, preservando o destaque de “Recebido + programado” e do anel.
+- Botão de versão celular opcional; a escolha fica somente no navegador. Primeiro acesso em versão computador.
+- Simulação atualiza também os indicadores avançados, sem gravar registros.
+- Nenhuma migração de dados, recálculo de históricos ou mudança de regra financeira nesta revisão.
 
 ## Código e validação
 
-`wsgi.py` exporta `application`; `cloud_app.py` trata autenticação e HTTP. `domain.py`, `operations.py` e `calculations.py` concentram dados e regras; `static/` contém a interface.
+`wsgi.py` exporta `application`; `cloud_app.py` trata autenticação e HTTP. `domain.py`, `operations.py` e `calculations.py` concentram dados e regras. `static/` contém a interface. `display-mode.css` e `display-mode.js` são carregados somente pelo painel autenticado.
 
-Execute na raiz do projeto:
+Em uma cópia local isolada, criar `config.json` a partir do exemplo antes dos testes:
 
 ```sh
+cp config.example.json config.json
 python3 -m unittest discover -s tests -p 'test_*.py'
-node --test tests/test_presentation.cjs
+node --test tests/test_presentation.cjs tests/test_display_mode.cjs
 ```
 
-Os testes usam dados fictícios. Consulte [HOSPEDAGEM.md](HOSPEDAGEM.md) para operação e migração. O repositório é a base versionada do código, não um backup do banco de produção.
+Os 17 testes Python e 10 JavaScript passaram com dados fictícios. As cinco abas foram verificadas em 360, 390 e 430 px sem rolagem horizontal da página. Valores antes/depois iguais, simulação sem gravações e confirmação testada somente em registro fictício. Zoom e toque devem ser conferidos também em telefone físico após publicação.
 
-## Privacidade e continuidade
+## Regras preservadas
 
-Dados financeiros, histórico privado, anexos, sessões, senhas, chaves e configuração efetiva ficam fora do Git. `config.example.json` é somente exemplo, com agenda e seed vazios. Nunca substituir o banco publicado pela cópia de desenvolvimento nem executar importação sobre uma base existente.
+A meta mensal considera somente freelance; Felhen fica fora dela. A meta geral continua acumulando entre meses. Novos turnos RT166 desde 13/11/2026 usam total vendido incluindo serviço dividido por 11 e por 3, além da remuneração por hora. Turnos salvos mantêm o divisor registrado. Cancelamentos preservam os registros originais e seus metadados. Nenhuma dessas regras foi alterada nesta revisão visual.
 
-Antes de alterar produção: revisar o diff, testar em cópia, obter backup transacional do SQLite e dos arquivos, conferir integridade e registrar a versão instalada. Mudanças em dados e regras financeiras exigem autorização do proprietário. Cada atualização de código deve ser versionada; publicação é uma etapa separada.
+## Publicação, backup e portabilidade
 
-## Ajuste de apresentação publicado
+Consulte `HOSPEDAGEM.md` para execução WSGI, backup e migração para outro provedor. Os scripts em `deploy/layout-pos-login/` conferem a base publicada, fazem backup transacional do SQLite e do código, substituem somente cinco arquivos e verificam que o banco permaneceu igual. A reversão restaura apenas o código; não restaura banco antigo nem apaga lançamentos posteriores.
 
-Assistente de IA destacado na apresentação, com apoio conversacional às metas; painel destaca recebido + programado e amplia o objetivo geral, sem alterar registros ou regras de cálculo. Este ajuste foi instalado e recarregado no PythonAnywhere em 20/11/2026. A chamada pública e o bloqueio anônimo da API foram conferidos no endereço real; o proprietário deve conferir o painel após entrar.
+O pacote aprovado é `Nova atualizacao de meta - desktop e celular.zip`, SHA-256 `65321924ab8af5e2efaf6873ab161856ec0be4b6469037ff71d9a644dbcb0ef6`. Fazer upload sozinho não instala a versão. Depois da instalação, fazer Reload na aba Web e conferir acesso anônimo, senha, valores recebidos/programados, abas e simulação.
 
-O destaque do prazo mostra os dias incluindo hoje, com incentivo conforme o progresso projetado (90% ou mais: proximidade explicitamente ligada ao programado). Prazo encerrado e meta recebida têm mensagens próprias. Apenas apresentação; não altera o vencimento ou a regra de conclusão.
+## Privacidade
 
-## Ajuste de texto publicado
-
-O proprietário cancelou a proposta de novo layout. O CSS permanece idêntico ao publicado. A revisão remove somente as frases “Seus registros são pessoais. O painel só abre com sua senha.” e “Uma prévia das funções. Nenhum registro pessoal é exibido aqui.”, sem alterar autenticação ou dados. Remoção instalada e aplicação recarregada no PythonAnywhere em 20/11/2026. HTML e CSS publicados conferidos com os arquivos revisados, descontando os dois recursos injetados pelo servidor.
-
-## Resumo compacto em revisão
-
-Ajuste apenas de `experience.js` e `experience.css`: valor recebido + programado em destaque moderado, composição em duas colunas, meta geral e dias em texto discreto e detalhes complementares expansíveis. Nenhum valor financeiro, prazo ou cálculo foi alterado. A contagem do topo explicita a inclusão do dia atual. Prévia local com dados fictícios conferida em 320, 375 e 1280 pixels, sem rolagem lateral; 17 testes Python e 5 JavaScript aprovados. Publicação desta revisão no PythonAnywhere ainda pendente.
+O repositório guarda código. Banco, histórico privado, anexos, sessões, senha, chaves e configurações efetivas ficam fora do Git. Os recursos de contexto e histórico aqui são placeholders sem registros pessoais; a cópia operacional privada prevalece. Nunca executar importação ou instalação inicial sobre o banco existente. Não usar a cópia local como substituta dos dados hospedados.

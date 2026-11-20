@@ -1,1 +1,1 @@
-As metas são entradas recebidas; a base operacional prevalece. RT166: comanda final dividida por 11. A+: valor fechado.
+A base operacional privada e a fonte dos registros e das configuracoes atuais. Metas mensais: somente freelance. RT166: preservar o divisor gravado em cada turno; novos turnos desde 13/11/2026 usam total com servico dividido por 11 e por 3, mantendo o valor por hora.

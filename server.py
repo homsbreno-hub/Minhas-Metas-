@@ -179,7 +179,7 @@ class Handler(BaseHTTPRequestHandler):
                 row = db.execute("SELECT * FROM photos WHERE id=?", (path.rsplit("/", 1)[-1],)).fetchone()
             if row:
                 return self.respond((store.folder / "photos" / row["filename"]).read_bytes(), content_type=row["mime"])
-        allowed_files = {"/": "index.html", "/style.css": "style.css", "/tokens.css": "tokens.css", "/presentation.js": "presentation.js", "/app.js": "app.js", "/central.js":"central.js", "/experience.js":"experience.js", "/experience.css":"experience.css", "/insights.js":"insights.js", "/work.js":"work.js", "/analysis.js":"analysis.js", "/assistant.js":"assistant.js", "/emotion.js":"emotion.js", "/lion.svg": "lion.svg", "/lion-real.png": "lion-real.png"}
+        allowed_files = {"/display-mode.js": "display-mode.js", "/display-mode.css": "display-mode.css", "/": "index.html", "/style.css": "style.css", "/tokens.css": "tokens.css", "/presentation.js": "presentation.js", "/app.js": "app.js", "/central.js":"central.js", "/experience.js":"experience.js", "/experience.css":"experience.css", "/insights.js":"insights.js", "/work.js":"work.js", "/analysis.js":"analysis.js", "/assistant.js":"assistant.js", "/emotion.js":"emotion.js", "/lion.svg": "lion.svg", "/lion-real.png": "lion-real.png"}
         if path in allowed_files:
             file = ROOT / "static" / allowed_files[path]
             return self.respond(file.read_bytes(), content_type=mimetypes.guess_type(file.name)[0] or "application/octet-stream")

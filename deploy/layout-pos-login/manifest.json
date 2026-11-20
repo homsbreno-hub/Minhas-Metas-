@@ -1,0 +1,58 @@
+{
+  "version": "layout-pos-login-20261120",
+  "baseline": {
+    "ai_agent.py": "5b3171b13db33ee4b892b4461200914cd49ac4b9317254fd8ea9f71ebd512c89",
+    "cloud_app.py": "ed01d6f52f8f4570f967b1ac330efd5f96adfaecadd6c7c399f00bc761e61087",
+    "server.py": "780b86e8080f39af33f9ff5ce3989770227fb21735593f872108b8a9dd31869b",
+    "domain.py": "ce6da1c3ae2610ba4db76cb1ee9fe200ec356287c4393df40760044a77693920",
+    "public_server.py": "fb54db964e863cef20e67e6f5fce31eb483bec83dbedf74a37ff687a792f7ed4",
+    "setup_cloud.py": "524b98e835093ff8649bfa41c708382ebe41f100f8b6b1994665e52320d588fa",
+    "calculations.py": "e0a54816e26e3ae10fc1ca00d9d1735812076b7f7601020eb9bd062cde023b4a",
+    "configure_ai.py": "502cec52e4be61b454c738fae0fbb40e5790d160efd008820f0a4db564b41321",
+    "operations.py": "9ee611636e377739a2db5f8d9305bb1712138a168a3db796ba16e7a4197011d4",
+    "wsgi.py": "25d1ffb19aaabbdee9a069aadac93896790ed394fbade4c98a301adf93c3f371",
+    "static/assistant.js": "07ce538dec84ecbb6a6cf1aa9097521c10f7539b0843ce05a180064466551213",
+    "static/index.html": "b19eefdb9fadf3a6053f9e27bf76f6e442357c4f3b64438bb2619ef7da7c7c0c",
+    "static/public.css": "3fd54f2dbdab47659d184d2fe74cd92c35f0bee1673ac8ebbebbadf9b90a467c",
+    "static/experience.js": "5a7bae99ca0e833aaf8252d181cc87bbc907f1d2075efa0b76395d44cd27cb39",
+    "static/public.js": "01e7901e21f884a08308ebd0bd319cb936b7c2eec359e96f2dc5225dcc2db50d",
+    "static/lion-real.png": "4a45afb8da1209d6c07f81ac2e54f74836ac5b79b4aa6dca0067de846d8e68fb",
+    "static/experience.css": "4428d945b04cbc38dd6cbc491876f057972ac213ac9c7f739925e62c841676ee",
+    "static/tokens.css": "5596ff8b5e12b94b237bece40dff9bc08e2c312c3b3162c8ede0d3f13c592b95",
+    "static/cloud.js": "2a41babadcaa6bfddc24cd7d31010204a5763fe7ec57cb514ea08c7a8b51da8b",
+    "static/analysis.js": "31720e637b1c581c221fa7b62e937db56ceffc33db6283de0d89a5994b216a94",
+    "static/insights.js": "57db6481115ea5fa0708013f0602fc9b3562d8b2afb7cd0c7bb21c320ffdb4b9",
+    "static/emotion.js": "74be99cbd7e8ad185682581cc19e08f4c690502e1f9f2696bba44d4f1ec618f7",
+    "static/login.js": "a3e8842fc1d202dbf79edbb1d3543dcc79d3f6055f651774024b73cf5b194484",
+    "static/central.js": "34a8414cebbf6c9cb84c69a8f75d655069ba78d8917c1a082185641953fa481b",
+    "static/style.css": "8662d155af8aceae5c905c3ce8138afe90b42585082d8bb6d05a3b5c5cdc42fb",
+    "static/landing.css": "7f657eb141849679e5a06da179576c98e7ce72612598c19f707b8dc3d24d7fb3",
+    "static/presentation.js": "828e917a72852f40020321013515c01bc894ea60da00ad01bcaae2eada51f076",
+    "static/work.js": "84b525f504cff3d4cb1e9d9946e01b3feb8c1dac004d89821241f640ab3b0a9c",
+    "static/landing.html": "65d32258c7ea52aed6da9374b6e505ce5ac60c0290fa5d4fb360df73beed93a9",
+    "static/cloud.css": "4e3bdc5f6b63b780d1615bb9a5762f08469036b99d67dcbefd09526c200be92c",
+    "static/app.js": "df1d3f4afcd3c10814c6e11eef8b0595e173c08fab42939d4bb1045b1273c732"
+  },
+  "files": {
+    "server.py": {
+      "before": "780b86e8080f39af33f9ff5ce3989770227fb21735593f872108b8a9dd31869b",
+      "after": "99b1af59e9d39821765a989b84c280f77b26aa6ddbfca6a3666f3ab072791e16"
+    },
+    "static/index.html": {
+      "before": "b19eefdb9fadf3a6053f9e27bf76f6e442357c4f3b64438bb2619ef7da7c7c0c",
+      "after": "1de2ef2158327acdab9db2ef339dbe0930e37e6f253eeaece83859d170903faf"
+    },
+    "static/app.js": {
+      "before": "df1d3f4afcd3c10814c6e11eef8b0595e173c08fab42939d4bb1045b1273c732",
+      "after": "5d51496d63b4a134156ca8a4cd3327ee5390c12be619231d1f458a71d2c0a206"
+    },
+    "static/display-mode.css": {
+      "before": null,
+      "after": "91678cf58cc3ee18c630f91c623d92cae1e7326570f8786e3942572dab455de8"
+    },
+    "static/display-mode.js": {
+      "before": null,
+      "after": "af813877ce697b92afd9223e4480e9099e83d6a08283e396d3cae3b286e747ab"
+    }
+  }
+}
