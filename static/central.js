@@ -136,7 +136,7 @@ function openAgendaEditor(job,complete=false){
 }
 function renderCentral(){
  const list=$('due-list');list.replaceChildren();
- const jobs=state.schedule.filter(j=>!['cancelled','worked'].includes(j.state)&&(j.date<state.date||MetaPresentation.inclusiveDays(j.date,state.date)<=4&&(j.state==='possible'||!j.start_time)));
+ const jobs=state.schedule.filter(j=>MetaPresentation.agendaNeedsAction(j,state.ledger)&&(j.date<state.date||MetaPresentation.inclusiveDays(j.date,state.date)<=4&&(j.state==='possible'||!j.start_time)));
  const proposals=state.pending_proposals||[];const count=state.due.length+jobs.length+proposals.length;
  text('due-count',count+' '+(count===1?'confirmação':'confirmações'));text('pending-badge',count+' esperando você');
  if(!count){const empty=node('div','central-empty');empty.append(node('span','empty-check','✓'),node('div','','Tudo em dia. Bom trabalho, Breno.'));const next=state.ledger.filter(r=>['pending','scheduled'].includes(r.status)&&r.due_on>state.date).sort((a,b)=>a.due_on.localeCompare(b.due_on))[0];if(next)empty.append(node('small','muted-note','Próximo pagamento: '+next.source+' · '+dateLabel(next.due_on)+'. Você também pode confirmar antecipadamente nos registros.'));list.append(empty);}
