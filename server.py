@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 
 from monthly_goals import MonthlyGoalError
 from domain import Store, TZ, brl, money, today
+from operations import ActionValidationError
 from ai_agent import LocalAgent, SCHEMA, memory, photo_paths, validate_answer
 
 ROOT = Path(__file__).resolve().parent
@@ -216,7 +217,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond({"error":str(error)},400)
             return self.respond({**result, "state":store.snapshot()})
         if path == "/api/action":
-            result = store.command(a)
+            try:
+                result = store.command(a)
+            except ActionValidationError as error:
+                return self.respond({"error":str(error)},400)
             return self.respond({**result, "state":store.snapshot()})
         if path == "/api/report":
             return self.respond(store.report(a))
