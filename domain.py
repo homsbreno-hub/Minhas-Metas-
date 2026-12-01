@@ -59,9 +59,10 @@ def local_time(day, time):
 
 
 from operations import Operations
+from monthly_goals import MonthlyGoals, monthly_state
 
 
-class Store(Operations):
+class Store(Operations, MonthlyGoals):
     def __init__(self, folder, config):
         self.folder = Path(folder)
         self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -201,6 +202,7 @@ class Store(Operations):
             active = self.shift_summary(db, opened) if opened else None
             workplaces = [dict(r) for r in db.execute("SELECT * FROM workplaces ORDER BY name")]
             monthly_goals = {**self.config["monthly_goals"], **{r["key"].split(":",1)[1]:int(r["value"]) for r in db.execute("SELECT key,value FROM meta WHERE key LIKE 'monthly_goal:%'")}}
+            cycles = monthly_state(db, self.config, monthly_goals, ledger, day)
         period = self.goal_period(day)
         start, deadline = period["goal_start"], period["deadline"]
         target = monthly_goals.get(month)
@@ -213,7 +215,7 @@ class Store(Operations):
         return {"date": day, "month": month, "month_end": month_end, "due": due,
                 "workplaces": workplaces, "schedule": schedule, "pending_proposals":pending_proposals,
                 "owner": self.config["owner"], "goal_cents": self.config["goal_cents"],
-                **period, **totals, "monthly_target_cents": target,
+                **period, **totals, **cycles, "monthly_target_cents": target,
                 "ledger": ledger, "active_shift": active, "messages": messages, "monthly_goals":monthly_goals}
 
     def goal_period(self, day=None):
@@ -237,14 +239,6 @@ class Store(Operations):
             for key, value in (("goal_start", start), ("goal_start_estimated", str(estimated).lower())):
                 db.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
         return self.goal_period()
-
-    def update_monthly_goal(self, month, amount):
-        if not isinstance(month,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}",month): raise ValueError("Informe o mes da meta.")
-        iso_day(month+"-01")
-        value=money(amount)
-        with self.connection() as db:
-            db.execute("INSERT INTO meta VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",("monthly_goal:"+month,str(value)))
-        return self.snapshot()
 
     def report(self, filters=None, day=None):
         filters = filters or {}

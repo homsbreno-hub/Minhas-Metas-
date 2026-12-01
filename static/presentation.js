@@ -15,6 +15,11 @@
   const percentage=(value,target)=>target?Math.max(0,Math.min(100,value/target*100)):0;
   const calendarDay=day=>{const [year,month,date]=day.split('-').map(Number);return Date.UTC(year,month-1,date)/86400000;};
   const inclusiveDays=(end,start)=>Math.max(0,calendarDay(end)-calendarDay(start)+1);
+  const agendaNeedsAction=(job,ledger)=>{
+    if(['cancelled','worked'].includes(job.state))return false;
+    const entry=job.entry_id?ledger.find(r=>r.id===job.entry_id):null;
+    return !entry||!['received','pending','cancelled'].includes(entry.status);
+  };
   const metrics=state=>({
     monthPercent:percentage(state.monthly_received_cents+state.monthly_pending_cents,state.monthly_target_cents),
     goalPercent:percentage(state.mapped_cents,state.goal_cents),
@@ -64,7 +69,7 @@
     const companies=sources.filter(s=>rows.some(r=>r.source===s)).map(source=>({source,...totals(rows.filter(r=>r.source===source))})).sort((a,b)=>b.received_cents-a.received_cents||b.mapped_cents-a.mapped_cents||a.source.localeCompare(b.source));
     return {filters:f,sources,rows,totals:totals(rows),undated:totals(unknown),companies};
   };
-  const api={moneyCents,isFixedIncome,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,scheduleStatus,recalculate,report};
+  const api={moneyCents,isFixedIncome,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,recalculate,report};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   else root.MetaPresentation=Object.freeze(api);
 })(typeof window!=='undefined'?window:this);

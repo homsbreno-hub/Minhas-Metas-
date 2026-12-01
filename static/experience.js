@@ -28,15 +28,15 @@ function initializeExperience(){
  const composition=node('details','composition'),summary=node('summary','','Ver composição do valor confirmado');const details=$('year-details');details.before(composition);composition.append(summary,details);
  const estimate=node('div','agenda-estimate');estimate.id='agenda-estimate';$('monthly-title').closest('section').append(estimate);
  const panel=document.querySelector('.chat-panel');panel.id='assistant-panel';panel.hidden=true;const close=node('button','button quiet','×');close.type='button';close.id='close-assistant';close.setAttribute('aria-label','Fechar assistente');panel.querySelector('.chat-header').append(close);
- document.body.append(template(`<div class="sticky-command" id="sticky-command" hidden><span id="sticky-progress">—</span><span id="sticky-month">—</span><button class="button primary" id="sticky-add" type="button" aria-label="Adicionar registro">＋</button></div><dialog id="quick-add-dialog"><div class="dialog-heading"><h2>Seu próximo passo</h2><button class="close-dialog" type="button" aria-label="Fechar">×</button></div><div class="quick-actions"><button class="button" type="button" id="quick-receive">↗ Registrar recebimento</button><button class="button" type="button" id="quick-shift">◷ Iniciar turno</button><button class="button" type="button" id="quick-schedule">＋ Agendar freelance</button><button class="button" type="button" id="quick-place">＋ Cadastrar empresa</button></div></dialog><section class="panel closing-panel" data-view="home" id="month-closing" hidden></section><dialog id="monthly-goal-dialog"><form id="monthly-goal-form"><div class="dialog-heading"><h2>Meta do mês</h2><button class="close-dialog" type="button" aria-label="Fechar">×</button></div><label class="field">Mês<input id="monthly-goal-month" type="month" required></label><label class="field">Meta de freelances (R$)<input id="monthly-goal-amount" inputmode="decimal" required></label><p class="muted-note">Você decide a meta. Ela não cria receitas nem entra na projeção oficial.</p><button class="button primary full" type="submit">Confirmar meta</button></form></dialog>`));
- hero.after($('month-closing'));
- for(const b of document.querySelectorAll('#quick-add-dialog .close-dialog,#monthly-goal-dialog .close-dialog'))b.addEventListener('click',()=>b.closest('dialog').close());
+ document.body.append(template(`<div class="sticky-command" id="sticky-command" hidden><span id="sticky-progress">—</span><span id="sticky-month">—</span><button class="button primary" id="sticky-add" type="button" aria-label="Adicionar registro">＋</button></div><dialog id="quick-add-dialog"><div class="dialog-heading"><h2>Seu próximo passo</h2><button class="close-dialog" type="button" aria-label="Fechar">×</button></div><div class="quick-actions"><button class="button" type="button" id="quick-receive">↗ Registrar recebimento</button><button class="button" type="button" id="quick-shift">◷ Iniciar turno</button><button class="button" type="button" id="quick-schedule">＋ Agendar freelance</button><button class="button" type="button" id="quick-place">＋ Cadastrar empresa</button></div></dialog><section class="panel closing-panel" data-view="home" id="month-closing" hidden></section>`));
+ hero.after($('month-closing'));initializeMonthlyGoals();
+ for(const b of document.querySelectorAll('#quick-add-dialog .close-dialog'))b.addEventListener('click',()=>b.closest('dialog').close());
  const add=()=>{if(state)$('quick-add-dialog').showModal();};$('quick-add').addEventListener('click',add);$('sticky-add').addEventListener('click',add);
  $('quick-receive').addEventListener('click',()=>{$('quick-add-dialog').close();openJob();$('job-status').value='payment';text('job-date-label','Data em que recebeu');});
  for(const [id,target]of[['quick-shift','shift-button'],['quick-schedule','schedule-job'],['quick-place','new-place']])$(id).addEventListener('click',()=>{$('quick-add-dialog').close();$(target).click();});
  $('open-assistant').addEventListener('click',()=>toggleAssistant(!assistantOpen));$('close-assistant').addEventListener('click',()=>toggleAssistant(false));$('next-action').addEventListener('click',()=>showView('confirmations'));
  const observer=new IntersectionObserver(entries=>{for(const entry of entries){hero.classList.toggle('offscreen',!entry.isIntersecting);$('sticky-command').hidden=entry.isIntersecting||currentView!=='home';}},{threshold:0});observer.observe(hero);
- $('monthly-goal-form').addEventListener('submit',async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{const result=await api('/api/monthly-goal',{month:$('monthly-goal-month').value,amount:$('monthly-goal-amount').value});state={...state,...result.state};if(pendingCloseMonth){preference.set('closing:'+pendingCloseMonth,'seen');pendingCloseMonth=null;}updateEverywhere();$('monthly-goal-dialog').close();toast('Meta confirmada por você. Nenhuma receita foi criada.');}catch(error){toast(error.message,true);}finally{b.disabled=false;}});
+
  new MutationObserver(presentToast).observe(document.body,{subtree:true,attributes:true,attributeFilter:['open']});
  experienceReady=true;showView('home');if(preference.get('assistant')==='open')toggleAssistant(true);if(typeof state!=='undefined'&&state)renderExperience();
 }
@@ -55,20 +55,5 @@ function renderExperience(){
  if(typeof renderAnalytics==='function')renderAnalytics();
  if(typeof renderAssistantPrivacy==='function')renderAssistantPrivacy();
  if(typeof renderEmotion==='function')renderEmotion();
-}
-let pendingCloseMonth=null;
-function openNextGoal(month,closeIt){
- const [y,m]=month.split('-').map(Number),next=new Date(Date.UTC(y,m,1)).toISOString().slice(0,7);
- pendingCloseMonth=closeIt?month:null;
- const current=state.monthly_goals?.[next];
- $('monthly-goal-month').value=next;
- $('monthly-goal-amount').value=(!closeIt&&current?(current/100):3500).toFixed(2).replace('.',',');
- $('monthly-goal-dialog').showModal();
-}
-function renderMonthlyClosing(){
- const box=$('month-closing'),closing=productInsights.closing;box.replaceChildren();box.hidden=currentView!=='home'||closing.month<state.goal_start.slice(0,7)||preference.get('closing:'+closing.month)==='seen';if(box.hidden)return;
- box.append(node('span','eyebrow','UM MÊS DE CADA VEZ'),node('h2','',MetaInsights.monthName(closing.month)+' fechado'),node('strong','closing-total',cash(closing.freelance_cents)+' em freelances'));const target=state.monthly_goals?.[closing.month];if(target)box.append(node('p','',cash(closing.freelance_cents)+' recebidos de '+cash(target)+' na sprint · '+percentage(closing.freelance_cents,target).toFixed(1).replace('.',',')+'%.'));const awards=MetaInsights.achievements(state,productInsights);if(awards.month_record?.month===closing.month)box.append(node('span','milestone-step earned','Mês recorde de freela'));if(target&&closing.freelance_cents>=target)box.append(node('span','milestone-step earned','Meta do mês conquistada'));
- for(const s of closing.sources)addLine(box,s.source,cash(s.total_cents));if(closing.best)box.append(node('p','','Melhor trabalho identificado: '+closing.best.source+' · '+cash(closing.best.amount_cents)));box.append(node('p','',closing.goal_contribution.toFixed(1).replace('.',',')+'% do objetivo maior veio das entradas desse mês.'));
- box.append(centralButton('Concluir meta',()=>openNextGoal(closing.month,true),true),centralButton('Ajustar meta',()=>openNextGoal(closing.month,false)),centralButton('Pedir sugestão ao assistente',()=>{toggleAssistant(true);$('message-input').value='Com base no fechamento do mês e no que falta para os R$ 30 mil, sugira uma meta de freelances para o próximo mês. Eu vou decidir antes de alterar a meta.';}),centralButton('Concluir leitura',()=>{preference.set('closing:'+closing.month,'seen');box.hidden=true;}));
 }
 document.addEventListener('DOMContentLoaded',initializeExperience);
