@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from zoneinfo import ZoneInfo
-from calculations import calendar_progress, goal_totals, shift_amounts, commission_divisor
+from calculations import calendar_progress, goal_totals, shift_amounts, commission_divisor, income_category, INCOME_CATEGORIES
 
 TZ = ZoneInfo("America/Sao_Paulo")
 
@@ -173,6 +173,7 @@ class Store(Operations, MonthlyGoals):
             dates = {r["entry_id"]: r["work_on"] for r in db.execute("SELECT * FROM job_dates")}
             shift_dates = {r["id"]: r["started_at"][:10] for r in db.execute("SELECT id,started_at FROM shifts")}
             versions = {r["entry_id"]:dict(r) for r in db.execute("SELECT * FROM entry_versions")}
+            categories = {r['key'].split(':',1)[1]:r['value'] for r in db.execute("SELECT key,value FROM meta WHERE key LIKE 'income_category:%'")}
             notes = {r['entry_id']:r['notes'] for r in db.execute('SELECT * FROM entry_notes')} if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entry_notes'").fetchone() else {}
             schedule = [{**json.loads(r["payload"]),"id":r["id"],"revision":r["revision"]} for r in db.execute("SELECT * FROM agenda")]
             proposal_versions={r['proposal_id']:r['revision'] for r in db.execute('SELECT * FROM proposal_versions')}
@@ -180,6 +181,7 @@ class Store(Operations, MonthlyGoals):
             seed_rows = {f"seed:{i}": row for i, row in enumerate(self.config["seed"])}
             shift_rows = {r["id"]: dict(r) for r in db.execute("SELECT * FROM shifts")}
             for row in ledger:
+                row['income_category'] = income_category({**row,**({'income_category':categories[row['id']]} if row['id'] in categories else {})})
                 seed = seed_rows.get(row["request_key"], {})
                 if row.get("shift_id") in shift_rows:
                     summary = self.shift_summary(db, shift_rows[row["shift_id"]])
@@ -250,6 +252,9 @@ class Store(Operations, MonthlyGoals):
         basis = filters.get("basis", "payment")
         status = filters.get("status", "all")
         source = str(filters.get("source") or "")
+        category = filters.get('income_category') or ''
+        if category and category not in INCOME_CATEGORIES:
+            raise ValueError('Escolha um tipo de renda válido.')
         sources = sorted({r["source"] for r in state["ledger"]} | {r["name"] for r in state["workplaces"]}, key=str.casefold)
         if basis not in ("payment", "work") or status not in ("all", "received", "pending", "scheduled", "cancelled"):
             raise ValueError("Escolha uma opção válida para o filtro.")
@@ -260,6 +265,8 @@ class Store(Operations, MonthlyGoals):
             raise ValueError("Informe se deseja incluir valores sem data exata.")
         selected, unknown = [], []
         for row in state["ledger"]:
+            if category and row['income_category'] != category:
+                continue
             if source and row["source"] != source or status != "all" and row["status"] != status:
                 continue
             was_received = row["status"] == "received" or row["status"] == "cancelled" and bool(row["received_on"])
@@ -288,7 +295,7 @@ class Store(Operations, MonthlyGoals):
 
         companies = [{"source": company, **totals([r for r in selected if r["source"] == company])} for company in sources if any(r["source"] == company for r in selected)]
         companies.sort(key=lambda row: (-row["received_cents"], -row["mapped_cents"], row["source"]))
-        return {"filters": {"from": start, "to": end, "basis": basis, "status": status, "source": source, "include_undated": include_unknown},
+        return {"filters": {"from": start, "to": end, "basis": basis, "status": status, "source": source, "income_category":category, "include_undated": include_unknown},
                 "sources": sources, "totals": totals(selected), "undated": totals(unknown), "companies": companies, "rows": selected}
 
     def message(self, role, text, photo_ids=None, proposal_id=None, request_key=None):
@@ -297,6 +304,8 @@ class Store(Operations, MonthlyGoals):
                        (role, text, json.dumps(photo_ids or []), proposal_id, datetime.now(TZ).isoformat(), request_key))
 
     def proposal(self, payload):
+        if 'income_category' in payload and payload['income_category'] not in INCOME_CATEGORIES:
+            raise ValueError('Escolha Salário, Projeto ou Freelance.')
         if payload.get("kind") not in ("tickets", "ticket_delete", "start", "close", "receive", "payment", "pending", "scheduled", "not_received"):
             raise ValueError("Tipo de lançamento não reconhecido.")
         key=payload.get('request_key')
@@ -495,18 +504,22 @@ class Store(Operations, MonthlyGoals):
                 if not isinstance(amounts, list) or len(amounts) != 1:
                     raise ValueError("Informe o valor desse pagamento.")
                 value = money(amounts[0])
+                if 'income_category' in a and a['income_category'] not in INCOME_CATEGORIES:
+                    raise ValueError('Escolha Salário, Projeto ou Freelance.')
+                category = income_category(a)
                 status = "received" if kind == "payment" else ("scheduled" if kind == "scheduled" else "pending")
                 if status == "received" and day > today():
                     raise ValueError("A data de recebimento não pode estar no futuro.")
                 entry_id = uuid.uuid4().hex
                 db.execute("INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)", (entry_id, source, str(a.get("label") or "Informado no chat")[:250], value, status, day if status == "received" else None, day if status != "received" else None, None, now, proposal_id))
                 created = db.execute("SELECT * FROM ledger WHERE id=?", (entry_id,)).fetchone()
+                db.execute('INSERT INTO meta VALUES(?,?)',('income_category:'+entry_id,category))
                 if 'notes' in a:
                     db.execute('INSERT INTO entry_notes VALUES(?,?)',(entry_id,self._validate_notes(a['notes'])))
-                self._record_change(db, "ledger", entry_id, None, dict(created), 0, proposal_id)
+                self._record_change(db, "ledger", entry_id, None, {**dict(created),'income_category':category}, 0, proposal_id)
                 if a.get("work_date"):
                     db.execute("INSERT INTO job_dates VALUES(?,?)", (entry_id, iso_day(a["work_date"])))
-                    if status != "scheduled": self._link_agenda(db, source, a["work_date"], entry_id)
+                    if status != "scheduled" and category == 'freelance': self._link_agenda(db, source, a["work_date"], entry_id)
                 result = f"{brl(value)} da {source}: {dict(received='recebido', pending='a receber', scheduled='agendado')[status]} registrado."
             db.execute("UPDATE proposals SET status='applied' WHERE id=?", (proposal_id,))
         self.message("assistant", result)
@@ -517,7 +530,7 @@ class Store(Operations, MonthlyGoals):
             db.execute("UPDATE proposals SET status='discarded' WHERE id=? AND status='pending'", (ident,))
 
     def edit_proposal(self,ident,changes,expected_revision=None):
-        allowed={'amounts','source','label','date','work_date','workplace_id','start_time','end_time','fixed_amount','expected_end'}
+        allowed={'amounts','source','label','date','work_date','workplace_id','start_time','end_time','fixed_amount','expected_end','income_category'}
         if not isinstance(changes,dict) or not set(changes)<=allowed: raise ValueError('Campos de revisão inválidos.')
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -527,6 +540,8 @@ class Store(Operations, MonthlyGoals):
             revision=version['revision'] if version else 0
             if expected_revision is not None and expected_revision!=revision: raise ValueError('A proposta mudou. Atualize e confira os dados.')
             payload=json.loads(row['payload']);draft={**payload,**changes}
+            if 'income_category' in changes and changes['income_category'] not in INCOME_CATEGORIES:
+                raise ValueError('Escolha Salário, Projeto ou Freelance.')
             if 'amounts' in changes:
                 values=changes['amounts']
                 if not isinstance(values,list) or not 1<=len(values)<=(100 if payload['kind']=='tickets' else 1): raise ValueError('Confira a quantidade de valores.')

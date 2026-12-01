@@ -27,9 +27,13 @@ node --test tests/test_presentation.cjs tests/test_display_mode.cjs
 
 Os 17 testes Python e 10 JavaScript passaram com dados fictícios. As cinco abas foram verificadas em 360, 390 e 430 px sem rolagem horizontal da página. Valores antes/depois iguais, simulação sem gravações e confirmação testada somente em registro fictício. Zoom e toque devem ser conferidos também em telefone físico após publicação.
 
-## Regras preservadas
+## Tipos de renda e metas
 
-A meta mensal considera somente freelance; Felhen fica fora dela. A meta geral continua acumulando entre meses. Novos turnos RT166 desde 13/11/2026 usam total vendido incluindo serviço dividido por 11 e por 3, além da remuneração por hora. Turnos salvos mantêm o divisor registrado. Cancelamentos preservam os registros originais e seus metadados. Nenhuma dessas regras foi alterada nesta revisão visual.
+Há três tipos de recebimento: Salário (`salary`), Projeto (`project`) e Freelance (`freelance`). Somente Freelance participa da meta mensal. As três categorias continuam na meta geral, respeitando as datas e o prazo já registrados, sem duplicar recebimentos.
+
+Os registros legados permanecem intactos. A leitura reconhece Felhen como salário e NetEasy como projeto, conforme regra confirmada pelo proprietário. Os demais registros legados conservam a classificação anterior de freelance; novas origens devem ter seu tipo escolhido no cadastro ou confirmado na proposta da IA. Uma classificação explícita de um novo registro é guardada em `meta`, sob `income_category:<id>`, na mesma transação do lançamento, sem mudar o esquema de `ledger`. Filtros e rótulos permitem distinguir os três tipos. Resumos de metas já encerradas continuam como retratos do momento do encerramento.
+
+RT166 continua com remuneração por hora e, em novos turnos desde 13/11/2026, total vendido com serviço dividido por 11 e por 3. Turnos salvos mantêm seu divisor. Cancelamentos e confirmações preservam a categoria e o histórico.
 
 ## Publicação, backup e portabilidade
 

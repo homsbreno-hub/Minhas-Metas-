@@ -42,7 +42,10 @@ class Operations:
         return {'event_id':event,'undo_until':(now+timedelta(seconds=10)).isoformat()}
 
     def _effective_entry(self, db, row):
+        from calculations import income_category
         row=dict(row)
+        category=db.execute('SELECT value FROM meta WHERE key=?',('income_category:'+row['id'],)).fetchone()
+        row['income_category']=income_category({**row,**({'income_category':category['value']} if category else {})})
         v=db.execute('SELECT * FROM entry_versions WHERE entry_id=?',(row['id'],)).fetchone()
         row['_exact_date']=v['exact_date'] if v else None
         row['revision']=v['revision'] if v else 0

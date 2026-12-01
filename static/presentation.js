@@ -10,6 +10,14 @@
     return Number.isSafeInteger(cents)&&cents<=1000000000?cents:null;
   };
   const isFixedIncome=source=>String(source).trim().toLowerCase()==='felhen';
+  const incomeCategory=entry=>{
+    if(['salary','project','freelance'].includes(entry.income_category))return entry.income_category;
+    if(isFixedIncome(entry.source))return 'salary';
+    if(String(entry.source||'').toLowerCase().replace(/[^a-z0-9]/g,'')==='neteasy')return 'project';
+    return 'freelance';
+  };
+  const isFreelance=entry=>incomeCategory(entry)==='freelance';
+  const categoryLabel=entry=>({salary:'Salário',project:'Projeto',freelance:'Freelance'})[incomeCategory(entry)];
   const commissionDivisor=(place,date)=>place.id==='rt166'?(date>='2026-11-13'?33:11):place.commission_divisor;
   const commissionFormula=divisor=>divisor===33?'÷ 11 ÷ 3':divisor?'÷ '+divisor:'sem comissão';
   const percentage=(value,target)=>target?Math.max(0,Math.min(100,value/target*100)):0;
@@ -31,7 +39,7 @@
     if(entry.status==='received')return {key:'received',label:'Recebido',icon:'✓'};
     if(['pending','scheduled'].includes(entry.status)){
       if(entry.due_on&&entry.due_on<day)return {key:'attention',label:'Pagamento atrasado',icon:'!'};
-      return {key:'confirmed',label:entry.status==='scheduled'?'Agendado · confirmado':'Confirmado a receber',icon:'◷'};
+      return {key:'confirmed',label:entry.status==='scheduled'?(isFreelance(entry)?'Agendado · confirmado':'Programado · confirmado'):'Confirmado a receber',icon:'◷'};
     }
     return {key:'estimated',label:'Possibilidade',icon:'◇'};
   };
@@ -41,16 +49,18 @@
     const rows=state.ledger,active=rows.filter(r=>['pending','scheduled'].includes(r.status));
     const received=rows.filter(r=>r.status==='received'&&r.received_on>=state.goal_start&&r.received_on<=state.date&&r.received_on<=state.deadline).reduce((s,r)=>s+r.amount_cents,0);
     const pending=active.filter(r=>r.due_on&&r.due_on>=state.goal_start&&r.due_on<=state.deadline).reduce((s,r)=>s+r.amount_cents,0);
-    const mr=rows.filter(r=>r.status==='received'&&r.received_on?.slice(0,7)===state.month&&r.received_on<=state.date&&!isFixedIncome(r.source)).reduce((s,r)=>s+r.amount_cents,0);
-    const mp=active.filter(r=>r.due_on?.slice(0,7)===state.month&&!isFixedIncome(r.source)).reduce((s,r)=>s+r.amount_cents,0);
+    const mr=rows.filter(r=>r.status==='received'&&r.received_on?.slice(0,7)===state.month&&r.received_on<=state.date&&isFreelance(r)).reduce((s,r)=>s+r.amount_cents,0);
+    const mp=active.filter(r=>r.due_on?.slice(0,7)===state.month&&isFreelance(r)).reduce((s,r)=>s+r.amount_cents,0);
     return {...state,received_cents:received,pending_cents:pending,mapped_cents:received+pending,gap_cents:Math.max(0,state.goal_cents-received-pending),cash_gap_cents:Math.max(0,state.goal_cents-received),monthly_received_cents:mr,monthly_pending_cents:mp,monthly_gap_cents:state.monthly_target_cents?Math.max(0,state.monthly_target_cents-mr-mp):null,due:active.filter(r=>r.due_on&&r.due_on<=state.date)};
   };
   const report=(state,filters)=>{
-    const f={from:state.goal_start,to:state.deadline,basis:'payment',status:'all',source:'',...filters};
+    const f={from:state.goal_start,to:state.deadline,basis:'payment',status:'all',source:'',income_category:'',...filters};
+    if(f.income_category&&!['salary','project','freelance'].includes(f.income_category))throw Error('Escolha um tipo de renda válido.');
     if(f.from>f.to)throw Error('A data inicial precisa ser anterior à final.');
     if(f.include_undated===undefined)f.include_undated=f.from===state.goal_start&&f.to===state.deadline;
     const rows=[],unknown=[];
     for(const row of state.ledger){
+      if(f.income_category&&incomeCategory(row)!==f.income_category)continue;
       if(f.source&&row.source!==f.source||f.status!=='all'&&row.status!==f.status)continue;
       const wasReceived=row.status==='received'||row.status==='cancelled'&&!!row.received_on;
       const when=f.basis==='work'?row.work_on:wasReceived?(row.received_date_exact?row.received_on:null):row.due_on;
@@ -69,7 +79,7 @@
     const companies=sources.filter(s=>rows.some(r=>r.source===s)).map(source=>({source,...totals(rows.filter(r=>r.source===source))})).sort((a,b)=>b.received_cents-a.received_cents||b.mapped_cents-a.mapped_cents||a.source.localeCompare(b.source));
     return {filters:f,sources,rows,totals:totals(rows),undated:totals(unknown),companies};
   };
-  const api={moneyCents,isFixedIncome,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,recalculate,report};
+  const api={moneyCents,isFixedIncome,incomeCategory,isFreelance,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,recalculate,report};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   else root.MetaPresentation=Object.freeze(api);
 })(typeof window!=='undefined'?window:this);

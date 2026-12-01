@@ -1,6 +1,7 @@
 """Cálculos puros. Valores em centavos; nenhuma leitura, escrita ou previsão implícita."""
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
+import re
 
 
 RT166_SHARED_FROM = "2026-11-13"
@@ -16,6 +17,25 @@ def commission_divisor(workplace_id, work_day, configured):
 
 def is_fixed_income(source):
     return str(source).strip().casefold() == "felhen"
+
+
+INCOME_CATEGORIES = ('salary', 'project', 'freelance')
+
+
+def income_category(entry):
+    """Explicit new entries; confirmed source rules for untouched legacy rows."""
+    explicit = entry.get('income_category')
+    if explicit in INCOME_CATEGORIES:
+        return explicit
+    if is_fixed_income(entry.get('source')):
+        return 'salary'
+    if re.sub(r'[^a-z0-9]', '', str(entry.get('source', '')).casefold()) == 'neteasy':
+        return 'project'
+    return 'freelance'
+
+
+def is_freelance(entry):
+    return income_category(entry) == 'freelance'
 
 
 def shift_amounts(minutes, rate_cents, fixed_cents, closed_total_cents, commission_divisor):
@@ -34,8 +54,8 @@ def goal_totals(ledger, day, start, deadline, goal_cents, monthly_target_cents):
     month = day[:7]
     received = sum(r["amount_cents"] for r in ledger if r["status"] == "received" and start <= r["received_on"] <= min(day, deadline))
     pending = sum(r["amount_cents"] for r in ledger if r["status"] in ("pending", "scheduled") and r["due_on"] and start <= r["due_on"] <= deadline)
-    monthly_received = sum(r["amount_cents"] for r in ledger if r["status"] == "received" and r["received_on"][:7] == month and r["received_on"] <= day and not is_fixed_income(r["source"]))
-    monthly_pending = sum(r["amount_cents"] for r in ledger if r["status"] in ("pending", "scheduled") and r["due_on"] and r["due_on"][:7] == month and not is_fixed_income(r["source"]))
+    monthly_received = sum(r["amount_cents"] for r in ledger if r["status"] == "received" and r["received_on"][:7] == month and r["received_on"] <= day and is_freelance(r))
+    monthly_pending = sum(r["amount_cents"] for r in ledger if r["status"] in ("pending", "scheduled") and r["due_on"] and r["due_on"][:7] == month and is_freelance(r))
     return {"received_cents": received, "pending_cents": pending, "mapped_cents": received + pending,
             "gap_cents": max(0, goal_cents - received - pending), "cash_gap_cents": max(0, goal_cents - received),
             "monthly_received_cents": monthly_received, "monthly_pending_cents": monthly_pending,
