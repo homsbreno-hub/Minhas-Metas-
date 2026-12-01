@@ -43,7 +43,7 @@ def public_state(store):
     for entry in raw['ledger']:
         if entry['status'] == 'cancelled':
             continue
-        keys = ('source','amount_cents','status','received_on','received_date_exact','due_on','work_on')
+        keys = ('source','amount_cents','status','received_on','received_date_exact','due_on','work_on','income_category')
         row = {key: entry.get(key) for key in keys}
         row['id'] = hashlib.sha256(entry['id'].encode()).hexdigest()[:20]
         # Preserve the semantics needed by averages, without publishing private descriptions.

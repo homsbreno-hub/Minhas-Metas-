@@ -13,11 +13,13 @@ from datetime import datetime
 from pathlib import Path
 
 from domain import TZ, money, iso_day
+from calculations import income_category, INCOME_CATEGORIES
 
 KINDS = ["none", "tickets", "start", "close", "receive", "payment", "pending", "scheduled", "not_received"]
 PROPERTIES = {
     "reply": {"type": "string"},
     "kind": {"type": "string", "enum": KINDS},
+    "income_category": {"type": ["string", "null"], "enum": [*INCOME_CATEGORIES, None]},
     **{k: {"type": ["string", "null"]} for k in (
         "source", "label", "date", "work_date", "entry_id", "workplace_id",
         "start_time", "end_time", "expected_end", "fixed_amount")},
@@ -94,6 +96,17 @@ def validate_answer(answer, state, photo_ids):
             if not isinstance(value, str):
                 raise ValueError("Confira os valores em reais.")
             money(value)
+    if kind in ('payment', 'pending', 'scheduled'):
+        category = answer['income_category']
+        if category is not None and category not in INCOME_CATEGORIES:
+            raise ValueError('Escolha Salário, Projeto ou Freelance.')
+        if category is None:
+            known = income_category({'source':answer['source']})
+            if known != 'freelance' or any(p['name'] == answer['source'] for p in state['workplaces']):
+                category = known
+            else:
+                return 'Esse recebimento é Salário, Projeto ou Freelance? Informe o tipo para eu preparar o registro corretamente.', None
+        proposal['income_category'] = category
     if kind == "tickets" and (not state["active_shift"] or state["active_shift"]["workplace_id"] != "rt166"):
         return "Identifiquei os valores, mas as comandas com comissão só podem ser vinculadas a um turno em andamento na RT166. Registre o início na RT para continuar. Nos outros locais, usamos o pagamento combinado.", None
     if kind in ("receive", "not_received"):
@@ -108,7 +121,7 @@ def validate_answer(answer, state, photo_ids):
         if not answer["date"]:
             raise ValueError("Falta a data do lançamento. Informe a data de recebimento ou do turno.")
         iso_day(answer["date"])
-    if kind == "scheduled":
+    if kind == "scheduled" and proposal.get('income_category') == 'freelance':
         if not answer["work_date"]:
             raise ValueError("Informe também a data do trabalho para manter o histórico completo.")
         iso_day(answer["work_date"])

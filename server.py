@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 from monthly_goals import MonthlyGoalError
 from domain import Store, TZ, brl, money, today
 from operations import ActionValidationError
+from calculations import income_category
 from ai_agent import LocalAgent, SCHEMA, memory, photo_paths, validate_answer
 
 ROOT = Path(__file__).resolve().parent
@@ -28,6 +29,9 @@ CONFIG = json.loads((ROOT / "config.json").read_text())
 MODEL_RULES = """Você é o assistente das metas de Breno, em português brasileiro.
 Ajude a registrar trabalhos, turnos, comandas e recebimentos. O estado do servidor é a fonte dos números.
 Não invente receitas. Metas não são receitas. Felhen é confirmada a receber, não recebida.
+Há três tipos de renda: salary (salário, como Felhen), project (projetos, como NetEasy) e freelance (freelances).
+A meta mensal conta SOMENTE freelance. Salário e projetos, inclusive NetEasy, contam apenas no objetivo geral, até o prazo.
+Em novos payment, pending e scheduled, informe income_category. Se o tipo não estiver claro, pergunte antes de propor.
 Não inclua metas hipotéticas de R$4 mil em novembro e R$4 mil em dezembro na projeção.
 RT166: R$22/h. Comanda fechada já inclui 10% de serviço; desde 13/11/2026 a parte de Breno é total/11/3; antes, total/11. Preserve a regra gravada no turno existente. O servidor faz as contas.
 Essa comissão é exclusiva da RT166. A+ Gastronomia paga valor fechado por trabalho,
@@ -46,7 +50,8 @@ Para conversar, analisar ou tirar dúvidas, use kind none; responda naturalmente
 Use as metas, datas, locais e horários do estado atual. Valores *_cents estão em centavos.
 Sempre diferencie quanto falta só com o recebido e quanto falta incluindo o programado.
 Se faltar origem, valor ou data decisiva, pergunte em reply com kind none. Nunca invente um acordo.
-Em scheduled, date é a data prevista de recebimento e work_date é a data do trabalho; exija ambas.
+Em scheduled, date é a data prevista de recebimento. Para freelance, exija também work_date (data do trabalho).
+Para salário e projeto, work_date é opcional; nunca invente uma data de trabalho.
 Em start, selecione workplace_id do cadastro; na A+ peça fixed_amount combinado e nunca presuma RT.
 Para saída, use o turno aberto e a data real; datas relativas partem de date do ESTADO ATUAL.
 Use not_received para informar que um pagamento previsto ainda não entrou.
@@ -73,7 +78,7 @@ def offline(text, state, photo_ids):
             for value in values:
                 money(value)
             return "Separei os valores das comandas fechadas. Confira antes de somar ao turno; a comissão será extraída dos totais já com serviço.", {"kind": "tickets", "amounts": values, "photo_ids": photo_ids, "ticket_refs": []}
-    sources = [("A+ Gastronomia", r"a\+|gastronomia"), ("RT166", r"\brt\b|rt166|cervejaria"), ("Felhen", r"felhen")]
+    sources = [("A+ Gastronomia", r"a\+|gastronomia"), ("RT166", r"\brt\b|rt166|cervejaria"), ("Felhen", r"felhen"), ("NetEasy", r"net\s*easy")]
     source = next((name for name, pattern in sources if re.search(pattern, low)), None)
     value = re.search(r"\b(?:recebi|recebido|caiu)\s+(?:r\$\s*)?(\d+(?:[.,]\d{1,2})?)", low)
     if not value:
@@ -84,7 +89,7 @@ def offline(text, state, photo_ids):
         if len(matches) == 1:
             return "Encontrei esse valor na lista de pagamentos a receber. Confira para confirmar a entrada sem duplicar a receita.", {"kind": "receive", "entry_id": matches[0]["id"], "date": day}
         if not matches:
-            return "Confira esse novo recebimento antes de atualizar as metas.", {"kind": "payment", "source": source, "amounts": [value[1]], "date": day, "label": "Recebimento informado no chat"}
+            return "Confira esse novo recebimento antes de atualizar as metas.", {"kind": "payment", "income_category":income_category({"source":source}), "source": source, "amounts": [value[1]], "date": day, "label": "Recebimento informado no chat"}
         return "Há mais de um pagamento com esse valor. Use a lista de recebimentos para escolher o correto.", None
     if photo_ids:
         if state.get("active_shift") and state["active_shift"]["workplace_id"] != "rt166":
