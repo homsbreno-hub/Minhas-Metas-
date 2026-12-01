@@ -173,7 +173,7 @@ class Store(Operations):
             shift_dates = {r["id"]: r["started_at"][:10] for r in db.execute("SELECT id,started_at FROM shifts")}
             versions = {r["entry_id"]:dict(r) for r in db.execute("SELECT * FROM entry_versions")}
             notes = {r['entry_id']:r['notes'] for r in db.execute('SELECT * FROM entry_notes')} if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entry_notes'").fetchone() else {}
-            schedule = [{"id":r["id"],"revision":r["revision"],**json.loads(r["payload"])} for r in db.execute("SELECT * FROM agenda")]
+            schedule = [{**json.loads(r["payload"]),"id":r["id"],"revision":r["revision"]} for r in db.execute("SELECT * FROM agenda")]
             proposal_versions={r['proposal_id']:r['revision'] for r in db.execute('SELECT * FROM proposal_versions')}
             pending_proposals = [{**json.loads(r["payload"]),"id":r["id"],"status":r["status"],"revision":proposal_versions.get(r['id'],0)} for r in db.execute("SELECT * FROM proposals WHERE status='pending'")]
             seed_rows = {f"seed:{i}": row for i, row in enumerate(self.config["seed"])}
