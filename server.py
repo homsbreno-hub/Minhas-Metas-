@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from monthly_goals import MonthlyGoalError
 from domain import Store, TZ, brl, money, today
 from ai_agent import LocalAgent, SCHEMA, memory, photo_paths, validate_answer
 
@@ -179,7 +180,7 @@ class Handler(BaseHTTPRequestHandler):
                 row = db.execute("SELECT * FROM photos WHERE id=?", (path.rsplit("/", 1)[-1],)).fetchone()
             if row:
                 return self.respond((store.folder / "photos" / row["filename"]).read_bytes(), content_type=row["mime"])
-        allowed_files = {"/display-mode.js": "display-mode.js", "/display-mode.css": "display-mode.css", "/": "index.html", "/style.css": "style.css", "/tokens.css": "tokens.css", "/presentation.js": "presentation.js", "/app.js": "app.js", "/central.js":"central.js", "/experience.js":"experience.js", "/experience.css":"experience.css", "/insights.js":"insights.js", "/work.js":"work.js", "/analysis.js":"analysis.js", "/assistant.js":"assistant.js", "/emotion.js":"emotion.js", "/lion.svg": "lion.svg", "/lion-real.png": "lion-real.png"}
+        allowed_files = {"/monthly.js": "monthly.js", "/display-mode.js": "display-mode.js", "/display-mode.css": "display-mode.css", "/": "index.html", "/style.css": "style.css", "/tokens.css": "tokens.css", "/presentation.js": "presentation.js", "/app.js": "app.js", "/central.js":"central.js", "/experience.js":"experience.js", "/experience.css":"experience.css", "/insights.js":"insights.js", "/work.js":"work.js", "/analysis.js":"analysis.js", "/assistant.js":"assistant.js", "/emotion.js":"emotion.js", "/lion.svg": "lion.svg", "/lion-real.png": "lion-real.png"}
         if path in allowed_files:
             file = ROOT / "static" / allowed_files[path]
             return self.respond(file.read_bytes(), content_type=mimetypes.guess_type(file.name)[0] or "application/octet-stream")
@@ -209,7 +210,11 @@ class Handler(BaseHTTPRequestHandler):
     def route_post(self, path, a):
         store = self.server.store
         if path == "/api/monthly-goal":
-            return self.respond({"state":store.update_monthly_goal(a.get("month"),a.get("amount"))})
+            try:
+                result = store.manage_monthly_goal(a.get("action"), a.get("month"), a.get("amount"), a.get("request_key"), a.get("expected"))
+            except MonthlyGoalError as error:
+                return self.respond({"error":str(error)},400)
+            return self.respond({**result, "state":store.snapshot()})
         if path == "/api/action":
             result = store.command(a)
             return self.respond({**result, "state":store.snapshot()})
