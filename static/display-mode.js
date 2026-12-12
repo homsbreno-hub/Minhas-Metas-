@@ -30,6 +30,11 @@
   viewport.content=mode==='desktop'&&window.screen.width<1024?'width=1024,viewport-fit=cover':originalViewport;
  }
  function positionToggle(){
+  const visible=window.visualViewport;
+  const height=visible?.height||window.innerHeight;
+  root.style.setProperty('--owner-viewport-height',height+'px');
+  root.style.setProperty('--owner-viewport-bottom',Math.max(0,window.innerHeight-height-(visible?.offsetTop||0))+'px');
+  root.dataset.compactViewport=String(height<600);
   if(!toggle)return;
   const scale=mode==='desktop'?Math.max(1,Math.min(4,1/(window.visualViewport?.scale||1))):1;
   toggle.style.setProperty('--toggle-scale',String(scale));
@@ -77,5 +82,5 @@
   const badge=document.getElementById('pending-badge');if(badge)new MutationObserver(()=>compactPending()).observe(badge,{childList:true,subtree:true,characterData:true});
   requestAnimationFrame(()=>activate(mode));
  },{once:true});
- window.addEventListener('resize',positionToggle);window.visualViewport?.addEventListener('resize',positionToggle);
+ window.addEventListener('resize',positionToggle);window.visualViewport?.addEventListener('resize',positionToggle);window.visualViewport?.addEventListener('scroll',positionToggle);
 })();

@@ -153,3 +153,13 @@ html[data-display-mode="mobile"] .view-nav button{font-size:11px;overflow-wrap:a
 html[data-display-mode="mobile"] dialog .field{min-width:0}
 html[data-display-mode="mobile"] dialog input[type="date"],html[data-display-mode="mobile"] dialog input[type="time"]{width:100%;box-sizing:border-box}
 html[data-display-mode="mobile"] .chat-composer{padding-bottom:max(16px,env(safe-area-inset-bottom))}
+
+/* Keep the chat composer above the iOS visual viewport when the keyboard opens. */
+html[data-display-mode="mobile"] .chat-panel{bottom:var(--owner-viewport-bottom,0px);height:min(86dvh,var(--owner-viewport-height,100dvh));max-height:var(--owner-viewport-height,100dvh)}
+html[data-display-mode="mobile"] .chat-panel .messages{min-height:0}
+html[data-display-mode="mobile"] .chat-panel .assistant-shortcuts{flex-wrap:nowrap;flex-shrink:0;overflow-x:auto}
+html[data-display-mode="mobile"] .assistant-shortcuts .button{flex-shrink:0;white-space:nowrap}
+html[data-display-mode="mobile"] .chat-header>div{min-width:0}
+html[data-display-mode="mobile"] .chat-header h2{font-size:18px;line-height:1.3;margin:0}
+html[data-display-mode="mobile"][data-compact-viewport="true"] .chat-panel{height:var(--owner-viewport-height,100dvh);border-radius:0}
+html[data-display-mode="mobile"][data-compact-viewport="true"] .chat-panel .assistant-shortcuts{display:none}

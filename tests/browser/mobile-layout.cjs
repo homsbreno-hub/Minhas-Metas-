@@ -96,6 +96,12 @@ const visibleWidths=async page=>page.evaluate(()=>{
   }
   await page.locator('#open-assistant').click();assert(await page.locator('#message-input').isVisible());
   await page.locator('#message-input').fill('Mensagem fictícia, sem envio');
+  if(width<=1023){
+   await page.setViewportSize({width,height:360});
+   await page.waitForFunction(()=>document.documentElement.dataset.compactViewport==='true');
+   assert(await page.locator('#send-chat').evaluate(e=>{const r=e.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight+1;}),`${engine} ${width}: composer fits a reduced viewport`);
+   await page.setViewportSize({width,height:844});
+  }
   assert.deepEqual(await visibleWidths(page),[],`${engine} ${width}: assistant fits`);
   await page.locator('#close-assistant').click();
   const original=await page.evaluate(()=>({ledger:state.ledger,received:state.received_cents,pending:state.pending_cents,mapped:state.mapped_cents,monthly:state.monthly_pending_cents}));
