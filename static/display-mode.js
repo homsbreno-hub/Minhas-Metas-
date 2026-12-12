@@ -2,13 +2,14 @@
 (function () {
  'use strict';
  const key='meta-ui:display-mode';
- function readMode(storage){try{return storage.getItem(key)==='mobile'?'mobile':'desktop';}catch{return 'desktop';}}
+ function readMode(storage,narrow=false){try{const saved=storage.getItem(key);if(saved==='mobile'||saved==='desktop')return saved;}catch{}return narrow?'mobile':'desktop';}
  function writeMode(storage,value){try{storage.setItem(key,value);return true;}catch{return false;}}
  if(typeof module==='object'&&module.exports)module.exports={readMode,writeMode};
  if(typeof document==='undefined')return;
  const root=document.documentElement,viewport=document.querySelector('meta[name="viewport"]');
  const originalViewport=viewport?.content;
- let mode;try{mode=readMode(window.localStorage);}catch{mode='desktop';}
+ const narrow=window.matchMedia('(max-width: 1023px)').matches;
+ let mode;try{mode=readMode(window.localStorage,narrow);}catch{mode=narrow?'mobile':'desktop';}
  const mediaRules=new Map();let toggle,details,moved=[],breakdowns=[],pendingLabel=null;
  function adaptLegacyMedia(){
   for(const sheet of document.styleSheets){
@@ -60,6 +61,7 @@
   if(!toggle)return;
   toggle.innerHTML=(mode==='mobile'?monitor:phone)+'<span>'+(mode==='mobile'?'Computador':'Versão celular')+'</span>';
   toggle.setAttribute('aria-label',mode==='mobile'?'Ativar versão computador':'Ativar versão celular');
+  toggle.title=toggle.getAttribute('aria-label');
   toggle.setAttribute('aria-pressed',String(mode==='mobile'));positionToggle();
  }
  function activate(value,persist=false){
@@ -71,7 +73,7 @@
  document.addEventListener('load',event=>{if(event.target?.tagName==='LINK')adaptLegacyMedia();},true);
  document.addEventListener('DOMContentLoaded',()=>{
   toggle=document.createElement('button');toggle.id='display-mode-toggle';toggle.className='display-mode-toggle';toggle.type='button';
-  toggle.addEventListener('click',()=>activate(mode==='mobile'?'desktop':'mobile',true));document.body.append(toggle);renderToggle();
+  toggle.addEventListener('click',()=>activate(mode==='mobile'?'desktop':'mobile',true));(document.querySelector('.topbar')||document.body).append(toggle);renderToggle();
   const badge=document.getElementById('pending-badge');if(badge)new MutationObserver(()=>compactPending()).observe(badge,{childList:true,subtree:true,characterData:true});
   requestAnimationFrame(()=>activate(mode));
  },{once:true});

@@ -9,7 +9,7 @@ A revisão pós-login foi aprovada e instalada no PythonAnywhere em 20/11/2026, 
 - Apresentação pública e formulário de senha preservados.
 - Painel, Agenda, Registros, Análises e Empresas e ajustes com ajustes de hierarquia e leitura.
 - Meta geral e dias menores em desktop e celular, preservando o destaque de “Recebido + programado” e do anel.
-- Botão de versão celular opcional; a escolha fica somente no navegador. Primeiro acesso em versão computador.
+- Layout inicial adaptado à largura: celular e tablet abaixo de 1024 px; computador nas telas maiores. A escolha manual fica somente no navegador e tem prioridade.
 - Simulação atualiza também os indicadores avançados, sem gravar registros.
 - Nenhuma migração de dados, recálculo de históricos ou mudança de regra financeira nesta revisão.
 
@@ -44,3 +44,17 @@ O pacote aprovado é `Nova atualizacao de meta - desktop e celular.zip`, SHA-256
 ## Privacidade
 
 O repositório guarda código. Banco, histórico privado, anexos, sessões, senha, chaves e configurações efetivas ficam fora do Git. Os recursos de contexto e histórico aqui são placeholders sem registros pessoais; a cópia operacional privada prevalece. Nunca executar importação ou instalação inicial sobre o banco existente. Não usar a cópia local como substituta dos dados hospedados.
+
+## Revisão mobile — Issue #7
+
+Os controles de IA e de versão ficam no cabeçalho no modo celular, sem cobrir informações ao rolar. O total recebido + programado ocupa uma linha própria; anel, objetivo, dias e composição têm espaço separado. A alteração se restringe à apresentação autenticada (`display-mode.css` e `display-mode.js`).
+
+A validação reproduzível está em `tests/browser/mobile-layout.cjs`. Ela cria um banco temporário com dados fictícios, serve o painel somente em localhost e bloqueia requisições de escrita. Requer Playwright instalado fora do projeto, WebKit e Chrome local:
+
+```sh
+npm install --prefix /tmp/metas-browser playwright
+/tmp/metas-browser/node_modules/.bin/playwright install webkit
+NODE_PATH=/tmp/metas-browser/node_modules node tests/browser/mobile-layout.cjs
+```
+
+Em 12/12/2026 passaram 40 testes Python, 17 JavaScript e 10 cenários de navegador (WebKit: 320, 375, 390, 430, 600, 768, 1024, 1440 px; Chrome: 390 e 1440 px), com 50 verificações de abas, 60 verificações de formulários e nenhuma requisição de escrita. A comparação das capturas desktop de 1440 px antes/depois resultou em arquivos idênticos nos dois navegadores. Isso valida a cópia local, não comprova publicação nem substitui a conferência em um iPhone físico.
