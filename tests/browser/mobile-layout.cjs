@@ -1,0 +1,120 @@
+/* Optional visual regression check. Use a temporary Playwright installation:
+ * npm install --prefix /tmp/metas-browser playwright
+ * NODE_PATH=/tmp/metas-browser/node_modules node tests/browser/mobile-layout.cjs
+ * Browser binaries: /tmp/metas-browser/node_modules/.bin/playwright install webkit
+ * Synthetic data only; no production connection, credentials or mutations.
+ */
+const {webkit,chromium}=require('playwright');
+const {spawnSync,execFileSync}=require('node:child_process');
+const fs=require('node:fs'),path=require('node:path'),http=require('node:http');
+const assert=require('node:assert/strict');
+const root=path.resolve(__dirname,'../..');
+const output=process.env.MOBILE_QA_OUTPUT||'/tmp/minhas-metas-mobile-qa';
+fs.mkdirSync(output,{recursive:true});
+const generated=spawnSync('python3',['-c',`
+import json,tempfile
+from pathlib import Path
+from domain import Store
+c=json.loads(Path('config.example.json').read_text())
+c.update(owner='Pessoa de teste',seed=[],schedule=[],monthly_goals={'2026-12':300000})
+with tempfile.TemporaryDirectory() as d:
+ s=Store(d,c)
+ for kind,cat,src,amount,date in [('payment','salary','Empresa Exemplo','8500,00','2026-12-05'),('pending','project','Projeto Exemplo','2400,00','2026-12-20'),('scheduled','freelance','Evento Exemplo','250,00','2026-12-18')]:
+  p=s.proposal(dict(kind=kind,income_category=cat,source=src,label='Registro ficticio de teste',amounts=[amount],date=date,work_date='2026-12-18' if cat=='freelance' else None));s.apply(p)
+ data=s.snapshot('2026-12-12');data.update(ai_available=False,ai_connected=False,ai_backend='rules')
+ print(json.dumps(data))
+`],{cwd:root,encoding:'utf8'});
+assert.equal(generated.status,0,generated.stderr);
+const state=JSON.parse(generated.stdout);
+const openBrowsers=[];
+const baselineRef=process.env.MOBILE_BASE_REF;
+let writes=0;
+const server=http.createServer((req,res)=>{
+ if(req.method!=='GET'){writes++;res.writeHead(405);res.end();return;}
+ if(req.url.startsWith('/api/')){res.setHeader('Content-Type','application/json');res.end(JSON.stringify(state));return;}
+ const name=decodeURIComponent(req.url.split('?')[0]).replace(/^\//,'')||'index.html';
+ const file=path.join(root,'static',name);
+ if(!file.startsWith(path.join(root,'static')+path.sep)||!fs.existsSync(file)){res.writeHead(404);res.end();return;}
+ let body=fs.readFileSync(file);
+ if(baselineRef&&['display-mode.js','display-mode.css'].includes(name))body=execFileSync('git',['show',`${baselineRef}:static/${name}`],{cwd:root});
+ if(name==='index.html')body=body.toString().replace('</head>','<script src="/cloud.js" defer></script></head>');
+ res.setHeader('Content-Type',({'.html':'text/html','.js':'text/javascript','.css':'text/css','.png':'image/png'})[path.extname(name)]||'application/octet-stream');res.end(body);
+});
+const visibleWidths=async page=>page.evaluate(()=>{
+ const width=innerWidth;
+ return [...document.querySelectorAll('main,header,nav,dialog[open],dialog[open] input,dialog[open] select,dialog[open] textarea')].filter(e=>e.getClientRects().length).filter(e=>{
+  const r=e.getBoundingClientRect();return r.left< -1||r.right>width+1;
+ }).map(e=>e.id||e.className||e.tagName);
+});
+(async()=>{
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ const origin=`http://127.0.0.1:${server.address().port}`;
+ const cases=[['webkit',320],['webkit',375],['webkit',390],['webkit',430],['webkit',600],['webkit',768],['webkit',1024],['webkit',1440],['chromium',390],['chromium',1440]];
+ const results=[];
+
+ for(const [engine,width] of cases){
+  const browser=await (engine==='webkit'?webkit:chromium).launch(engine==='webkit'?{headless:true}:{headless:true,channel:'chrome'});
+  openBrowsers.push(browser);
+  const context=await browser.newContext({viewport:{width,height:844},isMobile:width<=1023,hasTouch:width<=1023,reducedMotion:'reduce'});
+  if(baselineRef)await context.addInitScript(()=>localStorage.setItem('meta-ui:display-mode',innerWidth<=1023?'mobile':'desktop'));
+  const page=await context.newPage(),errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.goto(origin+'/index.html');
+  await page.waitForFunction(()=>document.querySelector('#hero-guaranteed')?.dataset.cents==='1115000');
+  await page.waitForTimeout(200);
+  if(await page.locator('#celebration-dialog').isVisible())await page.locator('#skip-celebration').click();
+  const financial=await page.locator('#hero-guaranteed').innerText();
+  const mode=await page.locator('html').getAttribute('data-display-mode');
+  assert.equal(mode,width<=1023?'mobile':'desktop');
+  if(width===390||width===1440)await page.screenshot({path:path.join(output,`${baselineRef?'before':'after'}-${engine}-${width}.png`)});
+  if(baselineRef){results.push({engine,width,mode,baseline:true});await browser.close();continue;}
+  if(width<=1023){
+   assert.equal(await page.locator('#assistant-fab').isVisible(),false);
+   assert.equal(await page.locator('#display-mode-toggle').evaluate(e=>getComputedStyle(e).position),'static');
+   assert(await page.locator('#open-assistant').isVisible());
+   assert.equal(await page.locator('#hero-guaranteed').evaluate(e=>e.scrollWidth<=e.clientWidth),true,'main amount fits');
+   assert.equal(await page.locator('.goal-ring>div').evaluate(e=>{const r=e.getBoundingClientRect();return [...e.children].every(c=>{const b=c.getBoundingClientRect();return b.left>=r.left&&b.right<=r.right&&b.top>=r.top&&b.bottom<=r.bottom;});}),true,'ring label fits');
+  }
+  for(const view of ['home','agenda','records','analysis','settings']){
+   await page.locator(`.view-nav [data-open-view="${view}"]`).click();
+   assert.deepEqual(await visibleWidths(page),[],`${engine} ${width} ${view}: elements outside viewport`);
+   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),`${engine} ${width} ${view}: horizontal scrolling`);
+  }
+  await page.locator('.view-nav [data-open-view="home"]').click();
+  for(const [shortcut,category]of[['quick-receive','freelance'],['quick-salary','salary'],['quick-project','project']]){
+   await page.locator('#quick-add').click();await page.locator('#'+shortcut).click();
+   assert.equal(await page.locator('#job-category').inputValue(),category);
+   assert.equal(await page.locator('#job-work-date').evaluate(e=>e.required),category==='freelance');
+   assert.deepEqual(await visibleWidths(page),[],`${engine} ${width}: form fields fit`);
+   await page.locator('#job-source').fill('Origem fictícia');await page.locator('#job-value').fill('123,45');
+   await page.locator('#job-dialog .close-dialog').click();
+  }
+  for(const shortcut of ['quick-shift','quick-place','quick-schedule']){
+   await page.locator('#quick-add').click();await page.locator('#'+shortcut).click();
+   assert.deepEqual(await visibleWidths(page),[],`${engine} ${width} ${shortcut}: fields fit`);
+   await page.locator('dialog[open] .close-dialog').click();
+  }
+  await page.locator('#open-assistant').click();assert(await page.locator('#message-input').isVisible());
+  await page.locator('#message-input').fill('Mensagem fictícia, sem envio');
+  if(width<=1023){
+   await page.setViewportSize({width,height:360});
+   await page.waitForFunction(()=>document.documentElement.dataset.compactViewport==='true');
+   assert(await page.locator('#send-chat').evaluate(e=>{const r=e.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight+1;}),`${engine} ${width}: composer fits a reduced viewport`);
+   await page.setViewportSize({width,height:844});
+  }
+  assert.deepEqual(await visibleWidths(page),[],`${engine} ${width}: assistant fits`);
+  await page.locator('#close-assistant').click();
+  const original=await page.evaluate(()=>({ledger:state.ledger,received:state.received_cents,pending:state.pending_cents,mapped:state.mapped_cents,monthly:state.monthly_pending_cents}));
+  await page.locator('#display-mode-toggle').click();await page.locator('#display-mode-toggle').click();
+  assert.equal(await page.locator('html').getAttribute('data-display-mode'),mode);
+  assert.equal(await page.locator('#hero-guaranteed').innerText(),financial);
+  assert.deepEqual(await page.evaluate(()=>({ledger:state.ledger,received:state.received_cents,pending:state.pending_cents,mapped:state.mapped_cents,monthly:state.monthly_pending_cents})),original);
+  assert.deepEqual(errors,[],'no browser script errors');
+  results.push({engine,width,mode,views:5,forms:6,errors:0});
+  await browser.close();
+ }
+ for(const browser of openBrowsers)await browser.close();
+ assert.equal(writes,0,'visual tests never submit financial data');
+ fs.writeFileSync(path.join(output,baselineRef?'baseline.json':'results.json'),JSON.stringify({cases:results,writes},null,2));
+ console.log(JSON.stringify({cases:results.length,viewChecks:baselineRef?0:results.length*5,forms:baselineRef?0:results.length*6,writes,output}));
+})().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{for(const browser of openBrowsers)await browser.close();server.close();});
