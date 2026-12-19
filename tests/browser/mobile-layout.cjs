@@ -73,7 +73,20 @@ const visibleWidths=async page=>page.evaluate(()=>{
    assert.equal(await page.locator('#display-mode-toggle').evaluate(e=>getComputedStyle(e).position),'static');
    assert(await page.locator('#open-assistant').isVisible());
    assert.equal(await page.locator('#hero-guaranteed').evaluate(e=>e.scrollWidth<=e.clientWidth),true,'main amount fits');
-   assert.equal(await page.locator('.goal-ring>div').evaluate(e=>{const r=e.getBoundingClientRect();return [...e.children].every(c=>{const b=c.getBoundingClientRect();return b.left>=r.left&&b.right<=r.right&&b.top>=r.top&&b.bottom<=r.bottom;});}),true,'ring label fits');
+   for(const percent of ['0,0%','82,1%','100,0%']){
+    const geometry=await page.locator('.goal-ring').evaluate((ring,value)=>{
+     const svg=ring.querySelector('svg'),number=ring.querySelector('strong'),caption=ring.querySelector('span');number.textContent=value;
+     const svgBox=svg.getBoundingClientRect(), captionBox=caption.getBoundingClientRect();
+     const range=document.createRange();range.selectNodeContents(number);const numberBox=range.getBoundingClientRect();
+     const cx=svgBox.left+svgBox.width/2,cy=svgBox.top+svgBox.height/2;
+     const maxRadius=Math.max(...[[numberBox.left,numberBox.top],[numberBox.right,numberBox.top],[numberBox.left,numberBox.bottom],[numberBox.right,numberBox.bottom]].map(([x,y])=>Math.hypot(x-cx,y-cy)));
+     return {maxRadius,innerRadius:svgBox.width*(46/120),captionBelow:captionBox.top>=svgBox.bottom+2,captionWithin:captionBox.left>=ring.getBoundingClientRect().left&&captionBox.right<=ring.getBoundingClientRect().right};
+    },percent);
+    assert(geometry.maxRadius<geometry.innerRadius,`${engine} ${width}: ${percent} touches progress stroke`);
+    assert(geometry.captionBelow&&geometry.captionWithin,`${engine} ${width}: caption must be outside progress ring`);
+   }
+   await page.reload();await page.waitForFunction(()=>document.querySelector('#hero-guaranteed')?.dataset.cents==='1115000');
+   if(await page.locator('#celebration-dialog').isVisible())await page.locator('#skip-celebration').click();
   }
   for(const view of ['home','agenda','records','analysis','settings']){
    await page.locator(`.view-nav [data-open-view="${view}"]`).click();
