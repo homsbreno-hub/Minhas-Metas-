@@ -1,0 +1,140 @@
+# Roteiro de publicação da versão 3.6.0
+
+Este roteiro é para o dono da conta e para quem estiver operando junto com ele. Ele publica no PythonAnywhere a versão 3.6.0: Início no computador (issue #30, só `static/display-mode.css` e `static/display-mode.js`). Até agora, nada desta versão foi publicado.
+
+A 3.6.0 **parte da 3.5.0 publicada** em 24/12/2026 (commit `4caafd9`, registro em `deploy/versao-3.5.0/publicacao.json`). Ela **não muda o banco**: não há migração, e a reversão é só do código.
+
+Resumo: gerar o pacote no computador, enviar ao PythonAnywhere, rodar o instalador no console, fazer Reload e conferir. O instalador faz backup do banco e do código, ensaia a versão nova numa cópia do banco e só então troca os arquivos. Se algo der errado, ele para sem deixar nada pela metade.
+
+## Quem faz o quê
+
+| Etapa | Quem |
+|---|---|
+| Aprovar a publicação da 3.6.0 | Dono |
+| Gerar o pacote e conferir o sha256 | Quem opera (pode ser o dono) |
+| Entrar no PythonAnywhere, enviar o pacote, rodar o console, fazer Reload | Dono, ou quem opera na sessão do dono, com ele acompanhando |
+| Entrar no painel com a senha pessoal e conferir | Só o dono |
+
+A senha do painel e a da conta PythonAnywhere não passam para ninguém.
+
+## 1. Pré-requisitos
+
+1. **Issue #30 mesclada na `main`** e **CI verde** no commit que vai ser publicado (aba Actions, workflow "Testes"). Se entrar também um ajuste da issue #11, ele precisa estar na `main` antes de gerar o pacote; arquivo novo exige acrescentá-lo em `arquivos.py` (veja o fim deste roteiro).
+2. **Aprovação do dono.**
+3. **Conta PythonAnywhere ativa** e espaço para **uma** cópia do banco mais cerca de 1 MB (`du -sh ~/metas/data/metas.sqlite3 ~`).
+4. **Nenhum contador aberto** e **um horário sem uso do painel** de 10 a 15 minutos. Se o painel gravar durante a cópia do banco, o instalador para com "O banco está ocupado" sem mudar nada.
+5. **Anotar os números de antes:** Recebido, Programado, Recebido + programado, quanto falta, a meta do mês e a quantidade de itens em "Esperando você".
+
+## 2. Gerar o pacote (no computador, na pasta do repositório)
+
+```sh
+git switch main
+git pull
+python3 deploy/versao-3.6.0/gerar_pacote.py --commit main --commit-350 4caafd9 --saida dist
+```
+
+`--commit-350` é obrigatório. O gerador recusa:
+
+- um commit que já tenha `deploy/versao-3.6.0/arquivos.py` (não é o da 3.5.0) ou que não tenha a lista da 3.5.0;
+- um commit da 3.5.0 que não esteja na história da `main` usada;
+- uma `main` sem `deploy/versao-3.5.0/publicacao.json`, ou um commit diferente do registrado nele (por exemplo, `f95ae35`, o do ensaio);
+- uma `main` em que nenhum arquivo do pacote mude em relação à 3.5.0 (a #30 ainda não entrou).
+
+A saída mostra o nome do pacote (`minhas-metas-3.6.0-<commit>.zip`), o `sha256`, `"arquivos": 43`, `"alterados": ["static/display-mode.css", "static/display-mode.js"]` (mais o que a #11 mudar) e `"versao_anterior"` com a 3.5.0, o commit `4caafd9…` e 43 arquivos. O mesmo sha256 fica em `dist/<pacote>.zip.sha256`. Rodar de novo gera exatamente o mesmo sha256. A pasta `dist/` fica fora do Git.
+
+O pacote leva os 43 arquivos de código da lista, três scripts (`arquivos.py`, `instalar.py`, `reverter.py`) e um `manifest.json` com o sha256 de cada arquivo e de cada arquivo da 3.5.0 publicada. Não leva banco, configuração, senha, chave, fotos, testes nem `.github/`.
+
+## 3. Enviar e instalar (PythonAnywhere)
+
+1. Aba **Files**: crie `/home/Behoms/deploy-3.6.0` e envie só o `.zip` com **Upload a file**.
+2. Aba **Consoles**: abra um **Bash** novo. Troque `YYYYYYY` pelo trecho do commit no nome do pacote.
+
+```sh
+cd ~/deploy-3.6.0
+sha256sum minhas-metas-3.6.0-YYYYYYY.zip      # igual ao sha256 do passo 2; se não for, envie de novo
+python3.13 -m zipfile -e minhas-metas-3.6.0-YYYYYYY.zip .
+python3.13 scripts/instalar.py minhas-metas-3.6.0-YYYYYYY.zip
+```
+
+O instalador para na primeira falha. Em ordem, ele:
+
+1. confere o pacote (só a lista esperada, sha256 de cada arquivo e dos scripts, `.py` compilando neste Python) e a pasta `/home/Behoms/metas`;
+2. confere se o código no ar é o da 3.5.0 publicada (os 43 arquivos e seus sha256); se a 3.6.0 já estiver instalada, para sem mudar nada;
+3. confere se a base está no esquema da 3.5.0 (coluna `workplaces.category`, tabela `entry_terms`, marca `schema_clientes = 1`);
+4. faz o backup do banco pela API do SQLite, com as gravações suspensas só durante a cópia, conferido com `PRAGMA integrity_check` e com o resumo financeiro e o esquema lidos na mesma trava;
+5. faz o backup do código atual;
+6. **ensaio numa cópia do banco:** a aplicação nova sobe (pelo `wsgi.py`, como no Reload) e `/health` responde. Depois, confere que as tabelas financeiras ficaram idênticas (todas as colunas), que o esquema inteiro ficou idêntico (tabelas, colunas, índices e gatilhos) e que nenhum backup novo apareceu em `data/backups` (só uma migração faria um). A cópia é apagada no fim;
+7. troca os 43 arquivos e confere cada sha256;
+8. a aplicação nova sobe sobre o banco real e as conferências do passo 6 são refeitas.
+
+Tabelas financeiras conferidas: `ledger` (também por situação), `entry_versions`, `job_dates`, `payment_checks`, `shifts`, `tickets`, `shift_settlements`, `ticket_cancellations`, `workplaces` e `entry_terms`.
+
+**Resultado esperado:** uma linha JSON com `"status": "instalado_aguardando_reload"`, `"financeiro_igual": true`, `"esquema_igual": true`, `"integridade": "ok"`, `"arquivos_atualizados": 43`, `"arquivos_novos": []` e `"arquivos_alterados"` com os dois arquivos da #30. Depois vêm o bloco **Conferências** e o caminho do backup, por exemplo `/home/Behoms/backups/antes-3.6.0-20261224T200000Z`. **Anote esse caminho** (ele também fica em `recibo.json`).
+
+Se o instalador parar:
+
+| Mensagem | O que fazer |
+|---|---|
+| `O código no ar não é o do pacote 3.5.0` | Alguém mudou arquivos direto na hospedagem. Não siga. Mande a lista para quem cuida do código; só use `--aceitar-divergencia` depois de confirmar que essas mudanças podem ser substituídas. |
+| `A base não está no esquema da 3.5.0` | A 3.5.0 não está no ar como registrado. Não siga; avise quem cuida do código. |
+| `A versão 3.6.0 deste pacote já está instalada` | Nada a fazer: vá para a seção 4. |
+| `Conteúdo inválido no pacote`, `O script ... não é o do pacote` ou `não corresponde à lista dela` | Apague `~/deploy-3.6.0`, envie de novo o pacote certo e extraia numa pasta vazia. |
+| `O banco está ocupado` | Feche o painel nos aparelhos e rode de novo. Nada mudou. |
+| `não subiu sobre a cópia da base` ou `No ensaio, ... não passou nas conferências` | Nada mudou. Guarde a pasta do backup, avise quem cuida do código e não faça Reload. |
+| `não subiu sobre a base real` | O código anterior foi restaurado e o site segue na 3.5.0. Avise quem cuida do código. |
+| `Na base real, ... não passou nas conferências` | O código anterior foi restaurado, mas a base pode ter mudado: **não faça Reload** e avise quem cuida do código. |
+| Status `instalado_conferir_divergencia` (saída 2) | Instalado, mas as tabelas financeiras mudaram durante a instalação (provável uso do painel). Compare `recibo.json` com o painel depois do Reload; na dúvida, reverta (seção 5). |
+
+## 4. Reload e conferências
+
+Aba **Web** → **Reload behoms.pythonanywhere.com**. No console:
+
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' https://behoms.pythonanywhere.com/           # 200
+curl -s -o /dev/null -w '%{http_code}\n' https://behoms.pythonanywhere.com/entrar     # 200
+curl -s -o /dev/null -w '%{http_code}\n' https://behoms.pythonanywhere.com/api/state  # 401
+curl -s https://behoms.pythonanywhere.com/health                                     # {"status": "ok", ...}
+```
+
+No navegador (só o dono), sem salvar nada de teste:
+
+1. **Login e números:** os números anotados no pré-requisito 5 têm de ser os mesmos.
+2. **Início no computador:** com a janela larga (1024 px ou mais), confira a primeira tela do Início como descrita no PR da issue #30. Recarregue a página com Ctrl+Shift+R (ou Cmd+Shift+R) se ainda aparecer o layout antigo: o navegador pode ter guardado o CSS e o JS da 3.5.0.
+3. **Celular:** o Início continua como na 3.5.0, sem rolagem para o lado e sem nada cobrindo o total e o anel.
+4. **Log de erros:** aba Web → "Error log", sem erro novo depois do Reload.
+
+Se algo estiver errado, reverta.
+
+## 5. Como reverter
+
+Só o código volta; o banco não muda.
+
+```sh
+cd ~/deploy-3.6.0
+python3.13 scripts/reverter.py /home/Behoms/backups/antes-3.6.0-AAAAMMDDTHHMMSSZ
+```
+
+Os 43 arquivos voltam ao conteúdo de antes (conferido pelo sha256 do backup). O script não altera o banco; ele só confere, na linha `"esquema_igual_ao_de_antes": true`, que o esquema é o mesmo de antes da instalação. Se algum arquivo mudou depois da instalação, ele para e lista os arquivos (`--forcar` segue mesmo assim). Depois: aba **Web** → **Reload**, e as conferências da seção 4 (o layout volta ao da 3.5.0). Lançamentos feitos com a 3.6.0 continuam.
+
+Se o script parar no meio (disco cheio, por exemplo), não faça Reload: resolva a causa e rode o mesmo comando de novo. Restaurar o **banco** por um backup é outra decisão, só do dono, pelo procedimento de `HOSPEDAGEM.md`.
+
+## 6. Depois de aceito
+
+- Apague `~/deploy-3.6.0`. **Mantenha** `/home/Behoms/backups/antes-3.6.0-...` até a próxima versão; ele tem dados privados.
+- Registre a publicação em `deploy/versao-3.6.0/publicacao.json`, no padrão do da 3.5.0 (sem números financeiros), e atualize o `CHANGELOG.md` e o "Estado" do README.
+
+## Arquivos do pacote (43)
+
+Código Python (12): `wsgi.py`, `cloud_app.py`, `server.py`, `public_server.py`, `domain.py`, `operations.py`, `calculations.py`, `chat_rules.py`, `general_goals.py`, `monthly_goals.py`, `ai_agent.py`, `clients.py`.
+
+Interface (`static/`, 31): `analysis.js`, `app.js`, `assistant.js`, `central.js`, `cloud.css`, `cloud.js`, `display-mode.css`, `display-mode.js`, `emotion.js`, `entrar.html`, `experience.css`, `experience.js`, `general.js`, `index.html`, `insights.js`, `landing.css`, `landing.html`, `landing.js`, `lion-mark.webp`, `lion-real.png`, `login.js`, `monthly.js`, `presentation.js`, `public.css`, `public.js`, `style.css`, `tokens.css`, `work.js`, `demo/agenda.webp`, `demo/inicio.webp`, `demo/registros.webp`.
+
+Novos em relação à 3.5.0: nenhum. Ficam fora do pacote: `config.json`, `data/`, `resources/`, `setup_cloud.py` e `configure_ai.py`.
+
+A lista é a de `deploy/versao-3.6.0/arquivos.py`. Para incluir um arquivo novo (por exemplo, da #11), acrescente-o em `PYTHON_FILES` ou `STATIC_FILES` e em `NEW_FILES`; arquivo existente que muda não exige nada. O teste `tests/test_deploy_360.py` falha se a lista deixar de cobrir algum módulo importado a partir de `wsgi.py` ou algum arquivo que o servidor entrega.
+
+## Ensaio automático (dados fictícios)
+
+`tests/test_deploy_360.py` monta, numa pasta temporária que imita `/home/Behoms/metas`, o código da 3.5.0 lido do commit publicado (`tests/versao_350.py`; troca com `METAS_COMMIT_350`) e uma base criada por ele. Ele confere: pacote reprodutível, só com a lista, e `base_publicada` igual ao manifesto que o gerador da 3.5.0 produz do commit publicado; as recusas do gerador; a instalação 3.5.0 → 3.6.0 com ensaio, esquema e financeiro iguais e a 3.6.0 abrindo a base com os mesmos totais; um lançamento feito com a 3.6.0; a reversão do código sem mudar um byte do banco, com a 3.5.0 abrindo a base com esse lançamento; as paradas sem mudar nada (código no ar diferente, base fora do esquema da 3.5.0, pacote repetido, de outra versão ou danificado, banco ocupado, abertura que mexe em dinheiro, no esquema ou faz backup); a volta do código quando a base real falha; e os scripts rodando pela linha de comando a partir do pacote extraído.
+
+Isso não comprova a publicação. Valem as conferências da seção 4, feitas na hospedagem.
