@@ -74,7 +74,7 @@ def build(folder):
     with store.connection() as db:
         # Todo banco novo nasce com dois locais do proprietário; a demonstração usa só locais fictícios.
         db.execute('DELETE FROM workplaces')
-        db.executemany('INSERT INTO workplaces VALUES(?,?,?,?,NULL)', [
+        db.executemany('INSERT INTO workplaces(id,name,mode,amount_cents,commission_divisor) VALUES(?,?,?,?,NULL)', [
             ('demo-bar', BAR, 'hourly', 2500),
             ('demo-buffet', BUFFET, 'fixed', 27000),
             ('demo-formatura', FORMATURA, 'fixed', 30000),

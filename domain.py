@@ -14,6 +14,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 from calculations import calendar_progress, goal_totals, shift_amounts, commission_divisor, income_category, INCOME_CATEGORIES
 import chat_rules
+import clients
 
 TZ = ZoneInfo("America/Sao_Paulo")
 OPENING_VISIBLE = timedelta(hours=10)  # por quanto tempo a conversa de abertura do dia aparece no chat
@@ -79,6 +80,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
         self.db_path = self.folder / "metas.sqlite3"
         self.config = config
         with self.connection() as db:
+            # Base que já existia antes desta abertura: a migração de clientes precisa de backup antes de mudar algo.
+            existed = clients.table_exists(db, "workplaces")
             db.executescript("""
             CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS ledger(
@@ -98,7 +101,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             CREATE TABLE IF NOT EXISTS workplaces(
               id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL,
               mode TEXT NOT NULL CHECK(mode IN ('hourly','fixed')),
-              amount_cents INTEGER NOT NULL CHECK(amount_cents>=0), commission_divisor INTEGER
+              amount_cents INTEGER NOT NULL CHECK(amount_cents>=0), commission_divisor INTEGER,
+              category TEXT NOT NULL DEFAULT 'freelance' CHECK(category IN ('freelance','project'))
             );
             CREATE UNIQUE INDEX IF NOT EXISTS one_open_shift ON shifts(status) WHERE status='open';
             CREATE TABLE IF NOT EXISTS tickets(
@@ -126,9 +130,13 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             );
             CREATE TABLE IF NOT EXISTS job_dates(entry_id TEXT PRIMARY KEY REFERENCES ledger(id),work_on TEXT NOT NULL);
             """)
+        # Antes de qualquer outra gravação: backup, coluna de tipo do cliente e tabela de condições (ver clients.migrate).
+        clients.migrate(self, existed)
+        with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            db.execute("INSERT OR IGNORE INTO workplaces VALUES('rt166','RT166','hourly',2200,11)")
-            db.execute("INSERT OR IGNORE INTO workplaces VALUES('aplus','A+ Gastronomia','fixed',0,NULL)")
+            # Colunas sempre nomeadas: a tabela pode ter colunas a mais conforme a idade da base.
+            db.execute("INSERT OR IGNORE INTO workplaces(id,name,mode,amount_cents,commission_divisor) VALUES('rt166','RT166','hourly',2200,11)")
+            db.execute("INSERT OR IGNORE INTO workplaces(id,name,mode,amount_cents,commission_divisor) VALUES('aplus','A+ Gastronomia','fixed',0,NULL)")
             if not db.execute("SELECT value FROM meta WHERE key='seeded'").fetchone():
                 for i, row in enumerate(config["seed"]):
                     db.execute("INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)", (
@@ -230,7 +238,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                         msg["proposal"] = {**json.loads(p["payload"]),"id": p["id"], "status": p["status"],"revision":proposal_versions.get(p['id'],0)}
             opened = db.execute("SELECT * FROM shifts WHERE status='open'").fetchone()
             active = self.shift_summary(db, opened) if opened else None
-            workplaces = [dict(r) for r in db.execute("SELECT * FROM workplaces ORDER BY name")]
+            # Base ainda não migrada (só a leitura pública abre assim): todo local é freelance, como sempre foi.
+            workplaces = [{**dict(r), "category": clients.place_category(r)} for r in db.execute("SELECT * FROM workplaces ORDER BY name")]
             monthly_goals = {**self.config["monthly_goals"], **{r["key"].split(":",1)[1]:int(r["value"]) for r in db.execute("SELECT key,value FROM meta WHERE key LIKE 'monthly_goal:%'")}}
             cycles = monthly_state(db, self.config, monthly_goals, ledger, day)
             general = general_state(db, self.config, ledger, day)
@@ -797,7 +806,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 if self._registers_place(db, a):
                     # Empresa nova informada no passo a passo: o cadastro do local acontece aqui, junto com o lançamento confirmado.
                     place, place_id = a['new_workplace'], uuid.uuid4().hex
-                    db.execute("INSERT INTO workplaces VALUES(?,?,?,?,NULL)", (place_id, source, place['mode'], money(place['amount']) if place['amount'] != '0.00' else 0))
+                    db.execute("INSERT INTO workplaces(id,name,mode,amount_cents,commission_divisor) VALUES(?,?,?,?,NULL)", (place_id, source, place['mode'], money(place['amount']) if place['amount'] != '0.00' else 0))
                     # O local nasceu com este lançamento: se a confirmação for desfeita, ele sai junto (ver Operations._undo).
                     db.execute("INSERT INTO meta(key,value) VALUES(?,?)", ('created_workplace:' + entry_id, place_id))
                     result = result[:-1] + f", e {source} entrou no cadastro de locais."
@@ -876,13 +885,13 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
         amount = money(a.get("amount"))
         with self.connection() as db:
             ident = uuid.uuid4().hex
-            db.execute("INSERT INTO workplaces VALUES(?,?,?,?,NULL)", (ident, name, mode, amount))
+            db.execute("INSERT INTO workplaces(id,name,mode,amount_cents,commission_divisor) VALUES(?,?,?,?,NULL)", (ident, name, mode, amount))
         return ident
 
     def export(self):
         with self.connection() as db:
             result = {"version": 2, "exported_at": datetime.now(TZ).isoformat(), "config": {**self.config, **self.goal_period()},
-                    "tables": {name: [dict(r) for r in db.execute(f"SELECT * FROM {name}")] for name in ("meta", "ledger", "shifts", "tickets", "photos", "messages", "proposals", "payment_checks", "workplaces", "job_dates", "entry_versions", "entry_notes", "action_events", "agenda", "shift_settlements", "shift_agenda", "proposal_versions", "ticket_cancellations")}}
+                    "tables": {name: [dict(r) for r in db.execute(f"SELECT * FROM {name}")] for name in ("meta", "ledger", "shifts", "tickets", "photos", "messages", "proposals", "payment_checks", "workplaces", "job_dates", "entry_versions", "entry_notes", "action_events", "agenda", "shift_settlements", "shift_agenda", "proposal_versions", "ticket_cancellations", "entry_terms")}}
             result["config"]["monthly_goals"] = {**self.config["monthly_goals"],**{r["key"].split(":",1)[1]:int(r["value"]) for r in result["tables"]["meta"] if r["key"].startswith("monthly_goal:")}}
             overrides = {r["entry_id"]:r["status_override"] for r in result["tables"]["entry_versions"] if r["status_override"]}
             for row in result["tables"]["ledger"]:
