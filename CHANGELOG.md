@@ -1,8 +1,8 @@
 # Histórico de versões
 
-## Próxima versão, depois da 3.5.0 (não publicada)
+## 3.6.0 (não publicada)
 
-- **#30 Início do computador.** Na primeira tela, a meta geral à esquerda, com o prazo e quanto falta, e à direita "A receber agora", a meta do mês e os próximos agendados. Cabe numa janela de notebook comum (a partir de 650 px de altura com 1280 px de largura, e de 740 px entre 1024 e 1279 px), sem nada embaixo do botão "Versão celular". Sem pagamento vencido, a próxima ação continua no herói, como antes. "Sair" e "Descartar" pedem confirmação também no computador. O celular não muda (capturas comparadas, idênticas). Só arquivos de `static/`, sem migração.
+- **#30 Início do computador.** Na primeira tela, a meta geral à esquerda, com o prazo e quanto falta, e à direita "A receber agora", a meta do mês e os próximos agendados. Cabe numa janela de notebook comum (a partir de 650 px de altura com 1280 px de largura, e de 740 px entre 1024 e 1279 px), sem nada embaixo do botão "Versão celular". Mais baixa que isso numa tela estreita (1024 x 660), a meta geral ainda cabe inteira e cada bloco da direita mostra o título e a primeira linha; o resto segue rolando. Sem pagamento vencido, a próxima ação continua no herói, como antes. "Sair" e "Descartar" pedem confirmação também no computador. O celular não muda (capturas comparadas, idênticas). Só arquivos de `static/`, sem migração.
 
 ## 3.5.0 (publicada em 24/12/2026)
 

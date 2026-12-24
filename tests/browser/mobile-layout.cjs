@@ -485,9 +485,10 @@ const homeOrderChecks=async(page,check,label,width)=>{
  * the month goal and "Próximos agendados", all on the first screen and clear of the floating "Versão celular" button; the rest below as
  * before. Read only: the buttons only change the screen, the "no payment due" case, the open chat and the short windows are drawn in memory
  * or on screen and drawn back. */
-/* Common laptop windows: 1366 x 768 and 1280 x 800 screens leave about 650 px, 1920 x 1080 at 125 % about 730 px. The guaranteed minimum
- * height is 650 px from 1280 px wide and 740 px between 1024 and 1279 px (display-mode.css). */
-const SHORT_WINDOWS={1440:[[1366,657],[1536,730],[1280,650]],1024:[[1024,740]]};
+/* Common laptop windows: 1366 x 768 and 1280 x 800 screens leave about 650 px, 1920 x 1080 at 125 % about 730 px. Everything fits from
+ * 650 px high at 1280 px wide or more and from 740 px between 1024 and 1279 px (display-mode.css). Lower than that on a narrow window
+ * ("partial", 1024 x 660) the overall goal still fits whole and each block on the right shows its start: title and first line. */
+const SHORT_WINDOWS={1440:[[1366,657],[1536,730],[1280,720],[1280,650]],1024:[[1024,740],[1024,660,'partial']]};
 const desktopHomeChecks=async(page,check,label,width)=>{
  const read=()=>page.evaluate(()=>{
   const {box,visible,within}=__qa,one=selector=>document.querySelector(selector),wrap=one('#desktop-home'),hero=one('.command-room'),side=one('.desktop-home-side');
@@ -510,6 +511,11 @@ const desktopHomeChecks=async(page,check,label,width)=>{
    fit:usual&&large,
    // Text of the first screen under the floating "Versão celular" button.
    covered:(()=>{const toggle=box(one('#display-mode-toggle'));return [...wrap.querySelectorAll('*')].filter(e=>visible(e)&&[...e.childNodes].some(n=>n.nodeType===3&&n.textContent.trim())&&__qa.overlaps(box(e),toggle)).map(e=>e.textContent.trim().slice(0,30));})(),
+   // The hero whole, on the first screen and clear of the floating button.
+   heroShown:within(heroBox,screen)&&!__qa.overlaps(heroBox,box(one('#display-mode-toggle'))),
+   // Blocks on the right whose start (title and first line) is cut by the bottom of the screen or sits under the floating button.
+   starts:(()=>{const toggle=box(one('#display-mode-toggle')),first={'mobile-due':'.mobile-due-total','desktop-month':'.command-sprint>div:first-child','mobile-upcoming':'li,.muted-note'};
+    return blocks.filter(block=>block&&visible(block)).filter(block=>{const parts=[block.querySelector('h2'),block.querySelector(first[block.id])];return !parts.every(e=>e&&visible(e)&&within(box(e),screen)&&!__qa.overlaps(box(e),toggle));}).map(block=>block.id);})(),
    gone:hero.contains(one('.command-sprint')),
    next:{shown:visible(one('.command-room .next-step')),label:text('#next-action-label'),button:visible(one('#next-action'))?text('#next-action'):'',hasDue:wrap.classList.contains('has-due')},
    due:{title:text('#mobile-due h2'),count:text('#mobile-due .pill'),total:text('#mobile-due .mobile-due-total'),expected:cash(state.due.reduce((total,row)=>total+row.amount_cents,0)),rows:state.due.length,note:text('#mobile-due .mobile-due-note'),button:text('#mobile-due>.button')},
@@ -573,7 +579,7 @@ const desktopHomeChecks=async(page,check,label,width)=>{
   await page.locator('#close-assistant').click();
  }
  // Short laptop windows: the same first screen, tighter, still clear of the floating button; with and without payments due.
- for(const [shortWidth,shortHeight] of SHORT_WINDOWS[width]||[]){
+ for(const [shortWidth,shortHeight,partial] of SHORT_WINDOWS[width]||[]){
   const where=`${label} ${shortWidth}x${shortHeight}`;
   await page.setViewportSize({width:shortWidth,height:shortHeight});await settle();
   for(const due of [true,false]){
@@ -581,8 +587,12 @@ const desktopHomeChecks=async(page,check,label,width)=>{
    const short=await read();
    if(!due)await withDue();
    const what=due?'':' with no payment due';
-   check(!short.missing&&short.firstScreen&&short.facts.length===0&&short.fit,`${where}: the overall goal and the three blocks must fit the first screen${what} (missing facts: ${short.facts?.join(', ')}, fit ${short.fit})`);
-   check(short.covered?.length===0,`${where}: the floating "Versão celular" button covers text${what} (${short.covered?.join(' | ')})`);
+   check(!short.missing&&short.heroShown&&short.facts.length===0&&short.fit,`${where}: the overall goal must fit whole on the first screen, clear of the floating button${what} (missing facts: ${short.facts?.join(', ')}, fit ${short.fit})`);
+   check(short.starts?.length===0,`${where}: each block on the right must show its title and first line on the first screen, clear of the floating button${what} (cut: ${short.starts?.join(', ')})`);
+   if(!partial){
+    check(short.firstScreen,`${where}: the overall goal and the three blocks must fit the first screen${what}`);
+    check(short.covered?.length===0,`${where}: the floating "Versão celular" button covers text${what} (${short.covered?.join(' | ')})`);
+   }
    check(short.upcoming?.items.length===3&&short.small?.length===0&&short.page<=short.screen+1,`${where}: the three next jobs, text of 12 px or more and no horizontal scrolling${what} (${JSON.stringify({items:short.upcoming?.items,small:short.small,page:short.page})})`);
    check(due?short.next.hasDue&&!short.next.shown:short.next.shown,`${where}: the next action must ${due?'leave':'stay in'} the hero${what}`);
   }
