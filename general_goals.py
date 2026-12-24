@@ -86,8 +86,11 @@ class GeneralGoals:
             raise
         except ValueError as error:
             raise GeneralGoalError(str(error)) from None
-        if previous and first <= previous['deadline']:
-            raise GeneralGoalError('A nova meta precisa começar depois do prazo da meta anterior, para nenhum recebimento contar duas vezes.')
+        if previous:
+            # Períodos contíguos: sem sobreposição (nada conta duas vezes) e sem lacuna (nada fica fora).
+            expected = (date.fromisoformat(previous['deadline']) + timedelta(days=1)).isoformat()
+            if first != expected:
+                raise GeneralGoalError('A nova meta precisa começar em %s/%s/%s, o dia seguinte ao prazo da anterior, para nenhum recebimento ficar fora das metas nem contar duas vezes.' % (expected[8:], expected[5:7], expected[:4]))
         if first > (date.fromisoformat(today()) + timedelta(days=366)).isoformat():
             raise GeneralGoalError('O início precisa estar dentro dos próximos 12 meses.')
         if last <= first:
@@ -106,7 +109,15 @@ class GeneralGoals:
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
             key = 'general_request:' + request_key
-            if db.execute('SELECT 1 FROM meta WHERE key=?', (key,)).fetchone():
+            try:
+                fingerprint = json.dumps({'action': action, 'id': ident, 'amount': amount, 'start': start, 'deadline': deadline,
+                                          'months': months, 'expected': expected, 'monthly': monthly}, sort_keys=True, ensure_ascii=False)
+            except (TypeError, ValueError):
+                raise GeneralGoalError('Confira os dados informados.') from None
+            prior = db.execute('SELECT value FROM meta WHERE key=?', (key,)).fetchone()
+            if prior:
+                if json.loads(prior['value']).get('fingerprint') != fingerprint:
+                    raise GeneralGoalError('Esta confirmação já foi utilizada com outros dados. Atualize a página e confira a meta.')
                 return {'repeated': True}
             goals = goal_list(db, self.config)
             latest = goals[-1]
@@ -159,8 +170,8 @@ class GeneralGoals:
                            'received_cents': totals['received_cents'], 'pending_cents': totals['pending_cents'],
                            'outcome': 'reached' if totals['received_cents'] >= target['goal_cents'] else 'not_reached',
                            'closed_at': datetime.now(TZ).isoformat()}
-                if expected != {k: closing[k] for k in ('goal_cents', 'received_cents', 'pending_cents')}:
-                    raise GeneralGoalError('Os valores mudaram. Atualize e confira o resumo antes de encerrar.')
+                if expected != {k: closing[k] for k in ('goal_cents', 'goal_start', 'deadline', 'received_cents', 'pending_cents')}:
+                    raise GeneralGoalError('Os valores mudaram ou o período foi ajustado. Atualize e confira o resumo antes de encerrar.')
                 signature = {'action': action, 'id': ident}
             # Mesmo cuidado do ciclo mensal: backup consistente por uma segunda conexão
             # enquanto esta mantém o bloqueio de escrita. Nunca copiar o arquivo em uso.
@@ -181,5 +192,5 @@ class GeneralGoals:
                 db.execute('INSERT INTO meta VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', ('general_goal:' + ident, json.dumps(record)))
             for month, target in planned.items():
                 db.execute('INSERT INTO meta VALUES(?,?)', ('monthly_goal:' + month, str(target)))
-            db.execute('INSERT INTO meta VALUES(?,?)', (key, json.dumps(signature)))
+            db.execute('INSERT INTO meta VALUES(?,?)', (key, json.dumps({**signature, 'fingerprint': fingerprint})))
         return {'repeated': False, 'id': ident}
