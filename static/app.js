@@ -84,7 +84,7 @@ function renderClientList(){
   const group=state.workplaces.filter(p=>MetaPresentation.clientCategory(p)===category);if(!group.length)continue;
   list.append(node('h4','client-group-title',title));
   for(const place of group){
-   const value=place.mode==='hourly'?cash(place.amount_cents)+'/h':place.amount_cents?cash(place.amount_cents)+(category==='project'?'/entrega':'/turno'):(category==='project'?'Valor por entrega a combinar':'Valor por turno a combinar');
+   const value=place.mode==='hourly'?cash(place.amount_cents)+'/h':place.amount_cents?cash(place.amount_cents)+(category==='project'?'/entrega':' · valor fixo'):(category==='project'?'Valor por entrega a combinar':'Valor fixo a combinar');
    const row=addLine(list,place.name,value,place.commission_divisor?'Comissão extraída das comandas fechadas':null);row.classList.add('client-row');row.dataset.clientId=place.id;
    if(!document.body.classList.contains('public-access')){const edit=node('button','button client-edit','Alterar forma de pagamento');edit.type='button';edit.setAttribute('aria-label','Alterar forma de pagamento de '+place.name);edit.addEventListener('click',()=>openClientDialog({place}));const actions=node('div','client-actions');actions.append(edit);row.append(actions);}
   }
@@ -165,6 +165,7 @@ function jobRate(choice){return choice.place&&!jobClientChange(choice)?choice.pl
 // Ao escolher o cliente ou trocar a forma: o valor da hora do cadastro vem preenchido quando a forma é a dele.
 function prefillJobTerms(){const choice=jobClient(),place=choice.place;if(!place)return;$('job-varies').checked=false;$('job-rate').value=jobMode(choice)===place.mode&&place.mode==='hourly'&&place.amount_cents?(place.amount_cents/100).toFixed(2).replace('.',','):'';}
 let jobClientKey=null;
+const changedTermsNote=name=>'A forma de pagamento de '+name+' já foi alterada e continua assim. Para voltar, use Ajustes › Alterar forma de pagamento.';
 // Cliente com comissão (RT166): horas × valor da hora deixariam a comissão de fora. O lançamento manual vai em reais.
 function jobCommission(choice){return !!(choice.place&&choice.place.commission_divisor);}
 function updateJobClient(){
@@ -227,7 +228,8 @@ $('job-form').addEventListener('submit',async e=>{e.preventDefault();const b=e.s
  // A forma de pagamento nova do cliente vem antes do lançamento, que já segue por ela (issue #45).
  // Com o cadastro gravado, a tela passa a mostrar a forma nova: se o lançamento falhar, a nova tentativa não repete a troca.
  if(change){if(centralBusy)throw Error('Aguarde a confirmação em andamento.');const result=await api('/api/workplace-edit',{id:choice.place.id,...change,expected:{mode:choice.place.mode,amount_cents:choice.place.amount_cents},request_key:jobClientKey});state={...state,...result.state};jobClientKey=crypto.randomUUID();updateEverywhere();updateJobClient();}
- await directAction(payload);$('job-dialog').close();$('job-form').reset();}catch(err){toast(err.message,true);}finally{b.disabled=false;}});
+ // A troca e o lançamento são dois passos: se o lançamento falhar, a forma nova já está gravada e a mensagem diz como voltar.
+ try{await directAction(payload);}catch(err){if(change)throw Error(err.message+' '+changedTermsNote(choice.place.name));throw err;}$('job-dialog').close();$('job-form').reset();}catch(err){toast(err.message,true);}finally{b.disabled=false;}});
 $('shift-button').addEventListener('click',()=>{const close=!!state.active_shift;for(const id of ['shift-dialog-title','shift-submit'])text(id,close?'Encerrar turno':'Iniciar turno');text('shift-time-label',close?'Hora real da saída':'Hora que começa a contar');$('shift-location-fields').hidden=close;$('expected-end-field').hidden=close;$('shift-date').value=state.date;$('shift-time').value=new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',timeZone:'America/Sao_Paulo'});updateShiftPlace();$('shift-dialog').showModal();});
 $('shift-place').addEventListener('change',updateShiftPlace);
 $('shift-form').addEventListener('submit',async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;const close=!!state.active_shift;try{await directAction({kind:close?'close':'start',date:$('shift-date').value,[close?'end_time':'start_time']:$('shift-time').value,workplace_id:$('shift-place').value,fixed_amount:$('shift-fixed').value,expected_end:close?null:$('shift-expected').value});$('shift-dialog').close();}catch(err){toast(err.message,true);}finally{b.disabled=false;}});

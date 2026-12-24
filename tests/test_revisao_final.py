@@ -107,7 +107,9 @@ class CloseReusesTheSameJobTest(Case):
         job = self.book()
         self.entry('scheduled')
         self.assertEqual(self.state()['schedule'][0]['state'], 'confirmed')  # agendado não conclui a agenda
-        self.assertEqual(self.shift(agenda=job['id'])['status'], 200)
+        # Local de valor fixo: o turno pela agenda é recusado (issue #45) e o botão geral acha o trabalho pelo local e dia.
+        self.assertEqual(self.apply({'kind': 'start', 'date': WORK, 'start_time': '10:00', 'workplace_id': self.place_id(), 'fixed_amount': '200', 'agenda_id': job['id']})['status'], 400)
+        self.assertEqual(self.shift()['status'], 200)
         entry = self.assert_single_pending()
         linked = self.state()['schedule'][0]
         self.assertEqual((linked['state'], linked['entry_id']), ('worked', entry['id']))

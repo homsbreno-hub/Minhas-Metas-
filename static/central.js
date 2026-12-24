@@ -127,7 +127,7 @@ function scheduleControls(job){
  }
  // Já pago antes do trabalho: o por hora só espera o turno; o de valor fixo não tem turno e já está resolvido.
  // Editar ou cancelar a agenda não cabe mais; o recebimento é ajustado nos registros.
- if(job.awaiting_shift){root.append(node('small','muted-note',!MetaPresentation.agendaHourly(job,state.workplaces)?'Já recebido. Nada mais a registrar na agenda; ajustes do recebimento ficam nos registros.':job.date===state.date?'Já recebido. Inicie o turno para registrar o trabalho; nenhum valor novo entra a receber.':'Já recebido. No dia do trabalho, inicie o turno por aqui.'));return root;}
+ if(job.awaiting_shift){root.append(node('small','muted-note',!MetaPresentation.agendaUsesShift(job,state.workplaces)?'Já recebido. Nada mais a registrar na agenda; ajustes do recebimento ficam nos registros.':job.date===state.date?'Já recebido. Inicie o turno para registrar o trabalho; nenhum valor novo entra a receber.':'Já recebido. No dia do trabalho, inicie o turno por aqui.'));return root;}
  if(job.date<state.date){root.append(centralButton('Registrar ganhos',()=>openAgendaEditor(job,true),true),centralButton('Não trabalhei',()=>cmd('cancel')));}
  else if(job.state==='possible')root.append(centralButton('Confirmar trabalho',()=>cmd('confirm'),true),centralButton('Definir local e valor',()=>openAgendaEditor(job)),centralButton('Descartar',()=>cmd('cancel')));
  else root.append(centralButton(job.start_time?'Editar horário':'Confirmar horário',()=>openAgendaEditor(job)),centralButton('Editar',()=>openAgendaEditor(job)));
@@ -143,7 +143,14 @@ function openAgendaEditor(job,complete=false){
  const amount=centralField(fields,'Valor combinado (R$)','text',job.agreed_cents?(job.agreed_cents/100).toFixed(2).replace('.',','):'','central-amount');amount.inputMode='decimal';
  const tickets=centralField(fields,'Total das comandas fechadas (R$)','text','','central-tickets');tickets.inputMode='decimal';
  function preview(){const p=state.workplaces.find(r=>r.id===select.value),hourly=p?.mode==='hourly';start.closest('label').hidden=complete&&!hourly;end.closest('label').hidden=!complete||!hourly;amount.closest('label').hidden=complete&&hourly;tickets.closest('label').hidden=!complete||p?.id!=='rt166';start.required=complete&&hourly;end.required=complete&&hourly;amount.required=complete&&!hourly;
-  if(!complete){text('central-preview','Detalhes da agenda não acrescentam renda à projeção oficial. Registre os ganhos após trabalhar.');return;}
+  if(complete)text('central-dialog-title',hourly?'Como foi o turno?':'Valor do trabalho');
+  if(!complete){
+   // Revisão da issue #45: a edição mostra como o cliente paga. Por hora não tem valor combinado (o valor sai do turno), a não ser
+   // que o trabalho já tenha um; valor fixo pede o valor fechado. A troca da forma do cliente fica em Ajustes.
+   const keep=!!job.agreed_cents,plain=hourly&&!keep;amount.closest('label').hidden=plain;payment.closest('label').hidden=plain;if(plain){amount.value='';payment.value='';}
+   text('central-preview',(p?MetaPresentation.clientPayLabel(p)+'. '+(hourly?'No dia, o turno soma as horas trabalhadas. ':'Com o valor e a previsão de recebimento, o trabalho fica aguardando o recebimento, sem turno. '):'')+'Para mudar a forma de pagamento do cliente, use Ajustes › Alterar forma de pagamento.');
+   return;
+  }
   if(hourly&&start.value&&end.value){let minutes=Number(end.value.slice(0,2))*60+Number(end.value.slice(3))-Number(start.value.slice(0,2))*60-Number(start.value.slice(3));if(minutes<=0)minutes+=1440;const wage=Math.round(minutes*p.amount_cents/60),commission=p.id==='rt166'?Math.round(Math.max(0,centralMoney(tickets.value)||0)/MetaPresentation.commissionDivisor(p,job.date)):0;text('central-preview',Math.floor(minutes/60)+'h'+String(minutes%60).padStart(2,'0')+' × '+cash(p.amount_cents)+'/h'+(p.id==='rt166'?' + comandas '+MetaPresentation.commissionFormula(MetaPresentation.commissionDivisor(p,job.date))+' ('+cash(commission)+')':'')+' = '+cash(wage+commission)+' a receber.');}
   else text('central-preview',hourly?'Informe chegada e saída. Se a saída for menor que a chegada, ela será no dia seguinte.':'Valor fechado, sem comissão. Ainda não é dinheiro recebido.');
  }
@@ -157,7 +164,7 @@ function renderCentral(){
  text('due-count',count+' '+(count===1?'confirmação':'confirmações'));text('pending-badge',count+' esperando você');
  if(!count){const empty=node('div','central-empty');empty.append(node('span','empty-check','✓'),node('div','','Tudo em dia. Bom trabalho, '+state.owner+'.'));const next=state.ledger.filter(r=>['pending','scheduled'].includes(r.status)&&r.due_on>state.date).sort((a,b)=>a.due_on.localeCompare(b.due_on))[0];if(next)empty.append(node('small','muted-note','Próximo pagamento: '+next.source+' · '+dateLabel(next.due_on)+'. Você também pode confirmar antecipadamente nos registros.'));list.append(empty);}
  for(const row of state.due){const card=node('article','confirmation-card');card.dataset.entryId=row.id;const head=node('div','confirmation-head');head.append(node('strong','',row.source),node('strong','confirmation-value',cash(row.amount_cents)));card.append(head,statusBadge(MetaPresentation.status(row,state.date)),node('small','',MetaPresentation.categoryLabel(row)+' · '+row.label+' · previsto '+dateLabel(row.due_on)),paymentControls(row),centralButton(row.notes?'Ver / editar notas':'Adicionar notas',()=>openEntryNotes(row)));if(row.notes)card.append(node('small','entry-note-preview',row.notes));list.append(card);}
- for(const job of jobs){const card=node('article','confirmation-card');card.append(node('strong','',job.place+' · '+dateLabel(job.date)),statusBadge(MetaPresentation.scheduleStatus(job,state)),node('small','',job.date<state.date?'Como foi o turno?':job.state==='possible'?'Possibilidade próxima · defina seu próximo passo':'Trabalho confirmado · horário a reconfirmar'),scheduleControls(job));list.append(card);}
+ for(const job of jobs){const card=node('article','confirmation-card');card.append(node('strong','',job.place+' · '+dateLabel(job.date)),statusBadge(MetaPresentation.scheduleStatus(job,state)),node('small','',job.date<state.date?(MetaPresentation.agendaUsesShift(job,state.workplaces)?'Como foi o turno?':'Registre o valor do trabalho'):job.state==='possible'?'Possibilidade próxima · defina seu próximo passo':'Trabalho confirmado · horário a reconfirmar'),scheduleControls(job));list.append(card);}
  for(const p of proposals){const card=node('article','confirmation-card');card.append(node('small','muted-note','Sugerido pelo assistente · aguarda sua confirmação'),renderProposal(p));list.append(card);}
 }
 async function applyCentralProposal(p,amounts){

@@ -101,6 +101,23 @@ class Operations:
             # Bases antigas podem ter mais de uma agenda no mesmo lançamento: uma chave por agenda.
             self._record_change(db,'agenda',row['id'],payload,after,row['revision']+1,key+':'+row['id'])
 
+    def _job_pay_mode(self, db, payload):
+        """Forma de pagamento com que o trabalho da agenda foi lançado (issue #45): 'hourly', 'fixed' ou None.
+
+        Vale a do cliente quando o lançamento ligado nasceu. Se a forma do cliente mudou depois (``workplace-edit``), vale a de
+        antes da primeira mudança: trocar a forma do cliente não muda o que já foi lançado. Sem lançamento ligado, a do cliente agora.
+        """
+        place = db.execute('SELECT mode FROM workplaces WHERE id=?', (payload.get('workplace_id'),)).fetchone() if payload.get('workplace_id') else None
+        if not place:
+            return None
+        entry = db.execute('SELECT created_at FROM ledger WHERE id=?', (payload.get('entry_id'),)).fetchone() if payload.get('entry_id') else None
+        if entry:
+            first = db.execute("SELECT before_json FROM action_events WHERE entity='workplace' AND entity_id=? AND undone=0 AND created_at>? ORDER BY created_at LIMIT 1",
+                               (payload['workplace_id'], entry['created_at'])).fetchone()
+            if first:
+                return json.loads(first['before_json']).get('mode') or place['mode']
+        return place['mode']
+
     def _paid_before_work(self, db, agenda_id, payload):
         """Agenda concluída só porque o lançamento foi recebido até o dia do trabalho, antes de o trabalho ser registrado.
 

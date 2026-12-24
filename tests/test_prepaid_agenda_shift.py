@@ -66,8 +66,21 @@ class Scenario(unittest.TestCase):
         self.clock.return_value = WORK
         payload = {'kind': 'start', 'date': WORK, 'start_time': time, 'workplace_id': self.place, 'fixed_amount': amount}
         if linked:
-            payload['agenda_id'] = agenda or self.job_id
+            # Issue #45: o local é de valor fixo, que não usa turno pela agenda. O vínculo é recusado sem gravar nada e o turno
+            # segue pelo botão geral, sem agenda; o fechamento acha o trabalho pelo local e dia, como antes.
+            kept = lambda: {name: rows for name, rows in self.tables().items() if name in ('ledger', 'agenda', 'shifts', 'shift_agenda', 'job_dates', 'entry_versions')}
+            before = kept()
+            with self.assertRaisesRegex(ValueError, 'valor fixo'):
+                self.store.apply(self.store.proposal({**payload, 'agenda_id': agenda or self.job_id}))
+            self.assertEqual(kept(), before)
         return self.store.apply(self.store.proposal(payload))
+
+    def refused_link(self, agenda=None, amount='200', time='10:00'):
+        """Turno pela agenda num local de valor fixo: recusado (issue #45), sem gravar nada."""
+        self.clock.return_value = WORK
+        with self.assertRaisesRegex(ValueError, 'valor fixo'):
+            self.store.apply(self.store.proposal({'kind': 'start', 'date': WORK, 'start_time': time, 'workplace_id': self.place,
+                                                  'fixed_amount': amount, 'agenda_id': agenda or self.job_id}))
 
     def closing(self, time='15:00'):
         return self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': time, 'payment_date': ASKED})
@@ -116,7 +129,7 @@ class ShiftAfterEarlyPaymentTest(Scenario):
         self.assert_one_received_entry()
         with self.store.connection() as db:
             links = [tuple(r) for r in db.execute('SELECT agenda_id FROM shift_agenda')]
-        self.assertEqual(links, [(self.job_id,)] if linked else [])
+        self.assertEqual(links, [])  # local de valor fixo: o turno nunca fica ligado à agenda (issue #45)
         self.open_store()
         self.assert_one_received_entry()
 
@@ -210,8 +223,7 @@ class ShiftAfterEarlyPaymentTest(Scenario):
         self.store.command({'action': 'receive', 'id': entry['id'], 'revision': entry['revision'], 'date': WORK, 'request_key': 'receber-depois'})
         registered = self.entry()
         before = self.tables()
-        with self.assertRaisesRegex(ValueError, 'Confira o local e a data'):
-            self.start(linked=True, amount='250')
+        self.refused_link(amount='250')
         self.store.discard(next(p['id'] for p in self.store.snapshot()['pending_proposals']))
         self.assertEqual({k: v for k, v in self.tables().items() if k != 'proposals'}, {k: v for k, v in before.items() if k != 'proposals'})
         # Outro turno no mesmo dia não é barrado pela regra do pagamento antecipado nem altera o que já foi recebido.
@@ -351,8 +363,7 @@ class CancelAfterEarlyPaymentTest(Scenario):
     def test_cancelled_job_no_longer_receives_the_shift_of_the_day(self):
         self.pay()
         self.cancel_entry()
-        with self.assertRaisesRegex(ValueError, 'Confira o local e a data'):
-            self.start(linked=True)
+        self.refused_link()
         self.store.discard(next(p['id'] for p in self.store.snapshot()['pending_proposals']))
         self.start(linked=False)
         self.close()
@@ -544,7 +555,7 @@ class PlaceTypedWithAnotherCaseTest(Scenario):
                 self.assertEqual((self.job(other)['state'], self.job(other)['entry_id']), ('worked', created['id']))
                 # A agenda já está concluída por esse lançamento: o turno por ela não registra o mesmo trabalho outra vez.
                 payload = {'kind': 'start', 'date': '2026-12-08', 'start_time': '10:00', 'workplace_id': self.place, 'fixed_amount': '200', 'agenda_id': other}
-                with self.assertRaisesRegex(ValueError, 'Confira o local e a data'):
+                with self.assertRaisesRegex(ValueError, 'valor fixo'):
                     self.store.apply(self.store.proposal(payload))
                 self.assertEqual([(r['status'], r['amount_cents']) for r in self.store.snapshot()['ledger'] if r['work_on'] == '2026-12-08'], [('pending', 20000)])
 
@@ -569,8 +580,7 @@ class CancelledJobDoesNotHideTheConfirmedOneTest(Scenario):
         self.assertEqual((self.job(other)['state'], self.job(other)['entry_id']), ('worked', created['id']))
         # A agenda cancelada continua com o lançamento cancelado: nada foi ligado duas vezes.
         self.assertEqual((self.job()['state'], self.job()['entry_id']), ('worked', first['id']))
-        with self.assertRaisesRegex(ValueError, 'Confira o local e a data'):
-            self.start(linked=True, agenda=other, time='21:00')
+        self.refused_link(agenda=other, time='21:00')
         self.assert_totals(0, 20000)
 
     def test_without_a_confirmed_job_the_cancelled_one_is_relinked(self):
@@ -830,7 +840,9 @@ class EarlyPaymentHttpTest(Scenario):
         paid = self.http('/api/action', {'action': 'receive', 'id': entry['id'], 'revision': entry['revision'], 'date': PAID, 'request_key': 'receber'})
         self.assertEqual((paid['status'], paid['body']['state']['schedule'][0]['state']), (200, 'worked'))
         self.clock.return_value = WORK
-        started = self.act('iniciar', kind='start', date=WORK, start_time='10:00', workplace_id=self.place, fixed_amount='250', agenda_id=self.job_id)
+        linked = self.act('iniciar-pela-agenda', kind='start', date=WORK, start_time='10:00', workplace_id=self.place, fixed_amount='250', agenda_id=self.job_id)
+        self.assertEqual(linked['status'], 400)  # valor fixo não usa turno pela agenda (issue #45)
+        started = self.act('iniciar', kind='start', date=WORK, start_time='10:00', workplace_id=self.place, fixed_amount='250')
         self.assertEqual(started['status'], 200)
         before = self.tables()
         refused = self.act('encerrar', kind='close', date=WORK, end_time='15:00', payment_date=ASKED)

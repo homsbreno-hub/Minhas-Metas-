@@ -88,7 +88,7 @@ async function run(engine,width){
   assert.deepEqual(places,[['Bar Teste','freelance','hourly',3000],['Buffet Teste','freelance','fixed',0],['Cliente Exemplo','project','hourly',8000],['Estudio Fixo','project','fixed',150000]]);
   await view(page,'settings');
   const list=plain(await page.locator('#places').innerText());
-  for(const piece of ['Freelance','Projeto','Cliente Exemplo','R$ 80,00/h','R$ 1.500,00/entrega','Valor por turno a combinar'])assert(list.includes(piece),piece);
+  for(const piece of ['Freelance','Projeto','Cliente Exemplo','R$ 80,00/h','R$ 1.500,00/entrega','Valor fixo a combinar'])assert(list.includes(piece),piece);
   assert.equal(await page.locator('#places .client-edit').count(),6);
   assert.deepEqual(await visibleWidths(page),[],'lista de clientes cabe na tela');
   await page.screenshot({path:path.join(output,`${engine}-${width}-clientes.png`),fullPage:false});

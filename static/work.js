@@ -27,7 +27,7 @@ async function submitSchedule(e){
   if(centralBusy)throw Error('Aguarde a confirmação em andamento.');
   // Com o cadastro gravado, a tela passa a mostrar a forma nova: se o agendamento falhar, a nova tentativa não repete a troca.
   if(change){const result=await api('/api/workplace-edit',{id:place.id,...change,expected:{mode:place.mode,amount_cents:place.amount_cents},request_key:agendaClientKey});state={...state,...result.state};agendaClientKey=crypto.randomUUID();updateEverywhere();updateAgendaPay();}
-  await centralCommand({entity:'agenda',action:'create',state:$('agenda-state').value,workplace_id:$('agenda-place').value,date:$('agenda-date').value,start_time:$('agenda-time').value,amount:$('agenda-amount').value,payment_date:$('agenda-payment').value});if($('central-error').hidden)$('schedule-dialog').close();}catch(error){toast(error.message,true);}finally{button.disabled=false;}}
+  await centralCommand({entity:'agenda',action:'create',state:$('agenda-state').value,workplace_id:$('agenda-place').value,date:$('agenda-date').value,start_time:$('agenda-time').value,amount:$('agenda-amount').value,payment_date:$('agenda-payment').value});if($('central-error').hidden)$('schedule-dialog').close();else if(change)toast(changedTermsNote(place.name),true);}catch(error){toast(error.message,true);}finally{button.disabled=false;}}
 let agendaPlaceWaiting=false,agendaClientKey=null;
 const centsText=cents=>(cents/100).toFixed(2).replace('.',',');
 // "Como paga?" no agendamento (issue #45): vem marcada a forma do cadastro do cliente. Por hora pede o valor da hora e segue pelo
@@ -105,7 +105,9 @@ function openProductShift(){
  if(agreed){$('shift-fixed').value=(agreed/100).toFixed(2).replace('.',',');}
  if(job?.awaiting_shift&&selectedAgendaId)text('shift-rule','Este trabalho já foi pago ('+cash(agreed)+'). Ao encerrar o turno, o valor recebido é reaproveitado e nada novo entra a receber.');
  $('shift-agreed').closest('label').hidden=!fixedShift(active);$('shift-agreed').value=fixedShift(active)?(active.fixed_cents/100).toFixed(2).replace('.',','):'';
- $('shift-payment-date').closest('label').hidden=!active;$('shift-payment-date').required=!!active;$('shift-payment-date').value=state.date;
+ $('shift-payment-date').closest('label').hidden=!active;$('shift-payment-date').required=!!active;
+ // Encerrar mantém a previsão do lançamento reaproveitado; hoje só quando não há lançamento (revisão da issue #45).
+ $('shift-payment-date').value=(active&&MetaPresentation.shiftReuseDue(state))||state.date;
  const rt=active?.workplace_id==='rt166';$('shift-closed-total').closest('label').hidden=!rt;$('shift-photo').hidden=!rt;$('shift-closed-total').value=rt?(active.sales_cents/100).toFixed(2).replace('.',','):'';previewProductShift();$('shift-dialog').showModal();
 }
 function previewProductShift(){

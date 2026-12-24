@@ -197,6 +197,10 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             notes = {r['entry_id']:r['notes'] for r in db.execute('SELECT * FROM entry_notes')} if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entry_notes'").fetchone() else {}
             # awaiting_shift: concluída só pelo pagamento antecipado; a tela continua oferecendo o turno desse trabalho.
             schedule = [{**json.loads(r["payload"]),"id":r["id"],"revision":r["revision"],"awaiting_shift":self._paid_before_work(db,r["id"],json.loads(r["payload"]))} for r in db.execute("SELECT * FROM agenda").fetchall()]
+            # pay_mode (issue #45): a forma com que o trabalho foi lançado. A tela decide turno e "Aguardando recebimento" por ela, não pelo cadastro atual.
+            for job in schedule:
+                if job.get("entry_id"):
+                    job["pay_mode"] = self._job_pay_mode(db, job)
             proposal_versions={r['proposal_id']:r['revision'] for r in db.execute('SELECT * FROM proposal_versions')}
             pending_proposals = [{**json.loads(r["payload"]),"id":r["id"],"status":r["status"],"revision":proposal_versions.get(r['id'],0)} for r in db.execute("SELECT * FROM proposals WHERE status='pending'")]
             seed_rows = {f"seed:{i}": row for i, row in enumerate(self.config["seed"])}
@@ -241,6 +245,9 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             # Base ainda não migrada (só a leitura pública abre assim): todo local é freelance, como sempre foi.
             workplaces = [{**dict(r), "category": clients.place_category(r)} for r in db.execute("SELECT * FROM workplaces ORDER BY name")]
             if active:
+                # Trabalho da agenda ligado ao turno aberto: a tela usa a previsão do lançamento dele ao encerrar.
+                link = db.execute("SELECT agenda_id FROM shift_agenda WHERE shift_id=?", (opened["id"],)).fetchone()
+                active["agenda_id"] = link["agenda_id"] if link else None
                 # Tipo do contador aberto: projeto por hora ou freelance (local apagado conta como freelance, como sempre).
                 active["category"] = next((p["category"] for p in workplaces if p["id"] == active["workplace_id"]), "freelance")
             monthly_goals = {**self.config["monthly_goals"], **{r["key"].split(":",1)[1]:int(r["value"]) for r in db.execute("SELECT key,value FROM meta WHERE key LIKE 'monthly_goal:%'")}}
@@ -580,6 +587,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 project = clients.place_category(place) == "project"
                 if project and place["mode"] == "fixed": raise ValueError("Projeto de valor fixo é lançado por entrega, sem contador.")
                 if project and a.get("agenda_id"): raise ValueError("A agenda é só de freelance. Inicie o contador do projeto sem agenda.")
+                # Turno pela agenda é só do trabalho por hora (issue #45): o de valor fixo aguarda o recebimento.
+                if a.get("agenda_id") and place["mode"] == "fixed": raise ValueError("Trabalho de valor fixo não usa turno pela agenda: ele aguarda o recebimento. Nada foi iniciado.")
                 rate = place["amount_cents"] if place["mode"] == "hourly" else 0
                 fixed = money(a.get("fixed_amount")) if place["mode"] == "fixed" and a.get("fixed_amount") else place["amount_cents"] if place["mode"] == "fixed" else 0
                 if place["mode"] == "fixed" and fixed <= 0: raise ValueError("Informe o valor combinado para esse turno.")
@@ -594,6 +603,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                     job=json.loads(job['payload']) if job else None
                     # Agenda já paga antes do trabalho consta como concluída, mas ainda espera este turno.
                     if not job or not (job['state']=='confirmed' or self._paid_before_work(db,a['agenda_id'],job)) or job.get('workplace_id')!=place['id'] or job['date']!=day: raise ValueError('Confira o local e a data do trabalho agendado.')
+                    if self._job_pay_mode(db, job) == 'fixed': raise ValueError("Este trabalho foi lançado com valor fixo e aguarda o recebimento, sem turno. Nada foi iniciado.")
                     db.execute('INSERT INTO shift_agenda VALUES(?,?)',(shift_id,a['agenda_id']))
                 # Valor fixo (issue #45): o tempo só fica registrado; não há estimativa correndo.
                 result = (f"Contador do projeto {place['name']} iniciado às {started:%H:%M}. As horas só entram nas metas como a receber ao encerrar." if project else
@@ -717,6 +727,10 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                     agenda_id=link['agenda_id'] if link else None
                     jobs=[(job['id'],json.loads(job['payload'])) for job in db.execute('SELECT * FROM agenda').fetchall()]
                     jobs=[(ident,payload) for ident,payload in jobs if place_key(payload.get('place'))==place_key(summary['source']) and payload.get('date')==started.date().isoformat() and (not agenda_id or ident==agenda_id)]
+                    # Só o trabalho lançado na mesma forma do turno recebe o fechamento (issue #45): um valor fixo já lançado nunca é
+                    # trocado por horas (nem o contrário) só porque a forma do cliente mudou depois.
+                    shift_mode='fixed' if fixed_shift else 'hourly'
+                    jobs=[(ident,payload) for ident,payload in jobs if not payload.get('entry_id') or self._job_pay_mode(db,payload) in (None,shift_mode)]
                     # Primeiro a agenda que ainda espera o trabalho; sem ela, a que foi paga antes de o trabalho ser
                     # registrado: o lançamento recebido é reaproveitado em vez de nascer outro a receber.
                     # Em bases antigas, mais de uma agenda pode apontar para o mesmo lançamento: conta como um destino só.

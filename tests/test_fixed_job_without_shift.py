@@ -70,3 +70,56 @@ class ShiftMessagesTest(Scenario):
         self.assertEqual(message, 'Turno na Bar fictício iniciado às 10:00. A estimativa já começou; o total só entra nas metas como a receber ao encerrar o turno.')
         message = self.close()
         self.assertTrue(message.startswith('Turno encerrado: R$ 150,00 pelo trabalho + R$ 0,00 de comissão = R$ 150,00 a receber.'), message)
+
+
+class ReviewFindingsTest(Scenario):
+    """Revisão independente da issue #45: um teste por achado alto, no servidor."""
+
+    def test_agenda_link_is_refused_for_a_fixed_job(self):
+        # ALTO 1: o turno nunca fica ligado a um trabalho de valor fixo; nada é iniciado.
+        self.refused_link()
+        state = self.store.snapshot()
+        self.assertIsNone(state['active_shift'])
+        self.assertEqual([(r['status'], r['amount_cents']) for r in state['ledger']], [('scheduled', 20000)])
+
+    def test_closing_without_a_forecast_keeps_the_due_date_of_the_reused_entry(self):
+        # ALTO 2: sem previsão informada, o lançamento reaproveitado continua com a data prevista dele, não a de hoje.
+        self.start(linked=False)
+        self.store.apply(self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '15:00'}))
+        state = self.store.snapshot()
+        self.assertEqual([(r['status'], r['amount_cents'], r['due_on']) for r in state['ledger']], [('pending', 20000, DUE)])
+        self.assertEqual(state['due'], [])
+
+    def test_changing_the_client_to_hourly_keeps_the_fixed_job_as_it_was(self):
+        # ALTO 3: o trabalho foi lançado com valor fixo (R$ 200). O cliente passa a cobrar por hora (R$ 20/h): o trabalho continua
+        # de valor fixo, sem turno pela agenda, e um turno por hora no mesmo dia não troca os R$ 200 pelas horas.
+        entry = self.entry()
+        self.store.edit_workplace({'request_key': 'troca-forma', 'id': self.place, 'mode': 'hourly', 'amount': '20',
+                                   'expected': {'mode': 'fixed', 'amount_cents': 15000}})
+        self.assertEqual(self.job()['pay_mode'], 'fixed')
+        self.clock.return_value = WORK
+        with self.assertRaisesRegex(ValueError, 'valor fixo'):
+            self.store.apply(self.store.proposal({'kind': 'start', 'date': WORK, 'start_time': '10:00', 'workplace_id': self.place, 'agenda_id': self.job_id}))
+        self.store.apply(self.store.proposal({'kind': 'start', 'date': WORK, 'start_time': '10:00', 'workplace_id': self.place}))
+        self.close()
+        state = self.store.snapshot()
+        rows = sorted((r['id'] == entry['id'], r['status'], r['amount_cents'], r['due_on']) for r in state['ledger'])
+        self.assertEqual(rows, [(False, 'pending', 10000, '2026-12-15'), (True, 'scheduled', 20000, DUE)])
+        job = self.job()
+        self.assertEqual((job['state'], job['entry_id'], job['pay_mode']), ('confirmed', entry['id'], 'fixed'))
+        # Um trabalho novo, lançado depois da troca, já segue a forma nova.
+        other = self.book('depois-da-troca', day='2026-12-06')
+        self.assertEqual(self.job(other)['pay_mode'], 'hourly')
+
+    def test_fixed_shift_opened_from_the_agenda_before_the_fix_closes_on_its_job(self):
+        # Turno de valor fixo aberto pela agenda na versão anterior (como o do dono): ao encerrar sem previsão, reaproveita o
+        # lançamento do trabalho ligado, com a data prevista dele, e não cria outro.
+        self.start(linked=False)
+        shift = self.store.snapshot()['active_shift']
+        with self.store.connection() as db:
+            db.execute('INSERT INTO shift_agenda VALUES(?,?)', (shift['id'], self.job_id))
+        self.assertEqual(self.store.snapshot()['active_shift']['agenda_id'], self.job_id)
+        self.store.apply(self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '15:00'}))
+        state = self.store.snapshot()
+        self.assertEqual([(r['status'], r['amount_cents'], r['due_on'], bool(r['shift_id'])) for r in state['ledger']], [('pending', 20000, DUE, True)])
+        self.assertEqual(self.job()['state'], 'worked')

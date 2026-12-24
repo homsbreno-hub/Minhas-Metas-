@@ -824,13 +824,14 @@ class ChatAndAgendaReviewRouteTest(RouteCase):
         self.confirm()
         self.assertEqual(self.jobs(), [('worked', job['entry_id'], True)])
         before = self.store.export()['tables']
-        refusal = 'Esse trabalho já foi pago antes (R$ 200,00 em 23/12) e está na agenda esperando o turno. Não criei outro lançamento'
+        # O Bar Exemplo é de valor fixo: sem turno, o trabalho pago antes já está registrado (issue #45).
+        refusal = 'Esse trabalho já foi pago antes (R$ 200,00 em 23/12) e já está registrado. Não criei outro lançamento'
         for text in ('trabalhei no Bar Exemplo dia 23/12 por 200, pagam dia 05/01', 'recebi 200 do bar exemplo hoje pelo freela do dia 23/12'):
             with self.subTest(text=text):
                 self.say(text)
                 self.assertIsNone(self.last_card())
                 self.assertTrue(self.last_reply().startswith(refusal), self.last_reply())
-                self.assertIn('inicie o turno desse dia pela agenda', self.last_reply())
+                self.assertNotIn('turno', self.last_reply())
         for text in ('fazer um registro', 'Freelance', 'Bar Exemplo', 'Trabalho feito, vão me pagar', '200', 'Outra data', '23/12', 'Outra data', '05/01'):
             self.assertEqual(self.say(text)['status'], 200, text)
         self.say('Sem descrição')

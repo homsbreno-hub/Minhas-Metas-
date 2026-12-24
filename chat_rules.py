@@ -1115,11 +1115,14 @@ def _shift(msg):
 
 
 def _counter_places(state):
-    """Clientes que usam o contador: freelance (por hora ou valor fixo por turno) e projeto por hora. Os usados por último primeiro."""
+    """Clientes que usam o contador: os que cobram por hora (freelance ou projeto). Os usados por último primeiro.
+
+    Valor fixo não tem turno (issue #45): o trabalho fica aguardando o recebimento.
+    """
     recent = {}
     for index, row in enumerate(state.get("ledger") or []):
         recent.setdefault(_key(row.get("source")), index)
-    places = [p for p in state.get("workplaces") or [] if p.get("name") and ((p.get("category") or "freelance") == "freelance" or p.get("mode") == "hourly")]
+    places = [p for p in state.get("workplaces") or [] if p.get("name") and p.get("mode") == "hourly"]
     return sorted(places, key=lambda p: (recent.get(_key(p["name"]), len(recent)), _key(p["name"])))
 
 
@@ -1656,6 +1659,15 @@ def _propose(reply, notes, proposal, d, msg, intent):
     return _result(_fit([reply] + notes), proposal, intent=intent)
 
 
+def _job_uses_shift(job, state):
+    """O trabalho da agenda usa turno: foi lançado por hora (pay_mode do retrato) e o cliente continua por hora (issue #45)."""
+    place = next((p for p in state.get("workplaces") or [] if p.get("id") and p.get("id") == job.get("workplace_id")), None)
+    if place is None:
+        place = next((p for p in state.get("workplaces") or [] if _key(p.get("name")) == _key(job.get("place"))), None)
+    mode = job.get("pay_mode") or (place or {}).get("mode")
+    return mode == "hourly" and (place or {}).get("mode") == "hourly"
+
+
 def _paid_before_work(d, state, category):
     """Recebimento do trabalho da agenda que foi pago antes e ainda espera o turno (awaiting_shift no retrato).
 
@@ -1666,21 +1678,26 @@ def _paid_before_work(d, state, category):
         return None
     for job in state.get("schedule") or []:
         if job.get("awaiting_shift") is True and job.get("date") == d["work_date"] and _key(job.get("place")) == _key(d["source"]):
-            return next((r for r in _rows(state, ("received",)) if r.get("id") == job.get("entry_id")), {})
+            row = next((r for r in _rows(state, ("received",)) if r.get("id") == job.get("entry_id")), {})
+            return {**row, "_uses_shift": _job_uses_shift(job, state)}
     return None
 
 
 def _agenda_waiting(d, state, category):
-    """Há na agenda um trabalho confirmado desse local e dia: o recebimento adiantado é ligado a ele na confirmação."""
+    """O trabalho confirmado da agenda desse local e dia (o recebimento adiantado é ligado a ele na confirmação), ou None."""
     if category != "freelance" or not d.get("work_date"):
-        return False
-    return any(job.get("state") == "confirmed" and job.get("date") == d["work_date"] and _key(job.get("place")) == _key(d["source"])
-               for job in state.get("schedule") or [])
+        return None
+    return next((job for job in state.get("schedule") or [] if job.get("state") == "confirmed" and job.get("date") == d["work_date"]
+                 and _key(job.get("place")) == _key(d["source"])), None)
 
 
 def _paid_before_reply(paid, ref):
     """Resposta sem cartão para o trabalho pago antes: diz o que já está registrado e o próximo passo."""
     detail = f" ({_brl(paid['amount_cents'])} em {_day(paid['received_on'], ref)})" if paid.get("amount_cents") and paid.get("received_on") else ""
+    if not paid.get("_uses_shift", True):
+        # Valor fixo (issue #45): não há turno; o trabalho pago antes já está registrado.
+        return _result(_clip(f"Esse trabalho já foi pago antes{detail} e já está registrado. Não criei outro lançamento, para não contar em dobro."),
+                       intent="register_duplicate")
     return _result(_clip(f"Esse trabalho já foi pago antes{detail} e está na agenda esperando o turno. Não criei outro lançamento, para não contar em dobro. "
                          "Para registrar o trabalho, inicie o turno desse dia pela agenda. Se for outro trabalho do mesmo dia, lance depois de encerrar o turno."),
                    intent="register_duplicate")
@@ -1751,11 +1768,12 @@ def _evaluate(d, msg):
                 return _paid_before_reply(paid, ref)
             if d["work_date"] <= day:
                 proposal["work_date"] = d["work_date"]
-            elif _agenda_waiting(d, state, category):
+            elif (waiting_job := _agenda_waiting(d, state, category)) is not None:
                 # Pago antes de um trabalho que está na agenda: o dia vai no cartão para a confirmação ligar a agenda ("pago
                 # antes · falta o turno"), e o turno desse dia reaproveita este valor em vez de lançar o trabalho de novo.
                 proposal["work_date"] = d["work_date"]
-                notes.append(f"Fica ligado ao trabalho de {_day(d['work_date'], ref)} da agenda, como pago antes. No dia, inicie o turno pela agenda.")
+                notes.append(f"Fica ligado ao trabalho de {_day(d['work_date'], ref)} da agenda, como pago antes."
+                             + (" No dia, inicie o turno pela agenda." if _job_uses_shift(waiting_job, state) else ""))
         other_job = next((r for r in _rows(state, ("pending", "scheduled")) if _key(r.get("source")) == _key(d["source"]) and r["amount_cents"] == cents), None)
         if other_job:
             # Mesmo valor em aberto, mas de outro dia de trabalho: pode ser outro serviço ou o dia dito errado. A pessoa decide.

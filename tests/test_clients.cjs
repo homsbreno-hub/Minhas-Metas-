@@ -63,7 +63,7 @@ test('tela: clientes agrupados por tipo, cada um com Alterar forma de pagamento'
  const ui=screen(clientState());ui.run('renderPlaces()');
  const list=ui.elements.places.children;
  assert.deepEqual(list.map(n=>n.tag==='h4'?'# '+n.textContent:n.children[0].textContent),['# Freelance','Bar Teste','Buffet Teste','# Projeto','Cliente Exemplo','Estudio Fixo']);
- assert.deepEqual(list.filter(n=>n.tag!=='h4').map(n=>n.children[1].textContent.replace(/\s/g,' ')),['R$ 30,00/h','R$ 180,00/turno','R$ 80,00/h','R$ 1.500,00/entrega']);
+ assert.deepEqual(list.filter(n=>n.tag!=='h4').map(n=>n.children[1].textContent.replace(/\s/g,' ')),['R$ 30,00/h','R$ 180,00 · valor fixo','R$ 80,00/h','R$ 1.500,00/entrega']);
  const edit=list[4].children.find(n=>n.className==='client-actions').children[0];
  assert.equal(edit.textContent,'Alterar forma de pagamento');
  edit.listeners.click();
@@ -205,7 +205,7 @@ test('tela: cliente por hora vem com o valor da hora preenchido; mudar o valor t
 });
 
 test('tela: Agendar freelance pergunta como o cliente paga; por hora pede o valor da hora e nao cria valor programado',async()=>{
- const ui=screen(clientState()),checked=withRadios(ui,'agenda-mode'),calls=recordCalls(ui);ui.run("agendaClientKey='chave';fillAgendaPlaces('')");
+ const ui=screen(clientState()),checked=withRadios(ui,'agenda-mode'),calls=recordCalls(ui);ui.run("agendaClientKey='chave';$('central-error').hidden=true;fillAgendaPlaces('')");
  assert.equal(ui.elements['agenda-pay'].hidden,true,'sem cliente, sem pergunta');
  const select=ui.elements['agenda-place'];
  select.value='b2';ui.run('updateAgendaPay(true)');
@@ -241,4 +241,26 @@ test('tela: se o lancamento falha depois de trocar a forma, a tela ja mostra o c
  assert.doesNotMatch(ui.elements['job-client-pay'].textContent,/Isso muda/);
  await submit(ui,'job-form');
  assert.deepEqual(calls().map(c=>c[0]),['/api/workplace-edit','lançamento','aviso','lançamento']);
+});
+
+test('revisao #45: se o lancamento falha depois da troca, a mensagem diz que a forma ja mudou e como voltar',async()=>{
+ const ui=screen(clientState()),checked=withRadios(ui,'job-mode'),calls=recordCalls(ui);ui.run("openJob('freelance')");
+ ui.run("directAction=async p=>{throw Error('Falha simulada.');}");
+ const select=ui.elements['job-client'];select.value='id:b2';select.listeners.change();
+ ui.run("setRadio('job-mode','hourly');prefillJobTerms();updateJobClient()");
+ ui.elements['job-rate'].value='40,00';ui.elements['job-hours'].value='3';Object.assign(ui.elements['job-label'],{value:'Evento'});
+ await submit(ui,'job-form');
+ const warning=calls().find(c=>c[0]==='aviso');
+ assert.equal(warning[1],'Falha simulada. A forma de pagamento de Buffet Teste já foi alterada e continua assim. Para voltar, use Ajustes › Alterar forma de pagamento.');
+ assert.equal(warning[2],true);
+});
+
+test('revisao #45: agendamento que falha depois da troca avisa que a forma ja mudou',async()=>{
+ const ui=screen(clientState()),checked=withRadios(ui,'agenda-mode'),calls=recordCalls(ui);
+ ui.run("agendaClientKey='chave';fillAgendaPlaces('');centralCommand=async a=>{calls.push(['agenda',a.workplace_id]);$('central-error').hidden=false;}");
+ const select=ui.elements['agenda-place'];select.value='b1';ui.run('updateAgendaPay(true)');
+ ui.run("setRadio('agenda-mode','fixed');pickAgendaMode('fixed');$('agenda-amount').value='200';$('agenda-payment').value='2026-12-15';$('agenda-state').value='confirmed';$('agenda-date').value='2026-12-12';updateAgendaPay()");
+ await ui.run("submitSchedule({preventDefault(){},submitter:{disabled:false}})");
+ assert.deepEqual(calls().map(c=>c[0]),['/api/workplace-edit','agenda','aviso']);
+ assert.match(calls()[2][1],/^A forma de pagamento de Bar Teste já foi alterada e continua assim\. Para voltar, use Ajustes › Alterar forma de pagamento\.$/);
 });

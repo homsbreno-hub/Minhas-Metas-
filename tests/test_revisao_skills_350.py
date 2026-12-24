@@ -14,11 +14,18 @@ START = 'fazer um registro'
 RT166 = {'id': 'rt166', 'name': 'RT166', 'mode': 'hourly', 'amount_cents': 2200, 'commission_divisor': 11}
 
 
+def hourly_state():
+    """Só cliente por hora aparece em "Em qual trabalho?" (issue #45): aqui o Bar Exemplo cobra por hora."""
+    state = rules.make_state()
+    state['workplaces'][0].update(mode='hourly', amount_cents=3000)
+    return state
+
+
 class ShiftPickAnswerTest(unittest.TestCase):
     """Depois de "entrei 18h10" sem o cliente, só o nome do cliente vira o cartão de início."""
 
     def pick(self):
-        asked = rules.run('entrei 18h10')
+        asked = rules.run('entrei 18h10', state=hourly_state())
         self.assertEqual(asked['draft']['intent'], 'shift_pick')
         return asked['draft']
 
@@ -33,15 +40,15 @@ class ShiftPickAnswerTest(unittest.TestCase):
         )
         for text, intent in cases:
             with self.subTest(text=text):
-                result = rules.run(text, draft=draft)
+                result = rules.run(text, draft=draft, state=hourly_state())
                 self.assertNotEqual(result['intent'], 'shift_start')
                 self.assertFalse(result['proposal'] and result['proposal'].get('kind') == 'start', result['proposal'])
                 # A mesma resposta de quando não há rascunho: o horário pendente não muda a leitura da mensagem.
-                alone = rules.run(text)
+                alone = rules.run(text, state=hourly_state())
                 self.assertEqual((result['intent'], result['proposal']), (alone['intent'], alone['proposal']))
                 if intent:
                     self.assertEqual(result['intent'], intent)
-        received = rules.run('recebi 200 do bar exemplo', draft=draft)['proposal']
+        received = rules.run('recebi 200 do bar exemplo', draft=draft, state=hourly_state())['proposal']
         self.assertEqual((received['kind'], received['amounts'], received['source']), ('payment', ['200.00'], 'Bar Exemplo'))
 
     def test_the_client_name_alone_still_starts_the_counter(self):
@@ -49,7 +56,7 @@ class ShiftPickAnswerTest(unittest.TestCase):
         start = {'kind': 'start', 'date': rules.TODAY, 'start_time': '18:10', 'workplace_id': 'bar-exemplo'}
         for text in ('Bar Exemplo', 'bar exemplo', 'no Bar Exemplo', 'foi no bar exemplo', 'exemplo'):
             with self.subTest(text=text):
-                result = rules.run(text, draft=draft)
+                result = rules.run(text, draft=draft, state=hourly_state())
                 self.assertEqual((result['intent'], result['proposal']), ('shift_start', start))
 
 
@@ -59,17 +66,17 @@ class GuidedShiftDetourTest(unittest.TestCase):
     def test_typed_client_after_the_detour_starts_the_counter_and_keeps_the_register(self):
         guided = rules.talk(START, 'Freelance')
         self.assertEqual(guided['draft']['step'], 'source')
-        asked = rules.run('entrei 18h10', draft=guided['draft'])
+        asked = rules.run('entrei 18h10', draft=guided['draft'], state=hourly_state())
         self.assertIn('Em qual trabalho você entrou às 18:10?', asked['reply'])
         self.assertEqual(asked['draft']['intent'], 'guided')
-        typed = rules.run('Bar Exemplo', draft=asked['draft'])
+        typed = rules.run('Bar Exemplo', draft=asked['draft'], state=hourly_state())
         self.assertEqual(typed['proposal'], {'kind': 'start', 'date': rules.TODAY, 'start_time': '18:10', 'workplace_id': 'bar-exemplo'})
         self.assertIn('Seu registro continua. De qual empresa?', typed['reply'])
         self.assertEqual((typed['draft']['intent'], typed['draft']['step'], typed['draft']['source']), ('guided', 'source', None))
         self.assertNotIn('shift_time', typed['draft'])
         self.assertIn('Outra empresa', [o['label'] for o in typed['options']])  # os botões da etapa voltam
         # O horário vale só para a resposta seguinte: o mesmo nome, agora, é a empresa do registro.
-        after = rules.run('Bar Exemplo', draft=typed['draft'])
+        after = rules.run('Bar Exemplo', draft=typed['draft'], state=hourly_state())
         self.assertEqual((after['proposal'], after['draft']['source'], after['draft']['step']), (None, 'Bar Exemplo', 'situation'))
 
     def test_other_answer_after_the_detour_follows_the_register(self):
