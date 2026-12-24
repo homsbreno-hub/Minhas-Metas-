@@ -1,5 +1,9 @@
 # Histórico de versões
 
+## 3.6.0 (não publicada)
+
+- **#45 Turno só para trabalho por hora.** Na agenda, "Iniciar turno" aparece só para cliente por hora (como a RT166). Trabalho de valor fixo nunca mostra turno: com lançamento programado ou a receber, fica "Aguardando recebimento · R$ X previsto para DD/MM", com Editar horário, Editar e, a partir do dia, "Não trabalhei"; depois do dia não pede "Registrar ganhos" nem "Como foi o turno?" (o recebimento segue por "Esperando você" na data prevista). O turno de valor fixo aberto pelo botão geral mostra "Valor combinado (fixo)" e o tempo registrado, sem estimativa por minuto. Servidor sem mudança.
+
 ## 3.5.0 (publicada em 24/12/2026)
 
 Publicada às 15h31 (Brasília), commit `4caafd9`. Registro em `deploy/versao-3.5.0/publicacao.json`.

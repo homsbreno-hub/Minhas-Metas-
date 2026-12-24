@@ -1,0 +1,51 @@
+"""Issue #45: trabalho de freelance de valor fixo com lançamento agendado não depende de turno.
+
+Sem turno, ele fica aguardando o recebimento: a agenda continua confirmada e ligada ao lançamento, nada trava depois do
+dia do trabalho, o recebimento aparece na lista pela data prevista e, ao ser confirmado, conclui a agenda sem criar outro
+lançamento. Com turno (pelo botão geral), o fechamento reaproveita o mesmo lançamento.
+"""
+from test_prepaid_agenda_shift import DUE, WORK, Scenario
+
+
+class FixedJobWithoutShiftTest(Scenario):
+    def assert_waiting(self):
+        state = self.store.snapshot()
+        job = self.job()
+        self.assertEqual((job['state'], job['awaiting_shift'], job['agreed_cents'], job['due_on']), ('confirmed', False, 20000, DUE))
+        self.assertEqual([(r['id'], r['status'], r['amount_cents'], r['work_on']) for r in state['ledger']], [(job['entry_id'], 'scheduled', 20000, WORK)])
+        return state
+
+    def test_job_waits_for_the_payment_without_a_shift(self):
+        self.assert_waiting()
+        # Depois do dia do trabalho e antes da previsão: nada muda, nem ao reabrir a base (reconciliação da agenda).
+        self.clock.return_value = '2026-12-07'
+        self.assertEqual(self.assert_waiting()['due'], [])
+        self.open_store()
+        self.assert_waiting()
+        # Na data prevista, o recebimento aparece em "Esperando você".
+        self.clock.return_value = DUE
+        state = self.assert_waiting()
+        self.assertEqual([r['id'] for r in state['due']], [self.job()['entry_id']])
+        entry = self.entry()
+        self.store.command({'action': 'receive', 'id': entry['id'], 'revision': entry['revision'], 'date': DUE, 'request_key': 'receber-no-dia'})
+        state = self.store.snapshot()
+        self.assertEqual([(r['id'], r['status'], r['received_on']) for r in state['ledger']], [(entry['id'], 'received', DUE)])
+        job = self.job()
+        self.assertEqual((job['state'], job['entry_id'], job['awaiting_shift']), ('worked', entry['id'], False))
+        self.assertEqual(state['due'], [])
+        self.assert_totals(20000, 0)
+
+    def test_not_worked_cancels_the_job_and_its_scheduled_entry(self):
+        self.clock.return_value = WORK
+        job = self.job()
+        self.store.command({'entity': 'agenda', 'action': 'cancel', 'id': job['id'], 'revision': job['revision'], 'request_key': 'nao-trabalhei'})
+        self.assertEqual((self.job()['state'], self.entry()['status']), ('cancelled', 'cancelled'))
+        self.assert_totals(0, 0)
+
+    def test_shift_from_the_general_button_reuses_the_scheduled_entry(self):
+        self.start(linked=False)
+        self.assertEqual(self.store.snapshot()['active_shift']['rate_cents'], 0)
+        self.close()
+        state = self.store.snapshot()
+        self.assertEqual([(r['status'], r['amount_cents'], bool(r['shift_id'])) for r in state['ledger']], [('pending', 20000, True)])
+        self.assertEqual((self.job()['state'], self.job()['entry_id']), ('worked', state['ledger'][0]['id']))

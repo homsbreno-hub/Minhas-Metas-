@@ -111,9 +111,20 @@ function openPaymentEditor(row){
 }
 function scheduleControls(job){
  const root=node('div','payment-actions');const cmd=(action,extra={})=>centralCommand({entity:'agenda',action,id:job.id,revision:job.revision,...extra});
- if(job.date===state.date&&MetaPresentation.agendaAwaitsShift(job)){root.append(centralButton(state.active_shift?'Ver turno':'Iniciar turno',()=>{if(state.active_shift)showView('agenda');else{selectedAgendaId=job.id;openProductShift();}},true));}
- // Já pago antes do trabalho: só falta o turno. Editar ou cancelar a agenda não cabe mais; o recebimento é ajustado nos registros.
- if(job.awaiting_shift){root.append(node('small','muted-note',job.date===state.date?'Já recebido. Inicie o turno para registrar o trabalho; nenhum valor novo entra a receber.':'Já recebido. No dia do trabalho, inicie o turno por aqui.'));return root;}
+ const shiftLabel=MetaPresentation.agendaShiftLabel(job,state);
+ if(shiftLabel){root.append(centralButton(shiftLabel,()=>{if(state.active_shift)showView('agenda');else{selectedAgendaId=job.id;openProductShift();}},true));}
+ // Valor fixo com lançamento ligado (issue #45): não depende de turno e só aguarda o recebimento, que vem pela lista "Esperando você".
+ // Ficam a edição e, a partir do dia do trabalho, "Não trabalhei" (cancela o trabalho e o lançamento agendado).
+ const waiting=MetaPresentation.agendaAwaitsPayment(job,state.ledger,state.workplaces);
+ if(waiting){
+  // O servidor só edita a agenda enquanto o lançamento está agendado.
+  if(waiting.status==='scheduled')root.append(centralButton(job.start_time?'Editar horário':'Confirmar horário',()=>openAgendaEditor(job)),centralButton('Editar',()=>openAgendaEditor(job)));
+  if(job.date<=state.date)root.append(centralButton('Não trabalhei',()=>cmd('cancel')));
+  return root;
+ }
+ // Já pago antes do trabalho: o por hora só espera o turno; o de valor fixo não tem turno e já está resolvido.
+ // Editar ou cancelar a agenda não cabe mais; o recebimento é ajustado nos registros.
+ if(job.awaiting_shift){root.append(node('small','muted-note',!MetaPresentation.agendaHourly(job,state.workplaces)?'Já recebido. Nada mais a registrar na agenda; ajustes do recebimento ficam nos registros.':job.date===state.date?'Já recebido. Inicie o turno para registrar o trabalho; nenhum valor novo entra a receber.':'Já recebido. No dia do trabalho, inicie o turno por aqui.'));return root;}
  if(job.date<state.date){root.append(centralButton('Registrar ganhos',()=>openAgendaEditor(job,true),true),centralButton('Não trabalhei',()=>cmd('cancel')));}
  else if(job.state==='possible')root.append(centralButton('Confirmar trabalho',()=>cmd('confirm'),true),centralButton('Definir local e valor',()=>openAgendaEditor(job)),centralButton('Descartar',()=>cmd('cancel')));
  else root.append(centralButton(job.start_time?'Editar horário':'Confirmar horário',()=>openAgendaEditor(job)),centralButton('Editar',()=>openAgendaEditor(job)));
@@ -138,12 +149,12 @@ function openAgendaEditor(job,complete=false){
 }
 function renderCentral(){
  const list=$('due-list');list.replaceChildren();
- const jobs=state.schedule.filter(j=>MetaPresentation.agendaNeedsAction(j,state.ledger)&&(j.date<state.date||MetaPresentation.inclusiveDays(j.date,state.date)<=4&&(j.state==='possible'||!j.start_time)));
+ const jobs=state.schedule.filter(j=>MetaPresentation.agendaNeedsAction(j,state.ledger,state.workplaces)&&(j.date<state.date||MetaPresentation.inclusiveDays(j.date,state.date)<=4&&(j.state==='possible'||!j.start_time)));
  const proposals=state.pending_proposals||[];const count=state.due.length+jobs.length+proposals.length;
  text('due-count',count+' '+(count===1?'confirmação':'confirmações'));text('pending-badge',count+' esperando você');
  if(!count){const empty=node('div','central-empty');empty.append(node('span','empty-check','✓'),node('div','','Tudo em dia. Bom trabalho, '+state.owner+'.'));const next=state.ledger.filter(r=>['pending','scheduled'].includes(r.status)&&r.due_on>state.date).sort((a,b)=>a.due_on.localeCompare(b.due_on))[0];if(next)empty.append(node('small','muted-note','Próximo pagamento: '+next.source+' · '+dateLabel(next.due_on)+'. Você também pode confirmar antecipadamente nos registros.'));list.append(empty);}
  for(const row of state.due){const card=node('article','confirmation-card');card.dataset.entryId=row.id;const head=node('div','confirmation-head');head.append(node('strong','',row.source),node('strong','confirmation-value',cash(row.amount_cents)));card.append(head,statusBadge(MetaPresentation.status(row,state.date)),node('small','',MetaPresentation.categoryLabel(row)+' · '+row.label+' · previsto '+dateLabel(row.due_on)),paymentControls(row),centralButton(row.notes?'Ver / editar notas':'Adicionar notas',()=>openEntryNotes(row)));if(row.notes)card.append(node('small','entry-note-preview',row.notes));list.append(card);}
- for(const job of jobs){const card=node('article','confirmation-card');card.append(node('strong','',job.place+' · '+dateLabel(job.date)),statusBadge(MetaPresentation.scheduleStatus(job)),node('small','',job.date<state.date?'Como foi o turno?':job.state==='possible'?'Possibilidade próxima · defina seu próximo passo':'Trabalho confirmado · horário a reconfirmar'),scheduleControls(job));list.append(card);}
+ for(const job of jobs){const card=node('article','confirmation-card');card.append(node('strong','',job.place+' · '+dateLabel(job.date)),statusBadge(MetaPresentation.scheduleStatus(job,state)),node('small','',job.date<state.date?'Como foi o turno?':job.state==='possible'?'Possibilidade próxima · defina seu próximo passo':'Trabalho confirmado · horário a reconfirmar'),scheduleControls(job));list.append(card);}
  for(const p of proposals){const card=node('article','confirmation-card');card.append(node('small','muted-note','Sugerido pelo assistente · aguarda sua confirmação'),renderProposal(p));list.append(card);}
 }
 async function applyCentralProposal(p,amounts){

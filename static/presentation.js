@@ -35,8 +35,10 @@
   const percentage=(value,target)=>target?Math.max(0,Math.min(100,value/target*100)):0;
   const calendarDay=day=>{const [year,month,date]=day.split('-').map(Number);return Date.UTC(year,month-1,date)/86400000;};
   const inclusiveDays=(end,start)=>Math.max(0,calendarDay(end)-calendarDay(start)+1);
-  const agendaNeedsAction=(job,ledger)=>{
+  const agendaNeedsAction=(job,ledger,workplaces)=>{
     if(['cancelled','worked'].includes(job.state))return false;
+    // Valor fixo com lançamento ligado só espera o recebimento, que já aparece na lista pela data prevista (issue #45).
+    if(agendaAwaitsPayment(job,ledger,workplaces))return false;
     const entry=job.entry_id?ledger.find(r=>r.id===job.entry_id):null;
     return !entry||!['received','pending','cancelled'].includes(entry.status);
   };
@@ -104,7 +106,33 @@
     if(label&&label!==automatic)parts.push('“'+label+'”');
     return parts.join(' · ')+'.';
   };
-  const scheduleStatus=entry=>entry.awaiting_shift?{key:'received',label:'Pago antes · falta o turno',icon:'✓'}:entry.status==='Possibilidade'?{key:'estimated',label:'Possibilidade',icon:'◇'}:{key:'confirmed',label:'Trabalho confirmado',icon:'✓'};
+  // Cliente do trabalho da agenda: pelo id; agenda antiga sem id, pelo nome do local.
+  const agendaPlace=(job,workplaces)=>(workplaces||[]).find(w=>job.workplace_id?w.id===job.workplace_id:placeKey(w.name)===placeKey(job.place))||null;
+  // Issue #45: trabalho confirmado de freelance de valor fixo com lançamento ligado (agendado ou a receber) não depende de turno.
+  // Fica aguardando o recebimento, confirmado pela lista "Esperando você" na data prevista. Devolve esse lançamento, ou null.
+  const agendaAwaitsPayment=(job,ledger,workplaces)=>{
+    if(!job||job.state!=='confirmed'||!job.entry_id)return null;
+    const place=agendaPlace(job,workplaces);
+    if(!place||place.mode!=='fixed'||clientCategory(place)!=='freelance')return null;
+    const entry=(ledger||[]).find(r=>r.id===job.entry_id);
+    return entry&&['scheduled','pending'].includes(entry.status)?entry:null;
+  };
+  // Turno e contador são do trabalho por hora (decisão do dono, issue #45): só o cliente por hora usa o turno da agenda.
+  const agendaHourly=(job,workplaces)=>{const place=agendaPlace(job,workplaces);return !!place&&place.mode==='hourly';};
+  // Botão do turno na agenda: só no dia, para o trabalho por hora que ainda espera o turno. Valor fixo nunca mostra turno.
+  const agendaShiftLabel=(job,state)=>{
+    if(job.date!==state.date||!agendaAwaitsShift(job)||!agendaHourly(job,state.workplaces))return null;
+    return state.active_shift?'Ver turno':'Iniciar turno';
+  };
+  const dayMonth=day=>day.slice(8,10)+'/'+day.slice(5,7);
+  const scheduleStatus=(entry,state)=>{
+    const waiting=state?agendaAwaitsPayment(entry,state.ledger,state.workplaces):null;
+    if(waiting)return {key:'confirmed',label:'Aguardando recebimento · '+brlText(waiting.amount_cents)+(waiting.due_on?' previsto para '+dayMonth(waiting.due_on):''),icon:'◷'};
+    // Pago antes do trabalho: só o por hora ainda espera o turno; o de valor fixo já está resolvido.
+    if(entry.awaiting_shift&&state&&!agendaHourly(entry,state.workplaces))return {key:'received',label:'Recebido antes do trabalho',icon:'✓'};
+    return scheduleStatusOf(entry);
+  };
+  const scheduleStatusOf=entry=>entry.awaiting_shift?{key:'received',label:'Pago antes · falta o turno',icon:'✓'}:entry.status==='Possibilidade'?{key:'estimated',label:'Possibilidade',icon:'◇'}:{key:'confirmed',label:'Trabalho confirmado',icon:'✓'};
   // Trabalho que ainda espera o turno: o confirmado e o que consta concluído só porque foi pago antes (awaiting_shift vem do servidor).
   const agendaAwaitsShift=job=>job.state==='confirmed'||job.awaiting_shift===true;
   const agendaListed=(job,day)=>job.date>=day&&(!['cancelled','worked'].includes(job.state)||job.awaiting_shift===true);
@@ -178,7 +206,7 @@
     const companies=sources.filter(s=>rows.some(r=>r.source===s)).map(source=>({source,...totals(rows.filter(r=>r.source===source))})).sort((a,b)=>b.received_cents-a.received_cents||b.mapped_cents-a.mapped_cents||a.source.localeCompare(b.source));
     return {filters:f,sources,rows,totals:totals(rows),undated:totals(unknown),companies};
   };
-  const api={clientCategory,clientPayLabel,usesCounter,hoursMinutes,hoursLabel,hourlyCents,moneyCents,placeKey,sourceCategory,isFixedIncome,incomeCategory,isFreelance,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,agendaAwaitsShift,agendaListed,shiftJob,shiftJobCents,cancelProposalView,quickReplies,dayOpeningPlan,dayOpeningDue,chatSignature,guidedSummary,recalculate,report};
+  const api={clientCategory,clientPayLabel,usesCounter,hoursMinutes,hoursLabel,hourlyCents,moneyCents,placeKey,sourceCategory,isFixedIncome,incomeCategory,isFreelance,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,agendaAwaitsShift,agendaPlace,agendaHourly,agendaAwaitsPayment,agendaShiftLabel,agendaListed,shiftJob,shiftJobCents,cancelProposalView,quickReplies,dayOpeningPlan,dayOpeningDue,chatSignature,guidedSummary,recalculate,report};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   else root.MetaPresentation=Object.freeze(api);
 })(typeof window!=='undefined'?window:this);
