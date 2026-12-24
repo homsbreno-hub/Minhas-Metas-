@@ -316,6 +316,32 @@ class ManualLaunchTest(ClientCase):
         self.assertTrue(message.endswith('e Buffet Novo entrou no cadastro de locais.'))
         self.assertEqual({k: self.terms(entry['id'])[k] for k in ('mode', 'rate_cents', 'minutes')}, {'mode': 'fixed', 'rate_cents': 0, 'minutes': None})
 
+    def undo(self, ident, key):
+        with self.store.connection() as db:
+            event = db.execute('SELECT id FROM action_events WHERE request_key=?', (ident,)).fetchone()['id']
+        return self.store.command({'action': 'undo', 'event_id': event, 'request_key': key})
+
+    def test_undo_removes_the_client_even_with_older_entries_of_the_same_name(self):
+        # Revisão: os lançamentos antigos do mesmo nome (projeto sem cadastro) sempre impediam a remoção, e o cadastro
+        # criado junto ficava preso, sem aviso, embora o README prometesse que o desfazer o tira.
+        with self.store.connection() as db:
+            db.execute("INSERT INTO ledger VALUES('antigo','Projeto Alfa','Parcela antiga',90000,'received','2026-12-01',NULL,NULL,'2026-12-01T10:00:00-03:00','k-antigo')")
+            db.execute("INSERT INTO meta VALUES('income_category:antigo','project')")
+            db.execute("INSERT INTO ledger VALUES('importado','projeto alfa','Lote importado',10000,'received','2026-11-01',NULL,NULL,'fixture','seed:9')")
+        before = [r for r in self.financial()['ledger'] if r['id'] in ('antigo', 'importado')]
+        ident, _, entry = self.launch(income_category='project', source='Projeto Alfa', hours='2', new_workplace={'mode': 'hourly', 'amount': '100'})
+        undone = self.undo(ident, 'desfaz-alfa')
+        self.assertEqual((undone['undone'], undone.get('removed_workplace'), 'kept_workplace' in undone), (True, 'Projeto Alfa', False))
+        self.assertNotIn('Projeto Alfa', [p['name'] for p in self.store.snapshot(DAY)['workplaces']])
+        self.assertIsNone(self.terms(entry['id']))
+        self.assertEqual([r for r in self.financial()['ledger'] if r['id'] in ('antigo', 'importado')], before, 'os antigos não mudam')
+        # Usado depois de criado (outro lançamento ativo feito depois): fica, e a resposta diz que ficou.
+        ident, _, _ = self.launch(income_category='project', source='Projeto Alfa', hours='2', new_workplace={'mode': 'hourly', 'amount': '100'})
+        self.launch(income_category='project', source='Projeto Alfa', amounts=['50'])
+        kept = self.undo(ident, 'desfaz-alfa-2')
+        self.assertEqual((kept.get('kept_workplace'), 'removed_workplace' in kept), ('Projeto Alfa', False))
+        self.assertIn('Projeto Alfa', [p['name'] for p in self.store.snapshot(DAY)['workplaces']])
+
     def test_one_type_per_name(self):
         bar = self.store.add_workplace({'name': 'Bar Teste', 'category': 'freelance', 'mode': 'hourly', 'amount': '30'})
         for payload in ({'source': 'bar teste', 'new_workplace': {'mode': 'fixed', 'amount': '100'}}, {'workplace_id': bar}, {'source': 'Bar Teste', 'hours': '2'}):

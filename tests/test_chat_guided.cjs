@@ -282,4 +282,5 @@ test('botoes de resposta quebram linha e a nota do chat nao empurra o campo com 
  assert(mode.includes('html[data-display-mode="mobile"][data-compact-viewport="true"] .chat-panel .chat-note>span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}'));
  const central=fs.readFileSync(path.join(__dirname,'../static/central.js'),'utf8');
  assert(central.includes('saved.removed_workplace'),'o aviso do desfazer diz quando o local cadastrado junto saiu');
+ assert(central.includes('saved.kept_workplace'),'e quando o cliente cadastrado junto ficou porque já está em uso');
 });

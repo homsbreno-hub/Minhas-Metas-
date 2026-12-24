@@ -419,13 +419,17 @@ class Operations:
             db.execute('UPDATE agenda SET payload=?,revision=revision+1 WHERE id=?',(json.dumps(restored),row['id']))
             result=self._record_change(db,'agenda',row['id'],after,restored,row['revision']+1,a['request_key'])
         db.execute('UPDATE action_events SET undone=1 WHERE id IN (?,?)',(event['id'],result['event_id']))
-        return {'undone':True,**({'removed_workplace':removed} if removed else {})}
+        # O cliente criado junto sai com o lançamento, ou fica (já em uso) e a resposta diz qual dos dois.
+        return {'undone':True,**({removed[0]+'_workplace':removed[1]} if removed else {})}
 
     def _remove_created_workplace(self, db, entry_id):
-        """Desfazer um lançamento do passo a passo também tira o local cadastrado junto com ele, se nada mais o usa.
+        """Desfazer um lançamento do passo a passo (ou do formulário) também tira o cliente cadastrado junto com ele, se nada mais o usa.
 
-        Devolve o nome do local removido, ou None quando não havia local criado por esse lançamento ou ele já está em uso
-        (outro lançamento ativo, turno ou agenda): nesse caso o cadastro fica.
+        Devolve ``('removed', nome)``, ``('kept', nome)`` quando o cliente já está em uso
+        depois de criado (turno, agenda ou condições que apontam para ele, ou outro lançamento ativo do mesmo nome feito
+        depois): nesse caso o cadastro fica. Lançamentos do mesmo nome anteriores ao cadastro (um projeto antigo, sem forma
+        de pagamento) não contam: eles já existiam sem cadastro e continuam iguais sem ele. None quando não havia cliente
+        criado por esse lançamento.
         """
         key='created_workplace:'+entry_id
         mark=db.execute('SELECT value FROM meta WHERE key=?',(key,)).fetchone()
@@ -433,17 +437,23 @@ class Operations:
         db.execute('DELETE FROM meta WHERE key=?',(key,))
         place=db.execute('SELECT * FROM workplaces WHERE id=?',(mark['value'],)).fetchone()
         if not place: return None
-        if db.execute('SELECT 1 FROM shifts WHERE workplace_id=? LIMIT 1',(place['id'],)).fetchone(): return None
+        kept=('kept',place['name'])
+        if db.execute('SELECT 1 FROM shifts WHERE workplace_id=? LIMIT 1',(place['id'],)).fetchone(): return kept
         for job in db.execute('SELECT payload FROM agenda').fetchall():
             payload=json.loads(job['payload'])
-            if payload.get('workplace_id')==place['id'] or payload.get('place')==place['name']: return None
-        for other in db.execute('SELECT * FROM ledger WHERE source=? AND id!=?',(place['name'],entry_id)).fetchall():
-            if self._effective_entry(db,other)['status']!='cancelled': return None
-        if db.execute('SELECT 1 FROM entry_terms WHERE workplace_id=? AND entry_id!=? LIMIT 1',(place['id'],entry_id)).fetchone(): return None
+            # A agenda que nasce com um cliente cadastrado guarda o id dele; só pelo nome, ela é anterior ao cadastro.
+            if payload.get('workplace_id')==place['id']: return kept
+        born=db.execute('SELECT created_at FROM ledger WHERE id=?',(entry_id,)).fetchone()['created_at']
+        def later(other):
+            try: return datetime.fromisoformat(other['created_at'])>datetime.fromisoformat(born)
+            except (TypeError,ValueError): return False  # data fora do padrão (importação antiga): é anterior ao cadastro
+        for other in db.execute('SELECT * FROM ledger WHERE id!=?',(entry_id,)).fetchall():
+            if place_key(other['source'])==place_key(place['name']) and later(other) and self._effective_entry(db,other)['status']!='cancelled': return kept
+        if db.execute('SELECT 1 FROM entry_terms WHERE workplace_id=? AND entry_id!=? LIMIT 1',(place['id'],entry_id)).fetchone(): return kept
         # As condições do lançamento desfeito apontam para o cliente criado junto: saem com ele.
         db.execute('DELETE FROM entry_terms WHERE entry_id=? AND workplace_id=?',(entry_id,place['id']))
         db.execute('DELETE FROM workplaces WHERE id=?',(place['id'],))
-        return place['name']
+        return ('removed',place['name'])
 
     def _refuse_revived_duplicate(self, db, row, restored, event):
         """Desfazer um cancelamento não devolve o lançamento se, depois dele, o mesmo trabalho ganhou outro registro.
