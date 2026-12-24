@@ -754,7 +754,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
         """O cartão vai cadastrar um local novo na confirmação: freelance, com os dados do local, e ainda sem cadastro com esse nome."""
         place, source = payload.get('new_workplace'), str(payload.get('source') or '').strip()[:100]
         return isinstance(place, dict) and bool(source) and income_category(payload) == 'freelance' \
-            and not any(r['name'].strip().casefold() == source.casefold() for r in db.execute('SELECT name FROM workplaces').fetchall())
+            and not any(place_key(r['name']) == place_key(source) for r in db.execute('SELECT name FROM workplaces').fetchall())  # mesma chave do apply
 
     def discard(self, ident, announce=True):
         """Descarta um cartão pendente. Devolve True quando havia um cartão pendente com esse id.

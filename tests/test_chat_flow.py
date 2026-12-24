@@ -976,6 +976,19 @@ class GuidedStoreTest(StoreCase):
         self.store.apply(fixed)
         self.assertEqual(self.places()['Salão Fictício'], ('fixed', 0))
 
+    def test_place_typed_without_accent_is_the_registered_one_on_the_summary_and_on_confirm(self):
+        self.store.add_workplace({'name': 'Café Central', 'mode': 'fixed', 'amount': '100'})
+        places = self.places()
+        ident = self.store.proposal(self.guided(source='Bar Novo'))
+        self.store.message('assistant', 'Resumo fictício', proposal_id=ident)
+        self.store.edit_proposal(ident, {'source': 'Cafe Central'}, 0)  # trocada no cartão, sem acento
+        summary = self.store.snapshot()['messages'][-1]['text']
+        self.assertIn('Cafe Central', summary)
+        self.assertNotIn('local novo', summary)
+        self.assertEqual(self.store.apply(ident, expected_revision=1), 'R$ 250,00 da Café Central: a receber registrado.')
+        self.assertEqual(self.places(), places)
+        self.assertEqual(self.store.snapshot()['ledger'][0]['source'], 'Café Central')
+
     def test_invalid_place_data_is_refused_before_anything_is_written(self):
         before = self.store.export()['tables']
         for bad in ({'mode': 'mensal', 'amount': '10'}, {'mode': 'hourly', 'amount': '0'}, {'mode': 'hourly'}, {'mode': 'fixed', 'amount': 'abc'}, 'texto', None):
