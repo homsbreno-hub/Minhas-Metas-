@@ -26,14 +26,27 @@ class Operations:
             self._reconcile_agenda(db)
 
     def _link_agenda(self, db, source, work_on, entry_id, agenda_id=None):
+        """Liga o lançamento ao trabalho da agenda do mesmo local e dia.
+
+        Vale para agenda confirmada e para agenda concluída cujo lançamento foi cancelado (cancelar e relançar).
+        Devolve False, sem mexer em nada, quando a agenda já aponta para outro lançamento ativo: trocar o vínculo
+        deixaria esse lançamento órfão e o mesmo trabalho contaria duas vezes.
+        """
         matches=[]
-        for row in db.execute('SELECT * FROM agenda'):
+        for row in db.execute('SELECT * FROM agenda').fetchall():
             payload=json.loads(row['payload'])
-            if payload.get('place')==source and payload.get('date')==work_on and payload.get('state')=='confirmed' and (not agenda_id or row['id']==agenda_id): matches.append((row,payload))
+            if payload.get('place')!=source or payload.get('date')!=work_on or (agenda_id and row['id']!=agenda_id): continue
+            linked=payload.get('entry_id') if payload.get('entry_id')!=entry_id else None
+            entry=db.execute('SELECT * FROM ledger WHERE id=?',(linked,)).fetchone() if linked else None
+            active=bool(entry) and self._effective_entry(db,entry)['status']!='cancelled'
+            if payload.get('state')=='confirmed' or (payload.get('state')=='worked' and entry and not active): matches.append((row,payload,active))
         if len(matches)==1:
-            row,payload=matches[0];after={**payload,'state':'worked','entry_id':entry_id}
+            row,payload,active=matches[0]
+            if active: return False
+            after={**payload,'state':'worked','entry_id':entry_id}
             db.execute('UPDATE agenda SET payload=?,revision=revision+1 WHERE id=?',(json.dumps(after),row['id']))
             self._record_change(db,'agenda',row['id'],payload,after,row['revision']+1,'linked:'+entry_id)
+        return True
 
     def _sync_agenda(self, db, entry_id, state, key):
         """A agenda acompanha o lançamento vinculado: cancelado cancela, recebido conclui."""

@@ -24,6 +24,7 @@ from domain import Store, TZ, brl, money, today
 from operations import ActionValidationError
 from calculations import income_category
 from ai_agent import LocalAgent, SCHEMA, memory, photo_paths, validate_answer
+import chat_rules
 
 ROOT = Path(__file__).resolve().parent
 CONFIG = json.loads((ROOT / "config.json").read_text())
@@ -100,16 +101,45 @@ def offline(text, state, photo_ids):
             "Nesta prévia, posso registrar mensagens como “entrei 18h10”, valores de comandas em linhas separadas ou “recebi 180 da A+”. Para agendar um novo trabalho, use Novo freelance. A conversa livre e a leitura de fotos dependem de conectar a IA."), None
 
 
-def ask_model(text, state, photo_ids, store, agent=None):
+AI_FAILED_NOTE = "A IA não respondeu agora; respondi só com as regras."
+
+
+def ask_model(text, state, photo_ids, store, agent=None, draft=None):
+    """Regras primeiro. A IA só é consultada quando as regras não entendem a mensagem (ou há fotos) e existe IA configurada.
+
+    Devolve (resposta, proposta, modo, rascunho novo). Nada é gravado aqui.
+    """
     paths = photo_paths(store, photo_ids)
-    if agent and agent.available:
+    key, model = os.environ.get("OPENAI_API_KEY"), os.environ.get("OPENAI_MODEL")
+    ai = "codex" if agent and agent.available else "openai" if not (agent and agent.mode == "rules") and key and model else None
+    rules = None
+    if not photo_ids:
+        rules = chat_rules.interpret(text, state, draft)
+        if rules["understood"] or not ai:
+            return rules["reply"], rules["proposal"], "rules", rules["draft"]
+    elif not ai:
+        return (*offline(text, state, photo_ids), "rules", draft)
+    if rules is None:
+        # Com fotos, o fluxo é o de sempre: um erro da IA chega à tela e o rascunho não muda.
+        return (*consult_ai(ai, text, state, photo_ids, paths, store, agent, key, model), draft)
+    try:
+        return (*consult_ai(ai, text, state, photo_ids, paths, store, agent, key, model), rules["draft"])
+    except (ValueError, OSError):
+        # Só texto: se a IA falhar, a pessoa recebe a ajuda das regras em vez de um erro, com o aviso de que a IA não respondeu.
+        # O estado do agente passa a mostrar a falha, para uma integração quebrada não ficar invisível.
+        if agent is not None:
+            agent.failed = True
+        reply = chat_rules._clip(AI_FAILED_NOTE + "\n" + rules["reply"])
+        return reply, rules["proposal"], "rules", rules["draft"]
+
+
+def consult_ai(ai, text, state, photo_ids, paths, store, agent, key, model):
+    """Consulta o agente local ou a OpenAI. Devolve (resposta, proposta, modo)."""
+    if ai == "codex":
         prompt = MODEL_RULES + "\n" + memory(ROOT, store, state, text)
         answer = agent.ask(prompt, paths, store)
         reply, proposal = validate_answer(answer, state, photo_ids)
         return reply, proposal, "codex"
-    key, model = os.environ.get("OPENAI_API_KEY"), os.environ.get("OPENAI_MODEL")
-    if (agent and agent.mode == "rules") or not key or not model:
-        return (*offline(text, state, photo_ids), "rules")
     content = [{"type": "input_text", "text": memory(ROOT, store, state, text)}]
     with store.connection() as db:
         for ident in photo_ids:
@@ -173,7 +203,9 @@ class Handler(BaseHTTPRequestHandler):
             state = store.snapshot()
             state.update(self.server.agent.status())
             if not self.server.agent.available and self.server.agent.mode != "rules" and os.environ.get("OPENAI_API_KEY") and os.environ.get("OPENAI_MODEL"):
-                state.update(ai_backend="openai", ai_available=True, ai_status="connected" if self.server.agent.last_success else "ready", ai_connected=bool(self.server.agent.last_success))
+                failed = bool(getattr(self.server.agent, "failed", False))
+                state.update(ai_backend="openai", ai_available=True, ai_status="error" if failed else "connected" if self.server.agent.last_success else "ready",
+                             ai_connected=bool(self.server.agent.last_success) and not failed)
             return self.respond(state)
         if path == "/api/export":
             return self.respond(store.export(), extra={"Content-Disposition": 'attachment; filename="leao30k-registros.json"'})
@@ -268,10 +300,14 @@ class Handler(BaseHTTPRequestHandler):
                     if db.execute("SELECT id FROM messages WHERE request_key=?", (request_key,)).fetchone():
                         return self.respond({"ok": True, "repeated": True})
                 before = store.snapshot()
-                reply, proposal, mode = ask_model(text, before, photos, store, self.server.agent)
-                store.message("user", text or "Fotos das comandas", photos, request_key=request_key)
+                draft = store.chat_draft()
+                reply, proposal, mode, new_draft = ask_model(text, before, photos, store, self.server.agent, draft)
+                # A proposta vem antes das mensagens: se for recusada, nada é gravado e o rascunho antigo continua.
                 proposal_id = store.proposal(proposal) if proposal else None
+                store.message("user", text or "Fotos das comandas", photos, request_key=request_key)
                 store.message("assistant", reply, proposal_id=proposal_id)
+                if new_draft != draft:
+                    store.set_chat_draft(new_draft)
                 return self.respond({"ok": True, "mode": mode})
         if path == "/api/photos":
             data_url = str(a.get("data", ""))

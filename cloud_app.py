@@ -34,8 +34,10 @@ class CloudAgent:
     failed=False
     def status(self):
         available=bool(os.environ.get('OPENAI_API_KEY') and os.environ.get('OPENAI_MODEL'))
-        return {'ai_available':available,'ai_connected':bool(self.last_success),'ai_backend':'openai' if available else 'rules',
-                'ai_status':'connected' if self.last_success else 'ready' if available else 'offline'}
+        # failed: a última consulta à IA falhou (o chat respondeu só com as regras); volta ao normal na próxima resposta da IA.
+        failed=bool(self.failed and available)
+        return {'ai_available':available,'ai_connected':bool(self.last_success) and not failed,'ai_backend':'openai' if available else 'rules',
+                'ai_status':'error' if failed else 'connected' if self.last_success else 'ready' if available else 'offline'}
 
 class CloudAuth:
     def __init__(self,folder,credentials):

@@ -43,6 +43,12 @@
     }
     return {key:'estimated',label:'Possibilidade',icon:'◇'};
   };
+  // Estado do cartão de cancelamento pedido pelo chat, a partir da proposta e do lançamento atual.
+  const cancelProposalView=(p,row)=>{
+    if(p.status==='pending')return row&&row.status!=='cancelled'&&row.revision===p.entry_revision?{mode:'confirm',label:'Cancelar lançamento'}:{mode:'stale',label:'Este lançamento mudou ou já foi cancelado.'};
+    if(p.status==='applied')return row&&row.status!=='cancelled'?{mode:'undone',label:'Cancelamento desfeito'}:{mode:'cancelled',label:'Lançamento cancelado · histórico preservado'};
+    return {mode:'kept',label:'Lançamento mantido'};
+  };
   const scheduleStatus=entry=>entry.status==='Possibilidade'?{key:'estimated',label:'Possibilidade',icon:'◇'}:{key:'confirmed',label:'Trabalho confirmado',icon:'✓'};
 
   const recalculate=state=>{
@@ -79,7 +85,7 @@
     const companies=sources.filter(s=>rows.some(r=>r.source===s)).map(source=>({source,...totals(rows.filter(r=>r.source===source))})).sort((a,b)=>b.received_cents-a.received_cents||b.mapped_cents-a.mapped_cents||a.source.localeCompare(b.source));
     return {filters:f,sources,rows,totals:totals(rows),undated:totals(unknown),companies};
   };
-  const api={moneyCents,isFixedIncome,incomeCategory,isFreelance,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,recalculate,report};
+  const api={moneyCents,isFixedIncome,incomeCategory,isFreelance,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,cancelProposalView,recalculate,report};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   else root.MetaPresentation=Object.freeze(api);
 })(typeof window!=='undefined'?window:this);
