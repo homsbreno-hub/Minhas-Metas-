@@ -43,6 +43,7 @@ Reúne tudo o que entrou na `main` depois da última publicação, de 20/11/2026
 
 - **#8 e #9 Painel no celular.** Os controles saem de cima do total, e o texto do anel de progresso cabe no celular.
 - **#36 Layout do celular revisado tela por tela**, sem mudar o computador (capturas de 1440 px comparadas, idênticas).
+- **#30 Início do computador.** Na primeira tela, a meta geral à esquerda, com o prazo e quanto falta, e à direita "A receber agora", a meta do mês e os próximos agendados. "Sair" e "Descartar" pedem confirmação também no computador. O celular não muda (capturas comparadas, idênticas).
 - **#32 Landing sem promessa de "comissão"**, e os estilos do painel fechados a quem não está logado.
 - **#38 Landing nova.** `/` mostra para quem é o painel, com demonstração de dados fictícios. A senha fica em `/entrar`. O PR dizia que dependia da aprovação do dono: confirmar antes de publicar.
 
