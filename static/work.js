@@ -24,7 +24,9 @@ async function submitSchedule(e){
  e.preventDefault();const button=e.submitter;button.disabled=true;try{
   // A forma de pagamento nova do cliente vem antes do agendamento (issue #45).
   const change=agendaPayChange(),place=agendaPlaceRow();
-  if(change)await api('/api/workplace-edit',{id:place.id,...change,expected:{mode:place.mode,amount_cents:place.amount_cents},request_key:agendaClientKey});
+  if(centralBusy)throw Error('Aguarde a confirmação em andamento.');
+  // Com o cadastro gravado, a tela passa a mostrar a forma nova: se o agendamento falhar, a nova tentativa não repete a troca.
+  if(change){const result=await api('/api/workplace-edit',{id:place.id,...change,expected:{mode:place.mode,amount_cents:place.amount_cents},request_key:agendaClientKey});state={...state,...result.state};agendaClientKey=crypto.randomUUID();updateEverywhere();updateAgendaPay();}
   await centralCommand({entity:'agenda',action:'create',state:$('agenda-state').value,workplace_id:$('agenda-place').value,date:$('agenda-date').value,start_time:$('agenda-time').value,amount:$('agenda-amount').value,payment_date:$('agenda-payment').value});if($('central-error').hidden)$('schedule-dialog').close();}catch(error){toast(error.message,true);}finally{button.disabled=false;}}
 let agendaPlaceWaiting=false,agendaClientKey=null;
 const centsText=cents=>(cents/100).toFixed(2).replace('.',',');

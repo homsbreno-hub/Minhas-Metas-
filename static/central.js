@@ -119,7 +119,10 @@ function scheduleControls(job){
  if(waiting){
   // O servidor só edita a agenda enquanto o lançamento está agendado.
   if(waiting.status==='scheduled')root.append(centralButton(job.start_time?'Editar horário':'Confirmar horário',()=>openAgendaEditor(job)),centralButton('Editar',()=>openAgendaEditor(job)));
-  if(job.date<=state.date)root.append(centralButton('Não trabalhei',()=>cmd('cancel')));
+  else root.append(node('small','muted-note','Ganhos já registrados: ajustes ficam nos registros.'));
+  // Com turno aberto neste cliente no dia (pelo botão geral), o turno é o destino do trabalho: cancelar a agenda agora deixaria outro lançamento.
+  const running=state.active_shift&&state.active_shift.workplace_id===job.workplace_id&&job.date===state.date;
+  if(job.date<=state.date&&!running)root.append(centralButton('Não trabalhei',()=>cmd('cancel')));
   return root;
  }
  // Já pago antes do trabalho: o por hora só espera o turno; o de valor fixo não tem turno e já está resolvido.

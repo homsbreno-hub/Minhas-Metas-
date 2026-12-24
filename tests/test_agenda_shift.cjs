@@ -172,7 +172,9 @@ test('valor fixo com lancamento ligado aguarda o recebimento antes, no dia e dep
  assert.deepEqual(agendaButtons('fixed-entry',BEFORE),['Confirmar horário','Editar']);
  assert.deepEqual(agendaButtons('fixed-entry',DAY),['Confirmar horário','Editar','Não trabalhei']);
  assert.deepEqual(agendaButtons('fixed-entry',AFTER),['Confirmar horário','Editar','Não trabalhei']);
- assert.deepEqual(agendaButtons('fixed-entry',DAY,{active_shift:liveShift()}),['Confirmar horário','Editar','Não trabalhei']);
+ // Turno aberto neste cliente (pelo botão geral): o turno é o destino do trabalho, então "Não trabalhei" sai até o encerramento.
+ assert.deepEqual(agendaButtons('fixed-entry',DAY,{active_shift:liveShift()}),['Confirmar horário','Editar']);
+ assert.deepEqual(agendaButtons('fixed-entry',DAY,{active_shift:liveShift({workplace_id:'bar-ficticio'})}),['Confirmar horário','Editar','Não trabalhei']);
  // Na lista da agenda (do dia em diante), o status é o do recebimento esperado e não há botão de turno.
  const ui=screen(agendaState('fixed-entry',DAY));ui.run('renderPlaces()');
  assert.ok(ui.texts('schedule').includes(label));
@@ -182,6 +184,7 @@ test('valor fixo com lancamento ligado aguarda o recebimento antes, no dia e dep
  assert.equal(p.scheduleStatus(pending.schedule[0],pending).label,label);
  const pendingUi=screen(pending);const root=pendingUi.run('scheduleControls(state.schedule[0])');
  assert.deepEqual(root.children.filter(n=>n.tag==='button').map(n=>n.textContent),['Não trabalhei']);
+ assert.ok(root.children.some(n=>n.textContent==='Ganhos já registrados: ajustes ficam nos registros.'));
  // Recebido ou cancelado: a regra não vale mais.
  for(const status of ['received','cancelled']){const s=baseState([agendaJob('fixed-entry',DAY)],{ledger:[agendaEntry('fixed-entry',status)]});assert.equal(p.agendaAwaitsPayment(s.schedule[0],s.ledger,s.workplaces),null,status);}
 });

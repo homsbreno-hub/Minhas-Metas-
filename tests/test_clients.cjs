@@ -227,3 +227,18 @@ test('tela: Agendar freelance pergunta como o cliente paga; por hora pede o valo
  assert.deepEqual(calls().map(c=>[c[0],c[1].mode||c[1].workplace_id,c[1].amount]),[['/api/workplace-edit','fixed','200'],['agenda','b1','200']]);
  assert.deepEqual(calls()[0][1].expected,{mode:'hourly',amount_cents:3000});
 });
+
+test('tela: se o lancamento falha depois de trocar a forma, a tela ja mostra o cadastro novo e a nova tentativa nao repete a troca',async()=>{
+ // Revisão: a resposta da troca era descartada; a nova tentativa mandava o cadastro antigo como esperado e era recusada.
+ const ui=screen(clientState()),checked=withRadios(ui,'job-mode'),calls=recordCalls(ui);ui.run("openJob('freelance')");
+ ui.run("api=async(path,data)=>{calls.push([path,JSON.parse(JSON.stringify(data))]);return {state:{workplaces:state.workplaces.map(p=>p.id===data.id?{...p,mode:data.mode,amount_cents:4000}:p)}};};let tries=0;directAction=async p=>{calls.push(['lançamento',p.hours]);if(!tries++)throw Error('Falha simulada');};");
+ const select=ui.elements['job-client'];select.value='id:b2';select.listeners.change();
+ ui.run("setRadio('job-mode','hourly');prefillJobTerms();updateJobClient()");
+ ui.elements['job-rate'].value='40,00';ui.elements['job-hours'].value='3';Object.assign(ui.elements['job-label'],{value:'Evento'});
+ await submit(ui,'job-form');
+ assert.deepEqual(calls().map(c=>c[0]),['/api/workplace-edit','lançamento','aviso']);
+ assert.deepEqual([checked('job-mode'),ui.run("state.workplaces.find(p=>p.id==='b2').mode")],['hourly','hourly']);
+ assert.doesNotMatch(ui.elements['job-client-pay'].textContent,/Isso muda/);
+ await submit(ui,'job-form');
+ assert.deepEqual(calls().map(c=>c[0]),['/api/workplace-edit','lançamento','aviso','lançamento']);
+});
