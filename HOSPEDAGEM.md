@@ -27,6 +27,17 @@ Para restaurar: suspender escritas, guardar uma cópia do estado atual, restaura
 
 A portabilidade está documentada; uma migração real para outro provedor ainda não foi executada nem validada.
 
+## Limite de tentativas de senha
+
+Cinco senhas erradas vindas do mesmo endereço bloqueiam novas tentativas desse endereço por 15 minutos, contados da quinta falha. Tentativas feitas durante o bloqueio são recusadas sem conferir a senha e não mudam o prazo; passado o prazo, a senha correta volta a funcionar e a contagem recomeça. Sessões já abertas não são afetadas. O cálculo da senha acontece fora de qualquer transação de gravação do `access.sqlite3`; a gravação do resultado é curta e confere o limite de novo, para que tentativas simultâneas não passem de cinco.
+
+O endereço vem de uma única função, `client_address` em `cloud_app.py`, que hoje devolve `REMOTE_ADDR`. Pendência a conferir na hospedagem em uso, ainda não verificada:
+
+1. O que chega em `REMOTE_ADDR` nas requisições reais: o endereço do visitante ou o do proxy/balanceador da hospedagem. Se for o do proxy, todos os visitantes dividem a mesma contagem e cinco erros de qualquer pessoa bloqueiam a entrada do proprietário por 15 minutos, podendo ser repetidos a cada novo prazo.
+2. Nesse caso, qual cabeçalho o proxy preenche com o endereço real, se ele substitui ou apenas acrescenta ao valor enviado pelo visitante (e qual posição da lista é a confiável) e se a aplicação pode ser alcançada sem passar pelo proxy.
+
+Só depois dessa conferência trocar a origem do endereço, e somente em `client_address`. Não usar `X-Forwarded-For`, `X-Real-IP` ou `Forwarded` sem essa confirmação: um cabeçalho controlado pelo visitante permite escapar do limite a cada tentativa ou bloquear o endereço de outra pessoa.
+
 ## Ciclo mensal pelo painel
 
 Os botões de meta ficam no painel autenticado. No último dia do mês (America/Sao_Paulo), o proprietário pode encerrar esse mês e cadastrar o seguinte. Após a virada, o mês anterior ainda pode ser encerrado; o novo mês passa a vigente. Nenhum mês é encerrado automaticamente.

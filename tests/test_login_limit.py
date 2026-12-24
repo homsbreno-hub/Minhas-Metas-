@@ -286,5 +286,43 @@ class HttpMessagesTest(HttpLoginCase):
         self.assertTrue(self.auth.valid(cookie[SESSION_COOKIE].value))
 
 
+class ClientAddressTest(HttpLoginCase):
+    def test_address_comes_from_the_connection_and_never_from_visitor_headers(self):
+        env = {'REMOTE_ADDR': ADDRESS, 'HTTP_X_FORWARDED_FOR': '192.0.2.1, 192.0.2.2', 'HTTP_X_REAL_IP': '192.0.2.3',
+               'HTTP_FORWARDED': 'for=192.0.2.4', 'HTTP_CLIENT_IP': '192.0.2.5'}
+        self.assertEqual(cloud_app.client_address(env), ADDRESS)
+        self.assertEqual(cloud_app.client_address({'HTTP_X_FORWARDED_FOR': '192.0.2.1'}), 'unknown')
+        self.assertTrue(cloud_app.client_address.__doc__ and 'REMOTE_ADDR' in cloud_app.client_address.__doc__)
+
+    def test_changing_a_forwarded_header_does_not_escape_the_limit(self):
+        for index in range(5):
+            self.assertEqual(self.enter(WRONG, HTTP_X_FORWARDED_FOR='192.0.2.%d' % index)['body'], {'error': WRONG_MESSAGE})
+        self.assertEqual(self.enter(PASSWORD, HTTP_X_FORWARDED_FOR='192.0.2.99')['body'], {'error': BLOCKED_MESSAGE})
+
+    def test_forging_the_owner_address_in_a_header_does_not_block_the_owner(self):
+        for _ in range(6):
+            self.enter(WRONG, HTTP_X_FORWARDED_FOR=OTHER_ADDRESS, HTTP_X_REAL_IP=OTHER_ADDRESS)
+        self.assertEqual(self.enter(PASSWORD, OTHER_ADDRESS)['status'], 200)
+
+    def test_login_route_takes_the_address_only_from_client_address(self):
+        seen = []
+
+        def fixed(environ):
+            seen.append(environ.get('REMOTE_ADDR'))
+            return 'endereco-ficticio'
+        with patch.object(cloud_app, 'client_address', fixed):
+            for index in range(5):
+                self.enter(WRONG, '198.51.100.%d' % index)
+            blocked = self.enter(PASSWORD, '198.51.100.200')
+        self.assertEqual(blocked['body'], {'error': BLOCKED_MESSAGE})
+        self.assertEqual(len(seen), 6)
+        self.assertEqual(self.enter(PASSWORD, '198.51.100.200')['status'], 200)
+
+    def test_request_without_address_still_counts_in_a_shared_bucket(self):
+        for _ in range(5):
+            self.enter(WRONG, None)
+        self.assertEqual(self.enter(PASSWORD, None)['body'], {'error': BLOCKED_MESSAGE})
+
+
 if __name__ == '__main__':
     unittest.main()

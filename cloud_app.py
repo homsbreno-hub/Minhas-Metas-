@@ -30,6 +30,20 @@ LOGIN_BLOCK_SECONDS=15*60
 WRONG_PASSWORD='Não foi possível entrar. Confira sua senha.'
 TOO_MANY_ATTEMPTS='Muitas tentativas. Aguarde 15 minutos antes de tentar novamente.'
 
+def client_address(environ):
+    """Endereço que identifica quem está tentando a senha; único ponto em que o limite de tentativas obtém essa informação.
+
+    Hoje devolve REMOTE_ADDR, o endereço da conexão recebida pelo servidor WSGI. Atrás de um proxy da hospedagem esse
+    valor pode ser o do próprio proxy: nesse caso todos os visitantes dividem a mesma contagem e cinco erros de um
+    visitante bloqueiam o proprietário por 15 minutos.
+
+    Não trocar por cabeçalhos como X-Forwarded-For, X-Real-IP ou Forwarded sem antes conferir, na hospedagem em uso,
+    qual cabeçalho o proxy sobrescreve com o endereço real e que ele descarta o valor enviado pelo visitante. Um
+    cabeçalho que o visitante controla permitiria escapar do limite a cada tentativa ou bloquear o endereço de outra
+    pessoa. Quando isso estiver conferido, a troca é feita somente aqui.
+    """
+    return environ.get('REMOTE_ADDR','unknown')
+
 class CloudAgent:
     """Apenas a API configurada na hospedagem. Não procura login ou executável local."""
     available=False
@@ -192,7 +206,7 @@ class CloudApplication:
                     data=json.loads(raw)
                     if not isinstance(data,dict):raise ValueError('Envio inválido.')
                     if path=='/entrar' or (path=='/' and not owner):
-                        new_token=self.auth.login(data.get('password'),environ.get('REMOTE_ADDR','unknown'))
+                        new_token=self.auth.login(data.get('password'),client_address(environ))
                         request.respond({'ok':True},extra={'Set-Cookie':self.cookie(new_token)})
                     elif not owner:request.respond({'error':'Entre no seu painel para alterar registros.'},401)
                     elif path=='/sair':
