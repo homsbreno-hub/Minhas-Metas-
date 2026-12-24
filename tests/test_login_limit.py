@@ -25,6 +25,7 @@ ADDRESS = '198.51.100.7'
 OTHER_ADDRESS = '203.0.113.20'
 WRONG_MESSAGE = 'Não foi possível entrar. Confira sua senha.'
 BLOCKED_MESSAGE = 'Muitas tentativas. Aguarde 15 minutos antes de tentar novamente.'
+BUSY_MESSAGE = 'Há muitas tentativas de entrada ao mesmo tempo. Aguarde alguns segundos e tente novamente.'
 REAL_PBKDF2 = hashlib.pbkdf2_hmac
 
 
@@ -86,6 +87,40 @@ class LoginCase(unittest.TestCase):
         with closing(sqlite3.connect(self.auth.path)) as db:
             return db.execute('SELECT COUNT(*) FROM sessions').fetchone()[0]
 
+    def checking(self):
+        """Tentativas com o cálculo da senha em andamento, por endereço."""
+        with closing(sqlite3.connect(self.auth.path)) as db:
+            return db.execute('SELECT COUNT(*) FROM checking').fetchone()[0]
+
+    def burst(self, total, password=WRONG, remote=ADDRESS, attempt=None):
+        """``total`` tentativas ao mesmo tempo. As que chegam ao cálculo da senha ficam nele até as demais terem
+        sido respondidas: é o pior caso para o custo, com todas as vagas ocupadas."""
+        attempt = attempt or (lambda: self.attempt(password, 0, remote))
+        slots = cloud_app.LOGIN_ATTEMPTS
+        together, others_answered, results, lock = threading.Barrier(slots, timeout=5), threading.Event(), [], threading.Lock()
+
+        def hold(checking):
+            together.wait()
+            others_answered.wait(5)
+        self.during_hash = hold
+
+        def run():
+            try:
+                result = attempt()
+            except Exception as error:  # barreira quebrada ou banco ocupado: a tentativa ficou presa
+                result = ('preso', type(error).__name__)
+            with lock:
+                results.append(result)
+                if len(results) >= total - slots:
+                    others_answered.set()
+        threads = [threading.Thread(target=run) for _ in range(total)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(30)
+        self.during_hash = None
+        return results
+
     def write_lock_is_free(self):
         """Outra conexão consegue iniciar uma gravação agora, sem esperar?"""
         db = sqlite3.connect(self.auth.path, timeout=0)
@@ -132,25 +167,60 @@ class RealCostHashTest(LoginCase):
 
 class SimultaneousAttemptsTest(LoginCase):
     def test_burst_of_simultaneous_wrong_passwords_stops_at_the_fifth(self):
-        barrier = threading.Barrier(8, timeout=5)
-        self.during_hash = lambda password: barrier.wait()
-        results = []
-
-        def run():
-            try:
-                results.append(self.attempt(WRONG, 0))
-            except Exception as error:  # barreira quebrada ou banco ocupado: a tentativa ficou presa na fila
-                results.append(('preso', type(error).__name__))
-        threads = [threading.Thread(target=run) for _ in range(8)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join(30)
-        self.assertEqual(sorted(results), [('recusado', BLOCKED_MESSAGE)] * 3 + [('recusado', WRONG_MESSAGE)] * 5)
+        results = self.burst(8)
+        self.assertEqual(sorted(results), [('recusado', BUSY_MESSAGE)] * 3 + [('recusado', WRONG_MESSAGE)] * 5)
         self.assertEqual(self.attempts(), [(5, 900.0)])
-        self.during_hash = None
         self.assertEqual(self.attempt(PASSWORD, 1), ('recusado', BLOCKED_MESSAGE))
         self.assertEqual(self.sessions(), 0)
+
+    def test_burst_computes_the_password_only_for_the_attempts_that_fit_the_limit(self):
+        """Antes, as 16 calculavam o PBKDF2 para só 5 serem avaliadas: custo de CPU sem limite por endereço."""
+        results = self.burst(16)
+        self.assertEqual(len(self.hashed), 5)
+        self.assertEqual(sorted(results), [('recusado', BUSY_MESSAGE)] * 11 + [('recusado', WRONG_MESSAGE)] * 5)
+        self.assertEqual((self.attempts(), self.sessions(), self.checking()), ([(5, 900.0)], 0, 0))
+        self.assertEqual(self.attempt(PASSWORD, 1), ('recusado', BLOCKED_MESSAGE))
+        self.assertEqual(len(self.hashed), 5)
+
+    def occupy(self, started, remote=ADDRESS):
+        """Cinco cálculos em andamento para o endereço, como os deixados por pedidos ainda sendo atendidos."""
+        with closing(sqlite3.connect(self.auth.path)) as db, db:
+            bucket = hashlib.sha256((SALT.hex() + remote).encode()).hexdigest()
+            for index in range(5):
+                db.execute('INSERT INTO checking VALUES(?,?,?)', ('vaga-%d' % index, bucket, started))
+
+    def test_slots_taken_by_one_address_do_not_affect_another(self):
+        self.occupy(0.0)
+        self.assertEqual(self.attempt(PASSWORD, 1), ('recusado', BUSY_MESSAGE))
+        status, token = self.attempt(PASSWORD, 1, OTHER_ADDRESS)
+        self.assertEqual(status, 'ok')
+        self.assertTrue(self.auth.valid(token, 2))
+        self.assertEqual((self.hashed, self.attempts(), self.checking()), ([PASSWORD], [], 5))
+
+    def test_slot_is_released_whatever_the_outcome(self):
+        self.assertEqual(self.attempt(WRONG, 0), ('recusado', WRONG_MESSAGE))
+        self.assertEqual(self.checking(), 0)
+        self.assertEqual(self.attempt(PASSWORD, 1)[0], 'ok')
+        self.assertEqual(self.checking(), 0)
+        self.wrong_attempts(4, start=2, step=1)
+        inner = self.meanwhile(WRONG, 6)
+        self.assertEqual(self.attempt(PASSWORD, 7), ('recusado', BLOCKED_MESSAGE))  # terminou depois da quinta falha
+        self.assertEqual((inner, self.checking()), ([('recusado', WRONG_MESSAGE)], 0))
+
+        def broken(checking):
+            raise RuntimeError('falha simulada no cálculo')
+        self.during_hash = broken
+        with self.assertRaisesRegex(RuntimeError, 'falha simulada'):
+            self.auth.login(WRONG, OTHER_ADDRESS, 8)
+        self.assertEqual(self.checking(), 0)
+
+    def test_slots_left_by_a_worker_that_died_expire(self):
+        self.occupy(1000.0)
+        self.assertEqual(self.attempt(PASSWORD, 1010), ('recusado', BUSY_MESSAGE))
+        self.assertEqual(self.hashed, [])
+        status, token = self.attempt(PASSWORD, 1000 + cloud_app.LOGIN_CHECK_SECONDS)
+        self.assertEqual(status, 'ok')
+        self.assertEqual(self.checking(), 0)
 
     def test_correct_password_that_finishes_after_the_fifth_failure_is_refused(self):
         self.wrong_attempts(4, step=1)
@@ -268,6 +338,15 @@ class HttpLoginCase(LoginCase):
             result.update(status=int(status.split()[0]), headers=dict(response_headers))
         result['body'] = json.loads(b''.join(self.app(env, start)))
         return result
+
+
+class HttpBurstTest(HttpLoginCase):
+    def test_http_burst_gets_a_clear_answer_and_no_session(self):
+        answers = self.burst(12, attempt=lambda: (lambda r: (r['status'], r['body'].get('error'), 'Set-Cookie' in r['headers']))(self.enter(WRONG)))
+        self.assertEqual(sorted(answers), [(400, BUSY_MESSAGE, False)] * 7 + [(400, WRONG_MESSAGE, False)] * 5)
+        self.assertEqual((len(self.hashed), self.sessions(), self.checking()), (5, 0, 0))
+        blocked = self.enter(PASSWORD)
+        self.assertEqual((blocked['status'], blocked['body']), (400, {'error': BLOCKED_MESSAGE}))
 
 
 class HttpMessagesTest(HttpLoginCase):
