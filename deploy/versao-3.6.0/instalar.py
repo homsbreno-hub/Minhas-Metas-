@@ -12,9 +12,14 @@ A 3.6.0 não tem migração de banco. Ordem, com parada em qualquer falha:
  5. backup do código atual;
  6. ensaio numa CÓPIA do banco: a aplicação nova sobe (wsgi.py) e /health responde. Tabelas financeiras e esquema
     precisam ficar idênticos, sem backup novo em data/backups (só uma migração faria um);
- 7. troca só os arquivos do manifesto (gravação atômica) e confere os sha256;
- 8. a aplicação nova sobe uma vez sobre a base real e as mesmas conferências são refeitas.
-Se a etapa 7 ou 8 falhar, o código anterior volta sozinho.
+ 7. grava o marcador ``instalacao-em-andamento.json`` na pasta do backup, troca só os arquivos do manifesto (gravação
+    atômica) e confere os sha256;
+ 8. a aplicação nova sobe uma vez sobre a base real, as mesmas conferências são refeitas e só então o marcador sai.
+Se a etapa 7 ou 8 falhar, o código anterior volta sozinho, arquivo por arquivo. Se nem isso for possível (disco cheio, por
+exemplo), o instalador lista os arquivos que ficaram na versão nova e manda rodar reverter.py com a pasta do backup.
+Se o instalador morrer na etapa 8 (console fechado), a próxima execução encontra o marcador e refaz a conferência final
+em vez de responder "já está instalada". Arquivos da 3.6.0 misturados com os da 3.5.0 (instalação interrompida no meio da
+troca) param a instalação com a indicação do backup da tentativa anterior.
 """
 import argparse
 import json
@@ -33,6 +38,8 @@ from arquivos import (FILES, NEW_FILES, PREVIOUS, SCRIPTS, VERSION, auxiliary_co
                       opening_problems, safe_path, schema_350_problems, schema_summary, sha256)
 
 DEFAULT_ROOT = '/home/Behoms/metas'
+# Na pasta do backup, do início da troca dos arquivos até o fim da conferência na base real.
+INSTALL_MARKER = 'instalacao-em-andamento.json'
 REQUIRED = ('wsgi.py', 'config.json', 'data/metas.sqlite3', 'data/config.json', 'data/deployment.json', 'data/owner-auth.json')
 # Sobe a aplicação como a hospedagem faz no Reload (importa wsgi.py): o Store abre a base e reconcilia a agenda; depois a
 # aplicação precisa responder /health.
@@ -62,12 +69,19 @@ class InstallError(RuntimeError):
 def atomic_write(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + '.instalar-tmp')
-    with temporary.open('wb') as output:
-        output.write(data)
-        output.flush()
-        os.fsync(output.fileno())
-    temporary.chmod(0o644)
-    os.replace(temporary, path)
+    try:
+        with temporary.open('wb') as output:
+            output.write(data)
+            output.flush()
+            os.fsync(output.fileno())
+        temporary.chmod(0o644)
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            temporary.unlink()  # não deixa o temporário ocupando o disco que acabou
+        except OSError:
+            pass
+        raise
 
 
 def read_package(archive):
@@ -111,11 +125,44 @@ def check_root(root):
         raise InstallError(f'{root} não parece a pasta da aplicação publicada (falta: {", ".join(missing)}). Nada foi alterado.')
 
 
-def diverged(root, baseline):
-    """Arquivos no ar que não batem com o pacote 3.5.0, mais os arquivos da 3.6.0 que não deveriam existir ainda."""
-    different = [name for name, digest in baseline.items() if not (root / name).is_file() or sha256((root / name).read_bytes()) != digest]
+def diverged(root, baseline, installed):
+    """Arquivos no ar que não batem com o pacote 3.5.0, em dois grupos: (mudados à mão, já iguais aos da 3.6.0).
+
+    O segundo grupo é sobra de uma instalação interrompida: o código está misturado e quem resolve é o reverter.py com o
+    backup daquela tentativa, não o --aceitar-divergencia (que gravaria o código misturado como "anterior").
+    """
+    def current(name):
+        return sha256((root / name).read_bytes()) if (root / name).is_file() else None
+
+    different = [name for name, digest in baseline.items() if current(name) != digest]
     different += [name for name in NEW_FILES if name not in baseline and (root / name).exists()]
-    return sorted(different)
+    partial = sorted(name for name in different if current(name) is not None and current(name) == installed.get(name))
+    return sorted(set(different) - set(partial)), partial
+
+
+def install_backups(backups):
+    """Pastas de backup das instalações desta versão, da mais antiga para a mais recente."""
+    return sorted(p for p in backups.glob(f'antes-{VERSION}-*') if (p / 'reversao.json').is_file()) if backups.is_dir() else []
+
+
+def restore_previous(root, replaced, previous):
+    """Devolve o código anterior arquivo por arquivo, sem parar no primeiro erro. Devolve os que ficaram na versão nova."""
+    for name in reversed(replaced):
+        try:
+            if previous[name] is None:
+                (root / name).unlink(missing_ok=True)
+            else:
+                atomic_write(root / name, previous[name])
+        except OSError:
+            pass  # conferido abaixo
+
+    def back(name):
+        try:
+            return (root / name).read_bytes() == previous[name] if previous[name] is not None else not (root / name).exists()
+        except OSError:
+            return False
+
+    return sorted(name for name in replaced if not back(name))
 
 
 def run_startup(python, code):
@@ -209,6 +256,83 @@ def trial(python, root, backup, payload, before, schema_before):
         shutil.rmtree(place, ignore_errors=True)  # cópia com dados privados e senha: só o backup fica
 
 
+def revert_command(backup):
+    return f'python3.13 "{Path(__file__).resolve().parent / "reverter.py"}" "{backup}"'
+
+
+def finish(backup, root, manifest, payload, package_sha, python, real, state, out, resumed=False):
+    """Recibo, permissões, fim do marcador e o resumo no console, depois da conferência na base real."""
+    database = root / 'data' / 'metas.sqlite3'
+    schema_before = state['esquema_antes']
+    previous_commit = manifest['versao_anterior']['commit']
+    different = state['divergencias_aceitas']
+    same = not real['problemas']
+    receipt = {'status': 'instalado_aguardando_reload' if same else 'instalado_conferir_divergencia',
+               'versao': VERSION, 'commit': manifest['commit'], 'pacote_sha256': package_sha, 'backup': str(backup),
+               'versao_anterior': manifest['versao_anterior'], 'divergencias_aceitas': different,
+               'python': sys.version.split()[0] if python == sys.executable else python,
+               'arquivos_atualizados': len(payload), 'arquivos_alterados': manifest.get('alterados', []),
+               'arquivos_novos': state['arquivos_novos'], 'conferencia_final_retomada': resumed,
+               'arquivos_no_backup_de_codigo': state['arquivos_no_backup_de_codigo'], 'financeiro_igual': same, 'esquema_igual': True,
+               'integridade': 'ok',
+               'esquema': {k: schema_before[k] for k in ('hash', 'indices', 'schema_clientes')} | {'tabelas': len(schema_before['tabelas'])},
+               'financeiro': real['financeiro'],
+               'auxiliares_antes': state['auxiliares_antes'], 'auxiliares_no_ensaio': state['auxiliares_no_ensaio'],
+               'auxiliares_depois': auxiliary_counts(database)}
+    (backup / 'recibo.json').write_text(json.dumps(receipt, indent=2, ensure_ascii=False) + '\n')
+    (backup / INSTALL_MARKER).unlink(missing_ok=True)
+    for path in [backup, *backup.rglob('*')]:
+        path.chmod(0o700 if path.is_dir() else 0o600)
+    out(json.dumps({k: v for k, v in receipt.items() if k != 'financeiro'}, ensure_ascii=False))
+    ledger = real['financeiro'].get('ledger', {})
+    resumed_line = ('\n - instalação interrompida retomada: os arquivos já estavam trocados; conferência final refeita sobre a base real'
+                    if resumed else '')
+    out(f'''
+Conferências:{resumed_line}
+ - código no ar antes: {PREVIOUS} (commit {previous_commit[:7]}){' com divergências aceitas: ' + ', '.join(different) if different else ', sem divergência'}
+ - pacote {package_sha[:12]}…: {len(payload)} arquivos gravados, sha256 conferidos; mudam em relação à {PREVIOUS}: {', '.join(receipt['arquivos_alterados']) or 'nenhum'}
+ - ensaio na cópia da base: aplicação nova subiu, esquema e financeiro iguais, nenhum backup novo
+ - base real: esquema igual ao da {PREVIOUS} ({len(schema_before['tabelas'])} tabelas, schema_clientes={schema_before['schema_clientes']}), sem migração
+ - lançamentos: {ledger.get('linhas', 0)} linha(s), financeiro {'igual ao de antes' if same else 'DIFERENTE do de antes'}; integridade ok''')
+    if not same:
+        out('ATENÇÃO: as tabelas financeiras mudaram entre o backup e a conferência final. O ensaio não mudou nada, então '
+            'provavelmente houve uso do painel durante a instalação. Compare recibo.json com o painel antes de seguir.')
+    out(f'''
+Próximos passos:
+ 1. Aba Web do PythonAnywhere: botão Reload.
+ 2. Conferir (ROTEIRO.md, seção 4): página pública 200, /api/state sem sessão 401, login, Início no computador e no celular.
+ 3. Para voltar: {revert_command(backup)} e Reload. O banco não precisa de nada.
+Backup desta instalação: {backup}''')
+    return receipt
+
+
+def resume(backup, root, manifest, payload, package_sha, python, out):
+    """Os arquivos já são os da 3.6.0, mas a instalação morreu antes de conferir a base real: refaz a conferência final."""
+    try:
+        state = json.loads((backup / INSTALL_MARKER).read_text())
+    except (OSError, ValueError):
+        raise InstallError(f'O marcador de instalação em {backup} está ilegível. Não faça Reload; rode {revert_command(backup)} '
+                           'e avise o responsável.') from None
+    if state.get('pacote_sha256') != package_sha:
+        raise InstallError(f'A instalação interrompida em {backup} foi feita com outro pacote. Não faça Reload; rode '
+                           f'{revert_command(backup)} e instale de novo.')
+    out(f'Instalação anterior interrompida antes da conferência final ({backup}). Refazendo a conferência sobre a base real.')
+    before, schema_before = financial_summary(backup / 'metas.sqlite3'), schema_summary(backup / 'metas.sqlite3')
+    if schema_before != state['esquema_antes']:
+        raise InstallError(f'O banco do backup {backup} não corresponde ao registrado. Não faça Reload; avise o responsável.')
+    failure = run_startup(python, root)
+    if failure:
+        raise InstallError(f'A aplicação nova não subiu sobre a base real ({failure}). O código no ar é o da {VERSION}, sem conferência: '
+                           f'NÃO faça Reload. Rode {revert_command(backup)} e avise o responsável.')
+    real = check_opening(root / 'data', set(state['backups_conhecidos']), before, schema_before, 'base real')
+    structural = [p for p in real['problemas'] if not p.startswith('tabelas financeiras mudaram')]
+    if structural:
+        raise InstallError('Na base real, a abertura pela versão nova não passou nas conferências: ' + '; '.join(structural)
+                           + f'. O código no ar é o da {VERSION}: NÃO faça Reload. Rode {revert_command(backup)} e avise o responsável; '
+                           f'o banco de antes está em {backup / "metas.sqlite3"}.')
+    return finish(backup, root, manifest, payload, package_sha, python, real, state, out, resumed=True)
+
+
 def install(archive, root=DEFAULT_ROOT, backups=None, accept_divergence=False, python=None, out=print):
     archive, root = Path(archive).resolve(), Path(root).resolve()
     backups = Path(backups).resolve() if backups else root.parent / 'backups'
@@ -218,10 +342,21 @@ def install(archive, root=DEFAULT_ROOT, backups=None, accept_divergence=False, p
     check_root(root)
     data = root / 'data'
     database = data / 'metas.sqlite3'
+    attempts = install_backups(backups)
     if all((root / name).is_file() and (root / name).read_bytes() == content for name, content in payload.items()):
+        if attempts and (attempts[-1] / INSTALL_MARKER).is_file():
+            return resume(attempts[-1], root, manifest, payload, package_sha, python, out)
         raise InstallError(f'A versão {VERSION} deste pacote já está instalada. Nada foi alterado.')
     previous_commit = manifest['versao_anterior']['commit']
-    different = diverged(root, manifest['base_publicada'])
+    installed = {name: item['sha256'] for name, item in manifest['arquivos'].items()}
+    different, partial = diverged(root, manifest['base_publicada'], installed)
+    if partial:
+        where = (f'rode {revert_command(attempts[-1])} (backup da tentativa anterior)' if attempts else
+                 f'nenhum backup antes-{VERSION}-* foi encontrado em {backups}: avise o responsável')
+        raise InstallError(f'O código no ar está misturado: estes arquivos já são os da {VERSION}, sobra de uma instalação interrompida: '
+                           + ', '.join(partial) + f'. Não faça Reload; {where} e depois instale de novo. '
+                           + (('Há também arquivos mudados à mão: ' + ', '.join(different) + '. ') if different else '')
+                           + 'Nada foi alterado.')
     if different and not accept_divergence:
         raise InstallError(f'O código no ar não é o do pacote {PREVIOUS} (commit {previous_commit[:7]}). Pode ser uma correção feita direto '
                            f'na hospedagem, que esta instalação apagaria, ou a {PREVIOUS} ainda não publicada. Arquivos: ' + ', '.join(different)
@@ -245,7 +380,13 @@ def install(archive, root=DEFAULT_ROOT, backups=None, accept_divergence=False, p
                             'sha256_instalado': manifest['arquivos'][name]['sha256']} for name, content in previous.items()},
     }, indent=2, ensure_ascii=False) + '\n')
     rehearsal = trial(python, root, backup, payload, before, schema_before)
-    known = data_backups(data)
+    state = {'etapa': 'troca dos arquivos e conferência na base real', 'pacote_sha256': package_sha, 'raiz': str(root),
+             'esquema_antes': schema_before, 'backups_conhecidos': sorted(data_backups(data)), 'divergencias_aceitas': different,
+             'arquivos_novos': [n for n in NEW_FILES if previous[n] is None], 'arquivos_no_backup_de_codigo': saved,
+             'auxiliares_antes': aux_before, 'auxiliares_no_ensaio': rehearsal['auxiliares']}
+    # Sai só depois da conferência na base real (ou da volta completa do código): se o processo morrer no meio, a próxima
+    # execução sabe que a conferência final não foi feita.
+    atomic_write(backup / INSTALL_MARKER, (json.dumps(state, indent=2, ensure_ascii=False) + '\n').encode())
     replaced = []
     try:
         for name, content in payload.items():
@@ -258,53 +399,25 @@ def install(archive, root=DEFAULT_ROOT, backups=None, accept_divergence=False, p
         if failure:
             raise InstallError(f'A aplicação nova não subiu sobre a base real ({failure}). O código anterior foi restaurado e o site '
                                'segue na versão anterior. Guarde a pasta do backup e avise o responsável.')
-        real = check_opening(data, known, before, schema_before, 'base real')
+        real = check_opening(data, set(state['backups_conhecidos']), before, schema_before, 'base real')
         structural = [p for p in real['problemas'] if not p.startswith('tabelas financeiras mudaram')]
         if structural:
             raise InstallError('Na base real, a abertura pela versão nova não passou nas conferências: ' + '; '.join(structural)
                                + f'. O código anterior foi restaurado, mas a base real pode ter mudado: NÃO faça Reload antes de falar '
                                f'com o responsável. O banco de antes está em {backup / "metas.sqlite3"}.')
-    except BaseException:
-        for name in reversed(replaced):
-            if previous[name] is None:
-                (root / name).unlink(missing_ok=True)
-            else:
-                atomic_write(root / name, previous[name])
+    except BaseException as error:
+        mixed = restore_previous(root, replaced, previous)
+        if mixed:
+            cause = str(error)[:200] if isinstance(error, InstallError) else f'{type(error).__name__}: {str(error)[:200]}'
+            raise InstallError(f'A instalação parou ({cause}) e o código anterior NÃO pôde ser restaurado: o código no ar está misturado. '
+                               f'Ainda na versão {VERSION}: ' + ', '.join(mixed) + '. NÃO faça Reload. Resolva a causa (por exemplo, '
+                               f'libere espaço em disco) e rode {revert_command(backup)}.') from error
+        try:
+            (backup / INSTALL_MARKER).unlink(missing_ok=True)
+        except OSError:
+            pass
         raise
-    same = not real['problemas']
-    receipt = {'status': 'instalado_aguardando_reload' if same else 'instalado_conferir_divergencia',
-               'versao': VERSION, 'commit': manifest['commit'], 'pacote_sha256': package_sha, 'backup': str(backup),
-               'versao_anterior': manifest['versao_anterior'], 'divergencias_aceitas': different,
-               'python': sys.version.split()[0] if python == sys.executable else python,
-               'arquivos_atualizados': len(payload), 'arquivos_alterados': manifest.get('alterados', []),
-               'arquivos_novos': [n for n in NEW_FILES if previous[n] is None],
-               'arquivos_no_backup_de_codigo': saved, 'financeiro_igual': same, 'esquema_igual': True, 'integridade': 'ok',
-               'esquema': {k: schema_before[k] for k in ('hash', 'indices', 'schema_clientes')} | {'tabelas': len(schema_before['tabelas'])},
-               'financeiro': real['financeiro'],
-               'auxiliares_antes': aux_before, 'auxiliares_no_ensaio': rehearsal['auxiliares'], 'auxiliares_depois': auxiliary_counts(database)}
-    (backup / 'recibo.json').write_text(json.dumps(receipt, indent=2, ensure_ascii=False) + '\n')
-    for path in [backup, *backup.rglob('*')]:
-        path.chmod(0o700 if path.is_dir() else 0o600)
-    out(json.dumps({k: v for k, v in receipt.items() if k != 'financeiro'}, ensure_ascii=False))
-    ledger = real['financeiro'].get('ledger', {})
-    out(f'''
-Conferências:
- - código no ar antes: {PREVIOUS} (commit {previous_commit[:7]}){' com divergências aceitas: ' + ', '.join(different) if different else ', sem divergência'}
- - pacote {package_sha[:12]}…: {len(payload)} arquivos gravados, sha256 conferidos; mudam em relação à {PREVIOUS}: {', '.join(receipt['arquivos_alterados']) or 'nenhum'}
- - ensaio na cópia da base: aplicação nova subiu, esquema e financeiro iguais, nenhum backup novo
- - base real: esquema igual ao da {PREVIOUS} ({len(schema_before['tabelas'])} tabelas, schema_clientes={schema_before['schema_clientes']}), sem migração
- - lançamentos: {ledger.get('linhas', 0)} linha(s), financeiro {'igual ao de antes' if same else 'DIFERENTE do de antes'}; integridade ok''')
-    if not same:
-        out('ATENÇÃO: as tabelas financeiras mudaram entre o backup e a conferência final. O ensaio não mudou nada, então '
-            'provavelmente houve uso do painel durante a instalação. Compare recibo.json com o painel antes de seguir.')
-    here = Path(__file__).resolve().parent
-    out(f'''
-Próximos passos:
- 1. Aba Web do PythonAnywhere: botão Reload.
- 2. Conferir (ROTEIRO.md, seção 5): página pública 200, /api/state sem sessão 401, login, Início no computador e no celular.
- 3. Para voltar: python3 "{here / 'reverter.py'}" "{backup}" e Reload. O banco não precisa de nada.
-Backup desta instalação: {backup}''')
-    return receipt
+    return finish(backup, root, manifest, payload, package_sha, python, real, state, out)
 
 
 def main(argv=None):

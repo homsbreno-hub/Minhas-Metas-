@@ -6,6 +6,7 @@ Uso (no console da hospedagem):
 Os arquivos que a instalação trocou voltam ao conteúdo de antes (conferido pelo sha256 gravado no backup). Os que ela
 criou (``NEW_FILES``; nenhum nesta versão) são removidos. Se algum arquivo mudou depois da instalação (correção feita
 direto na hospedagem), a reversão para e lista os arquivos; --forcar segue mesmo assim.
+Serve também para desfazer uma instalação interrompida (código misturado ou sem a conferência final).
 
 A 3.6.0 não migra o banco, então não há passo de banco: depois deste script, basta o Reload. O script só lê o esquema,
 sem alterar nada, para confirmar que ele continua igual ao de antes da instalação.
@@ -18,7 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from arquivos import FILES, NEW_FILES, PREVIOUS, VERSION, safe_path, schema_summary, sha256  # noqa: E402
-from instalar import atomic_write  # noqa: E402
+from instalar import INSTALL_MARKER, atomic_write  # noqa: E402
 
 
 class RevertError(RuntimeError):
@@ -69,6 +70,10 @@ def revert(backup, root=None, force=False, out=print):
     wrong = [name for name, data in restore.items() if (root / name).read_bytes() != data]
     if wrong:
         raise RevertError('Arquivos não ficaram iguais ao backup: ' + ', '.join(wrong) + '. Rode a reversão de novo.')
+    try:
+        (backup / INSTALL_MARKER).unlink(missing_ok=True)  # instalação interrompida: a conferência final não vai mais acontecer
+    except OSError:
+        pass
     try:
         same_schema = schema_summary(root / 'data' / 'metas.sqlite3')['hash'] == (record.get('esquema_antes') or {}).get('hash')
     except Exception:  # leitura só informativa: a reversão do código já terminou

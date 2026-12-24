@@ -120,6 +120,11 @@ def build(repo, commit, commit_previous):
     when = git(repo, 'show', '-s', '--format=%cI', sha).stdout.decode().strip()
     if not all(safe_path(name) for name in FILES):
         raise SystemExit('A lista do pacote tem um caminho proibido.')
+    # A lista usada aqui (FILES) vem do arquivos.py desta pasta; o que vai no pacote, com instalador e reversão, é o do commit.
+    # Os dois têm de ser o mesmo arquivo, senão o pacote sairia com uma lista e o instalador conferiria outra.
+    if read_commit(repo, sha, [OWN_LIST])[OWN_LIST] != (Path(__file__).resolve().parent / 'arquivos.py').read_bytes():
+        raise SystemExit(f'{OWN_LIST} da pasta de trabalho é diferente do commit {sha[:7]}. Gere o pacote com a pasta no mesmo commit '
+                         f'(git switch --detach {sha[:7]}) ou faça commit da lista antes.')
     baseline, record = published_baseline(repo, sha, sha_previous)
     code = read_commit(repo, sha, list(FILES))
     scripts = read_commit(repo, sha, list(SCRIPT_SOURCES.values()))

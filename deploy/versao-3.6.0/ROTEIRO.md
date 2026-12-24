@@ -38,7 +38,8 @@ python3 deploy/versao-3.6.0/gerar_pacote.py --commit main --commit-350 4caafd9 -
 - um commit que já tenha `deploy/versao-3.6.0/arquivos.py` (não é o da 3.5.0) ou que não tenha a lista da 3.5.0;
 - um commit da 3.5.0 que não esteja na história da `main` usada;
 - uma `main` sem `deploy/versao-3.5.0/publicacao.json`, ou um commit diferente do registrado nele (por exemplo, `f95ae35`, o do ensaio);
-- uma `main` em que nenhum arquivo do pacote mude em relação à 3.5.0 (a #30 ainda não entrou).
+- uma `main` em que nenhum arquivo do pacote mude em relação à 3.5.0 (a #30 ainda não entrou);
+- uma pasta de trabalho cuja `deploy/versao-3.6.0/arquivos.py` seja diferente da do commit usado (a lista do pacote e a do instalador têm de ser a mesma).
 
 A saída mostra o nome do pacote (`minhas-metas-3.6.0-<commit>.zip`), o `sha256`, `"arquivos": 43`, `"alterados": ["static/display-mode.css", "static/display-mode.js"]` (mais o que a #11 mudar) e `"versao_anterior"` com a 3.5.0, o commit `4caafd9…` e 43 arquivos. O mesmo sha256 fica em `dist/<pacote>.zip.sha256`. Rodar de novo gera exatamente o mesmo sha256. A pasta `dist/` fica fora do Git.
 
@@ -64,8 +65,10 @@ O instalador para na primeira falha. Em ordem, ele:
 4. faz o backup do banco pela API do SQLite, com as gravações suspensas só durante a cópia, conferido com `PRAGMA integrity_check` e com o resumo financeiro e o esquema lidos na mesma trava;
 5. faz o backup do código atual;
 6. **ensaio numa cópia do banco:** a aplicação nova sobe (pelo `wsgi.py`, como no Reload) e `/health` responde. Depois, confere que as tabelas financeiras ficaram idênticas (todas as colunas), que o esquema inteiro ficou idêntico (tabelas, colunas, índices e gatilhos) e que nenhum backup novo apareceu em `data/backups` (só uma migração faria um). A cópia é apagada no fim;
-7. troca os 43 arquivos e confere cada sha256;
-8. a aplicação nova sobe sobre o banco real e as conferências do passo 6 são refeitas.
+7. grava o marcador `instalacao-em-andamento.json` na pasta do backup, troca os 43 arquivos e confere cada sha256;
+8. a aplicação nova sobe sobre o banco real, as conferências do passo 6 são refeitas e só então o marcador sai.
+
+Se a etapa 7 ou 8 falhar, o instalador devolve o código anterior arquivo por arquivo. Se o console fechar no meio da etapa 8, os arquivos ficam trocados sem a conferência final: rode o **mesmo comando** de novo. Ele encontra o marcador e refaz só a conferência sobre o banco real (a saída traz `"conferencia_final_retomada": true`), em vez de responder "já está instalada".
 
 Tabelas financeiras conferidas: `ledger` (também por situação), `entry_versions`, `job_dates`, `payment_checks`, `shifts`, `tickets`, `shift_settlements`, `ticket_cancellations`, `workplaces` e `entry_terms`.
 
@@ -78,10 +81,12 @@ Se o instalador parar:
 | `O código no ar não é o do pacote 3.5.0` | Alguém mudou arquivos direto na hospedagem. Não siga. Mande a lista para quem cuida do código; só use `--aceitar-divergencia` depois de confirmar que essas mudanças podem ser substituídas. |
 | `A base não está no esquema da 3.5.0` | A 3.5.0 não está no ar como registrado. Não siga; avise quem cuida do código. |
 | `A versão 3.6.0 deste pacote já está instalada` | Nada a fazer: vá para a seção 4. |
+| `O código no ar está misturado: estes arquivos já são os da 3.6.0` | Sobra de uma instalação interrompida no meio da troca. Não faça Reload e **não** use `--aceitar-divergencia`. Rode o `reverter.py` com a pasta do backup que a mensagem indica (a da tentativa anterior), confira que ele termina e instale de novo. |
+| `o código anterior NÃO pôde ser restaurado: o código no ar está misturado` | A troca falhou (por exemplo, disco cheio) e a volta automática também. A mensagem lista os arquivos que ficaram na 3.6.0. **Não faça Reload.** Libere espaço e rode o comando `reverter.py` da mensagem, com a pasta do backup desta tentativa. |
 | `Conteúdo inválido no pacote`, `O script ... não é o do pacote` ou `não corresponde à lista dela` | Apague `~/deploy-3.6.0`, envie de novo o pacote certo e extraia numa pasta vazia. |
 | `O banco está ocupado` | Feche o painel nos aparelhos e rode de novo. Nada mudou. |
 | `não subiu sobre a cópia da base` ou `No ensaio, ... não passou nas conferências` | Nada mudou. Guarde a pasta do backup, avise quem cuida do código e não faça Reload. |
-| `não subiu sobre a base real` | O código anterior foi restaurado e o site segue na 3.5.0. Avise quem cuida do código. |
+| `não subiu sobre a base real` | O código anterior foi restaurado e o site segue na 3.5.0. Avise quem cuida do código. Numa conferência retomada (marcador), o código no ar ainda é o da 3.6.0: não faça Reload e rode o `reverter.py` indicado. |
 | `Na base real, ... não passou nas conferências` | O código anterior foi restaurado, mas a base pode ter mudado: **não faça Reload** e avise quem cuida do código. |
 | Status `instalado_conferir_divergencia` (saída 2) | Instalado, mas as tabelas financeiras mudaram durante a instalação (provável uso do painel). Compare `recibo.json` com o painel depois do Reload; na dúvida, reverta (seção 5). |
 
@@ -116,7 +121,7 @@ python3.13 scripts/reverter.py /home/Behoms/backups/antes-3.6.0-AAAAMMDDTHHMMSSZ
 
 Os 43 arquivos voltam ao conteúdo de antes (conferido pelo sha256 do backup). O script não altera o banco; ele só confere, na linha `"esquema_igual_ao_de_antes": true`, que o esquema é o mesmo de antes da instalação. Se algum arquivo mudou depois da instalação, ele para e lista os arquivos (`--forcar` segue mesmo assim). Depois: aba **Web** → **Reload**, e as conferências da seção 4 (o layout volta ao da 3.5.0). Lançamentos feitos com a 3.6.0 continuam.
 
-Se o script parar no meio (disco cheio, por exemplo), não faça Reload: resolva a causa e rode o mesmo comando de novo. Restaurar o **banco** por um backup é outra decisão, só do dono, pelo procedimento de `HOSPEDAGEM.md`.
+Se o script parar no meio (disco cheio, por exemplo), não faça Reload: resolva a causa e rode o mesmo comando de novo. O mesmo comando desfaz uma instalação interrompida (código misturado ou sem a conferência final); ele também apaga o marcador `instalacao-em-andamento.json` daquele backup. Restaurar o **banco** por um backup é outra decisão, só do dono, pelo procedimento de `HOSPEDAGEM.md`.
 
 ## 6. Depois de aceito
 
@@ -135,6 +140,6 @@ A lista é a de `deploy/versao-3.6.0/arquivos.py`. Para incluir um arquivo novo 
 
 ## Ensaio automático (dados fictícios)
 
-`tests/test_deploy_360.py` monta, numa pasta temporária que imita `/home/Behoms/metas`, o código da 3.5.0 lido do commit publicado (`tests/versao_350.py`; troca com `METAS_COMMIT_350`) e uma base criada por ele. Ele confere: pacote reprodutível, só com a lista, e `base_publicada` igual ao manifesto que o gerador da 3.5.0 produz do commit publicado; as recusas do gerador; a instalação 3.5.0 → 3.6.0 com ensaio, esquema e financeiro iguais e a 3.6.0 abrindo a base com os mesmos totais; um lançamento feito com a 3.6.0; a reversão do código sem mudar um byte do banco, com a 3.5.0 abrindo a base com esse lançamento; as paradas sem mudar nada (código no ar diferente, base fora do esquema da 3.5.0, pacote repetido, de outra versão ou danificado, banco ocupado, abertura que mexe em dinheiro, no esquema ou faz backup); a volta do código quando a base real falha; e os scripts rodando pela linha de comando a partir do pacote extraído.
+`tests/test_deploy_360.py` monta, numa pasta temporária que imita `/home/Behoms/metas`, o código da 3.5.0 lido do commit publicado (`tests/versao_350.py`; troca com `METAS_COMMIT_350`) e uma base criada por ele. Ele confere: pacote reprodutível, só com a lista, e `base_publicada` igual ao manifesto que o gerador da 3.5.0 produz do commit publicado; as recusas do gerador; a instalação 3.5.0 → 3.6.0 com ensaio, esquema e financeiro iguais e a 3.6.0 abrindo a base com os mesmos totais; um lançamento feito com a 3.6.0; a reversão do código sem mudar um byte do banco, com a 3.5.0 abrindo a base com esse lançamento; as paradas sem mudar nada (código no ar diferente, base fora do esquema da 3.5.0, pacote repetido, de outra versão ou danificado, banco ocupado, abertura que mexe em dinheiro, no esquema ou faz backup); a volta do código quando a base real falha; disco cheio na troca (código misturado, mensagem com o `reverter.py` e nova execução apontando o backup); instalador morto na etapa 8 e a conferência final retomada; a lista da pasta de trabalho diferente da do commit; e os scripts rodando pela linha de comando a partir do pacote extraído.
 
 Isso não comprova a publicação. Valem as conferências da seção 4, feitas na hospedagem.

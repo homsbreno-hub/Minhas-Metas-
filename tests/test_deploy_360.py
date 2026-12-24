@@ -6,11 +6,13 @@ tests/versao_350.py) e uma base criada por esse mesmo código, com dados fictíc
 hospedagem real.
 """
 import ast
+import errno
 import importlib
 import json
 import os
 import re
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -64,6 +66,24 @@ store = Store(data, copy.deepcopy(config))
 store.apply(store.proposal({"kind": "payment", "source": "Bar Fictício", "amounts": ["75"], "date": "2026-12-19",
                             "label": "Depois da 3.6.0", "income_category": "freelance"}))
 print("ok")
+'''
+
+
+# Instalador do pacote extraído que recebe SIGTERM (sem tratamento: o processo morre na hora, como com o console fechado)
+# quando a aplicação nova vai subir sobre a base real, depois da troca dos arquivos.
+DIE_IN_FINAL_CHECK = r'''
+import os, signal, sys
+from pathlib import Path
+scripts, archive, root, backups = map(Path, sys.argv[1:5])
+sys.path.insert(0, str(scripts))
+import instalar
+real = instalar.run_startup
+def dying(python, code):
+    if Path(code).resolve() == root.resolve():
+        os.kill(os.getpid(), signal.SIGTERM)
+    return real(python, code)
+instalar.run_startup = dying
+instalar.install(archive, root, backups)
 '''
 
 
@@ -208,9 +228,19 @@ class PackageTest(Base):
             gerar_pacote.build(REPO, 'HEAD', versao_340.COMMIT_340)
         with self.assertRaisesRegex(SystemExit, r'registra o commit 4caafd940b07 e foi informado f95ae35'):
             gerar_pacote.build(REPO, 'HEAD', 'f95ae35')
-        # O próprio commit publicado ainda não tinha o registro: sem ele, não há como conferir.
-        with self.assertRaisesRegex(SystemExit, 'não tem deploy/versao-3.5.0/publicacao.json'):
+        # O próprio commit publicado não tem a lista da 3.6.0: não serve como commit da 3.6.0.
+        with self.assertRaisesRegex(SystemExit, 'Arquivos ausentes no commit 4caafd9: deploy/versao-3.6.0/arquivos.py'):
             gerar_pacote.build(REPO, versao_350.COMMIT_350, versao_350.COMMIT_350)
+
+    def test_list_of_the_working_folder_must_match_the_commit(self):
+        # Regressão: o gerador lia a lista da pasta de trabalho e os scripts do commit, sem conferir se eram a mesma.
+        def other_list(folder):
+            simulate_30(folder)
+            with (folder / 'deploy' / 'versao-3.6.0' / 'arquivos.py').open('a') as code:
+                code.write("\nPYTHON_FILES = PYTHON_FILES + ('extra.py',)\n")
+        repo, sha350 = make_repo(self.tmp / 'repo', change=other_list)
+        with self.assertRaisesRegex(SystemExit, r'deploy/versao-3\.6\.0/arquivos\.py da pasta de trabalho é diferente do commit'):
+            gerar_pacote.build(repo, 'HEAD', sha350)
 
     def test_registered_350_publication_is_mandatory_and_must_match(self):
         cases = ((None, 'não tem deploy/versao-3.5.0/publicacao.json'),
@@ -486,6 +516,115 @@ class InstallTest(Base):
     def archive_file(self, name):
         with zipfile.ZipFile(self.archive) as package:
             return package.read('payload/' + name)
+
+    def test_disk_full_during_the_swap_reports_mixed_code_and_points_to_the_revert(self):
+        # Regressão: com o disco cheio a partir da 20ª gravação na raiz, a volta automática também falhava, parava no primeiro
+        # erro e a mensagem dizia "o código anterior foi restaurado" com static/display-mode.css ainda na 3.6.0.
+        before = self.code_tree(self.root)
+        real_write, root, writes = instalar.atomic_write, self.root.resolve(), []
+
+        def disk_full(path, data):
+            if root in Path(path).resolve().parents:
+                writes.append(path)
+                if len(writes) >= 20:
+                    raise OSError(errno.ENOSPC, 'No space left on device')
+            return real_write(path, data)
+
+        with patch.object(instalar, 'atomic_write', side_effect=disk_full):
+            with self.assertRaises(instalar.InstallError) as stopped:
+                self.install()
+        first19 = arquivos.FILES[:19]
+        mixed = [n for n in first19 if self.manifest['arquivos'][n]['sha256'] != self.manifest['base_publicada'][n]]
+        self.assertIn('static/display-mode.css', mixed)
+        message = str(stopped.exception)
+        self.assertRegex(message, r'NÃO pôde ser restaurado: o código no ar está misturado\. Ainda na versão 3\.6\.0: '
+                                  + re.escape(', '.join(sorted(mixed))) + r'\. NÃO faça Reload.*reverter\.py')
+        self.assertIn('No space left on device', message)
+        self.assertNotIn('foi restaurado e', message)
+        backup = next(self.backups.iterdir()).resolve()
+        self.assertIn(str(backup), message)
+        self.assertTrue((backup / instalar.INSTALL_MARKER).is_file())
+        self.assertEqual((self.root / 'static' / 'display-mode.css').read_bytes(), self.archive_file('static/display-mode.css'))
+        self.assertFalse(list(self.root.rglob('*.instalar-tmp')))
+        # Rodar de novo não sugere --aceitar-divergencia (que guardaria o código misturado como "anterior"): aponta o backup.
+        for accept in (False, True):
+            with self.assertRaisesRegex(instalar.InstallError, r'código no ar está misturado: .*static/display-mode\.css.*'
+                                        + re.escape(str(backup))) as again:
+                self.install(accept_divergence=accept)
+            self.assertNotIn('--aceitar-divergencia', str(again.exception))
+        self.assertEqual(len(list(self.backups.iterdir())), 1)
+        # Com espaço de novo, o reverter.py indicado devolve a 3.5.0 inteira e a instalação passa.
+        reverter.revert(backup, out=self.lines.append)
+        self.assertEqual(self.code_tree(self.root), before)
+        self.assertFalse((backup / instalar.INSTALL_MARKER).exists())
+        self.assertEqual(self.install()['status'], 'instalado_aguardando_reload')
+
+    def test_restore_that_works_still_says_restored(self):
+        before = self.code_tree(self.root)
+        real_write, root, writes = instalar.atomic_write, self.root.resolve(), []
+
+        def one_failure(path, data):
+            if root in Path(path).resolve().parents:
+                writes.append(path)
+                if len(writes) == 20:
+                    raise OSError(errno.EIO, 'falha simulada de gravação')
+            return real_write(path, data)
+
+        with patch.object(instalar, 'atomic_write', side_effect=one_failure):
+            with self.assertRaisesRegex(OSError, 'falha simulada'):
+                self.install()
+        self.assertEqual(self.code_tree(self.root), before)
+        self.assertFalse((next(self.backups.iterdir()) / instalar.INSTALL_MARKER).exists())
+
+    def test_atomic_write_leaves_no_temporary_file_behind(self):
+        target = self.tmp / 'arquivo.txt'
+        with patch.object(instalar.os, 'replace', side_effect=OSError(errno.ENOSPC, 'No space left on device')):
+            with self.assertRaises(OSError):
+                instalar.atomic_write(target, b'conteudo')
+        self.assertEqual(list(self.tmp.glob('arquivo.txt*')), [])
+
+    def die_in_the_final_check(self):
+        """Roda o instalador do pacote extraído e o mata com SIGTERM na subida sobre a base real (etapa 8), como um console fechado."""
+        staging = self.tmp / 'home' / 'Behoms' / 'deploy-3.6.0'
+        with zipfile.ZipFile(self.archive) as package:
+            package.extractall(staging)
+        done = subprocess.run([sys.executable, '-I', '-c', DIE_IN_FINAL_CHECK, str(staging / 'scripts'), str(self.archive), str(self.root),
+                               str(self.backups)], capture_output=True, text=True, timeout=300)
+        self.assertEqual(done.returncode, -signal.SIGTERM, done.stderr)
+        backup = next(self.backups.iterdir()).resolve()
+        self.assertTrue((backup / instalar.INSTALL_MARKER).is_file())
+        self.assertFalse((backup / 'recibo.json').exists())
+        for name in arquivos.FILES:  # os 43 arquivos ficaram trocados, sem a conferência na base real
+            self.assertEqual(arquivos.sha256((self.root / name).read_bytes()), self.manifest['arquivos'][name]['sha256'], name)
+        return backup
+
+    def test_install_killed_before_the_final_check_is_resumed(self):
+        # Regressão: morto na etapa 8, a execução seguinte respondia "já está instalada" sem conferir a base real.
+        before_money = arquivos.financial_summary(self.database)
+        backup = self.die_in_the_final_check()
+        receipt = self.install()
+        self.assertEqual((receipt['status'], receipt['conferencia_final_retomada'], receipt['backup']),
+                         ('instalado_aguardando_reload', True, str(backup)))
+        self.assertTrue(any('Instalação anterior interrompida' in line for line in self.lines))
+        self.assertTrue(any('instalação interrompida retomada' in line for line in self.lines))
+        self.assertFalse((backup / instalar.INSTALL_MARKER).exists())
+        self.assertTrue((backup / 'recibo.json').is_file())
+        self.assertEqual(arquivos.financial_summary(self.database), before_money)
+        with self.assertRaisesRegex(instalar.InstallError, 'já está instalada'):
+            self.install()
+
+    def test_resumed_final_check_that_fails_points_to_the_revert(self):
+        before = self.code_tree(self.root)
+        backup = self.die_in_the_final_check()
+        with sqlite3.connect(self.database) as db:
+            db.execute('CREATE TABLE sobra_da_versao_nova(a)')
+        with self.assertRaisesRegex(instalar.InstallError, r'o esquema do banco mudou.*NÃO faça Reload\. Rode python3\.13 .*reverter\.py.*'
+                                    + re.escape(str(backup))):
+            self.install()
+        self.assertTrue((backup / instalar.INSTALL_MARKER).is_file())
+        reverter.revert(backup, out=self.lines.append)
+        self.assertEqual(self.code_tree(self.root), before)
+        self.assertFalse((backup / instalar.INSTALL_MARKER).exists())
 
     def test_command_line_runs_from_the_extracted_package(self):
         # Como no console: extrai o pacote e roda scripts/instalar.py e scripts/reverter.py.
