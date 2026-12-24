@@ -1,7 +1,10 @@
 """Comandos auditáveis da central, preservando integralmente o esquema financeiro original."""
+import hashlib
 import json
 import uuid
 from datetime import datetime, timedelta
+
+REUSED_KEY='Este identificador de ação já foi usado em outra solicitação. Atualize a página e confira os registros antes de repetir.'
 
 
 class ActionValidationError(ValueError):
@@ -87,10 +90,28 @@ class Operations:
         key=a.get('request_key')
         if not isinstance(key,str) or not 1<=len(key)<=100: raise ActionValidationError('Identificador da ação ausente. Atualize a página.')
         kind=a.get('action')
+        # A mesma solicitação = mesma ação, entidade, registro e dados. A revisão fica de fora da
+        # impressão: quem repete depois de atualizar a página a envia já avançada (conferida abaixo).
+        try: fingerprint=hashlib.sha256(json.dumps({'entity':'ledger',**{k:v for k,v in a.items() if k not in ('request_key','revision')}},sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+        except (TypeError,ValueError): raise ActionValidationError('Confira os dados informados.') from None
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
             old=db.execute('SELECT * FROM action_events WHERE request_key=?',(key,)).fetchone()
-            if old: return {'event_id':old['id'],'undo_until':old['undo_until'] if not old['undone'] else None,'repeated':True}
+            known=db.execute('SELECT value FROM meta WHERE key=?',('action_request:'+key,)).fetchone()
+            if old or known:
+                # Repetição só vale para a mesma solicitação. Chave vista com outro conteúdo, ou que
+                # pertence a um evento gerado pelo sistema (agenda-ledger:, linked:, undo-..., proposta),
+                # não pode responder como sucesso: a ação pedida agora não foi executada.
+                if not known or known['value']!=fingerprint: raise ActionValidationError(REUSED_KEY)
+                # A revisão separa o reenvio do pedido original (mesma revisão) de um pedido novo feito
+                # sobre o registro já atualizado. O pedido novo só é repetição enquanto o efeito do
+                # original é o estado atual; se ele foi desfeito ou alterado depois, responder sucesso
+                # esconderia que a ação pedida agora não foi executada.
+                if old and kind!='undo' and 'revision' in a and a['revision']!=old['revision']-1:
+                    current=db.execute('SELECT revision FROM entry_versions WHERE entry_id=?' if old['entity']=='ledger' else 'SELECT revision FROM agenda WHERE id=?',(old['entity_id'],)).fetchone()
+                    if old['undone'] or (current['revision'] if current else 0)!=old['revision']: raise ActionValidationError(REUSED_KEY)
+                return {'event_id':old['id'],'undo_until':old['undo_until'] if not old['undone'] else None,'repeated':True} if old else {'repeated':True}
+            db.execute('INSERT INTO meta VALUES(?,?)',('action_request:'+key,fingerprint))
             if kind=='undo': return self._undo(db,a)
             entity=a.get('entity','ledger')
             if entity=='agenda' and kind=='create':
