@@ -324,6 +324,65 @@ class CancelThroughTheEntryTest(Scenario):
         self.assert_totals(0, 20000)
 
 
+class CancelAfterEarlyPaymentTest(Scenario):
+    """Lançamento cancelado cancela a agenda, também quando ela só constava concluída pelo pagamento antecipado."""
+
+    def cancel_entry(self, key='cancelar-recebido'):
+        entry = self.entry()
+        return self.store.command({'action': 'cancel', 'id': entry['id'], 'revision': entry['revision'], 'request_key': key})
+
+    def test_cancelling_the_received_entry_cancels_the_job_and_undo_restores_both(self):
+        self.pay()
+        event = self.cancel_entry()
+        self.assertEqual((self.job()['state'], self.entry()['status']), ('cancelled', 'cancelled'))
+        self.assert_totals(0, 0)
+        before = self.tables()
+        self.open_store()
+        self.assertEqual(self.tables(), before)
+        self.assertEqual(self.job()['state'], 'cancelled')
+        self.store.command({'action': 'undo', 'event_id': event['event_id'], 'request_key': 'desfazer-cancelamento'})
+        self.assertEqual((self.job()['state'], self.entry()['status'], self.entry()['received_on']), ('worked', 'received', PAID))
+        self.assert_totals(20000, 0)
+        # De volta ao estado de pago antes: o turno do dia ainda reaproveita o lançamento recebido.
+        self.start(linked=True)
+        self.close()
+        self.assert_one_received_entry()
+
+    def test_cancelled_job_no_longer_receives_the_shift_of_the_day(self):
+        self.pay()
+        self.cancel_entry()
+        with self.assertRaisesRegex(ValueError, 'Confira o local e a data'):
+            self.start(linked=True)
+        self.store.discard(next(p['id'] for p in self.store.snapshot()['pending_proposals']))
+        self.start(linked=False)
+        self.close()
+        state = self.store.snapshot()
+        self.assertEqual(sorted((r['status'], r['amount_cents'], bool(r['shift_id'])) for r in state['ledger']),
+                         [('cancelled', 20000, False), ('pending', 20000, True)])
+        self.assertEqual(self.job()['state'], 'cancelled')
+        self.assert_totals(0, 20000)
+
+    def test_job_worked_through_the_shift_is_not_cancelled_with_the_entry(self):
+        """Depois do turno, quem concluiu a agenda foi o trabalho: cancelar o registro não desfaz o trabalho feito."""
+        self.pay()
+        self.start(linked=True)
+        self.close()
+        self.cancel_entry()
+        self.assertEqual((self.job()['state'], self.entry()['status']), ('worked', 'cancelled'))
+
+    def test_base_left_with_a_paid_job_on_a_cancelled_entry_is_reconciled_once(self):
+        self.pay()
+        entry = self.entry()
+        with self.store.connection() as db:  # estado deixado pela versão anterior: lançamento cancelado, agenda ainda concluída
+            db.execute("UPDATE entry_versions SET status_override='cancelled', revision=revision+1 WHERE entry_id=?", (entry['id'],))
+        self.assertEqual((self.job()['state'], self.entry()['status']), ('worked', 'cancelled'))
+        for _ in range(2):
+            self.open_store()
+            self.assertEqual(self.job()['state'], 'cancelled')
+            with self.store.connection() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM action_events WHERE request_key LIKE 'reconcile:%'").fetchone()[0], 1)
+
+
 class EarlyPaymentHttpTest(Scenario):
     def setUp(self):
         super().setUp()
