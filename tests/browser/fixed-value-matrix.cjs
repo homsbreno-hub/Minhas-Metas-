@@ -1,0 +1,168 @@
+/* Issue #45 no navegador: matriz de estados do trabalho × antes, no dia e depois do dia, e o turno de valor fixo aberto pela agenda
+ * na versão anterior (o caso real do dono), encerrado pela tela mantendo valor e data prevista.
+ * Sobe o servidor da prévia local (server.py) em 127.0.0.1 com bases temporárias montadas pelo próprio código (domain.Store) com
+ * dados fictícios, nas datas de ontem, hoje e amanhã do relógio real. WebKit e Chrome, 390 e 1440 px.
+ * Requer Playwright fora do projeto: NODE_PATH=<pasta>/node_modules node tests/browser/fixed-value-matrix.cjs
+ */
+const {webkit,chromium}=require('playwright');
+const {spawn,spawnSync}=require('node:child_process');
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const assert=require('node:assert/strict');
+const root=path.resolve(__dirname,'../..');
+
+// Monta a base com o próprio código do servidor. Cada estado é um cliente, para os trabalhos não se misturarem no mesmo local e dia.
+const SEED=String.raw`
+import json, sys, sqlite3
+from datetime import date, timedelta
+from domain import Store, today
+cfg = json.load(open('config.json'))
+store = Store(sys.argv[1], cfg)
+day = date.fromisoformat(today())
+iso = lambda n: (day + timedelta(days=n)).isoformat()
+due = iso(5)
+keys = iter(range(1000))
+def place(name, mode, amount):
+    return store.add_workplace({'name': name, 'mode': mode, 'amount': amount})
+def book(place_id, when, amount=None):
+    known = {j['id'] for j in store.snapshot()['schedule']}
+    store.command({'entity': 'agenda', 'action': 'create', 'request_key': f'agenda-{next(keys)}', 'state': 'confirmed', 'workplace_id': place_id,
+                   'date': when, **({'amount': amount, 'payment_date': due} if amount else {})})
+    return next(j['id'] for j in store.snapshot()['schedule'] if j['id'] not in known)
+jobs = {}
+if sys.argv[2] == 'matrix':
+    ids = {'fixo com lançamento': place('Fixo Lancado', 'fixed', '250'), 'fixo sem lançamento': place('Fixo Sem', 'fixed', '250'),
+           'por hora com lançamento': place('Hora Lancado', 'hourly', '30'), 'por hora sem lançamento': place('Hora Sem', 'hourly', '30'),
+           'pago antes': place('Pago Antes', 'fixed', '250'), 'troca de forma': place('Troca Forma', 'fixed', '250')}
+    for n, phase in ((-1, 'depois'), (0, 'no dia'), (1, 'antes')):
+        for state, pid in ids.items():
+            amount = '180' if state == 'por hora com lançamento' else None if state.endswith('sem lançamento') else '250'
+            jobs[f'{state}|{phase}'] = book(pid, iso(n), amount)
+            if state == 'pago antes':
+                entry = next(r for r in store.snapshot()['ledger'] if r['work_on'] == iso(n) and r['source'] == 'Pago Antes')
+                store.command({'action': 'receive', 'id': entry['id'], 'revision': entry['revision'], 'date': min(iso(n - 1), iso(0)), 'request_key': f'receber-{next(keys)}'})
+    store.edit_workplace({'request_key': 'troca', 'id': ids['troca de forma'], 'mode': 'hourly', 'amount': '20', 'expected': {'mode': 'fixed', 'amount_cents': 25000}})
+else:
+    # Turno de valor fixo aberto pela agenda na versão anterior: o vínculo com a agenda fica gravado, como na base do dono.
+    pid = place('Central Fixa', 'fixed', '250')
+    jobs['fixo aberto'] = book(pid, iso(0), '250')
+    store.apply(store.proposal({'kind': 'start', 'date': iso(0), 'start_time': '00:00', 'workplace_id': pid, 'fixed_amount': '250'}))
+    with sqlite3.connect(store.db_path) as db:
+        db.execute('INSERT INTO shift_agenda VALUES(?,?)', (store.snapshot()['active_shift']['id'], jobs['fixo aberto']))
+print(json.dumps({'jobs': jobs, 'today': iso(0), 'due': due}))
+`;
+
+function seed(kind){
+ const data=fs.mkdtempSync(path.join(os.tmpdir(),'metas-matriz-'));
+ const done=spawnSync('python3',['-c',SEED,data,kind],{cwd:root,encoding:'utf8'});
+ if(done.status!==0)throw Error('base não montada: '+done.stderr);
+ return {data,...JSON.parse(done.stdout.trim().split('\n').pop())};
+}
+function startServer(data){
+ const env={...process.env,META_AI_BACKEND:'rules'};delete env.OPENAI_API_KEY;delete env.OPENAI_MODEL;
+ const child=spawn('python3',['server.py','--port','0','--data',data,'--agent','rules'],{cwd:root,env,stdio:['ignore','pipe','pipe']});
+ return new Promise((resolve,reject)=>{
+  let out='',err='';const timer=setTimeout(()=>reject(Error('servidor não subiu: '+err)),20000);
+  child.stdout.on('data',chunk=>{out+=chunk;const found=/http:\/\/127\.0\.0\.1:(\d+)/.exec(out);if(found){clearTimeout(timer);resolve({child,origin:found[0]});}});
+  child.stderr.on('data',chunk=>{err+=chunk;});child.on('exit',code=>{clearTimeout(timer);reject(Error('servidor saiu ('+code+'): '+err));});
+ });
+}
+async function until(page,predicate,arg,timeout=45000){
+ const limit=Date.now()+timeout;
+ while(!(await page.evaluate(predicate,arg))){if(Date.now()>limit)throw Error('Tempo esgotado esperando: '+predicate);await page.waitForTimeout(100);}
+}
+// O servidor da prévia (ThreadingHTTPServer, fila curta) às vezes derruba uma conexão com a máquina carregada e um script da página
+// não chega: a página é recarregada uma vez, e só os erros da carga que valeu contam.
+async function ready(page,errors=[]){
+ const loaded=()=>until(page,()=>typeof state!=='undefined'&&!!state&&document.querySelector('#hero-guaranteed')?.dataset.cents!==undefined,undefined,20000);
+ try{await loaded();}
+ catch{errors.length=0;await page.reload();
+  try{await loaded();}catch(error){throw Error(error.message+' | erros da página: '+JSON.stringify(errors));}}
+ await page.waitForTimeout(300);
+ if(await page.locator('#celebration-dialog').isVisible())await page.locator('#skip-celebration').click();
+ if(await page.locator('#assistant-panel').isVisible())await page.locator('#close-assistant').click();
+ await page.evaluate(()=>document.querySelector('#opening-teaser')?.remove());
+}
+const plain=text=>String(text).replace(/\s+/g,' ').trim();
+const dm=day=>day.slice(8,10)+'/'+day.slice(5,7);
+
+// O que cada estado mostra em cada fase. "Esperando você": o texto do cartão do trabalho depois do dia, ou null quando ele não aparece.
+function expected(stateName,phase,due){
+ // Até o dia, o trabalho que ainda pede ação e não tem horário aparece em "Esperando você" para confirmar o horário.
+ const waiting='Aguardando recebimento · R$ 250,00 previsto para '+dm(due),edit=['Confirmar horário','Editar'],soon='Trabalho confirmado · horário a reconfirmar';
+ const fixedEntry={mode:'fixed',label:waiting,buttons:phase==='antes'?edit:[...edit,'Não trabalhei'],card:null};
+ const hourly={mode:'hourly',label:'Trabalho confirmado',buttons:phase==='depois'?['Registrar ganhos','Não trabalhei']:phase==='no dia'?['Iniciar turno',...edit]:edit,card:phase==='depois'?'Como foi o turno?':soon};
+ return {
+  'fixo com lançamento':fixedEntry,
+  'troca de forma':fixedEntry,
+  'fixo sem lançamento':{mode:'fixed',label:'Trabalho confirmado',buttons:phase==='depois'?['Registrar ganhos','Não trabalhei']:edit,card:phase==='depois'?'Registre o valor do trabalho':soon},
+  'por hora com lançamento':hourly,
+  'por hora sem lançamento':hourly,
+  'pago antes':{mode:'fixed',label:'Recebido antes do trabalho',buttons:[],card:null},
+ }[stateName];
+}
+
+async function matrix(engine,width){
+ const base=seed('matrix'),server=await startServer(base.data);
+ const browser=await (engine==='webkit'?webkit:chromium).launch(engine==='webkit'?{headless:true}:{headless:true,channel:'chrome'});
+ const page=await (await browser.newContext({viewport:{width,height:900},isMobile:width<1024,hasTouch:width<1024,reducedMotion:'reduce'})).newPage(),errors=[];
+ page.on('pageerror',e=>errors.push(e.message));
+ try{
+  await page.goto(server.origin+'/');await ready(page,errors);
+  const checked=[];
+  for(const [key,id] of Object.entries(base.jobs)){
+   const [stateName,phase]=key.split('|'),want=expected(stateName,phase,base.due);
+   const seen=await page.evaluate(id=>{
+    const job=state.schedule.find(j=>j.id===id),flat=n=>[n,...[...n.children].flatMap(flat)];
+    renderCentral();
+    const card=[...document.querySelectorAll('#due-list .confirmation-card')].find(c=>c.textContent.includes(job.place+' · '+new Date(job.date+'T12:00:00').toLocaleDateString('pt-BR',{day:'2-digit',month:'2-digit'})));
+    return {mode:MetaPresentation.jobPayMode(job,state),label:MetaPresentation.scheduleStatus(job,state).label,
+     buttons:flat(scheduleControls(job)).filter(n=>n.tagName==='BUTTON').map(n=>n.textContent),
+     card:card?[...card.querySelectorAll('small')].map(s=>s.textContent).find(t=>/turno|valor do trabalho|horário/.test(t))||'(cartão)':null};
+   },id);
+   assert.deepEqual(seen,want,`${key}: ${JSON.stringify(seen)}`);
+   checked.push(key);
+  }
+  // A lista da agenda (de hoje em diante), como a pessoa vê: só o trabalho por hora de hoje oferece turno.
+  await page.evaluate(()=>showView('agenda'));
+  const rows=await page.$$eval('#schedule .schedule-row',rows=>rows.map(r=>({text:r.textContent.replace(/\s+/g,' '),buttons:[...r.querySelectorAll('button')].map(b=>b.textContent)})));
+  const turns=rows.filter(r=>r.buttons.includes('Iniciar turno')).map(r=>r.text.split(' · ')[1].split('Horário a reconfirmar')[0].trim()).sort();
+  assert.deepEqual(turns,['Hora Lancado','Hora Sem'],'turno só nos trabalhos por hora de hoje');
+  // O botão geral sugere só trabalho por hora.
+  await page.locator('#shift-button').click();
+  const picked=await page.evaluate(()=>{const job=state.schedule.find(j=>j.id===selectedAgendaId);return job?MetaPresentation.jobPayMode(job,state):null;});
+  assert.equal(picked,'hourly');
+  await page.locator('#shift-dialog .close-dialog').click();
+  assert.deepEqual(errors,[],'sem erros de script');
+  return {engine,width,checked:checked.length};
+ }finally{await browser.close();server.child.kill();fs.rmSync(base.data,{recursive:true,force:true});}
+}
+
+async function legacyShift(engine,width){
+ const base=seed('legacy'),server=await startServer(base.data);
+ const browser=await (engine==='webkit'?webkit:chromium).launch(engine==='webkit'?{headless:true}:{headless:true,channel:'chrome'});
+ const page=await (await browser.newContext({viewport:{width,height:900},isMobile:width<1024,hasTouch:width<1024,reducedMotion:'reduce'})).newPage(),errors=[];
+ page.on('pageerror',e=>errors.push(e.message));
+ try{
+  await page.goto(server.origin+'/');await ready(page,errors);
+  await until(page,()=>!!document.querySelector('#shift-content .live-split'));
+  const live=plain(await page.locator('#shift-content').innerText());
+  assert.match(live,/Valor combinado \(fixo\): R\$ 250,00/);assert.doesNotMatch(live,/por minuto|Horas:/);
+  await page.evaluate(()=>showView('agenda'));await page.locator('#shift-button').click();
+  assert.equal(await page.locator('#shift-agreed').inputValue(),'250,00');
+  assert.equal(await page.locator('#shift-payment-date').inputValue(),base.due,'a previsão do lançamento, não hoje');
+  await page.locator('#shift-submit').click();
+  await until(page,()=>!state.active_shift&&!centralBusy);
+  const after=await page.evaluate(()=>fetch('/api/state').then(r=>r.json()));
+  assert.deepEqual(after.ledger.map(r=>[r.source,r.status,r.amount_cents,r.due_on]),[['Central Fixa','pending',25000,base.due]]);
+  assert.deepEqual(after.schedule.map(j=>j.state),['worked']);
+  assert.equal(after.due.length,0,'nada passa a vencer hoje');
+  assert.deepEqual(errors,[],'sem erros de script');
+  return {engine,width,legacy:'encerrado com R$ 250,00 e previsão '+base.due};
+ }finally{await browser.close();server.child.kill();fs.rmSync(base.data,{recursive:true,force:true});}
+}
+
+(async()=>{
+ const results=[];
+ for(const [engine,width] of [['webkit',390],['webkit',1440],['chromium',390],['chromium',1440]]){results.push(await matrix(engine,width));results.push(await legacyShift(engine,width));}
+ console.log(JSON.stringify({cases:results.length,results}));
+})().catch(e=>{console.error(e);process.exitCode=1;});
