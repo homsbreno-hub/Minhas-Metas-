@@ -429,6 +429,21 @@ class GuidedChatProjectTest(ClientCase):
         again = self.talk('fazer um registro', 'Projeto', 'Cliente Exemplo', 'Trabalho feito, vão me pagar')
         self.assertEqual(again['reply'], 'Quantas horas, a R$ 80,00 por hora? Escreva como 3:30 ou 3,5, ou o valor com R$.')
 
+    def test_hours_with_two_decimal_places_ask_whether_it_is_money(self):
+        # Revisão: "20,00" para um cliente a R$ 30/h virava 20 horas (R$ 600,00) sem pergunta; parece dinheiro.
+        self.client('Cliente B', 'project', 'hourly', 3000)
+        steps = ('fazer um registro', 'Projeto', 'Cliente B', 'Trabalho feito, vão me pagar', '20,00')
+        asked = self.talk(*steps)
+        self.assertEqual(asked['reply'], '“20,00” são 20h00 trabalhadas ou R$ 20,00?')
+        self.assertEqual([(o['label'], o['value']) for o in asked['options']], [('20h00 trabalhadas', '20h00'), ('R$ 20,00', 'R$ 20,00')])
+        money = self.talk(*steps, 'R$ 20,00', 'Hoje', 'Sem descrição')['proposal']
+        self.assertEqual((money['amounts'], 'hours' in money), (['20.00'], False))
+        hours = self.talk(*steps, '20h00', 'Hoje', 'Sem descrição')['proposal']
+        self.assertEqual((hours['amounts'], hours['hours']), (['600.00'], '20:00'))
+        # Uma casa decimal ou hora com dois-pontos continua sendo hora, sem pergunta.
+        for answer, total in (('3,5', 'Anotei 3h30 × R$ 30,00 = R$ 105,00.'), ('3:30', 'Anotei 3h30 × R$ 30,00 = R$ 105,00.')):
+            self.assertTrue(self.talk(*steps[:-1], answer)['reply'].startswith(total), answer)
+
     def test_old_project_without_registry_asks_once_and_keeps_old_records(self):
         with self.store.connection() as db:
             db.execute("INSERT INTO ledger VALUES('antigo','NetEasy','Parcela antiga',90000,'received','2026-12-01',NULL,NULL,'2026-12-01T10:00:00-03:00','k-antigo')")

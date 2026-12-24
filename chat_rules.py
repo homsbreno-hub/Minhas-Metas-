@@ -2187,6 +2187,13 @@ def _guided_question(d, msg):
     if step == "amount":
         rate = _guided_hourly_rate(d, msg.state)
         if rate:
+            doubt = d.get("hours_doubt")
+            if doubt:
+                # "20,00" pode ser hora ou dinheiro: a pessoa escolhe, em vez de o chat anotar 20 horas por conta própria.
+                minutes, cents = doubt["minutes"], doubt["cents"]
+                hours = f"{minutes // 60}h{minutes % 60:02}"
+                return (f"“{doubt['text']}” são {hours} trabalhadas ou {_brl(cents)}?",
+                        [_option(f"{hours} trabalhadas", hours), _option(_brl(cents))])
             # Cliente por hora: número sozinho é hora; com R$ ou "reais", é o valor.
             return f"Quantas horas, a {_brl(rate)} por hora? Escreva como 3:30 ou 3,5, ou o valor com R$.", []
         usual = _guided_usual_amount(d, msg.state)
@@ -2367,13 +2374,20 @@ def _guided_answer(d, msg):
         rate = _guided_hourly_rate(d, msg.state)
         if rate and not re.search(r"r\$|\breais?\b", msg.plain):
             minutes = _guided_hours(answer)
+            two_places = re.fullmatch(r"(\d{1,2})[,.](\d{2})", answer)
+            if minutes and two_places:
+                # Duas casas decimais ("20,00", "12,50") parecem dinheiro: pergunta, com um botão para cada leitura.
+                d["hours_doubt"] = {"text": answer, "minutes": minutes, "cents": int(two_places[1]) * 100 + int(two_places[2])}
+                return True
             if minutes:
                 total = shift_amounts(minutes, rate, 0, 0, None)["total_cents"]
                 d["amount"], d["minutes"] = _money_str(total), minutes
+                d.pop("hours_doubt", None)
                 return f"Anotei {minutes // 60}h{minutes % 60:02} × {_brl(rate)} = {_brl(total)}."
         value = _guided_amount(msg)
         if isinstance(value, int):
             d["amount"], d["minutes"] = _money_str(value), None
+            d.pop("hours_doubt", None)
             return True
         return value
     if step in ("work_date", "date"):
