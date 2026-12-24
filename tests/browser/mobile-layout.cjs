@@ -512,7 +512,7 @@ const desktopHomeChecks=async(page,check,label,width)=>{
    // Text of the first screen under the floating "Versão celular" button.
    covered:(()=>{const toggle=box(one('#display-mode-toggle'));return [...wrap.querySelectorAll('*')].filter(e=>visible(e)&&[...e.childNodes].some(n=>n.nodeType===3&&n.textContent.trim())&&__qa.overlaps(box(e),toggle)).map(e=>e.textContent.trim().slice(0,30));})(),
    // The hero whole, on the first screen and clear of the floating button.
-   heroShown:within(heroBox,screen)&&!__qa.overlaps(heroBox,box(one('#display-mode-toggle'))),
+   heroShown:within(heroBox,screen)&&!__qa.overlaps(heroBox,box(one('#display-mode-toggle'))),heroPad:parseFloat(getComputedStyle(hero).paddingTop),
    // Blocks on the right whose start (title and first line) is cut by the bottom of the screen or sits under the floating button.
    starts:(()=>{const toggle=box(one('#display-mode-toggle')),first={'mobile-due':'.mobile-due-total','desktop-month':'.command-sprint>div:first-child','mobile-upcoming':'li,.muted-note'};
     return blocks.filter(block=>block&&visible(block)).filter(block=>{const parts=[block.querySelector('h2'),block.querySelector(first[block.id])];return !parts.every(e=>e&&visible(e)&&within(box(e),screen)&&!__qa.overlaps(box(e),toggle));}).map(block=>block.id);})(),
@@ -539,6 +539,13 @@ const desktopHomeChecks=async(page,check,label,width)=>{
  check(home.next.hasDue&&!home.next.shown,`${label}: with payments due the next action must leave the hero (${JSON.stringify(home.next)})`);
  check(home.due.rows>=2&&home.due.title==='A receber agora'&&home.due.total===home.due.expected&&home.due.count.startsWith(home.due.rows+' ')&&home.due.note.length>0&&home.due.button==='Conferir e confirmar',`${label}: "A receber agora" must sum the payments due (${JSON.stringify(home.due)})`);
  check(home.month.title==='Meta do mês'&&home.month.inside&&home.month.bar&&home.month.gap.includes('R$')&&home.month.legend.includes(home.month.cash)&&home.month.legend.includes(home.month.pending),`${label}: the month card must show what is missing, the bar, received and to receive (${JSON.stringify(home.month)})`);
+ // The month card follows received and to receive even when only those amounts are written again (no list redrawn). Written on screen only, then put back.
+ const follows=await page.evaluate(async()=>{
+  const tick=()=>new Promise(resolve=>setTimeout(resolve,0)),legend=()=>document.getElementById('desktop-month-legend').textContent,seen={};
+  for(const id of ['month-cash','month-pending']){const element=document.getElementById(id),before=element.textContent;element.textContent='R$ 9.876,54';await tick();seen[id]=legend().includes('R$ 9.876,54');element.textContent=before;await tick();seen[id]=seen[id]&&legend().includes(before);}
+  return seen;
+ });
+ check(follows['month-cash']&&follows['month-pending'],`${label}: the month card must follow received and to receive when only those amounts change (${JSON.stringify(follows)})`);
  const expected=await page.evaluate(()=>{const active=job=>!['cancelled','worked'].includes(job.state);return [...state.schedule.filter(job=>job.date>=state.date&&active(job)).map(job=>({date:job.date,time:job.start_time||'',place:job.place||'Local a definir'})),...state.ledger.filter(row=>['pending','scheduled'].includes(row.status)&&row.work_on&&row.work_on>=state.date&&!state.schedule.some(job=>job.entry_id===row.id&&active(job))).map(row=>({date:row.work_on,time:'',place:row.source}))].sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time)).slice(0,3).map(job=>job.place);});
  check(home.upcoming.title==='Próximos agendados'&&home.upcoming.items.join(' | ')===expected.join(' | ')&&home.upcoming.items.length===3&&home.upcoming.agenda==='Ver agenda'&&home.upcoming.level,`${label}: "Próximos agendados" must list the next three jobs, with "Ver agenda" beside the title ("${home.upcoming.items.join(' | ')}", expected "${expected.join(' | ')}")`);
  check(home.below,`${label}: the histories, the month goal panel and the rest must stay below the first screen blocks`);
@@ -575,6 +582,10 @@ const desktopHomeChecks=async(page,check,label,width)=>{
    const open=await read();
    check(open.fit&&open.facts.length===0&&open.page<=open.screen+1,`${label}: with the chat open at ${chatWidth} px the hero must still show everything, uncut (${JSON.stringify({fit:open.fit,facts:open.facts,page:open.page})})`);
   }
+  // Chat open in a short laptop window (1920 x 1080 at 125 %): the hero keeps the tighter spacing of the short window and fits whole.
+  await page.setViewportSize({width:1536,height:730});await settle();
+  const shortOpen=await read();
+  check(shortOpen.heroPad<=20&&shortOpen.heroShown&&shortOpen.fit&&shortOpen.facts.length===0,`${label}: with the chat open at 1536x730 the hero must keep the short window spacing and fit whole (${JSON.stringify({pad:shortOpen.heroPad,shown:shortOpen.heroShown,fit:shortOpen.fit,facts:shortOpen.facts})})`);
   await page.setViewportSize({width,height:844});await settle();
   await page.locator('#close-assistant').click();
  }

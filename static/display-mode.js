@@ -272,8 +272,9 @@
   for(const id of ['attachment-list','chat-note']){const part=document.getElementById(id);if(part)place.observe(part,{childList:true});}
   const shift=document.getElementById('shift-content');if(shift)new MutationObserver(records=>{for(const record of records)for(const gone of record.removedNodes)if(gone.classList?.contains('mobile-shift-help'))shiftHelpOpen=gone.open;compactShiftHelp();}).observe(shift,{childList:true});
   requestAnimationFrame(()=>{
-   // The phone blocks of "Início" follow the lists they summarise, which are drawn again whenever the data changes. Watched from here because two of these lists are only created by the scripts that start after this one.
+   // The blocks of "Início" (phone and computer) follow the lists and amounts they summarise, which are drawn again whenever the data changes. Watched from here because two of these lists are only created by the scripts that start after this one. month-cash and month-pending feed the computer month card.
    const feed=new MutationObserver(()=>syncHome());for(const id of ['due-list','schedule','upcoming-jobs','month-closing','general-actions']){const source=document.getElementById(id);if(source)feed.observe(source,{childList:true});}
+   for(const id of ['month-cash','month-pending']){const source=document.getElementById(id);if(source)feed.observe(source,{childList:true,characterData:true,subtree:true});}
    activate(mode);
   });
  },{once:true});

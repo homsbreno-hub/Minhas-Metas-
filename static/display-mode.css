@@ -605,6 +605,7 @@ html[data-display-mode="desktop"] body.assistant-open .desktop-home .command-roo
 @media(max-height:819px),(max-width:1279px) and (max-height:849px){
 html[data-display-mode="desktop"] .desktop-home{align-items:start;margin-top:0}
 html[data-display-mode="desktop"] .desktop-home>.command-room{padding:20px 32px}
+html[data-display-mode="desktop"] body.assistant-open .desktop-home>.command-room{padding:20px 28px}
 html[data-display-mode="desktop"] .desktop-home .command-room p#context-phrase{margin:6px 0 8px}
 html[data-display-mode="desktop"] .desktop-home .command-progress{gap:24px}
 html[data-display-mode="desktop"] .desktop-home .goal-ring{flex-basis:136px;width:136px;height:136px}
@@ -638,15 +639,15 @@ html[data-display-mode="desktop"] .mobile-upcoming-list small{grid-column:1/-1;g
 }
 /* Janela estreita e baixa (de 1024 a 1279 px de largura, menos de 740 px de altura; ex.: 1024 x 660): não cabe tudo. A meta geral cabe
  * inteira a partir de 660 px de altura, com e sem a próxima ação; à direita aparecem o início de cada bloco (título e primeira linha) e o
- * que passar segue rolando. Para isso a coluna da direita fica com 340 px e o anel, o valor e os respiros do herói diminuem. */
+ * que passar segue rolando. Para isso o anel, o valor, os respiros e as entrelinhas do herói diminuem (também com o chat aberto). */
 @media(max-width:1279px) and (max-height:739px){
 html[data-display-mode="desktop"] .desktop-home{gap:var(--space-3)}
-html[data-display-mode="desktop"] .desktop-home>.command-room{padding:16px 24px}
+html[data-display-mode="desktop"] .desktop-home>.command-room,html[data-display-mode="desktop"] body.assistant-open .desktop-home>.command-room{padding:16px 24px}
 html[data-display-mode="desktop"] .desktop-home .command-room p#context-phrase{margin:4px 0 6px}
 html[data-display-mode="desktop"] .desktop-home .command-progress{gap:16px}
 html[data-display-mode="desktop"] .desktop-home .goal-ring{flex-basis:112px;width:112px;height:112px}
-html[data-display-mode="desktop"] .desktop-home .goal-ring strong{font-size:20px}
-html[data-display-mode="desktop"] .desktop-home .command-room h1#hero-guaranteed{font-size:40px;margin:2px 0}
+html[data-display-mode="desktop"] .desktop-home .goal-ring strong,html[data-display-mode="desktop"] body.assistant-open .desktop-home .goal-ring strong{font-size:20px}
+html[data-display-mode="desktop"] .desktop-home .command-room h1#hero-guaranteed,html[data-display-mode="desktop"] body.assistant-open .desktop-home .command-room h1#hero-guaranteed{font-size:40px;margin:2px 0}
 html[data-display-mode="desktop"] .desktop-home .goal-countdown{margin:4px 0 0}
 html[data-display-mode="desktop"] .desktop-home .command-numbers p,html[data-display-mode="desktop"] .desktop-home .command-numbers small,html[data-display-mode="desktop"] .desktop-home .command-goal,html[data-display-mode="desktop"] .desktop-home .command-goal>span,html[data-display-mode="desktop"] .desktop-home .goal-countdown span,html[data-display-mode="desktop"] .desktop-home .hero-gap,html[data-display-mode="desktop"] .desktop-home .hero-breakdown,html[data-display-mode="desktop"] .desktop-home .command-room p#hero-action-plan{line-height:1.4}
 html[data-display-mode="desktop"] .desktop-home .command-room .next-step{margin-top:6px}
