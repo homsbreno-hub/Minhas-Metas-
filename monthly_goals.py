@@ -7,6 +7,7 @@ import uuid
 from datetime import date, datetime
 
 from calculations import goal_totals
+from general_goals import goal_list, current_goal, months_range
 
 
 class MonthlyGoalError(ValueError):
@@ -30,8 +31,7 @@ def next_month(month):
 
 def monthly_state(db, config, goals, ledger, day):
     current = day[:7]
-    saved_start = db.execute("SELECT value FROM meta WHERE key='goal_start'").fetchone()
-    lower, upper = (saved_start['value'] if saved_start else config['goal_start'])[:7], config['goal_deadline'][:7]
+    lower, upper = months_range(goal_list(db, config))
     choices = [current]
     if day == month_end(current):
         choices.append(next_month(current))
@@ -60,16 +60,21 @@ class MonthlyGoals:
             raise MonthlyGoalError('Ação da meta não reconhecida.')
         if not isinstance(request_key, str) or not re.fullmatch(r'[a-zA-Z0-9-]{1,100}', request_key):
             raise MonthlyGoalError('Atualize a página antes de confirmar a meta.')
-        if not self.goal_period()['goal_start'][:7] <= month <= self.config['goal_deadline'][:7]:
-            raise MonthlyGoalError('Escolha um mês dentro do prazo da meta geral. O prazo geral não será alterado.')
-        value = None
-        if action != 'close':
-            try:
-                value = money(amount)
-            except ValueError as error:
-                raise MonthlyGoalError(str(error)) from None
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
+            # O período das metas gerais é lido já com o bloqueio de escrita: se o prazo fosse
+            # conferido antes, um ajuste da meta geral poderia encurtá-lo entre a conferência e
+            # a gravação, deixando esta meta mensal fora de todo período.
+            goals = goal_list(db, self.config)
+            lower, upper = months_range(goals)
+            if not lower <= month <= upper:
+                raise MonthlyGoalError('Escolha um mês dentro do prazo da meta geral. O prazo geral não será alterado.')
+            value = None
+            if action != 'close':
+                try:
+                    value = money(amount)
+                except ValueError as error:
+                    raise MonthlyGoalError(str(error)) from None
             key = 'monthly_request:' + request_key
             signature = {'action': action, 'month': month, 'amount_cents': value}
             prior = db.execute('SELECT value FROM meta WHERE key=?', (key,)).fetchone()
@@ -104,7 +109,7 @@ class MonthlyGoals:
                            'received_cents': totals['monthly_received_cents'],
                            'pending_cents': totals['monthly_pending_cents'],
                            'outcome': 'reached' if totals['monthly_received_cents'] >= target else 'not_reached',
-                           'closed_at': datetime.now(TZ).isoformat(), 'goal_deadline': self.config['goal_deadline']}
+                           'closed_at': datetime.now(TZ).isoformat(), 'goal_deadline': current_goal(goals, end)['deadline']}
                 if expected != {k: closing[k] for k in ('target_cents', 'received_cents', 'pending_cents')}:
                     raise MonthlyGoalError('Os valores mudaram. Atualize e confira o resumo antes de encerrar.')
             else:

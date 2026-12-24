@@ -58,3 +58,16 @@ NODE_PATH=/tmp/metas-browser/node_modules node tests/browser/mobile-layout.cjs
 ```
 
 Em 12/12/2026 passaram 40 testes Python, 17 JavaScript e 10 cenários de navegador (WebKit: 320, 375, 390, 430, 600, 768, 1024, 1440 px; Chrome: 390 e 1440 px), com 50 verificações de abas, 60 verificações de formulários e nenhuma requisição de escrita. O envio do chat também permaneceu acessível com altura de janela reduzida a 360 px; o painel acompanha o visualViewport quando o teclado muda a área visível. A comparação das capturas desktop de 1440 px antes/depois resultou em arquivos idênticos nos dois navegadores. Isso valida a cópia local, não comprova publicação nem substitui a conferência em um iPhone físico.
+
+## Ciclos da meta geral (a partir de 2027)
+
+A meta inicial continua em `config.json`. A partir do último dia do prazo, o proprietário encerra a meta pelo painel (fica um retrato do resultado em `meta`, sob `general_closed:<id>`). A próxima pode ser criada antes ou depois do encerramento (o painel oferece o botão no último mês do prazo), uma planejada por vez, escolhendo valor, início e duração (3, 6, 12 meses, outra quantidade de meses ou data final). As metas seguintes ficam em `general_goal:<id>`; os períodos não se sobrepõem, então cada recebimento conta em uma única meta geral. Na criação é possível planejar as metas mensais de freelance do novo período. Nenhum lançamento é alterado ou apagado, e há backup do SQLite em `data/backups/antes-meta-geral-<id>.sqlite3` antes de cada confirmação. Regras em `general_goals.py`; interface em `static/general.js`.
+
+Enquanto a meta seguinte não for criada, recebimentos após 31/12/2026 não entram no objetivo geral e não é possível criar metas mensais de 2027.
+
+```sh
+python3 -m unittest discover -s tests -p 'test_*.py'
+node --test tests/*.cjs
+```
+
+Em 23/12/2026 passaram 59 testes Python e 20 JavaScript na cópia local, com dados fictícios. O fluxo de encerrar, criar e planejar meses foi conferido no navegador em uma prévia local com data simulada (31/12/2026 e 05/01/2027). Isso não comprova publicação: a hospedagem só muda após instalação e Reload.

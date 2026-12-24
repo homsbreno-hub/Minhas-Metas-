@@ -60,9 +60,10 @@ def local_time(day, time):
 
 from operations import Operations
 from monthly_goals import MonthlyGoals, monthly_state
+from general_goals import GeneralGoals, GeneralGoalError, general_state, goal_list, current_goal
 
 
-class Store(Operations, MonthlyGoals):
+class Store(Operations, MonthlyGoals, GeneralGoals):
     def __init__(self, folder, config):
         self.folder = Path(folder)
         self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -205,10 +206,11 @@ class Store(Operations, MonthlyGoals):
             workplaces = [dict(r) for r in db.execute("SELECT * FROM workplaces ORDER BY name")]
             monthly_goals = {**self.config["monthly_goals"], **{r["key"].split(":",1)[1]:int(r["value"]) for r in db.execute("SELECT key,value FROM meta WHERE key LIKE 'monthly_goal:%'")}}
             cycles = monthly_state(db, self.config, monthly_goals, ledger, day)
-        period = self.goal_period(day)
+            general = general_state(db, self.config, ledger, day)
+            period = self._goal_period(db, day)
         start, deadline = period["goal_start"], period["deadline"]
         target = monthly_goals.get(month)
-        totals = goal_totals(ledger, day, start, deadline, self.config["goal_cents"], target)
+        totals = goal_totals(ledger, day, start, deadline, period["goal_cents"], target)
         with self.connection() as db:
             checked_today = {r["entry_id"] for r in db.execute("SELECT entry_id FROM payment_checks WHERE checked_on=? AND received=0", (day,))}
         due = [r for r in ledger if r["status"] in ("pending","scheduled") and r["due_on"] and r["due_on"] <= day]
@@ -216,28 +218,36 @@ class Store(Operations, MonthlyGoals):
             row["checked_today"] = row["id"] in checked_today
         return {"date": day, "month": month, "month_end": month_end, "due": due,
                 "workplaces": workplaces, "schedule": schedule, "pending_proposals":pending_proposals,
-                "owner": self.config["owner"], "goal_cents": self.config["goal_cents"],
-                **period, **totals, **cycles, "monthly_target_cents": target,
+                "owner": self.config["owner"],
+                **period, **totals, **cycles, **general, "monthly_target_cents": target,
                 "ledger": ledger, "active_shift": active, "messages": messages, "monthly_goals":monthly_goals}
 
+    def _goal_period(self, db, day):
+        goal = current_goal(goal_list(db, self.config), day)
+        return {"goal_id": goal["id"], "goal_cents": goal["goal_cents"], "goal_start": goal["goal_start"],
+                "goal_start_estimated": goal["goal_start_estimated"], "deadline": goal["deadline"],
+                **calendar_progress(goal["goal_start"], goal["deadline"], day)}
+
     def goal_period(self, day=None):
+        """Período da meta geral vigente em ``day``; metas anteriores ficam no histórico."""
         day = iso_day(day or today())
         with self.connection() as db:
-            settings = {r["key"]: r["value"] for r in db.execute("SELECT key,value FROM meta WHERE key IN ('goal_start','goal_start_estimated')")}
-        start = settings.get("goal_start", self.config["goal_start"])
-        estimated = settings.get("goal_start_estimated", str(bool(self.config.get("goal_start_estimated", False))).lower()) == "true"
-        deadline = self.config["goal_deadline"]
-        return {"goal_start": start, "goal_start_estimated": estimated, "deadline": deadline,
-                **calendar_progress(start, deadline, day)}
+            return self._goal_period(db, day)
 
     def update_goal_start(self, value, estimated=False):
         start = iso_day(value)
-        if start > min(today(), self.config["goal_deadline"]):
-            raise ValueError("O início precisa ser uma data até hoje e anterior ao prazo final.")
         if not isinstance(estimated, bool):
             raise ValueError("Informe se a data é aproximada.")
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
+            goals = goal_list(db, self.config)
+            goal = current_goal(goals, today())
+            if goal["closed"]:
+                raise ValueError("Esta meta já foi encerrada. O período dela permanece no histórico.")
+            if start > min(today(), goal["deadline"]):
+                raise ValueError("O início precisa ser uma data até hoje e anterior ao prazo final.")
+            if goal["id"] != "base":
+                raise ValueError("O início desta meta é o dia seguinte ao prazo da anterior e não pode ser alterado, para nenhum recebimento ficar fora das metas.")
             for key, value in (("goal_start", start), ("goal_start_estimated", str(estimated).lower())):
                 db.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
         return self.goal_period()
@@ -318,7 +328,9 @@ class Store(Operations, MonthlyGoals):
             existing=db.execute('SELECT id,payload FROM proposals WHERE id=?',(ident,)).fetchone()
             if existing:
                 previous=json.loads(existing['payload'])
-                if any(previous.get(k)!=v for k,v in payload.items()):
+                # O turno aberto que o servidor vinculou às comandas não fazia parte do pedido original.
+                filled={'shift_id'} if previous.get('kind')=='tickets' and 'shift_id' not in payload else set()
+                if set(previous)-filled!=set(payload) or any(previous.get(k)!=v for k,v in payload.items()):
                     raise ValueError('Esta intenção já existe com outros dados. Atualize o painel antes de continuar.')
                 return ident
             if payload.get("kind")=="tickets" and not payload.get("shift_id"):
@@ -344,7 +356,7 @@ class Store(Operations, MonthlyGoals):
             kind = a["kind"]
             opened = db.execute("SELECT * FROM shifts WHERE status='open'").fetchone()
             now = datetime.now(TZ).isoformat()
-            day = iso_day(a.get("date") or today())
+            day = today() if kind in ("tickets", "ticket_delete") else iso_day(a.get("date") or today())
             if kind == "start":
                 if opened:
                     raise ValueError("Já existe um turno em andamento. Encerre-o antes de iniciar outro.")
@@ -376,6 +388,8 @@ class Store(Operations, MonthlyGoals):
                     raise ValueError("Registre primeiro o início do turno para vincular as comandas.")
                 if target["workplace_id"] != "rt166":
                     raise ValueError("O cálculo de comissão por comanda é exclusivo da RT166. Neste local, usamos apenas o pagamento combinado.")
+                if db.execute("SELECT 1 FROM shift_settlements WHERE shift_id=?", (target["id"],)).fetchone():
+                    raise ValueError("Este turno usa um total consolidado no fechamento. Incluir comandas avulsas mudaria o valor a receber; nenhum valor foi alterado.")
                 photo_ids = a.get("photo_ids", [])
                 if not isinstance(photo_ids, list) or len(photo_ids) > 5 or any(not isinstance(v, str) for v in photo_ids):
                     raise ValueError("Confira os anexos das comandas.")
@@ -392,18 +406,18 @@ class Store(Operations, MonthlyGoals):
                 refs = a.get("ticket_refs") or []
                 for i, value in enumerate(cents):
                     ref = str(refs[i]).strip()[:100] if i < len(refs) and refs[i] else None
-                    if ref and db.execute("SELECT id FROM tickets WHERE shift_id=? AND ticket_ref=?", (opened["id"], ref)).fetchone():
+                    if ref and db.execute("SELECT id FROM tickets WHERE shift_id=? AND ticket_ref=?", (target["id"], ref)).fetchone():
                         raise ValueError(f"A comanda {ref} já está nesse turno. Confira a foto antes de repetir.")
                     created_at = now
                     if times:
                         if target["status"] != "closed": raise ValueError("O horário da comanda só pode ser informado em turno já fechado.")
                         start_dt = datetime.fromisoformat(target["started_at"])
-                        hh, mm = str(times[i]).strip().split(":")[:2]
-                        when = start_dt.replace(hour=int(hh), minute=int(mm), second=0, microsecond=0)
+                        clock = re.fullmatch(r"([01]?\d|2[0-3])[:h]([0-5]\d)", str(times[i]).strip())
+                        if not clock: raise ValueError("Informe o horário de cada comanda como 20:30.")
+                        when = start_dt.replace(hour=int(clock[1]), minute=int(clock[2]), second=0, microsecond=0)
                         if when < start_dt: when += timedelta(days=1)
                         created_at = when.isoformat()
                     db.execute("INSERT INTO tickets VALUES(?,?,?,?,?,?)", (uuid.uuid4().hex, target["id"], value, ref, json.dumps(a.get("photo_ids", [])), created_at))
-                db.execute("DELETE FROM shift_settlements WHERE shift_id=?", (target["id"],))
                 summary = self.shift_summary(db, target)
                 if target["status"] == "closed":
                     entry = db.execute("SELECT * FROM ledger WHERE shift_id=?", (target["id"],)).fetchone()

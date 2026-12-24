@@ -75,3 +75,20 @@ html{scroll-padding-top:84px}button,a,input,select,textarea,summary{touch-action
 .monthly-history p{margin:.65rem 0}
 #monthly-goal-error,#monthly-close-error{color:#a33f34;font-size:.95rem}
 @media(max-width:600px){.monthly-actions .button{flex:1 1 100%;white-space:normal}.monthly-history .button{width:100%;white-space:normal}}
+
+.duration-field{border:0;margin:14px 0;padding:0;min-width:0}
+.duration-field legend{font-size:13px;font-weight:600;margin-bottom:8px;padding:0}
+.duration-options{display:flex;flex-wrap:wrap;gap:8px}
+.duration-option{position:relative;cursor:pointer}
+.duration-option input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}
+.duration-option span{display:inline-flex;align-items:center;min-height:44px;padding:0 16px;border:1px solid var(--color-control-border);border-radius:999px;background:var(--color-surface);color:var(--color-text);font-weight:600;font-size:14px}
+.duration-option input:checked+span{background:var(--color-action);border-color:var(--color-action);color:var(--color-inverse)}
+.duration-option input:focus-visible+span{outline:3px solid var(--color-focus);outline-offset:2px}
+.goal-preview{margin:4px 0 14px;padding:14px 16px;border-radius:12px;background:var(--color-surface-soft);border:1px solid var(--color-line)}
+.goal-preview strong{display:block;line-height:1.4}
+.goal-preview p{margin:6px 0 0}
+.general-actions{grid-column:1/-1}
+.monthly-plan{margin:0 0 14px;border:1px solid var(--color-line);border-radius:12px;padding:12px 16px}
+.monthly-plan summary{cursor:pointer;font-weight:600;line-height:1.5}
+.monthly-plan-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px 12px;margin-top:10px}
+.monthly-plan-row{margin:0;text-transform:capitalize}

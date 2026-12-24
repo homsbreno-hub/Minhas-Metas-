@@ -72,7 +72,7 @@
   const recent=history.filter(h=>h.day>=addDays(state.date,-6)&&h.day<=state.date),cached=recent.find(h=>h.day===state.date&&h.context===context),used=new Set(recent.map(h=>h.id));
   const index=cached?.index??phraseBank[context].findIndex((_,index)=>!used.has(context+':'+index)),pick=index<0?0:index;
   const format=cents=>new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(cents/100);
-  const vars={nome:state.owner||'Breno',mes:monthName(state.month),cashgap:format(cashgap),monthturns:insights.average_cents?Math.ceil(cashgap/insights.average_cents):'novos',milestonegap:format((next||state.goal_cents)-state.received_cents)};
+  const vars={nome:state.owner||'você',mes:monthName(state.month),cashgap:format(cashgap),monthturns:insights.average_cents?Math.ceil(cashgap/insights.average_cents):'novos',milestonegap:format((next||state.goal_cents)-state.received_cents)};
   return {day:state.date,context,index:pick,id:context+':'+pick,text:phraseBank[context][pick].replace(/\{(\w+)\}/g,(_,key)=>vars[key]??'')};
  }
  const api={analyze,simulate,evolution,day,addDays,monthName,achievements,phrase};if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.MetaInsights=Object.freeze(api);

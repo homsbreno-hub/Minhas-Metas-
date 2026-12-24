@@ -1,0 +1,201 @@
+"""Ciclos da meta geral: encerramento e criação pelo proprietário, sem alterar lançamentos.
+
+A meta inicial vem de ``config.json`` (identificador ``base``). As seguintes ficam em
+``meta`` sob ``general_goal:<id>``; o retrato de um encerramento, sob ``general_closed:<id>``.
+Os períodos nunca se sobrepõem, então cada recebimento conta em uma única meta geral.
+"""
+import calendar
+import json
+import re
+import sqlite3
+import uuid
+from datetime import date, datetime, timedelta
+
+from calculations import goal_totals
+
+MAX_MONTHS = 60
+
+
+class GeneralGoalError(ValueError):
+    """Validação que pode ser apresentada na interface."""
+
+
+def goal_list(db, config):
+    """Metas gerais em ordem de início, com o retrato de encerramento quando houver."""
+    settings = {r['key']: r['value'] for r in db.execute("SELECT key,value FROM meta WHERE key IN ('goal_start','goal_start_estimated')")}
+    estimated = settings.get('goal_start_estimated', str(bool(config.get('goal_start_estimated', False))).lower()) == 'true'
+    goals = [{'id': 'base', 'goal_cents': config['goal_cents'], 'goal_start': settings.get('goal_start', config['goal_start']),
+              'goal_start_estimated': estimated, 'deadline': config['goal_deadline']}]
+    for row in db.execute("SELECT key,value FROM meta WHERE key LIKE 'general_goal:%'"):
+        goals.append({'goal_start_estimated': False, **json.loads(row['value']), 'id': row['key'].split(':', 1)[1]})
+    closed = {r['key'].split(':', 1)[1]: json.loads(r['value']) for r in db.execute("SELECT key,value FROM meta WHERE key LIKE 'general_closed:%'")}
+    goals.sort(key=lambda goal: goal['goal_start'])
+    for goal in goals:
+        goal['closed'] = closed.get(goal['id'])
+    return goals
+
+
+def current_goal(goals, day):
+    """A meta mais recente já iniciada; antes de qualquer início, a primeira."""
+    started = [goal for goal in goals if goal['goal_start'] <= day]
+    return started[-1] if started else goals[0]
+
+
+def months_range(goals):
+    return goals[0]['goal_start'][:7], max(goal['deadline'] for goal in goals)[:7]
+
+
+def add_months(start, months):
+    """Último dia de um período de ``months`` meses iniciado em ``start``."""
+    first = date.fromisoformat(start)
+    index = first.year * 12 + first.month - 1 + months
+    year, month = divmod(index, 12)
+    day = min(first.day, calendar.monthrange(year, month + 1)[1])
+    return (date(year, month + 1, day) - timedelta(days=1)).isoformat()
+
+
+def general_state(db, config, ledger, day):
+    goals = goal_list(db, config)
+    active = current_goal(goals, day)
+    cycles = []
+    for goal in goals:
+        totals = goal_totals(ledger, day, goal['goal_start'], goal['deadline'], goal['goal_cents'], None)
+        cycles.append({**goal, 'received_cents': totals['received_cents'], 'pending_cents': totals['pending_cents'],
+                       'current': goal is active, 'upcoming': goal['goal_start'] > day,
+                       'can_close': day >= goal['deadline'] and not goal['closed'],
+                       'can_update': goal is goals[-1] and goal['id'] != 'base' and not goal['closed']})
+    latest = goals[-1]
+    # A próxima meta pode ser planejada com antecedência; só uma por vez.
+    return {'general_goals': cycles, 'general_can_create': bool(latest['closed']) or latest['goal_start'] <= day,
+            'general_next_start': (date.fromisoformat(latest['deadline']) + timedelta(days=1)).isoformat()}
+
+
+class GeneralGoals:
+    def _general_period(self, previous, amount, start, deadline, months):
+        from domain import iso_day, money, today
+        try:
+            value = money(amount)
+            first = iso_day(start)
+            if months is not None:
+                if isinstance(months, bool) or not isinstance(months, int) or not 1 <= months <= MAX_MONTHS:
+                    raise GeneralGoalError(f'Escolha uma duração entre 1 e {MAX_MONTHS} meses.')
+                last = add_months(first, months)
+            else:
+                last = iso_day(deadline)
+        except GeneralGoalError:
+            raise
+        except ValueError as error:
+            raise GeneralGoalError(str(error)) from None
+        if previous:
+            # Períodos contíguos: sem sobreposição (nada conta duas vezes) e sem lacuna (nada fica fora).
+            expected = (date.fromisoformat(previous['deadline']) + timedelta(days=1)).isoformat()
+            if first != expected:
+                raise GeneralGoalError('A nova meta precisa começar em %s/%s/%s, o dia seguinte ao prazo da anterior, para nenhum recebimento ficar fora das metas nem contar duas vezes.' % (expected[8:], expected[5:7], expected[:4]))
+        if first > (date.fromisoformat(today()) + timedelta(days=366)).isoformat():
+            raise GeneralGoalError('O início precisa estar dentro dos próximos 12 meses.')
+        if last <= first:
+            raise GeneralGoalError('O prazo precisa ser posterior ao início.')
+        if last > add_months(first, MAX_MONTHS):
+            raise GeneralGoalError(f'A meta pode durar no máximo {MAX_MONTHS} meses.')
+        return value, first, last
+
+    def manage_general_goal(self, action, ident=None, amount=None, start=None, deadline=None, months=None, request_key=None, expected=None, monthly=None):
+        from domain import TZ, today, money
+        if action not in ('create', 'update', 'close'):
+            raise GeneralGoalError('Ação da meta não reconhecida.')
+        if not isinstance(request_key, str) or not re.fullmatch(r'[a-zA-Z0-9-]{1,100}', request_key):
+            raise GeneralGoalError('Atualize a página antes de confirmar a meta.')
+        day = today()
+        with self.connection() as db:
+            db.execute('BEGIN IMMEDIATE')
+            key = 'general_request:' + request_key
+            try:
+                fingerprint = json.dumps({'action': action, 'id': ident, 'amount': amount, 'start': start, 'deadline': deadline,
+                                          'months': months, 'expected': expected, 'monthly': monthly}, sort_keys=True, ensure_ascii=False)
+            except (TypeError, ValueError):
+                raise GeneralGoalError('Confira os dados informados.') from None
+            prior = db.execute('SELECT value FROM meta WHERE key=?', (key,)).fetchone()
+            if prior:
+                if json.loads(prior['value']).get('fingerprint') != fingerprint:
+                    raise GeneralGoalError('Esta confirmação já foi utilizada com outros dados. Atualize a página e confira a meta.')
+                return {'repeated': True}
+            goals = goal_list(db, self.config)
+            latest = goals[-1]
+            closing = record = None
+            planned = {}
+            if monthly and action != 'create':
+                raise GeneralGoalError('As metas mensais são planejadas ao criar a meta geral.')
+            if action == 'create':
+                if not latest['closed'] and latest['goal_start'] > day:
+                    raise GeneralGoalError('Já existe uma próxima meta planejada. Ajuste-a ou aguarde o início dela para planejar outra.')
+                value, first, last = self._general_period(latest, amount, start, deadline, months)
+                if monthly is not None:
+                    # Alvos mensais de freelance do novo período, opcionais. Alvo não é renda.
+                    if not isinstance(monthly, dict) or len(monthly) > MAX_MONTHS:
+                        raise GeneralGoalError('Confira as metas mensais informadas.')
+                    for month, target in monthly.items():
+                        if not isinstance(month, str) or not re.fullmatch(r'[0-9]{4}-(0[1-9]|1[0-2])', month) or not first[:7] <= month <= last[:7]:
+                            raise GeneralGoalError('As metas mensais precisam estar dentro do período da nova meta.')
+                        if month in self.config['monthly_goals'] or db.execute('SELECT 1 FROM meta WHERE key=?', ('monthly_goal:' + month,)).fetchone():
+                            raise GeneralGoalError('Um dos meses já tem meta mensal. Ela foi preservada; atualize a página.')
+                        try:
+                            planned[month] = money(target)
+                        except ValueError as error:
+                            raise GeneralGoalError('Meta mensal: ' + str(error)) from None
+                ident = uuid.uuid4().hex
+                record = {'goal_cents': value, 'goal_start': first, 'deadline': last, 'created_at': datetime.now(TZ).isoformat()}
+                signature = {'action': action, 'goal_cents': value, 'goal_start': first, 'deadline': last}
+            elif action == 'update':
+                if ident != latest['id'] or ident == 'base':
+                    raise GeneralGoalError('Somente a meta mais recente pode ser ajustada. As anteriores permanecem no histórico.')
+                if latest['closed']:
+                    raise GeneralGoalError('Esta meta já foi encerrada. Ela permanece no histórico.')
+                if expected != {k: latest[k] for k in ('goal_cents', 'goal_start', 'deadline')}:
+                    raise GeneralGoalError('A meta mudou. Atualize e confira antes de confirmar.')
+                value, first, last = self._general_period(goals[-2], amount, start, deadline, months)
+                # Encurtar o prazo não pode deixar uma meta mensal já planejada fora de todo período.
+                with_goal = {r['key'].split(':', 1)[1] for r in db.execute("SELECT key FROM meta WHERE key LIKE 'monthly_goal:%'")} | set(self.config['monthly_goals'])
+                outside = sorted(m for m in with_goal if last[:7] < m <= latest['deadline'][:7])
+                if outside:
+                    raise GeneralGoalError('Há meta mensal planejada para %s/%s, depois do novo prazo. Mantenha o prazo até esse mês.' % (outside[-1][5:], outside[-1][:4]))
+                stored = json.loads(db.execute('SELECT value FROM meta WHERE key=?', ('general_goal:' + ident,)).fetchone()['value'])
+                record = {**stored, 'goal_cents': value, 'goal_start': first, 'deadline': last}
+                signature = {'action': action, 'id': ident, 'goal_cents': value, 'goal_start': first, 'deadline': last}
+            else:
+                target = next((goal for goal in goals if goal['id'] == ident), None)
+                if not target:
+                    raise GeneralGoalError('Meta não encontrada. Atualize a página.')
+                if target['closed']:
+                    raise GeneralGoalError('Esta meta já foi encerrada. Ela permanece no histórico.')
+                if day < target['deadline']:
+                    raise GeneralGoalError('Você poderá encerrar esta meta a partir do último dia do prazo.')
+                ledger = [self._effective_entry(db, r) for r in db.execute('SELECT * FROM ledger')]
+                totals = goal_totals(ledger, target['deadline'], target['goal_start'], target['deadline'], target['goal_cents'], None)
+                closing = {'goal_cents': target['goal_cents'], 'goal_start': target['goal_start'], 'deadline': target['deadline'],
+                           'received_cents': totals['received_cents'], 'pending_cents': totals['pending_cents'],
+                           'outcome': 'reached' if totals['received_cents'] >= target['goal_cents'] else 'not_reached',
+                           'closed_at': datetime.now(TZ).isoformat()}
+                if expected != {k: closing[k] for k in ('goal_cents', 'goal_start', 'deadline', 'received_cents', 'pending_cents')}:
+                    raise GeneralGoalError('Os valores mudaram ou o período foi ajustado. Atualize e confira o resumo antes de encerrar.')
+                signature = {'action': action, 'id': ident}
+            # Mesmo cuidado do ciclo mensal: backup consistente por uma segunda conexão
+            # enquanto esta mantém o bloqueio de escrita. Nunca copiar o arquivo em uso.
+            backups = self.folder / 'backups'
+            backup_path = backups / ('antes-meta-geral-' + uuid.uuid4().hex + '.sqlite3')
+            try:
+                backups.mkdir(mode=0o700, exist_ok=True)
+                with sqlite3.connect(self.db_path) as source, sqlite3.connect(backup_path) as dest:
+                    source.backup(dest)
+                    if dest.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
+                        raise GeneralGoalError('O backup precisa de revisão. Nenhuma meta foi alterada.')
+                backup_path.chmod(0o600)
+            except (sqlite3.Error, OSError):
+                raise GeneralGoalError('Não foi possível fazer o backup. Nenhuma meta foi alterada.') from None
+            if closing:
+                db.execute('INSERT INTO meta VALUES(?,?)', ('general_closed:' + ident, json.dumps(closing)))
+            else:
+                db.execute('INSERT INTO meta VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', ('general_goal:' + ident, json.dumps(record)))
+            for month, target in planned.items():
+                db.execute('INSERT INTO meta VALUES(?,?)', ('monthly_goal:' + month, str(target)))
+            db.execute('INSERT INTO meta VALUES(?,?)', (key, json.dumps({**signature, 'fingerprint': fingerprint})))
+        return {'repeated': False, 'id': ident}
