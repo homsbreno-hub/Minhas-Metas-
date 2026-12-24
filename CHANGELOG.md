@@ -1,5 +1,11 @@
 # Histórico de versões
 
+## Próxima versão, depois da 3.6.0 (não publicada)
+
+Não entra na 3.5.0 nem na 3.6.0. Precisa de pacote, instalador e reversão próprios, feitos a partir da 3.6.0 publicada.
+
+- **#29 Meus trabalhos e ganhos.** Botão próprio, ao lado das cinco abas no computador; no celular, a entrada fica em Registros (a barra já tem as cinco abas e o "+"). Consulta por cliente ou local, por serviço ou projeto, tempo e rendimento, com filtros de período (mês atual, mês anterior, período, todo o histórico), cliente, serviço ou projeto, situação, tipo de renda e data usada. Média por hora = recebido dos trabalhos com duração conhecida ÷ horas desses trabalhos; o que falta receber aparece só na projeção. Exporta planilha Excel gerada pelo servidor (sem biblioteca externa) e PDF pela impressão do navegador, sempre com os filtros da tela. Registros fica só com a lista; os totais por empresa e período passaram para a área nova. Lançamento e conclusão da agenda ganham "Serviço ou projeto" e "Duração", opcionais; antigos aparecem como "Sem classificação" e "Tempo não informado". Cada cliente ganha prazo habitual de pagamento e observações: ao lançar, a data prevista vem sugerida e a pessoa confere. Na primeira abertura, o banco ganha as tabelas `entry_details` e `client_agreements`, com backup conferido antes (`data/backups/antes-trabalhos-*`); nenhuma linha existente muda. O código anterior ignora as duas tabelas.
+
 ## 3.6.0 (não publicada)
 
 Parte da 3.5.0 publicada (commit `4caafd9`) e não muda o banco. Como publicar e como voltar atrás: `deploy/versao-3.6.0/ROTEIRO.md`. Pré-requisito: a issue #30 na `main`.
