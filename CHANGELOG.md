@@ -1,5 +1,10 @@
 # Histórico de versões
 
+## Próxima versão, depois da 3.4.0 (não publicada)
+
+- **#34 Forma de pagamento por cliente.** Cada cliente de freelance ou projeto tem tipo e forma de pagamento (por hora ou valor fixo). O contador vale para projeto por hora, o lançamento manual aceita horas e cadastra o cliente novo junto, e o chat guiado pergunta como o projeto paga. Na primeira abertura, o banco ganha a coluna `category` em `workplaces` e a tabela `entry_terms`, com backup conferido antes (`data/backups/antes-clientes-*`). Nenhum lançamento existente muda. Para voltar à versão anterior sem perder lançamentos: `scripts/reverter_clientes.py` (passo a passo em `HOSPEDAGEM.md`).
+- **Publicação:** precisa de pacote e roteiro próprios. O instalador da 3.4.0 recusa esta versão no ensaio sobre uma base ainda não migrada, porque compara `workplaces` inteira e a coluna nova muda o hash. A lista de `deploy/versao-3.4.0/arquivos.py` inclui `clients.py` só para continuar cobrindo todo módulo que a aplicação carrega; a 3.4.0 deve ser gerada de um commit da `main` anterior a esta mudança.
+
 ## 3.4.0 (não publicada)
 
 Reúne tudo o que entrou na `main` depois da última publicação, de 20/11/2026. Como publicar e como voltar atrás: `deploy/versao-3.4.0/ROTEIRO.md`. Nenhum lançamento é alterado pela instalação. A migração só cria tabelas e índices que faltam e reconcilia a agenda.

@@ -10,7 +10,7 @@ VERSION = '3.4.0'
 # recursos privados, dados, configuração, segredos, testes e CI ficam de fora de propósito.
 PYTHON_FILES = (
     'wsgi.py', 'cloud_app.py', 'server.py', 'public_server.py', 'domain.py', 'operations.py', 'calculations.py',
-    'chat_rules.py', 'general_goals.py', 'monthly_goals.py', 'ai_agent.py',
+    'chat_rules.py', 'general_goals.py', 'monthly_goals.py', 'ai_agent.py', 'clients.py',
 )
 STATIC_FILES = tuple('static/' + name for name in (
     'analysis.js', 'app.js', 'assistant.js', 'central.js', 'cloud.css', 'cloud.js', 'display-mode.css', 'display-mode.js',
