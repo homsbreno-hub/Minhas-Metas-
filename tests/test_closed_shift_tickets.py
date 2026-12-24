@@ -127,6 +127,10 @@ class CloudMessagesTest(unittest.TestCase):
             failed = request('/api/apply', {'id': json.loads(close['body'])['id']}, header)
             self.assertEqual(failed['status'], 400)
             self.assertIn('Não existe um turno aberto', error(failed))
+            broken = request('/api/photos', {'data': 'data:image/png;base64,abcde'}, header)
+            self.assertEqual(broken['status'], 400)
+            self.assertIn('Confira os dados', error(broken))
+            self.assertNotIn('base64', error(broken))
             self.assertEqual(request('/api/state', cookie='')['status'], 401)
 
 

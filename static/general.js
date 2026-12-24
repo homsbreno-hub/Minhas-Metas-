@@ -42,6 +42,8 @@ function initializeGeneralGoals(){
  }
  for(const dialog of [$('general-goal-dialog'),$('general-close-dialog')])dialog.querySelector('.close-dialog').addEventListener('click',()=>dialog.close());
  $('general-goal-form').addEventListener('input',renderGeneralPreview);
+ // Dados alterados são uma nova solicitação: a chave antiga só vale para o envio idêntico.
+ $('general-goal-form').addEventListener('input',()=>{if(generalContext)generalContext.request_key=crypto.randomUUID();});
  $('general-goal-monthly-all').addEventListener('input',()=>{for(const input of document.querySelectorAll('#general-goal-monthly-list input'))input.value=$('general-goal-monthly-all').value;renderGeneralPlan();});
  $('general-goal-form').addEventListener('submit',e=>submitGeneral(e,'general-goal'));
  $('general-close-form').addEventListener('submit',e=>submitGeneral(e,'general-close'));
@@ -88,7 +90,7 @@ function openGeneralGoal(goal=null){
  generalContext={action:goal?'update':'create',id:goal?.id||null,expected:goal?{goal_cents:goal.goal_cents,goal_start:goal.goal_start,deadline:goal.deadline}:null,request_key:crypto.randomUUID()};
  text('general-goal-heading',goal?'Ajustar meta':'Nova meta');
  $('general-goal-amount').value=goal?(goal.goal_cents/100).toFixed(2).replace('.',','):'';
- const start=$('general-goal-start');start.value=goal?goal.goal_start:state.general_next_start;start.min=goal?(minimum?MetaInsights.addDays(minimum,1):''):state.general_next_start;
+ const start=$('general-goal-start');start.value=goal?goal.goal_start:state.general_next_start;start.min=goal?(minimum?MetaInsights.addDays(minimum,1):''):state.general_next_start;start.readOnly=true;
  const months=goal?generalMonthsBetween(goal.goal_start,goal.deadline):12,preset=['3','6','12'].includes(String(months))?String(months):months?'months':'date';
  for(const input of document.querySelectorAll('input[name="general-goal-duration"]'))input.checked=input.value===preset;
  $('general-goal-months').value=preset==='months'?months:'';$('general-goal-deadline').value=goal?goal.deadline:'';
@@ -96,7 +98,7 @@ function openGeneralGoal(goal=null){
  $('general-goal-error').hidden=true;renderGeneralPreview();$('general-goal-dialog').showModal();
 }
 function openGeneralClose(goal){
- generalContext={action:'close',id:goal.id,expected:{goal_cents:goal.goal_cents,received_cents:goal.received_cents,pending_cents:goal.pending_cents},request_key:crypto.randomUUID()};
+ generalContext={action:'close',id:goal.id,expected:{goal_cents:goal.goal_cents,goal_start:goal.goal_start,deadline:goal.deadline,received_cents:goal.received_cents,pending_cents:goal.pending_cents},request_key:crypto.randomUUID()};
  text('general-close-heading','Encerrar meta de '+goalLabel(goal.goal_cents));
  const reached=goal.received_cents>=goal.goal_cents;
  $('general-close-summary').replaceChildren(node('p','',generalPeriod(goal)),node('p','','Meta: '+cash(goal.goal_cents)),node('p','','Recebido no período: '+cash(goal.received_cents)+' ('+percentage(goal.received_cents,goal.goal_cents).toFixed(1).replace('.',',')+'%)'),node('p','','Programado no período, separado: '+cash(goal.pending_cents)),node('strong','',reached?'Resultado: meta atingida':'Resultado: meta não atingida'));
@@ -129,7 +131,7 @@ function renderGeneralGoals(){
  if(actions.update)controls.append(centralButton('Ajustar meta',()=>openGeneralGoal(actions.update)));
  for(const goal of actions.upcoming)controls.append(node('p','muted-note','Próxima meta: '+goalLabel(goal.goal_cents)+' de '+generalPeriod(goal)+'. Ela passa a valer no dia do início.'));
  if(actions.current?.closed&&!actions.upcoming.length)controls.append(node('p','muted-note',actions.create?'Meta encerrada por você. Quando quiser, crie a próxima.':'Meta encerrada por você. O resumo está no histórico.'));
- $('edit-goal-start').hidden=!!actions.current?.closed;
+ $('edit-goal-start').hidden=!!actions.current?.closed||state.goal_id!=='base';
  const box=$('general-history'),goals=state.general_goals||[],relevant=goals.length>1||goals.some(g=>g.closed||g.can_close);
  box.replaceChildren();box.hidden=currentView!=='home'||!relevant;if(box.hidden)return;
  box.append(node('span','eyebrow','UMA META DE CADA VEZ'),node('h2','','Histórico das metas gerais'));

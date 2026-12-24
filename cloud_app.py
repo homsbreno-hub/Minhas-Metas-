@@ -182,7 +182,10 @@ class CloudApplication:
             request.respond({'error':'Não foi possível concluir. Confira os dados e tente novamente.'},400)
         except ValueError as error:
             # As validações do domínio são escritas para quem usa o painel: o motivo precisa chegar à tela.
-            request.respond({'error':str(error)[:300] or 'Não foi possível concluir. Confira os dados e tente novamente.'},400)
+            message=str(error)
+            # Subclasses (base64, datas, conversões) e textos sem pontuação final são erros técnicos: mensagem genérica.
+            shown=type(error) is ValueError and message[-1:] in ('.','?','!')
+            request.respond({'error':message[:300] if shown else 'Não foi possível concluir. Confira os dados e tente novamente.'},400)
         except sqlite3.IntegrityError:
             request.respond({'error':'O registro já existe ou foi atualizado. Recarregue antes de repetir.'},409)
         except Exception:
