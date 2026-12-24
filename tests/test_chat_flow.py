@@ -943,7 +943,9 @@ class GuidedStoreTest(StoreCase):
 
     def test_place_that_already_exists_or_another_income_type_registers_nothing(self):
         places = self.places()
-        self.assertEqual(self.store.apply(self.store.proposal(self.guided(source='bar exemplo'))), 'R$ 250,00 da bar exemplo: a receber registrado.')
+        # Outra grafia de um local cadastrado: nada é cadastrado e o lançamento fica com o nome cadastrado do local.
+        self.assertEqual(self.store.apply(self.store.proposal(self.guided(source='bar exemplo'))), 'R$ 250,00 da Bar Exemplo: a receber registrado.')
+        self.assertEqual(self.store.snapshot()['ledger'][0]['source'], 'Bar Exemplo')
         self.assertEqual(self.places(), places)
         ident = self.store.proposal(self.guided(source='Firma Fictícia', work_date=None))
         self.store.edit_proposal(ident, {'income_category': 'project'}, 0)  # corrigido no cartão antes de confirmar

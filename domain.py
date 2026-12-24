@@ -66,7 +66,7 @@ def local_time(day, time):
         raise ValueError("Informe um horário válido, como 18:10.") from None
 
 
-from operations import Operations
+from operations import Operations, place_key
 from monthly_goals import MonthlyGoals, monthly_state
 from general_goals import GeneralGoals, GeneralGoalError, general_state, goal_list, current_goal
 
@@ -621,7 +621,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 link=db.execute('SELECT agenda_id FROM shift_agenda WHERE shift_id=?',(opened['id'],)).fetchone()
                 agenda_id=link['agenda_id'] if link else None
                 jobs=[(job['id'],json.loads(job['payload'])) for job in db.execute('SELECT * FROM agenda').fetchall()]
-                jobs=[(ident,payload) for ident,payload in jobs if payload.get('place')==summary['source'] and payload.get('date')==started.date().isoformat() and (not agenda_id or ident==agenda_id)]
+                jobs=[(ident,payload) for ident,payload in jobs if place_key(payload.get('place'))==place_key(summary['source']) and payload.get('date')==started.date().isoformat() and (not agenda_id or ident==agenda_id)]
                 # Primeiro a agenda que ainda espera o trabalho; sem ela, a que foi paga antes de o trabalho ser
                 # registrado: o lançamento recebido é reaproveitado em vez de nascer outro a receber.
                 # Em bases antigas, mais de uma agenda pode apontar para o mesmo lançamento: conta como um destino só.
@@ -705,6 +705,9 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 source = str(a.get("source") or "").strip()[:100]
                 if not source:
                     raise ValueError("Informe a origem do pagamento.")
+                # Origem digitada com outra grafia de um local cadastrado ('bar exemplo' para 'Bar Exemplo'): vale o nome
+                # cadastrado, o mesmo da agenda e do turno, para o trabalho ser reconhecido e não contar duas vezes.
+                source = next((r['name'] for r in db.execute('SELECT name FROM workplaces ORDER BY name').fetchall() if place_key(r['name']) == place_key(source)), source)
                 amounts = edited_amounts if edited_amounts is not None else a.get("amounts", [])
                 if not isinstance(amounts, list) or len(amounts) != 1:
                     raise ValueError("Informe o valor desse pagamento.")
@@ -719,7 +722,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                     # O trabalho pago antes já está nas metas e ainda espera o turno: outro lançamento contaria o valor duas vezes.
                     for job in db.execute('SELECT * FROM agenda').fetchall():
                         waiting = json.loads(job['payload'])
-                        if waiting.get('place') == source and waiting.get('date') == iso_day(a["work_date"]) and self._paid_before_work(db, job['id'], waiting):
+                        if place_key(waiting.get('place')) == place_key(source) and waiting.get('date') == iso_day(a["work_date"]) and self._paid_before_work(db, job['id'], waiting):
                             paid = db.execute('SELECT amount_cents,received_on FROM ledger WHERE id=?', (waiting['entry_id'],)).fetchone()
                             raise ValueError(f"Este trabalho já foi pago antes ({brl(paid['amount_cents'])} em {date.fromisoformat(paid['received_on']):%d/%m/%Y}). Inicie o turno para registrar o trabalho; se este for outro trabalho do mesmo dia, lance-o depois do turno. Nenhum lançamento novo foi criado.")
                 entry_id = uuid.uuid4().hex

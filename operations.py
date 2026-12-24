@@ -1,10 +1,20 @@
 """Comandos auditáveis da central, preservando integralmente o esquema financeiro original."""
 import hashlib
 import json
+import unicodedata
 import uuid
 from datetime import datetime, timedelta
 
 REUSED_KEY='Este identificador de ação já foi usado em outra solicitação. Atualize a página e confira os registros antes de repetir.'
+
+
+def place_key(name):
+    """Chave de comparação de um local: sem diferença de maiúsculas, acentos ou espaços extras.
+
+    A origem é texto livre no formulário ('bar exemplo' para o local 'Bar Exemplo'); o chat compara do mesmo jeito.
+    """
+    text=unicodedata.normalize('NFKD',str(name or '').casefold())
+    return ' '.join(''.join(ch for ch in text if not unicodedata.combining(ch)).split())
 
 
 class ActionValidationError(ValueError):
@@ -34,7 +44,8 @@ class Operations:
     def _link_agenda(self, db, source, work_on, entry_id, agenda_id=None):
         """Liga o lançamento ao trabalho da agenda do mesmo local e dia.
 
-        Vale para agenda confirmada e para agenda concluída cujo lançamento foi cancelado (cancelar e relançar).
+        Vale para agenda confirmada e, quando não há confirmada no mesmo local e dia, para agenda concluída cujo
+        lançamento foi cancelado (cancelar e relançar). O local é comparado por place_key.
         Em bases antigas, mais de uma agenda pode apontar para o mesmo lançamento: é um destino só e todas
         acompanham, com uma chave de evento por agenda ('linked:<lançamento>' na primeira e
         'linked:<lançamento>:<agenda>' nas demais), que o desfazer usa para devolver todas.
@@ -53,7 +64,10 @@ class Operations:
             # Ainda espera o trabalho, ou consta concluída por um lançamento que depois foi cancelado.
             linked=payload.get('entry_id')
             return payload.get('state')=='confirmed' or (payload.get('state')=='worked' and linked!=entry_id and status(linked)=='cancelled')
-        matches=[(row,payload) for row,payload in jobs if eligible(payload) and payload.get('place')==source and payload.get('date')==work_on and (not agenda_id or row['id']==agenda_id)]
+        found=[(row,payload) for row,payload in jobs if eligible(payload) and place_key(payload.get('place'))==place_key(source) and payload.get('date')==work_on and (not agenda_id or row['id']==agenda_id)]
+        # Como no fechamento do turno: primeiro a agenda que ainda espera o trabalho. A concluída cujo lançamento
+        # foi cancelado só volta a ser destino quando não há nenhuma confirmada no mesmo local e dia.
+        matches=[(row,payload) for row,payload in found if payload.get('state')=='confirmed'] or found
         if len({payload.get('entry_id') or ('agenda',row['id']) for row,payload in matches})!=1: return True
         shared=matches[0][1].get('entry_id')
         if shared and shared!=entry_id and status(shared) not in (None,'cancelled'): return False
