@@ -176,7 +176,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             versions = {r["entry_id"]:dict(r) for r in db.execute("SELECT * FROM entry_versions")}
             categories = {r['key'].split(':',1)[1]:r['value'] for r in db.execute("SELECT key,value FROM meta WHERE key LIKE 'income_category:%'")}
             notes = {r['entry_id']:r['notes'] for r in db.execute('SELECT * FROM entry_notes')} if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entry_notes'").fetchone() else {}
-            schedule = [{**json.loads(r["payload"]),"id":r["id"],"revision":r["revision"]} for r in db.execute("SELECT * FROM agenda")]
+            # awaiting_shift: concluída só pelo pagamento antecipado; a tela continua oferecendo o turno desse trabalho.
+            schedule = [{**json.loads(r["payload"]),"id":r["id"],"revision":r["revision"],"awaiting_shift":self._paid_before_work(db,r["id"],json.loads(r["payload"]))} for r in db.execute("SELECT * FROM agenda").fetchall()]
             proposal_versions={r['proposal_id']:r['revision'] for r in db.execute('SELECT * FROM proposal_versions')}
             pending_proposals = [{**json.loads(r["payload"]),"id":r["id"],"status":r["status"],"revision":proposal_versions.get(r['id'],0)} for r in db.execute("SELECT * FROM proposals WHERE status='pending'")]
             seed_rows = {f"seed:{i}": row for i, row in enumerate(self.config["seed"])}
@@ -454,6 +455,11 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 if ended > datetime.now(TZ) + timedelta(minutes=5):
                     raise ValueError("A saída informada ainda está no futuro. Use o horário real ao encerrar.")
                 has_tickets=db.execute('SELECT 1 FROM tickets WHERE shift_id=? LIMIT 1',(opened['id'],)).fetchone()
+                fixed_shift=bool(opened['fixed_cents']) and not opened['rate_cents']
+                if a.get('agreed_amount') not in (None,''):
+                    # Saída para o turno aberto com o valor combinado errado: não há outra edição de turno em andamento.
+                    if not fixed_shift: raise ValueError('Só turnos de valor combinado permitem corrigir o valor ao encerrar.')
+                    db.execute('UPDATE shifts SET fixed_cents=? WHERE id=?',(money(a['agreed_amount']),opened['id']))
                 if a.get('closed_total') is not None:
                     if opened['workplace_id']!='rt166': raise ValueError('Comandas e comissão são exclusivas da RT166.')
                     raw=str(a['closed_total']).strip()
@@ -478,7 +484,9 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 label=f"Turno de {started:%d/%m} — {summary['minutes']//60}h{summary['minutes']%60:02}"
                 if existing:
                     effective=self._effective_entry(db,existing)
-                    if effective['status']=='received' and existing['amount_cents']!=summary['total_cents']: raise ValueError(f"O valor recebido antecipadamente ({brl(existing['amount_cents'])}) difere do fechamento ({brl(summary['total_cents'])}). Confira e edite o recebimento antes de encerrar.")
+                    if effective['status']=='received' and existing['amount_cents']!=summary['total_cents']:
+                        way_out='Se o recebimento está certo, corrija o valor combinado do turno ao encerrar; se o valor do turno está certo, edite o recebimento antes de encerrar.' if fixed_shift else 'Confira e edite o recebimento antes de encerrar.'
+                        raise ValueError(f"O valor recebido antecipadamente ({brl(existing['amount_cents'])}) difere do fechamento ({brl(summary['total_cents'])}). {way_out}")
                     entry_id=existing['id'];prepaid=effective['status']=='received'
                     # No recebido, a previsão original fica como estava: a data pedida no fechamento vale para o que ainda vai entrar.
                     self._ledger_change(db,existing,{'amount_cents':summary['total_cents'],'status':'received' if prepaid else 'pending','due_on':existing['due_on'] if prepaid else due,'shift_id':opened['id'],'label':label},'close:'+proposal_id)

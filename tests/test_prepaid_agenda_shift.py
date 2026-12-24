@@ -383,6 +383,86 @@ class CancelAfterEarlyPaymentTest(Scenario):
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM action_events WHERE request_key LIKE 'reconcile:%'").fetchone()[0], 1)
 
 
+class PaidJobStillWaitsForTheShiftTest(Scenario):
+    """A tela precisa saber que o trabalho já pago ainda espera o turno, e o turno aberto com valor errado precisa de saída."""
+
+    def awaiting(self):
+        return [(job['state'], job['awaiting_shift']) for job in self.store.snapshot()['schedule']]
+
+    def test_snapshot_marks_only_the_job_paid_before_the_work(self):
+        self.book('possibilidade', amount=None, state='possible', day='2026-12-08')
+        self.assertEqual(sorted(self.awaiting()), [('confirmed', False), ('possible', False)])
+        event = self.pay()
+        self.assertEqual(sorted(self.awaiting()), [('possible', False), ('worked', True)])
+        self.store.command({'action': 'undo', 'event_id': event['event_id'], 'request_key': 'desfazer'})
+        self.assertEqual(sorted(self.awaiting()), [('confirmed', False), ('possible', False)])
+        self.pay(how='chat')
+        self.assertTrue(self.job()['awaiting_shift'])
+        self.start(linked=True)
+        self.assertTrue(self.job()['awaiting_shift'])
+        self.close()
+        self.assertEqual((self.job()['state'], self.job()['awaiting_shift']), ('worked', False))
+
+    def test_cancelled_or_centrally_registered_jobs_do_not_wait_for_a_shift(self):
+        self.pay()
+        entry = self.entry()
+        self.store.command({'action': 'cancel', 'id': entry['id'], 'revision': entry['revision'], 'request_key': 'cancelar'})
+        self.assertEqual(self.awaiting(), [('cancelled', False)])
+        self.restart()
+        job = self.job()
+        self.clock.return_value = WORK
+        self.store.command({'entity': 'agenda', 'action': 'complete', 'id': job['id'], 'revision': job['revision'], 'amount': '200',
+                            'date': DUE, 'request_key': 'registrar-ganhos'})
+        entry = self.entry()
+        self.store.command({'action': 'receive', 'id': entry['id'], 'revision': entry['revision'], 'date': WORK, 'request_key': 'receber-depois'})
+        self.assertEqual(self.awaiting(), [('worked', False)])
+
+    def test_open_shift_with_the_wrong_agreed_amount_can_be_corrected_when_closing(self):
+        self.pay()
+        self.start(linked=False, amount='')  # sem vínculo, a tela antiga preenchia o padrão do local (R$ 150)
+        self.assertEqual(self.store.snapshot()['active_shift']['fixed_cents'], 15000)
+        before = self.tables()
+        refused = self.closing()
+        with self.assertRaisesRegex(ValueError, r'recebido antecipadamente \(R\$ 200,00\) difere do fechamento \(R\$ 150,00\)\. Se o recebimento está certo, corrija o valor combinado'):
+            self.store.apply(refused)
+        self.store.discard(refused)
+        self.assertEqual({k: v for k, v in self.tables().items() if k != 'proposals'}, {k: v for k, v in before.items() if k != 'proposals'})
+        message = self.store.apply(self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '15:00', 'payment_date': ASKED, 'agreed_amount': '200'}))
+        self.assertIn('já estava recebido', message)
+        self.assert_one_received_entry()
+        with self.store.connection() as db:
+            self.assertEqual([tuple(r) for r in db.execute('SELECT status, fixed_cents FROM shifts')], [('closed', 20000)])
+
+    def test_agreed_amount_at_closing_also_serves_a_shift_still_to_be_paid(self):
+        self.start(linked=True, amount='150')
+        self.store.apply(self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '15:00', 'payment_date': ASKED, 'agreed_amount': '180,00'}))
+        state = self.store.snapshot()
+        self.assertEqual([(r['status'], r['amount_cents'], r['due_on'], bool(r['shift_id'])) for r in state['ledger']], [('pending', 18000, ASKED, True)])
+        self.assert_totals(0, 18000)
+
+    def test_agreed_amount_at_closing_is_refused_when_invalid_or_for_hourly_shifts(self):
+        self.start(linked=True, amount='150')
+        before = self.tables()
+        for value in ('abc', '-5', '0'):
+            with self.subTest(value=value):
+                proposal = self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '15:00', 'payment_date': ASKED, 'agreed_amount': value})
+                with self.assertRaises(ValueError):
+                    self.store.apply(proposal)
+                self.store.discard(proposal)
+                self.assertEqual({k: v for k, v in self.tables().items() if k != 'proposals'}, {k: v for k, v in before.items() if k != 'proposals'})
+        self.restart()
+        self.clock.return_value = WORK
+        hourly = self.store.add_workplace({'name': 'Bar fictício', 'mode': 'hourly', 'amount': '30'})
+        self.store.apply(self.store.proposal({'kind': 'start', 'date': WORK, 'start_time': '10:00', 'workplace_id': hourly}))
+        before = self.tables()
+        proposal = self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '15:00', 'payment_date': ASKED, 'agreed_amount': '200'})
+        with self.assertRaisesRegex(ValueError, 'valor combinado'):
+            self.store.apply(proposal)
+        self.store.discard(proposal)
+        self.assertEqual({k: v for k, v in self.tables().items() if k != 'proposals'}, {k: v for k, v in before.items() if k != 'proposals'})
+        self.assertEqual(self.store.snapshot()['active_shift']['status'], 'open')
+
+
 class EarlyPaymentHttpTest(Scenario):
     def setUp(self):
         super().setUp()
@@ -429,7 +509,7 @@ class EarlyPaymentHttpTest(Scenario):
         before = self.tables()
         refused = self.act('encerrar', kind='close', date=WORK, end_time='15:00', payment_date=ASKED)
         self.assertEqual(refused['status'], 400)
-        self.assertEqual(refused['body']['error'], 'O valor recebido antecipadamente (R$ 200,00) difere do fechamento (R$ 250,00). Confira e edite o recebimento antes de encerrar.')
+        self.assertEqual(refused['body']['error'], 'O valor recebido antecipadamente (R$ 200,00) difere do fechamento (R$ 250,00). Se o recebimento está certo, corrija o valor combinado do turno ao encerrar; se o valor do turno está certo, edite o recebimento antes de encerrar.')
         after = self.tables()
         for table in ('ledger', 'shifts', 'agenda', 'entry_versions', 'action_events', 'shift_agenda', 'shift_settlements', 'job_dates'):
             self.assertEqual(after[table], before[table], table)
