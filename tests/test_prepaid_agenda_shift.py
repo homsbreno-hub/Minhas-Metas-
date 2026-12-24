@@ -510,6 +510,82 @@ class ManualEntryForThePaidJobTest(Scenario):
         self.assertEqual((self.job(other)['state'], self.job(other)['entry_id']), ('worked', created['id']))
 
 
+class PlaceTypedWithAnotherCaseTest(Scenario):
+    """A origem é texto livre no formulário: 'buffet fictício' é o mesmo local cadastrado como 'Buffet fictício'."""
+
+    TYPED = ('buffet fictício', '  BUFFET FICTICIO ', 'Buffet  Fictício')
+    register = ManualEntryForThePaidJobTest.register
+
+    def test_paid_job_is_refused_whatever_the_case_or_accents_typed(self):
+        self.pay()
+        for typed in self.TYPED:
+            for kind in ('pending', 'payment'):
+                with self.subTest(typed=typed, kind=kind):
+                    proposal = self.register(kind, source=typed)
+                    before = self.tables()
+                    with self.assertRaisesRegex(ValueError, r'já foi pago antes \(R\$ 200,00 em 04/12/2026\).*Inicie o turno'):
+                        self.store.apply(proposal)
+                    self.assertEqual(self.tables(), before)
+                    self.store.discard(proposal)
+        self.assertEqual([(r['status'], r['amount_cents']) for r in self.store.snapshot()['ledger']], [('received', 20000)])
+        self.assert_totals(20000, 0)
+        self.assertTrue(self.job()['awaiting_shift'])
+
+    def test_job_without_value_is_linked_and_the_shift_does_not_count_it_again(self):
+        for typed in self.TYPED:
+            with self.subTest(typed=typed):
+                self.restart()
+                other = self.book('sem-valor', amount=None, day='2026-12-08')
+                self.clock.return_value = '2026-12-08'
+                self.store.apply(self.register(source=typed, amounts=['200'], work_date='2026-12-08', label='Sem pagamento antecipado'))
+                created = next(r for r in self.store.snapshot()['ledger'] if r['label'] == 'Sem pagamento antecipado')
+                # A origem fica com o nome cadastrado do local, como nos lançamentos feitos pela agenda e pelo turno.
+                self.assertEqual(created['source'], 'Buffet fictício')
+                self.assertEqual((self.job(other)['state'], self.job(other)['entry_id']), ('worked', created['id']))
+                # A agenda já está concluída por esse lançamento: o turno por ela não registra o mesmo trabalho outra vez.
+                payload = {'kind': 'start', 'date': '2026-12-08', 'start_time': '10:00', 'workplace_id': self.place, 'fixed_amount': '200', 'agenda_id': other}
+                with self.assertRaisesRegex(ValueError, 'Confira o local e a data'):
+                    self.store.apply(self.store.proposal(payload))
+                self.assertEqual([(r['status'], r['amount_cents']) for r in self.store.snapshot()['ledger'] if r['work_on'] == '2026-12-08'], [('pending', 20000)])
+
+    def test_other_sources_keep_what_was_typed(self):
+        self.store.apply(self.register(source='buffet fictício 2', work_date='2026-12-09', label='Outro local'))
+        self.assertEqual(next(r for r in self.store.snapshot()['ledger'] if r['label'] == 'Outro local')['source'], 'buffet fictício 2')
+
+
+class CancelledJobDoesNotHideTheConfirmedOneTest(Scenario):
+    """Mesmo local e dia: uma agenda concluída cujo lançamento foi cancelado não pode impedir o turno de concluir a confirmada."""
+
+    def test_shift_without_link_concludes_the_confirmed_job(self):
+        self.start(linked=True)
+        self.close()
+        first = self.entry()
+        self.store.command({'action': 'cancel', 'id': first['id'], 'revision': first['revision'], 'request_key': 'cancelar-primeiro'})
+        self.assertEqual((self.job()['state'], self.entry()['status']), ('worked', 'cancelled'))
+        other = self.book('segunda-agenda', amount=None)
+        self.start(linked=False, time='16:00')
+        self.close('20:00')
+        created = next(r for r in self.store.snapshot()['ledger'] if r['status'] != 'cancelled')
+        self.assertEqual((self.job(other)['state'], self.job(other)['entry_id']), ('worked', created['id']))
+        # A agenda cancelada continua com o lançamento cancelado: nada foi ligado duas vezes.
+        self.assertEqual((self.job()['state'], self.job()['entry_id']), ('worked', first['id']))
+        with self.assertRaisesRegex(ValueError, 'Confira o local e a data'):
+            self.start(linked=True, agenda=other, time='21:00')
+        self.assert_totals(0, 20000)
+
+    def test_without_a_confirmed_job_the_cancelled_one_is_relinked(self):
+        """Cancelar e relançar continua ligando a agenda concluída cujo lançamento foi cancelado."""
+        self.start(linked=True)
+        self.close()
+        first = self.entry()
+        self.store.command({'action': 'cancel', 'id': first['id'], 'revision': first['revision'], 'request_key': 'cancelar-primeiro'})
+        self.start(linked=False, time='16:00')
+        self.close('20:00')
+        created = next(r for r in self.store.snapshot()['ledger'] if r['status'] != 'cancelled')
+        self.assertEqual((self.job()['state'], self.job()['entry_id']), ('worked', created['id']))
+        self.assert_totals(0, 20000)
+
+
 class DuplicatedJobsOnTheSameEntryTest(Scenario):
     """Base antiga: duas agendas confirmadas apontando para o mesmo lançamento são um destino só."""
 

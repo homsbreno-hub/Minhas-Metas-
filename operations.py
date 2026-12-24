@@ -1,10 +1,20 @@
 """Comandos auditáveis da central, preservando integralmente o esquema financeiro original."""
 import hashlib
 import json
+import unicodedata
 import uuid
 from datetime import datetime, timedelta
 
 REUSED_KEY='Este identificador de ação já foi usado em outra solicitação. Atualize a página e confira os registros antes de repetir.'
+
+
+def place_key(name):
+    """Chave de comparação de um local: sem diferença de maiúsculas, acentos ou espaços extras.
+
+    A origem é texto livre no formulário ('bar exemplo' para o local 'Bar Exemplo'); o chat compara do mesmo jeito.
+    """
+    text=unicodedata.normalize('NFKD',str(name or '').casefold())
+    return ' '.join(''.join(ch for ch in text if not unicodedata.combining(ch)).split())
 
 
 class ActionValidationError(ValueError):
@@ -32,16 +42,41 @@ class Operations:
             self._reconcile_agenda(db)
 
     def _link_agenda(self, db, source, work_on, entry_id, agenda_id=None):
-        confirmed=[(row,json.loads(row['payload'])) for row in db.execute('SELECT * FROM agenda').fetchall()]
-        confirmed=[(row,payload) for row,payload in confirmed if payload.get('state')=='confirmed']
-        matches=[(row,payload) for row,payload in confirmed if payload.get('place')==source and payload.get('date')==work_on and (not agenda_id or row['id']==agenda_id)]
-        # Em bases antigas, mais de uma agenda pode apontar para o mesmo lançamento: é um destino só e todas acompanham.
-        if len({payload.get('entry_id') or ('agenda',row['id']) for row,payload in matches})!=1: return
+        """Liga o lançamento ao trabalho da agenda do mesmo local e dia.
+
+        Vale para agenda confirmada e, quando não há confirmada no mesmo local e dia, para agenda concluída cujo
+        lançamento foi cancelado (cancelar e relançar). O local é comparado por place_key.
+        Em bases antigas, mais de uma agenda pode apontar para o mesmo lançamento: é um destino só e todas
+        acompanham, com uma chave de evento por agenda ('linked:<lançamento>' na primeira e
+        'linked:<lançamento>:<agenda>' nas demais), que o desfazer usa para devolver todas.
+        Sem destino, ou com mais de um destino possível, nada é ligado. Devolve False, sem mexer em nada,
+        quando o destino já aponta para OUTRO lançamento ativo: trocar o vínculo deixaria esse lançamento
+        órfão e o mesmo trabalho contaria duas vezes.
+        """
+        jobs=[(row,json.loads(row['payload'])) for row in db.execute('SELECT * FROM agenda').fetchall()]
+        statuses={}
+        def status(ident):
+            if ident not in statuses:
+                entry=db.execute('SELECT * FROM ledger WHERE id=?',(ident,)).fetchone() if ident else None
+                statuses[ident]=self._effective_entry(db,entry)['status'] if entry else None
+            return statuses[ident]
+        def eligible(payload):
+            # Ainda espera o trabalho, ou consta concluída por um lançamento que depois foi cancelado.
+            linked=payload.get('entry_id')
+            return payload.get('state')=='confirmed' or (payload.get('state')=='worked' and linked!=entry_id and status(linked)=='cancelled')
+        found=[(row,payload) for row,payload in jobs if eligible(payload) and place_key(payload.get('place'))==place_key(source) and payload.get('date')==work_on and (not agenda_id or row['id']==agenda_id)]
+        # Como no fechamento do turno: primeiro a agenda que ainda espera o trabalho. A concluída cujo lançamento
+        # foi cancelado só volta a ser destino quando não há nenhuma confirmada no mesmo local e dia.
+        matches=[(row,payload) for row,payload in found if payload.get('state')=='confirmed'] or found
+        if len({payload.get('entry_id') or ('agenda',row['id']) for row,payload in matches})!=1: return True
         shared=matches[0][1].get('entry_id')
-        for index,(row,payload) in enumerate([item for item in confirmed if item[1].get('entry_id')==shared] if shared else matches):
+        if shared and shared!=entry_id and status(shared) not in (None,'cancelled'): return False
+        group=[(row,payload) for row,payload in jobs if payload.get('entry_id')==shared and eligible(payload)] if shared else matches
+        for index,(row,payload) in enumerate(group):
             after={**payload,'state':'worked','entry_id':entry_id}
             db.execute('UPDATE agenda SET payload=?,revision=revision+1 WHERE id=?',(json.dumps(after),row['id']))
             self._record_change(db,'agenda',row['id'],payload,after,row['revision']+1,'linked:'+entry_id+(':'+row['id'] if index else ''))
+        return True
 
     def _sync_agenda(self, db, entry_id, state, key, also=(), skip=None):
         """A agenda acompanha o lançamento vinculado: cancelado cancela, recebido conclui.
@@ -297,7 +332,9 @@ class Operations:
             self._restore_agendas(db,'ledger-agenda:'+event['request_key']+':')
             if before is None: self._restore_agendas(db,'linked:'+row['id']+':',exact='linked:'+row['id'])
             result=self._ledger_change(db,row,before if before is not None else {'status':'cancelled'},a['request_key'])
+            removed=self._remove_created_workplace(db,row['id']) if before is None else None
         else:
+            removed=None
             row=db.execute('SELECT * FROM agenda WHERE id=?',(event['entity_id'],)).fetchone()
             if row['revision']!=event['revision']: raise ActionValidationError('A agenda recebeu outra alteração. Confira antes de editar.')
             after=json.loads(event['after_json'])
@@ -318,7 +355,28 @@ class Operations:
             db.execute('UPDATE agenda SET payload=?,revision=revision+1 WHERE id=?',(json.dumps(restored),row['id']))
             result=self._record_change(db,'agenda',row['id'],after,restored,row['revision']+1,a['request_key'])
         db.execute('UPDATE action_events SET undone=1 WHERE id IN (?,?)',(event['id'],result['event_id']))
-        return {'undone':True}
+        return {'undone':True,**({'removed_workplace':removed} if removed else {})}
+
+    def _remove_created_workplace(self, db, entry_id):
+        """Desfazer um lançamento do passo a passo também tira o local cadastrado junto com ele, se nada mais o usa.
+
+        Devolve o nome do local removido, ou None quando não havia local criado por esse lançamento ou ele já está em uso
+        (outro lançamento ativo, turno ou agenda): nesse caso o cadastro fica.
+        """
+        key='created_workplace:'+entry_id
+        mark=db.execute('SELECT value FROM meta WHERE key=?',(key,)).fetchone()
+        if not mark: return None
+        db.execute('DELETE FROM meta WHERE key=?',(key,))
+        place=db.execute('SELECT * FROM workplaces WHERE id=?',(mark['value'],)).fetchone()
+        if not place: return None
+        if db.execute('SELECT 1 FROM shifts WHERE workplace_id=? LIMIT 1',(place['id'],)).fetchone(): return None
+        for job in db.execute('SELECT payload FROM agenda').fetchall():
+            payload=json.loads(job['payload'])
+            if payload.get('workplace_id')==place['id'] or payload.get('place')==place['name']: return None
+        for other in db.execute('SELECT * FROM ledger WHERE source=? AND id!=?',(place['name'],entry_id)).fetchall():
+            if self._effective_entry(db,other)['status']!='cancelled': return None
+        db.execute('DELETE FROM workplaces WHERE id=?',(place['id'],))
+        return place['name']
 
     def _refuse_revived_duplicate(self, db, row, restored, event):
         """Desfazer um cancelamento não devolve o lançamento se, depois dele, o mesmo trabalho ganhou outro registro.

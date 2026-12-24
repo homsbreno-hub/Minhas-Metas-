@@ -28,8 +28,12 @@ assert.equal(generated.status,0,generated.stderr);
 const state=JSON.parse(generated.stdout);
 const openBrowsers=[];
 const baselineRef=process.env.MOBILE_BASE_REF;
-let writes=0;
-const server=http.createServer((req,res)=>{
+let writes=0,dayOpenings=0,openingFirst=false;
+// handle fica separado do servidor para o mesmo roteiro poder ser exercitado sem abrir porta (interceptando as requisições).
+const handle=(req,res)=>{
+ // A abertura do dia é pedida a cada carregamento do painel: não é um lançamento. O servidor de mentira diz que não é o
+ // primeiro acesso, a não ser no caso que testa a abertura. Qualquer outro envio continua contando como escrita.
+ if(req.method==='POST'&&req.url.split('?')[0]==='/api/day-open'){dayOpenings++;res.setHeader('Content-Type','application/json');res.end(JSON.stringify(openingFirst?{ok:true,first:true,greeting:'Bom dia, Pessoa de teste!',text:'Bom dia, Pessoa de teste!\nVamos fazer algum registro hoje ou veio só conferir?',options:[]}:{ok:true,first:false}));return;}
  if(req.method!=='GET'){writes++;res.writeHead(405);res.end();return;}
  if(req.url.startsWith('/api/')){res.setHeader('Content-Type','application/json');res.end(JSON.stringify(state));return;}
  const name=decodeURIComponent(req.url.split('?')[0]).replace(/^\//,'')||'index.html';
@@ -39,7 +43,8 @@ const server=http.createServer((req,res)=>{
  if(baselineRef&&['display-mode.js','display-mode.css'].includes(name))body=execFileSync('git',['show',`${baselineRef}:static/${name}`],{cwd:root});
  if(name==='index.html')body=body.toString().replace('</head>','<script src="/cloud.js" defer></script></head>');
  res.setHeader('Content-Type',({'.html':'text/html','.js':'text/javascript','.css':'text/css','.png':'image/png'})[path.extname(name)]||'application/octet-stream');res.end(body);
-});
+};
+const server=http.createServer(handle);
 const visibleWidths=async page=>page.evaluate(()=>{
  const width=innerWidth;
  return [...document.querySelectorAll('main,header,nav,dialog[open],dialog[open] input,dialog[open] select,dialog[open] textarea')].filter(e=>e.getClientRects().length).filter(e=>{
@@ -123,11 +128,31 @@ const visibleWidths=async page=>page.evaluate(()=>{
   assert.equal(await page.locator('#hero-guaranteed').innerText(),financial);
   assert.deepEqual(await page.evaluate(()=>({ledger:state.ledger,received:state.received_cents,pending:state.pending_cents,mapped:state.mapped_cents,monthly:state.monthly_pending_cents})),original);
   assert.deepEqual(errors,[],'no browser script errors');
+  if(width===390||width===1440){
+   // Abertura do dia: no computador o chat abre sozinho com a conversa; no celular fica fechado e aparece a pré-mensagem perto do botão do chat.
+   openingFirst=true;await page.reload();await page.waitForFunction(()=>document.querySelector('#hero-guaranteed')?.dataset.cents==='1115000');
+   await page.waitForTimeout(200);if(await page.locator('#celebration-dialog').isVisible())await page.locator('#skip-celebration').click();
+   if(width<=1023){
+    await page.waitForSelector('#opening-teaser');
+    assert.equal(await page.locator('#assistant-panel').isVisible(),false,`${engine} ${width}: chat stays closed on the first access of the day`);
+    assert.equal(await page.locator('#opening-teaser').innerText(),'Bom dia, Pessoa de teste!');
+    assert(await page.locator('#opening-teaser').evaluate(e=>{const r=e.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth+1&&r.top>=0&&r.bottom<=innerHeight+1;}),`${engine} ${width}: day teaser fits the viewport`);
+    await page.locator('#opening-teaser').click();
+    assert(await page.locator('#message-input').isVisible(),`${engine} ${width}: tapping the teaser opens the chat`);
+    assert.equal(await page.locator('#opening-teaser').count(),0);
+   }else{
+    await page.waitForFunction(()=>!document.querySelector('#assistant-panel').hidden);
+    assert(await page.locator('#message-input').isVisible(),`${engine} ${width}: chat opens by itself on the first access of the day`);
+    assert.equal(await page.locator('#opening-teaser').count(),0);
+   }
+   openingFirst=false;assert.deepEqual(errors,[],'no browser script errors after the day opening');
+  }
   results.push({engine,width,mode,views:5,forms:6,errors:0});
   await browser.close();
  }
  for(const browser of openBrowsers)await browser.close();
  assert.equal(writes,0,'visual tests never submit financial data');
+ if(!baselineRef)assert(dayOpenings>=cases.length,'every load asks for the day opening');
  fs.writeFileSync(path.join(output,baselineRef?'baseline.json':'results.json'),JSON.stringify({cases:results,writes},null,2));
  console.log(JSON.stringify({cases:results.length,viewChecks:baselineRef?0:results.length*5,forms:baselineRef?0:results.length*6,writes,output}));
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{for(const browser of openBrowsers)await browser.close();server.close();});
