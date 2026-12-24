@@ -50,8 +50,8 @@ with tempfile.TemporaryDirectory() as d:
  for(const [report,caption] of cases)assert.equal(P.earningsCaption(report),caption);
  assert.equal(cases[0][1],'Dezembro de 2026 · Todos os clientes · Todos os serviços e projetos · Todas as situações · Todos os tipos de renda · Recebimento ou previsão');
  assert.equal(cases[2][1],'Todo o histórico · Todos os clientes · Sem classificação · Todas as situações · Projeto · Recebimento ou previsão');
- // Sem os recebidos sem dia exato, a legenda diz isso; em "Todo o histórico" a opção não muda nada e não aparece.
- assert.equal(cases[4][1],'Dezembro de 2026 · Todos os clientes · Todos os serviços e projetos · Todas as situações · Todos os tipos de renda · Recebimento ou previsão · Sem recebidos sem dia exato');
+ // Sem os valores sem data exata, a legenda diz isso; em "Todo o histórico" a opção não muda nada e não aparece.
+ assert.equal(cases[4][1],'Dezembro de 2026 · Todos os clientes · Todos os serviços e projetos · Todas as situações · Todos os tipos de renda · Recebimento ou previsão · Valores sem data exata fora do total');
  assert.equal(cases[5][1],'Todo o histórico · Todos os clientes · Todos os serviços e projetos · Todas as situações · Todos os tipos de renda · Recebimento ou previsão');
  assert.equal(P.earningsCaption(null),'');
 });

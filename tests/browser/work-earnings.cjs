@@ -143,9 +143,13 @@ async function run(engine,width){
 
   // 3. Consulta: todo o histórico, totais, média por hora e listas.
   await openEarnings(page,mobile);
+  // Decisão do dono: em "Mês atual" a opção dos valores sem data exata aparece e vem marcada.
+  assert.equal(await page.locator('#earnings-undated-field').isVisible(),true);
+  assert.equal(await page.locator('#earnings-undated').isChecked(),true,'valores sem data exata entram por padrão');
+  assert.match(plain(await page.locator('#earnings-undated-field').innerText()),/^Incluir valores sem data exata/);
   await page.locator('#earnings-filters label.choice:has(input[value="all"])').click();await applied(page);
   assert.equal(plain(await page.locator('#earnings-caption').innerText()),'Todo o histórico · Todos os clientes · Todos os serviços e projetos · Todas as situações · Todos os tipos de renda · Recebimento ou previsão');
-  assert.equal(await page.locator('#earnings-undated-field').isVisible(),false,'em todo o histórico a opção dos recebidos sem dia exato não muda nada e some');
+  assert.equal(await page.locator('#earnings-undated-field').isVisible(),false,'em todo o histórico a opção dos valores sem data exata não muda nada e some');
   assert.equal(plain(await page.locator('#earnings-received').innerText()),money(135000));
   assert.equal(plain(await page.locator('#earnings-to-receive').innerText()),money(25000));
   assert.equal(plain(await page.locator('#earnings-total').innerText()),money(160000));
@@ -224,12 +228,17 @@ async function run(engine,width){
   assert.equal(await page.locator('#central-date').inputValue(),suggested);
   assert.deepEqual(await visibleWidths(page),[],'conclusão da agenda cabe na tela');
   await page.screenshot({path:path.join(output,`${engine}-${width}-agenda-acordo.png`)});
+  // A pessoa ainda pode editar: a data que ela escolheu fica, mesmo trocando o local e voltando.
+  const chosen=await page.evaluate(day=>MetaPresentation.isoAddDays(day,2),suggested);
+  await page.locator('#central-date').fill(chosen);
+  await page.locator('#central-place').selectOption(ids['Bar Teste']);await page.locator('#central-place').selectOption(id);
+  assert.equal(await page.locator('#central-date').inputValue(),chosen,'a previsão editada não é trocada pela sugestão');
   await page.locator('#central-amount').fill('250');
   const before=(await api(page)).ledger.length;
   await page.locator('#central-submit').click();
   await until(page,n=>state.ledger.length>n&&!centralBusy&&!document.querySelector('dialog[open]'),before);
   const worked=(await api(page)).ledger.find(row=>row.work_on===yesterday&&row.source==='Buffet Teste');
-  assert.deepEqual([worked.status,worked.due_on,worked.amount_cents],['pending',suggested,25000],'a previsão conferida é a gravada');
+  assert.deepEqual([worked.status,worked.due_on,worked.amount_cents],['pending',chosen,25000],'a previsão conferida (e editada) é a gravada');
 
   // 8. Registros fica só com a lista: os totais por empresa saíram de lá.
   await page.locator('.view-nav [data-open-view="records"]').click();

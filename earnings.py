@@ -28,7 +28,10 @@ TZ = ZoneInfo('America/Sao_Paulo')
 ENTRY_DETAILS = ("CREATE TABLE IF NOT EXISTS entry_details(entry_id TEXT PRIMARY KEY REFERENCES ledger(id),"
                  "service TEXT CHECK(service IS NULL OR length(service) BETWEEN 1 AND 100),"
                  "minutes INTEGER CHECK(minutes IS NULL OR minutes>0),request_key TEXT,created_at TEXT NOT NULL)")
-CLIENT_AGREEMENTS = ("CREATE TABLE IF NOT EXISTS client_agreements(workplace_id TEXT PRIMARY KEY REFERENCES workplaces(id),"
+# Sem REFERENCES para workplaces de propósito: numa volta para a 3.5.0 (só o código), ela desfaz um lançamento que criou um
+# cliente apagando o cadastro com as chaves estrangeiras ligadas, e um acordo salvo desse cliente travaria o desfazer
+# (FOREIGN KEY constraint failed). O código atual apaga o acordo antes do cadastro; um acordo órfão não aparece em lugar nenhum.
+CLIENT_AGREEMENTS = ("CREATE TABLE IF NOT EXISTS client_agreements(workplace_id TEXT PRIMARY KEY,"
                      "payment_days INTEGER CHECK(payment_days IS NULL OR payment_days BETWEEN 0 AND 365),"
                      "notes TEXT NOT NULL DEFAULT '' CHECK(length(notes)<=1000),updated_at TEXT NOT NULL)")
 BACKUP_PREFIX = 'antes-trabalhos-'
@@ -245,8 +248,9 @@ def build_report(state, filters=None, generated_at=None):
     work: dia do trabalho), ``source`` (cliente ou local), ``service`` (nome, ``NO_SERVICE`` para os sem classificação),
     ``status``, ``income_category`` e ``include_undated`` (padrão: sim).
 
-    Recebido importado sem dia exato (só o mês é conhecido): com ``include_undated``, entra no total do período cujo
-    intervalo encosta no mês dele, como a consulta da aba Registros fazia por padrão; sem, fica fora e é avisado.
+    Valor sem data exata (recebido importado só com o mês): com ``include_undated`` (opção "Incluir valores sem data exata",
+    marcada por padrão; decisão do dono de 24/12/2026), entra no total de "Mês atual", "Mês anterior" e "Período" quando o
+    mês dele encosta no período, como a aba Registros fazia por padrão; sem, fica fora e é avisado. A planilha segue a mesma escolha.
     """
     filters = filters if isinstance(filters, dict) else {}
     today = state['date']
@@ -312,7 +316,7 @@ def build_report(state, filters=None, generated_at=None):
     # A opção só muda alguma coisa com período limitado e data de recebimento: fora disso, não aparece na legenda.
     undated_applies = period != 'all' and basis == 'payment'
     labels = {'period': period_label, 'basis': 'Dia do trabalho' if basis == 'work' else 'Recebimento ou previsão',
-              'undated': '' if include_undated or not undated_applies else 'Sem recebidos sem dia exato',
+              'undated': '' if include_undated or not undated_applies else 'Valores sem data exata fora do total',
               'source': source or 'Todos os clientes', 'service': UNCLASSIFIED if service == NO_SERVICE else service or 'Todos os serviços e projetos',
               'status': STATUS_LABELS.get(status, 'Todas as situações'), 'income_category': CATEGORY_LABELS.get(category, 'Todos os tipos de renda')}
     return {'filters': {'period': period, 'from': start, 'to': end, 'basis': basis, 'source': source, 'service': service,
@@ -352,7 +356,7 @@ def spreadsheet(report, owner=''):
         [xlsx.Bold('Filtros desta consulta')],
         ['Período', labels['period']], ['Cliente ou local', labels['source']], ['Serviço ou projeto', labels['service']],
         ['Situação', labels['status']], ['Tipo de renda', labels['income_category']], ['Data usada', labels['basis']],
-        ['Recebidos sem dia exato', 'Fora do período' if labels['undated'] else
+        ['Valores sem data exata', 'Fora do total' if labels['undated'] else
          'Incluídos pelo mês do recebimento' if report['filters']['period'] != 'all' and report['filters']['basis'] == 'payment' else 'Não se aplica'],
         [],
         [xlsx.Bold('Totais'), xlsx.Bold('Valor'), xlsx.Bold('Lançamentos')],
@@ -372,7 +376,7 @@ def spreadsheet(report, owner=''):
          'Salário fica fora do tempo e da média por hora.'],
     ]
     if report['undated']['count']:
-        summary.append(['Recebidos sem dia exato, incluídos pelo mês', xlsx.Money(report['undated']['cents']), report['undated']['count']])
+        summary.append(['Valores sem data exata, incluídos pelo mês do recebimento', xlsx.Money(report['undated']['cents']), report['undated']['count']])
     if report['outside']['count']:
         summary.append(['Fora do período por falta de data', xlsx.Money(report['outside']['cents']), report['outside']['count']])
     summary = [row for row in summary if row is not None]

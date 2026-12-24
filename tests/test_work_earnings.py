@@ -489,20 +489,20 @@ class ImportedAndSalaryTest(Base):
         self.assertEqual((previous['totals']['received_cents'], previous['undated']['count'], previous['outside']['count']), (0, 0, 0), 'outro mês: nem conta nem avisa')
         left_out = self.report(include_undated=False)
         self.assertEqual((left_out['totals']['received_cents'], left_out['outside'], left_out['rows']), (0, {'count': 1, 'cents': 50000}, []))
-        self.assertTrue(earnings.caption(left_out).endswith(' · Sem recebidos sem dia exato'))
-        self.assertEqual(earnings.caption(self.report(basis='work', include_undated=False)).count('sem dia exato'), 0, 'sem efeito, sem legenda')
+        self.assertTrue(earnings.caption(left_out).endswith(' · Valores sem data exata fora do total'))
+        self.assertEqual(earnings.caption(self.report(basis='work', include_undated=False)).count('sem data exata'), 0, 'sem efeito, sem legenda')
         self.assertEqual(self.report(period='all')['totals']['received_cents'], 50000)
         with self.assertRaisesRegex(ValueError, 'opção válida'):
             self.report(include_undated='sim')
         _, data, _ = self.store.earnings_spreadsheet({}, DAY)
         book = read_xlsx(data)
         summary = {row[0]: row[1:] for row in book['Resumo'] if row}
-        self.assertEqual(summary['Recebidos sem dia exato'], ['Incluídos pelo mês do recebimento'])
-        self.assertEqual(summary['Recebidos sem dia exato, incluídos pelo mês'], [500.0, 1.0])
+        self.assertEqual(summary['Valores sem data exata'], ['Incluídos pelo mês do recebimento'])
+        self.assertEqual(summary['Valores sem data exata, incluídos pelo mês do recebimento'], [500.0, 1.0])
         self.assertEqual(summary['Recebido'], [500.0])
         self.assertEqual(book['Lançamentos'][1][0], '12/2026 (sem dia)')
         _, data, _ = self.store.earnings_spreadsheet({'include_undated': False}, DAY)
-        self.assertEqual({row[0]: row[1:] for row in read_xlsx(data)['Resumo'] if row}['Recebidos sem dia exato'], ['Fora do período'])
+        self.assertEqual({row[0]: row[1:] for row in read_xlsx(data)['Resumo'] if row}['Valores sem data exata'], ['Fora do total'])
 
     def test_salary_is_not_a_work_without_time(self):
         self.launch(kind='payment', income_category='salary', source='Empresa Exemplo', label='Salário', amounts=['3000'], date='2026-12-05')
@@ -530,6 +530,64 @@ class ImportedAndSalaryTest(Base):
         for asset in ('/earnings.js', '/earnings.css'):
             self.assertNotIn(asset, html, 'a área do dono não é pedida pela consulta pública (nem dá 404)')
         self.assertIn('/app.js', html)
+
+
+class UndatedManualSumTest(Base):
+    """Decisão do dono (24/12/2026): valores sem data exata entram em "Mês atual", "Mês anterior" e "Período" por padrão,
+    com a opção "Incluir valores sem data exata" para tirá-los; a planilha segue a mesma escolha. Conferido com soma manual."""
+
+    def setUp(self):
+        super().setUp()
+        seed = [{'source': 'Importada A', 'label': 'Lote dezembro', 'amount_cents': 50000, 'status': 'received', 'received_on': '2026-12-01', 'due_on': None},
+                {'source': 'Importada B', 'label': 'Lote dezembro 2', 'amount_cents': 12050, 'status': 'received', 'received_on': '2026-12-01', 'due_on': None},
+                {'source': 'Importada A', 'label': 'Lote novembro', 'amount_cents': 30000, 'status': 'received', 'received_on': '2026-11-01', 'due_on': None},
+                {'source': 'Importada B', 'label': 'Lote outubro', 'amount_cents': 8000, 'status': 'received', 'received_on': '2026-10-01', 'due_on': None}]
+        self.store = Store(Path(self.tmp.name) / 'soma', {**copy.deepcopy(CONFIG), 'seed': seed})
+        self.launch(kind='payment', income_category='freelance', source='Evento Exemplo', label='Dez exato', amounts=['200'], date='2026-12-05', work_date='2026-12-05')
+        self.launch(kind='payment', income_category='freelance', source='Evento Exemplo', label='Nov exato', amounts=['150'], date='2026-11-10', work_date='2026-11-10')
+        self.launch(kind='pending', income_category='freelance', source='Evento Exemplo', label='Dez a receber', amounts=['400'], date='2026-12-28', work_date='2026-12-18')
+
+    def sheet(self, filters):
+        _, data, _ = self.store.earnings_spreadsheet(filters, DAY)
+        book = read_xlsx(data)
+        summary = {row[0]: row[1:] for row in book['Resumo'] if row}
+        rows = book['Lançamentos'][1:]
+        return summary, rows
+
+    def test_totals_match_a_manual_sum_on_screen_and_in_the_spreadsheet(self):
+        # (filtros, recebido esperado, a receber esperado, sem data exata incluídos, fora do total), somados à mão.
+        cases = [
+            ({}, 50000 + 12050 + 20000, 40000, (2, 62050), (0, 0)),
+            ({'include_undated': False}, 20000, 40000, (0, 0), (2, 62050)),
+            ({'period': 'previous'}, 30000 + 15000, 0, (1, 30000), (0, 0)),
+            ({'period': 'previous', 'include_undated': False}, 15000, 0, (0, 0), (1, 30000)),
+            ({'period': 'range', 'from': '2026-10-15', 'to': '2026-11-05'}, 8000 + 30000, 0, (2, 38000), (0, 0)),
+            ({'period': 'range', 'from': '2026-10-15', 'to': '2026-11-05', 'include_undated': False}, 0, 0, (0, 0), (2, 38000)),
+            ({'period': 'all'}, 50000 + 12050 + 30000 + 8000 + 20000 + 15000, 40000, (0, 0), (0, 0)),
+        ]
+        for filters, received, to_receive, included, outside in cases:
+            with self.subTest(filters=filters):
+                report = self.report(**filters)
+                t = report['totals']
+                self.assertEqual((t['received_cents'], t['to_receive_cents'], t['total_cents']), (received, to_receive, received + to_receive))
+                self.assertEqual((report['undated']['count'], report['undated']['cents']), included)
+                self.assertEqual((report['outside']['count'], report['outside']['cents']), outside)
+                # A lista é a soma: o total da tela é exatamente a soma das linhas mostradas.
+                self.assertEqual(sum(r['amount_cents'] for r in report['rows']), received + to_receive)
+                summary, rows = self.sheet(filters)
+                self.assertEqual(round(summary['Recebido'][0] * 100), received)
+                self.assertEqual(round((summary['A receber'][0] + summary['Agendado'][0]) * 100), to_receive)
+                self.assertEqual(round(sum(row[6] for row in rows) * 100), received + to_receive, 'planilha: linhas somam o total')
+                limited = filters.get('period') != 'all'
+                self.assertEqual(summary['Valores sem data exata'][0], ('Incluídos pelo mês do recebimento' if filters.get('include_undated', True) else 'Fora do total') if limited else 'Não se aplica')
+                if included[0]:
+                    self.assertEqual(summary['Valores sem data exata, incluídos pelo mês do recebimento'], [included[1] / 100, float(included[0])])
+                else:
+                    self.assertNotIn('Valores sem data exata, incluídos pelo mês do recebimento', summary)
+
+    def test_default_is_to_include(self):
+        self.assertTrue(self.report()['filters']['include_undated'])
+        self.assertEqual(self.report()['totals']['received_cents'], self.report(include_undated=True)['totals']['received_cents'])
 
 
 class XlsxTest(unittest.TestCase):

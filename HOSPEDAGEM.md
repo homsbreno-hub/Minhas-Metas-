@@ -30,7 +30,7 @@ O que se perde: o detalhe de horas e valor da hora de cada lançamento novo (`en
 
 ## Versão com Meus trabalhos e ganhos (issue #29)
 
-A primeira abertura cria as tabelas `entry_details` e `client_agreements`, com backup `data/backups/antes-trabalhos-<id>.sqlite3` antes; nenhuma tabela existente muda. Para voltar à versão anterior basta reinstalar o código anterior e fazer Reload: ele não lê essas tabelas. Serviço, duração e acordos gravados continuam nelas e reaparecem se esta versão voltar. O script da issue #34 (`scripts/reverter_clientes.py`) continua funcionando com essas tabelas presentes.
+A primeira abertura cria as tabelas `entry_details` e `client_agreements`, com backup `data/backups/antes-trabalhos-<id>.sqlite3` antes; nenhuma tabela existente muda. Para voltar à versão anterior basta reinstalar o código anterior e fazer Reload: ele não lê essas tabelas, e não há script de reversão de esquema. Isso é testado com o código publicado da 3.5.0 (`tests/test_trabalhos_350.py`): ele abre a base migrada, mostra os mesmos totais, lança e desfaz. Por isso `client_agreements` não tem chave estrangeira para `workplaces`: com ela, a 3.5.0 não conseguiria desfazer o lançamento que criou um cliente que ganhou acordo. Serviço, duração e acordos gravados continuam nelas e reaparecem se esta versão voltar. O script da issue #34 (`scripts/reverter_clientes.py`) continua funcionando com essas tabelas presentes.
 
 ## Migração para outra hospedagem
 
