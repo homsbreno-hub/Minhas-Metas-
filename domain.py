@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from zoneinfo import ZoneInfo
-from calculations import calendar_progress, goal_totals, shift_amounts, commission_divisor, income_category, INCOME_CATEGORIES
+from calculations import calendar_progress, goal_totals, shift_amounts, commission_divisor, income_category, hours_minutes, INCOME_CATEGORIES
 import chat_rules
 import clients
 
@@ -509,14 +509,18 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             guided=payload['guided'] is True
             payload={k:v for k,v in payload.items() if k!='guided'}
             if guided: payload['guided']=True
+        if payload.get('hours') not in (None, ''):
+            # Horas trabalhadas (cliente por hora): conferidas aqui; o valor é calculado na confirmação.
+            if payload['kind'] not in ('payment', 'pending', 'scheduled'): raise ValueError('Horas só valem em um lançamento de freelance ou projeto.')
+            hours_minutes(payload['hours'])
         if 'new_workplace' in payload:
-            # Empresa nova de freelance: o local só é cadastrado junto com o lançamento, na confirmação.
+            # Cliente novo de freelance ou projeto: só é cadastrado junto com o lançamento, na confirmação.
             place=payload['new_workplace']
             if payload['kind'] not in ('payment','pending','scheduled') or not isinstance(place,dict) or place.get('mode') not in ('hourly','fixed'):
                 raise ValueError('Confira como esse local paga: por hora ou valor fixo.')
             raw=str(place.get('amount') or '0').strip()
             cents=0 if raw in ('0','0.00','0,00') else money(raw)
-            if place['mode']=='hourly' and not cents: raise ValueError('Informe o valor por hora desse local.')
+            if place['mode']=='hourly' and not cents: raise ValueError('Informe o valor da hora desse cliente.')
             payload={**payload,'new_workplace':{'mode':place['mode'],'amount':f'{cents//100}.{cents%100:02d}'}}
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -788,19 +792,47 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 self._sync_agenda(db, row["id"], "cancelled", "ledger-agenda:" + proposal_id, also=prepaid)
                 result = f"Cancelado: {brl(row['amount_cents'])} · {row['source']}. O registro continua no histórico."
             else:
-                source = str(a.get("source") or "").strip()[:100]
-                if not source:
-                    raise ValueError("Informe a origem do pagamento.")
-                # Origem digitada com outra grafia de um local cadastrado ('bar exemplo' para 'Bar Exemplo'): vale o nome
-                # cadastrado, o mesmo da agenda e do turno, para o trabalho ser reconhecido e não contar duas vezes.
-                source = next((r['name'] for r in db.execute('SELECT name FROM workplaces ORDER BY name').fetchall() if place_key(r['name']) == place_key(source)), source)
-                amounts = edited_amounts if edited_amounts is not None else a.get("amounts", [])
-                if not isinstance(amounts, list) or len(amounts) != 1:
-                    raise ValueError("Informe o valor desse pagamento.")
-                value = money(amounts[0])
                 if 'income_category' in a and a['income_category'] not in INCOME_CATEGORIES:
                     raise ValueError('Escolha Salário, Projeto ou Freelance.')
                 category = income_category(a)
+                # Cliente escolhido na lista (workplace_id) ou digitado: com outra grafia de um cadastro ('bar exemplo' para
+                # 'Bar Exemplo') vale o nome cadastrado, o mesmo da agenda e do turno, para o trabalho não contar duas vezes.
+                place = db.execute('SELECT * FROM workplaces WHERE id=?', (a['workplace_id'],)).fetchone() if a.get('workplace_id') else None
+                if a.get('workplace_id') and not place:
+                    raise ValueError("Cliente não encontrado. Atualize a página.")
+                source = place['name'] if place else str(a.get("source") or "").strip()[:100]
+                if not source:
+                    raise ValueError("Informe a origem do pagamento.")
+                place = place or next((r for r in db.execute('SELECT * FROM workplaces ORDER BY name').fetchall() if place_key(r['name']) == place_key(source)), None)
+                source = place['name'] if place else source
+                registering = self._registers_place(db, a)
+                if place and category in clients.CLIENT_CATEGORIES and clients.place_category(place) != category:
+                    # Um tipo por nome. Sem cliente escolhido, horas ou cadastro novo, o lançamento segue como sempre, sem condições.
+                    if a.get('workplace_id') or a.get('hours') not in (None, '') or isinstance(a.get('new_workplace'), dict):
+                        kind_label = {'freelance': 'freelance', 'project': 'projeto'}[clients.place_category(place)]
+                        raise ValueError(f"“{place['name']}” já está cadastrado como {kind_label}. Cada nome tem um tipo só; escolha o cliente certo ou use outro nome.")
+                    place = None
+                terms_place = None
+                if category in clients.CLIENT_CATEGORIES:
+                    if registering:
+                        new = a['new_workplace']
+                        terms_place = {'id': None, 'mode': new['mode'], 'amount_cents': money(new['amount']) if new['amount'] != '0.00' else 0}
+                    elif place:
+                        terms_place = dict(place)
+                minutes = None
+                if a.get('hours') not in (None, ''):
+                    # Horas × valor da hora do cliente, calculado aqui: o valor digitado não vale para um lançamento por horas.
+                    if not terms_place or terms_place['mode'] != 'hourly':
+                        raise ValueError("Horas só valem para cliente de freelance ou projeto que paga por hora. Informe o valor.")
+                    minutes = hours_minutes(a['hours'])
+                    value = shift_amounts(minutes, terms_place['amount_cents'], 0, 0, None)['total_cents']
+                    if edited_amounts is not None and (not isinstance(edited_amounts, list) or len(edited_amounts) != 1 or money(edited_amounts[0]) != value):
+                        raise ValueError(f"Este lançamento é por horas ({minutes // 60}h{minutes % 60:02} = {brl(value)}). Para mudar o valor, edite as horas no cartão.")
+                else:
+                    amounts = edited_amounts if edited_amounts is not None else a.get("amounts", [])
+                    if not isinstance(amounts, list) or len(amounts) != 1:
+                        raise ValueError("Informe o valor desse pagamento.")
+                    value = money(amounts[0])
                 status = "received" if kind == "payment" else ("scheduled" if kind == "scheduled" else "pending")
                 if status == "received" and day > today():
                     raise ValueError("A data de recebimento não pode estar no futuro.")
@@ -827,23 +859,38 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                         # A agenda desse dia já tem um lançamento ativo: a recusa desfaz tudo, e o mesmo trabalho não conta duas vezes.
                         raise ValueError("Este trabalho já está agendado nesta data. Confirme o trabalho pela agenda ou marque o recebimento do lançamento que já existe. Nada foi duplicado.")
                 result = f"{brl(value)} da {source}: {dict(received='recebido', pending='a receber', scheduled='agendado')[status]} registrado."
-                if self._registers_place(db, a):
-                    # Empresa nova informada no passo a passo: o cadastro do local acontece aqui, junto com o lançamento confirmado.
-                    place, place_id = a['new_workplace'], uuid.uuid4().hex
-                    db.execute("INSERT INTO workplaces(id,name,mode,amount_cents,commission_divisor) VALUES(?,?,?,?,NULL)", (place_id, source, place['mode'], money(place['amount']) if place['amount'] != '0.00' else 0))
-                    # O local nasceu com este lançamento: se a confirmação for desfeita, ele sai junto (ver Operations._undo).
+                if registering:
+                    # Cliente novo informado no lançamento (tela ou passo a passo): o cadastro acontece aqui, junto com o lançamento confirmado.
+                    place_id = uuid.uuid4().hex
+                    db.execute("INSERT INTO workplaces(id,name,mode,amount_cents,commission_divisor,category) VALUES(?,?,?,?,NULL,?)",
+                               (place_id, source, terms_place['mode'], terms_place['amount_cents'], category))
+                    terms_place['id'] = place_id
+                    # O cliente nasceu com este lançamento: se a confirmação for desfeita, ele sai junto (ver Operations._undo).
                     db.execute("INSERT INTO meta(key,value) VALUES(?,?)", ('created_workplace:' + entry_id, place_id))
-                    result = result[:-1] + f", e {source} entrou no cadastro de locais."
+                    result = result[:-1] + f", e {source} entrou no cadastro de {'locais' if category == 'freelance' else 'clientes'}."
+                if terms_place:
+                    # Condições deste lançamento novo: cliente, forma de pagamento e valor da época e, quando houver, as horas.
+                    clients.record_terms(db, entry_id, terms_place, minutes)
             db.execute("UPDATE proposals SET status='applied' WHERE id=?", (proposal_id,))
         self.message("assistant", result)
         return result
 
     @staticmethod
     def _registers_place(db, payload):
-        """O cartão vai cadastrar um local novo na confirmação: freelance, com os dados do local, e ainda sem cadastro com esse nome."""
+        """O cartão vai cadastrar um cliente novo na confirmação: freelance ou projeto, com a forma de pagamento, e ainda sem cadastro com esse nome."""
         place, source = payload.get('new_workplace'), str(payload.get('source') or '').strip()[:100]
-        return isinstance(place, dict) and bool(source) and income_category(payload) == 'freelance' \
+        return isinstance(place, dict) and bool(source) and income_category(payload) in clients.CLIENT_CATEGORIES and not payload.get('workplace_id') \
             and not any(place_key(r['name']) == place_key(source) for r in db.execute('SELECT name FROM workplaces').fetchall())  # mesma chave do apply
+
+    @staticmethod
+    def _hourly_rate(db, payload):
+        """Valor da hora de um cartão: do cliente novo ou do cadastro (por id ou nome). None quando o cliente não paga por hora."""
+        new = payload.get('new_workplace')
+        if isinstance(new, dict) and Store._registers_place(db, payload):
+            return money(new['amount']) if new.get('mode') == 'hourly' and new.get('amount') not in (None, '0.00') else None
+        place = db.execute('SELECT * FROM workplaces WHERE id=?', (payload['workplace_id'],)).fetchone() if payload.get('workplace_id') else \
+            next((r for r in db.execute('SELECT * FROM workplaces').fetchall() if place_key(r['name']) == place_key(payload.get('source'))), None)
+        return place['amount_cents'] if place and place['mode'] == 'hourly' else None
 
     def discard(self, ident, announce=True):
         """Descarta um cartão pendente. Devolve True quando havia um cartão pendente com esse id.
@@ -861,7 +908,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             return bool(row)
 
     def edit_proposal(self,ident,changes,expected_revision=None):
-        allowed={'amounts','source','label','date','work_date','workplace_id','start_time','end_time','fixed_amount','expected_end','income_category'}
+        allowed={'amounts','source','label','date','work_date','workplace_id','start_time','end_time','fixed_amount','expected_end','income_category','hours'}
         if not isinstance(changes,dict) or not set(changes)<=allowed: raise ValueError('Campos de revisão inválidos.')
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -888,6 +935,14 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             for field in ('start_time','end_time','expected_end'):
                 if changes.get(field): local_time(draft.get('date') or today(),changes[field])
             if changes.get('fixed_amount'): money(changes['fixed_amount'])
+            if changes.get('hours') not in (None,''):
+                # Horas novas: o valor mostrado no cartão acompanha, pela forma de pagamento do cliente (a conta final é na confirmação).
+                minutes=hours_minutes(changes['hours'])
+                rate=self._hourly_rate(db,draft)
+                if rate is None: raise ValueError('Horas só valem para cliente que paga por hora.')
+                cents=shift_amounts(minutes,rate,0,0,None)['total_cents'];draft['amounts']=[f'{cents//100}.{cents%100:02d}']
+            elif 'amounts' in changes and draft.get('hours'):
+                draft.pop('hours')  # valor digitado no cartão: o lançamento deixa de ser por horas
             if draft.get('guided') and draft['kind'] in ('payment','pending','scheduled'):
                 # A descrição automática ("Freelance a receber") acompanha o tipo de renda corrigido no cartão; a digitada fica como está.
                 draft['label']=chat_rules.relabel_after_edit(payload,draft)

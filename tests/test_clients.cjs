@@ -95,3 +95,32 @@ test('tela: a agenda continua so com clientes de freelance',()=>{
  const ui=screen(clientState());ui.run("fillAgendaPlaces('')");
  assert.deepEqual(ui.elements['agenda-place'].children.map(n=>n.textContent),['Local a definir','Bar Teste','Buffet Teste','+ Novo cliente de freelance']);
 });
+
+test('tela: lancamento manual escolhe o cliente; por hora envia as horas e a conta, valor fixo vem preenchido',()=>{
+ const state={...clientState(),ledger:[{id:'antigo',source:'NetEasy',label:'Parcela antiga',amount_cents:90000,status:'pending',income_category:'project',due_on:'2026-12-20',created_at:'x'}]};
+ const ui=screen(state);ui.run("openJob('project')");
+ const select=ui.elements['job-client'],groups=select.children;
+ assert.deepEqual(groups.map(n=>n.tag==='optgroup'?[n.label,n.children.map(o=>o.textContent)]:n.textContent),
+  ['Escolha o cliente',['Cadastrados',['Cliente Exemplo','Estudio Fixo']],['Sem forma de pagamento cadastrada',['NetEasy']],'+ Cliente novo']);
+ assert.equal(ui.elements['job-source-field'].hidden,true,'projeto não digita a origem');
+ assert.throws(()=>ui.run('jobPayload()'),/Escolha o cliente/);
+ select.value='id:p1';select.listeners.change();
+ assert.deepEqual([ui.elements['job-hours-field'].hidden,ui.elements['job-value-field'].hidden,ui.elements['job-hours-toggle'].hidden],[false,true,false]);
+ assert.equal(ui.elements['job-client-pay'].textContent,'Por hora: R$ 80,00/h');
+ ui.elements['job-hours'].value='3:30';ui.run('previewJobHours()');
+ assert.equal(ui.elements['job-hours-preview'].textContent.replace(/\s/g,' '),'3h30 × R$ 80,00 = R$ 280,00');
+ Object.assign(ui.elements['job-label'],{value:'Suporte'});ui.elements['job-status'].value='pending';
+ const hours=ui.run('jobPayload()');
+ assert.deepEqual(JSON.parse(JSON.stringify(hours)),{kind:'pending',income_category:'project',label:'Suporte',date:'2026-12-10',work_date:'',notes:'',workplace_id:'p1',source:'Cliente Exemplo',hours:'3:30',amounts:['280.00']});
+ ui.elements['job-hours'].value='25';assert.throws(()=>ui.run('jobPayload()'),/Confira as horas/);
+ ui.elements['job-hours-toggle'].listeners.click();  // prefere informar o valor
+ assert.deepEqual([ui.elements['job-hours-field'].hidden,ui.elements['job-value-field'].hidden],[true,false]);
+ ui.elements['job-value'].value='300';assert.deepEqual(JSON.parse(JSON.stringify(ui.run('jobPayload()').amounts)),['300']);assert.equal('hours' in ui.run('jobPayload()'),false);
+ select.value='id:p2';select.listeners.change();
+ assert.equal(ui.elements['job-value'].value,'1500,00','valor combinado preenchido');
+ assert.equal(ui.elements['job-label-text'].textContent,'Entrega');
+ assert.equal('hours' in ui.run('jobPayload()'),false);
+ select.value='old:NetEasy';select.listeners.change();
+ assert.equal(ui.elements['job-new-client'].hidden,false,'projeto antigo sem cadastro pergunta como paga');
+ assert.throws(()=>ui.run('jobPayload()'),/Diga como esse cliente paga/);
+});

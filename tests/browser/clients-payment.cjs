@@ -118,8 +118,55 @@ async function run(engine,width){
   assert.equal(hours.amount_cents,Math.floor((2*minutes*8000+60)/120));
   assert.equal(state.monthly_pending_cents,0,'horas de projeto ficam fora da meta mensal de freelance');
 
-  // 3. Alterar a forma de pagamento sem mudar o que já existe.
-  const before=JSON.stringify(state.ledger);
+  // 3. Lançamento manual: entrega de projeto de valor fixo, horas de cliente por hora e cliente novo cadastrado junto.
+  const launch=async(shortcut,fill)=>{
+   await page.locator('#quick-add').click();await page.locator('#'+shortcut).click();
+   assert.equal(await page.locator('#job-dialog').isVisible(),true);
+   await fill();assert.deepEqual(await visibleWidths(page),[],'lançamento cabe na tela');
+   const count=(await api()).ledger.length;await page.locator('#job-form button[type="submit"]').click();
+   await until(page,n=>state.ledger.length>n,count);await settle(page);return (await api()).ledger[0];
+  };
+  let entry=await launch('quick-project',async()=>{
+   assert.equal(await page.locator('#job-source').isVisible(),false,'projeto escolhe o cliente na lista');
+   await page.locator('#job-client').selectOption({label:'Estudio Fixo'});
+   assert.equal(plain(await page.locator('#job-client-pay').innerText()),'Valor fixo por entrega: R$ 1.500,00');
+   assert.equal(await page.locator('#job-value').inputValue(),'1500,00','valor combinado já preenchido');
+   assert.equal(await page.locator('#job-hours-field').isVisible(),false);
+   assert.equal(plain(await page.locator('#job-label-text').innerText()),'Entrega');
+   await page.locator('#job-label').fill('Etapa 1');await page.locator('#job-status').selectOption('pending');
+  });
+  assert.deepEqual([entry.source,entry.label,entry.amount_cents,entry.income_category],['Estudio Fixo','Etapa 1',150000,'project']);
+  entry=await launch('quick-project',async()=>{
+   await page.locator('#job-client').selectOption({label:'Cliente Exemplo'});
+   assert.equal(await page.locator('#job-value-field').isVisible(),false,'cliente por hora informa horas');
+   assert.equal(await page.locator('#job-hours-field').isVisible(),true);
+   await page.locator('#job-hours').fill('3:30');
+   assert.equal(plain(await page.locator('#job-hours-preview').innerText()),'3h30 × R$ 80,00 = R$ 280,00');
+   await page.locator('#job-hours').fill('25');
+   assert.match(plain(await page.locator('#job-hours-preview').innerText()),/Confira as horas/);
+   await page.locator('#job-hours').fill('3,5');
+   assert.equal(plain(await page.locator('#job-hours-preview').innerText()),'3h30 × R$ 80,00 = R$ 280,00');
+   await page.screenshot({path:path.join(output,`${engine}-${width}-horas.png`)});
+   await page.locator('#job-label').fill('Horas de suporte');await page.locator('#job-status').selectOption('pending');
+  });
+  assert.deepEqual([entry.source,entry.amount_cents,entry.income_category],['Cliente Exemplo',28000,'project']);
+  entry=await launch('quick-receive',async()=>{
+   await page.locator('#job-client').selectOption('new');
+   assert.equal(await page.locator('#job-new-client').isVisible(),true);
+   assert.equal(await page.locator('#job-rate-field').isVisible(),false,'nenhum valor antes de dizer como paga');
+   await page.locator('#job-source').fill('Cafe Novo');
+   await page.locator('#job-new-client label.choice:has(input[value="hourly"])').click();
+   assert.equal(plain(await page.locator('#job-rate-label').innerText()),'Valor da hora (R$)');
+   assert.equal(await page.locator('#job-varies-field').isVisible(),false);
+   await page.locator('#job-rate').fill('40,00');await page.locator('#job-hours').fill('2');
+   assert.equal(plain(await page.locator('#job-hours-preview').innerText()),'2h00 × R$ 40,00 = R$ 80,00');
+   await page.locator('#job-label').fill('Evento fictício');
+  });
+  assert.deepEqual([entry.source,entry.amount_cents,entry.income_category,entry.status],['Cafe Novo',8000,'freelance','received']);
+  assert.deepEqual((await api()).workplaces.filter(p=>p.name==='Cafe Novo').map(p=>[p.category,p.mode,p.amount_cents]),[['freelance','hourly',4000]]);
+
+  // 4. Alterar a forma de pagamento sem mudar o que já existe.
+  state=await api();const before=JSON.stringify(state.ledger);
   await view(page,'settings');await page.locator('button[aria-label="Alterar forma de pagamento de Cliente Exemplo"]').click();
   assert.equal(plain(await page.locator('#place-heading').innerText()),'Cliente Exemplo · forma de pagamento');
   assert.equal(await page.locator('#place-category-field').isVisible(),false);
@@ -138,7 +185,7 @@ async function run(engine,width){
 
   assert.deepEqual(errors,[],'sem erros de script');
   assert.deepEqual([...hosts],[new URL(server.origin).host],'só o servidor local recebeu pedidos');
-  return {engine,width,clients:4,counter:'projeto por hora',edit:'sem mudar lançamentos'};
+  return {engine,width,clients:5,counter:'projeto por hora',manual:['entrega de valor fixo','horas','cliente novo'],edit:'sem mudar lançamentos'};
  }finally{await browser.close();server.child.kill();fs.rmSync(server.data,{recursive:true,force:true});}
 }
 

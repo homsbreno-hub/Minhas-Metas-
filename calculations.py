@@ -38,6 +38,25 @@ def is_freelance(entry):
     return income_category(entry) == 'freelance'
 
 
+def hours_minutes(value):
+    """Horas trabalhadas escritas como 3:30, 3h30, 3h, 3,5 ou 3.5, em minutos inteiros (1 minuto a 24 horas).
+
+    Mesma leitura de MetaPresentation.hoursMinutes na tela. Fração de minuto arredonda meio para cima.
+    """
+    raw = re.sub(r"\s+", "", str(value if value is not None else "")).lower()
+    clock = re.fullmatch(r"(\d{1,2})(?::|h)([0-5]\d)?(?:min)?", raw)
+    decimal = re.fullmatch(r"(\d{1,2})(?:[.,](\d{1,2}))?h?", raw)
+    if clock:
+        minutes = int(clock[1]) * 60 + int(clock[2] or 0)
+    elif decimal:
+        minutes = int((Decimal(f"{decimal[1]}.{decimal[2] or 0}") * 60).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    else:
+        raise ValueError("Escreva as horas como 3:30 ou 3,5.")
+    if not 1 <= minutes <= 1440:
+        raise ValueError("Informe entre 1 minuto e 24 horas por lançamento.")
+    return minutes
+
+
 def shift_amounts(minutes, rate_cents, fixed_cents, closed_total_cents, commission_divisor):
     commission = int((Decimal(closed_total_cents) / Decimal(commission_divisor)).quantize(Decimal("1"), rounding=ROUND_HALF_UP)) if commission_divisor else 0
     hourly = int((Decimal(minutes) * rate_cents / 60).quantize(Decimal("1"), rounding=ROUND_HALF_UP))

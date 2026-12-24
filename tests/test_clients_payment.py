@@ -222,5 +222,106 @@ class ClientRegistrationTest(ClientCase):
         self.assertEqual((status, error['error'][:42]), (400, 'A forma de pagamento deste cliente mudou e'))
 
 
+class ManualLaunchTest(ClientCase):
+    def launch(self, **payload):
+        base = {'kind': 'pending', 'date': '2026-12-15', 'label': 'Entrega fictícia'}
+        ident = self.store.proposal({**base, **payload})
+        message = self.store.apply(ident)
+        return ident, message, self.ledger()[0]
+
+    def test_hours_times_the_hourly_rate_in_every_written_form(self):
+        project = self.store.add_workplace({'name': 'Cliente Exemplo', 'category': 'project', 'mode': 'hourly', 'amount': '80'})
+        for hours in ('3:30', '3h30', '3,5', '3.5'):
+            with self.subTest(hours=hours):
+                _, message, entry = self.launch(income_category='project', workplace_id=project, hours=hours, amounts=['1,00'])
+                self.assertEqual((entry['source'], entry['amount_cents'], entry['income_category']), ('Cliente Exemplo', 28000, 'project'))
+                self.assertEqual(message, 'R$ 280,00 da Cliente Exemplo: a receber registrado.')
+                terms = self.terms(entry['id'])
+                self.assertEqual((terms['workplace_id'], terms['mode'], terms['rate_cents'], terms['minutes']), (project, 'hourly', 8000, 210))
+        # Freelance por hora também aceita horas.
+        bar = self.store.add_workplace({'name': 'Bar Teste', 'category': 'freelance', 'mode': 'hourly', 'amount': '30'})
+        _, _, entry = self.launch(income_category='freelance', workplace_id=bar, hours='2', work_date=DAY)
+        self.assertEqual((entry['amount_cents'], self.terms(entry['id'])['minutes']), (6000, 120))
+
+    def test_invalid_hours_are_refused_and_nothing_is_written(self):
+        project = self.store.add_workplace({'name': 'Cliente Exemplo', 'category': 'project', 'mode': 'hourly', 'amount': '80'})
+        fixed = self.store.add_workplace({'name': 'Estudio Fixo', 'category': 'project', 'mode': 'fixed', 'amount': '1500'})
+        before = self.financial()
+        for hours in ('0', '0:00', '25', '24:01', 'abc', '3:75'):
+            with self.subTest(hours=hours):
+                with self.assertRaises(ValueError):
+                    self.store.proposal({'kind': 'pending', 'date': DAY, 'income_category': 'project', 'workplace_id': project, 'hours': hours})
+        with self.assertRaisesRegex(ValueError, 'Horas só valem para cliente'):
+            self.launch(income_category='project', workplace_id=fixed, hours='2', amounts=['100'])
+        with self.assertRaisesRegex(ValueError, 'Horas só valem'):
+            self.launch(income_category='salary', source='Empresa Exemplo', hours='2', amounts=['100'])
+        ident = self.store.proposal({'kind': 'pending', 'date': DAY, 'income_category': 'project', 'workplace_id': project, 'hours': '2', 'label': 'x'})
+        with self.assertRaisesRegex(ValueError, 'Este lançamento é por horas'):
+            self.store.apply(ident, ['999'])
+        self.assertEqual(self.financial(), before)
+        self.assertEqual(self.store.apply(ident, ['160']), 'R$ 160,00 da Cliente Exemplo: a receber registrado.')
+
+    def test_fixed_value_project_is_one_entry_per_delivery(self):
+        fixed = self.store.add_workplace({'name': 'Estudio Fixo', 'category': 'project', 'mode': 'fixed', 'amount': '1500'})
+        _, _, first = self.launch(income_category='project', workplace_id=fixed, amounts=['1500'], label='Etapa 1')
+        _, _, second = self.launch(income_category='project', workplace_id=fixed, amounts=['1.800,00'], label='Etapa 2')
+        rows = [(r['label'], r['amount_cents'], r['income_category']) for r in self.ledger()]
+        self.assertEqual(rows, [('Etapa 2', 180000, 'project'), ('Etapa 1', 150000, 'project')])
+        self.assertEqual([(self.terms(r['id'])['mode'], self.terms(r['id'])['rate_cents'], self.terms(r['id'])['minutes']) for r in (first, second)],
+                         [('fixed', 150000, None), ('fixed', 150000, None)])
+        state = self.store.snapshot(DAY)
+        self.assertEqual((state['monthly_pending_cents'], state['pending_cents']), (0, 330000))
+
+    def test_new_client_is_registered_with_the_launch_and_leaves_with_its_undo(self):
+        ident, message, entry = self.launch(income_category='project', source='Cliente Novo', hours='1:30', new_workplace={'mode': 'hourly', 'amount': '90'})
+        self.assertEqual(message, 'R$ 135,00 da Cliente Novo: a receber registrado, e Cliente Novo entrou no cadastro de clientes.')
+        place = next(p for p in self.store.snapshot(DAY)['workplaces'] if p['name'] == 'Cliente Novo')
+        self.assertEqual((place['category'], place['mode'], place['amount_cents']), ('project', 'hourly', 9000))
+        self.assertEqual((self.terms(entry['id'])['workplace_id'], self.terms(entry['id'])['minutes']), (place['id'], 90))
+        with self.store.connection() as db:
+            event = db.execute('SELECT id FROM action_events WHERE request_key=?', (ident,)).fetchone()['id']
+        undone = self.store.command({'action': 'undo', 'event_id': event, 'request_key': 'desfaz-cliente-novo'})
+        self.assertEqual(undone['removed_workplace'], 'Cliente Novo')
+        self.assertIsNone(self.terms(entry['id']))
+        self.assertNotIn('Cliente Novo', [p['name'] for p in self.store.snapshot(DAY)['workplaces']])
+        # Freelance novo de valor fixo que varia, pelo formulário.
+        _, message, entry = self.launch(income_category='freelance', source='Buffet Novo', amounts=['220'], work_date=DAY, new_workplace={'mode': 'fixed', 'amount': '0'})
+        self.assertTrue(message.endswith('e Buffet Novo entrou no cadastro de locais.'))
+        self.assertEqual({k: self.terms(entry['id'])[k] for k in ('mode', 'rate_cents', 'minutes')}, {'mode': 'fixed', 'rate_cents': 0, 'minutes': None})
+
+    def test_one_type_per_name(self):
+        bar = self.store.add_workplace({'name': 'Bar Teste', 'category': 'freelance', 'mode': 'hourly', 'amount': '30'})
+        for payload in ({'source': 'bar teste', 'new_workplace': {'mode': 'fixed', 'amount': '100'}}, {'workplace_id': bar}, {'source': 'Bar Teste', 'hours': '2'}):
+            with self.subTest(payload=payload):
+                with self.assertRaisesRegex(ValueError, 'já está cadastrado como freelance'):
+                    self.launch(income_category='project', amounts=['100'], **payload)
+        # Sem cliente escolhido, horas nem cadastro novo, o lançamento segue como sempre, sem condições gravadas.
+        _, _, entry = self.launch(income_category='project', source='Bar Teste', amounts=['100'])
+        self.assertEqual((entry['income_category'], self.terms(entry['id'])), ('project', None))
+        self.assertEqual([p['category'] for p in self.store.snapshot(DAY)['workplaces'] if p['name'] == 'Bar Teste'], ['freelance'])
+
+    def test_card_edit_recalculates_hours_and_typed_value_drops_them(self):
+        project = self.store.add_workplace({'name': 'Cliente Exemplo', 'category': 'project', 'mode': 'hourly', 'amount': '80'})
+        ident = self.store.proposal({'kind': 'pending', 'date': DAY, 'income_category': 'project', 'workplace_id': project, 'hours': '1', 'amounts': ['80.00'], 'label': 'x'})
+        self.store.edit_proposal(ident, {'hours': '2:15'}, 0)
+        self.assertEqual(self.store.snapshot(DAY)['pending_proposals'][0]['amounts'], ['180.00'])
+        self.store.edit_proposal(ident, {'amounts': ['200']}, 1)
+        card = self.store.snapshot(DAY)['pending_proposals'][0]
+        self.assertEqual(('hours' in card, card['amounts']), (False, ['200']))
+        self.store.apply(ident, expected_revision=2)
+        entry = self.ledger()[0]
+        self.assertEqual((entry['amount_cents'], self.terms(entry['id'])['minutes']), (20000, None))
+
+    def test_existing_records_never_gain_terms(self):
+        with self.store.connection() as db:
+            db.execute("INSERT INTO ledger VALUES('antigo','NetEasy','Parcela antiga',90000,'pending',NULL,'2026-12-20',NULL,'fixture','k-antigo')")
+        before = self.financial()
+        project = self.store.add_workplace({'name': 'NetEasy Novo', 'category': 'project', 'mode': 'fixed', 'amount': '900'})
+        self.launch(income_category='project', workplace_id=project, amounts=['900'])
+        after = self.financial()
+        self.assertEqual([r for r in after['ledger'] if r['id'] == 'antigo'], before['ledger'])
+        self.assertEqual([t['entry_id'] for t in after['entry_terms']], [r['id'] for r in after['ledger'] if r['id'] != 'antigo'])
+
+
 if __name__ == '__main__':
     unittest.main()

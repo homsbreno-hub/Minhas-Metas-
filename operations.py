@@ -423,6 +423,9 @@ class Operations:
             if payload.get('workplace_id')==place['id'] or payload.get('place')==place['name']: return None
         for other in db.execute('SELECT * FROM ledger WHERE source=? AND id!=?',(place['name'],entry_id)).fetchall():
             if self._effective_entry(db,other)['status']!='cancelled': return None
+        if db.execute('SELECT 1 FROM entry_terms WHERE workplace_id=? AND entry_id!=? LIMIT 1',(place['id'],entry_id)).fetchone(): return None
+        # As condições do lançamento desfeito apontam para o cliente criado junto: saem com ele.
+        db.execute('DELETE FROM entry_terms WHERE entry_id=? AND workplace_id=?',(entry_id,place['id']))
         db.execute('DELETE FROM workplaces WHERE id=?',(place['id'],))
         return place['name']
 

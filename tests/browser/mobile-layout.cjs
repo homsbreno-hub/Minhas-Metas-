@@ -859,6 +859,8 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
     const gaps=await page.evaluate(()=>{const fields=[...document.querySelectorAll('#job-form .field')].filter(__qa.visible);return fields.slice(1).map((field,index)=>Math.round(__qa.box(field).top-__qa.box(fields[index]).bottom));});
     check(gaps.length>=5&&Math.max(...gaps)-Math.min(...gaps)<=8,`${label} ${shortcut}: space between fields varies too much (${gaps.join(', ')})`);
    }
+   // Freelance e projeto escolhem o cliente na lista (issue #34); "+ Cliente novo" abre o nome e a forma de pagamento.
+   if(category!=='salary'){await page.locator('#job-client').selectOption('new');assert.deepEqual(await visibleWidths(page),[],`${label}: new client fields fit`);}
    await page.locator('#job-source').fill('Origem fictícia');await page.locator('#job-value').fill('123,45');
    await page.locator('#job-dialog .close-dialog').click();
   }

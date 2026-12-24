@@ -85,7 +85,8 @@
     if(p.kind==='payment')parts.push('em '+day(p.date));
     else{if(p.work_date)parts.push('trabalho em '+day(p.work_date));parts.push('pagamento previsto para '+day(p.date));}
     const place=p.new_workplace,known=places.some(w=>String(w.name||'').trim().toLowerCase()===source.toLowerCase());
-    if(place&&typeof place==='object'&&category==='freelance'&&!known){const rate=moneyCents(place.amount||'');parts.push('local novo: '+(place.mode==='hourly'&&rate?brl(rate)+' por hora':rate?'valor fixo de '+brl(rate):'valor a combinar'));}
+    // Freelance cadastra um local; projeto, um cliente (issue #34). O valor fixo de projeto é por entrega.
+    if(place&&typeof place==='object'&&(category==='freelance'||category==='project')&&!known){const rate=moneyCents(place.amount||''),project=category==='project';parts.push((project?'cliente novo: ':'local novo: ')+(place.mode==='hourly'&&rate?brl(rate)+' por hora':rate?'valor fixo de '+brl(rate)+(project?' por entrega':''):'valor a combinar'));}
     const label=String(p.label||'').trim().replace(/\s+/g,' ');
     if(label&&label!==automatic)parts.push('“'+label+'”');
     return parts.join(' · ')+'.';

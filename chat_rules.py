@@ -2068,8 +2068,10 @@ def proposal_summary(proposal, ref, row=None):
         parts.append("pagamento previsto para " + _day(day, ref))
     place = proposal.get("new_workplace")
     if isinstance(place, dict):
-        rate = _cents_of(place.get("amount"))
-        parts.append("local novo: " + (f"{_brl(rate)} por hora" if place.get("mode") == "hourly" and rate else f"valor fixo de {_brl(rate)}" if rate else "valor a combinar"))
+        # Freelance cadastra um local; projeto, um cliente (issue #34). O valor fixo de projeto é por entrega.
+        rate, project = _cents_of(place.get("amount")), category == "project"
+        fixed = f"valor fixo de {_brl(rate)}" + (" por entrega" if project else "") if rate else "valor a combinar"
+        parts.append(("cliente novo: " if project else "local novo: ") + (f"{_brl(rate)} por hora" if place.get("mode") == "hourly" and rate else fixed))
     label = " ".join(str(proposal.get("label") or "").split())
     if label and label != _auto_label(kind, category):
         parts.append(f"“{label}”")
