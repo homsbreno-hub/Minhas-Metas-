@@ -519,3 +519,12 @@ html[data-display-mode="mobile"] body:not(.public-access) .top-actions #open-ass
 @media(max-width:359px){
 html[data-display-mode="mobile"] .mobile-account{grid-template-columns:minmax(0,1fr)}
 }
+/* Abertura do dia no celular: pré-mensagem pequena perto do botão do chat; some sozinha. */
+html[data-display-mode="mobile"] .opening-teaser{display:block;position:absolute;z-index:40;max-width:min(280px,calc(100vw - 32px));padding:10px 14px;border:1px solid var(--color-control-border);border-radius:4px 14px 14px 14px;background:var(--color-forest);color:var(--color-inverse);box-shadow:var(--shadow-floating);font:inherit;font-size:14px;line-height:1.4;text-align:left;cursor:pointer}
+/* No painel do dono o botão "Chat" fica à direita do cabeçalho de uma linha: a bolha encosta pela direita dele e a ponta passa para o canto direito. */
+html[data-display-mode="mobile"] .opening-teaser[data-side="end"]{border-radius:14px 4px 14px 14px}
+html[data-display-mode="mobile"] .quick-replies .button{font-size:14px}
+/* Teclado aberto no celular (viewport baixo): a nota do chat fica em uma linha, para o campo e o botão Enviar caberem na tela. */
+html[data-display-mode="mobile"][data-compact-viewport="true"] .chat-panel .chat-note{display:flex;align-items:center;gap:8px;padding-top:4px;padding-bottom:4px;flex-shrink:0}
+html[data-display-mode="mobile"][data-compact-viewport="true"] .chat-panel .chat-note>span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+html[data-display-mode="mobile"][data-compact-viewport="true"] .chat-panel .chat-note .button{flex-shrink:0}

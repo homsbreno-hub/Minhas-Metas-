@@ -43,7 +43,69 @@
     }
     return {key:'estimated',label:'Possibilidade',icon:'◇'};
   };
-  const scheduleStatus=entry=>entry.status==='Possibilidade'?{key:'estimated',label:'Possibilidade',icon:'◇'}:{key:'confirmed',label:'Trabalho confirmado',icon:'✓'};
+  // Estado do cartão de cancelamento pedido pelo chat, a partir da proposta e do lançamento atual.
+  const cancelProposalView=(p,row)=>{
+    if(p.status==='pending')return row&&row.status!=='cancelled'&&row.revision===p.entry_revision?{mode:'confirm',label:'Cancelar lançamento'}:{mode:'stale',label:'Este lançamento mudou ou já foi cancelado.'};
+    if(p.status==='applied')return row&&row.status!=='cancelled'?{mode:'undone',label:'Cancelamento desfeito'}:{mode:'cancelled',label:'Lançamento cancelado · histórico preservado'};
+    return {mode:'kept',label:'Lançamento mantido'};
+  };
+  // Botões de resposta rápida do chat: só valem enquanto a última mensagem da conversa for a do assistente que os trouxe.
+  const quickReplies=state=>{
+    const messages=state&&Array.isArray(state.messages)?state.messages:[],last=messages[messages.length-1];
+    if(!last||last.role!=='assistant'||!Array.isArray(state.chat_options))return [];
+    return state.chat_options.filter(o=>o&&typeof o.label==='string'&&typeof o.value==='string'&&o.label.trim()&&o.value.trim()).slice(0,8).map(o=>({label:o.label,value:o.value}));
+  };
+  // Abertura do dia: no computador o chat abre sozinho; no celular fica fechado e aparece só uma pré-mensagem que some em 8 segundos.
+  // chat: 'closed', 'restored' (aberto no carregamento pela preferência guardada, sem a pessoa ter mexido) ou 'user' (a pessoa abriu
+  // ou está usando). No celular, o chat que a própria pessoa abriu nunca é fechado: a conversa da abertura aparece ali mesmo.
+  const dayOpeningPlan=(opening,displayMode,chat='closed')=>{
+    if(!opening||opening.first!==true)return {show:false,openChat:false,teaser:null,teaserMs:0};
+    if(displayMode==='mobile'&&chat!=='user')return {show:true,openChat:false,teaser:String(opening.greeting||'').trim()||'Olá!',teaserMs:8000};
+    return {show:true,openChat:true,teaser:null,teaserMs:0};
+  };
+  // A abertura é pedida uma vez por data do painel: aba que fica aberta de um dia para o outro pede de novo quando a data muda.
+  const dayOpeningDue=(askedDate,state)=>!!state&&typeof state.date==='string'&&!!state.date&&askedDate!==state.date;
+  // Assinatura de um envio do chat, para reaproveitar a chave só em reenvio de verdade: inclui a última mensagem da conversa.
+  // Se a conversa avançou, o envio anterior chegou ao servidor e o mesmo texto ("Hoje" em duas etapas seguidas) é uma resposta nova.
+  const chatSignature=(value,photoIds,messages)=>{
+    const list=Array.isArray(messages)?messages:[],last=list.length?list[list.length-1]:null;
+    return String(value||'')+'|'+(Array.isArray(photoIds)?photoIds:[]).join(',')+'|'+(last&&last.id!==undefined?last.id:0);
+  };
+  // Resumo de um cartão do passo a passo montado a partir da própria proposta, para onde a mensagem do chat não está à vista
+  // (lista "Esperando você"): ninguém confirma um valor sem ver empresa, valor e data.
+  const guidedSummary=(p,state)=>{
+    const today=state&&state.date?String(state.date):'',ledger=state&&Array.isArray(state.ledger)?state.ledger:[],places=state&&Array.isArray(state.workplaces)?state.workplaces:[];
+    const day=iso=>iso?iso.slice(8,10)+'/'+iso.slice(5,7)+(today&&iso.slice(0,4)!==today.slice(0,4)?'/'+iso.slice(0,4):''):'sem data';
+    const brl=cents=>{const digits=String(Math.round(cents)).padStart(3,'0');return 'R$ '+digits.slice(0,-2).replace(/\B(?=(\d{3})+(?!\d))/g,'.')+','+digits.slice(-2);};
+    const row=p.entry_id?ledger.find(r=>r.id===p.entry_id):null,typed=p.amounts&&p.amounts.length?moneyCents(p.amounts[0]):null,cents=typed||(row?row.amount_cents:null);
+    const note=String(p.notes||'').trim().replace(/\s+/g,' ');
+    if(p.kind==='receive')return 'Recebimento'+(cents?' de '+brl(cents):'')+(row&&row.source?' de '+row.source:'')+' em '+day(p.date)+', quitando o valor que já estava a receber.'+(note?' Observação: “'+note+'”.':'');
+    const category=incomeCategory(p),situation=p.kind==='payment'?'recebido':p.kind==='pending'?'a receber':category==='freelance'?'agendado':'programado';
+    const automatic=categoryLabel(p)+' '+situation,source=String(p.source||'').trim(),parts=[automatic,source||'empresa a conferir',cents?brl(cents):'valor a conferir'];
+    if(p.kind==='payment')parts.push('em '+day(p.date));
+    else{if(p.work_date)parts.push('trabalho em '+day(p.work_date));parts.push('pagamento previsto para '+day(p.date));}
+    const place=p.new_workplace,known=places.some(w=>String(w.name||'').trim().toLowerCase()===source.toLowerCase());
+    if(place&&typeof place==='object'&&category==='freelance'&&!known){const rate=moneyCents(place.amount||'');parts.push('local novo: '+(place.mode==='hourly'&&rate?brl(rate)+' por hora':rate?'valor fixo de '+brl(rate):'valor a combinar'));}
+    const label=String(p.label||'').trim().replace(/\s+/g,' ');
+    if(label&&label!==automatic)parts.push('“'+label+'”');
+    return parts.join(' · ')+'.';
+  };
+  const scheduleStatus=entry=>entry.awaiting_shift?{key:'received',label:'Pago antes · falta o turno',icon:'✓'}:entry.status==='Possibilidade'?{key:'estimated',label:'Possibilidade',icon:'◇'}:{key:'confirmed',label:'Trabalho confirmado',icon:'✓'};
+  // Trabalho que ainda espera o turno: o confirmado e o que consta concluído só porque foi pago antes (awaiting_shift vem do servidor).
+  const agendaAwaitsShift=job=>job.state==='confirmed'||job.awaiting_shift===true;
+  const agendaListed=(job,day)=>job.date>=day&&(!['cancelled','worked'].includes(job.state)||job.awaiting_shift===true);
+  // Trabalho sugerido ao iniciar o turno: o escolhido na agenda; sem escolha, o do dia, confirmado antes do já pago (mesma ordem do fechamento).
+  const shiftJob=(state,selectedId)=>{
+    const waiting=state.schedule.filter(agendaAwaitsShift);
+    if(selectedId)return waiting.find(job=>job.id===selectedId)||null;
+    const today=waiting.filter(job=>job.date===state.date);
+    return today.find(job=>job.state==='confirmed')||today[0]||null;
+  };
+  // No trabalho já pago vale o que foi recebido: o fechamento só reaproveita o lançamento se o valor do turno for igual.
+  const shiftJobCents=(job,ledger)=>{
+    const paid=job.awaiting_shift?ledger.find(row=>row.id===job.entry_id):null;
+    return paid?paid.amount_cents:job.agreed_cents||null;
+  };
 
   const recalculate=state=>{
     const rows=state.ledger,active=rows.filter(r=>['pending','scheduled'].includes(r.status));
@@ -79,7 +141,7 @@
     const companies=sources.filter(s=>rows.some(r=>r.source===s)).map(source=>({source,...totals(rows.filter(r=>r.source===source))})).sort((a,b)=>b.received_cents-a.received_cents||b.mapped_cents-a.mapped_cents||a.source.localeCompare(b.source));
     return {filters:f,sources,rows,totals:totals(rows),undated:totals(unknown),companies};
   };
-  const api={moneyCents,isFixedIncome,incomeCategory,isFreelance,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,recalculate,report};
+  const api={moneyCents,isFixedIncome,incomeCategory,isFreelance,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,agendaAwaitsShift,agendaListed,shiftJob,shiftJobCents,cancelProposalView,quickReplies,dayOpeningPlan,dayOpeningDue,chatSignature,guidedSummary,recalculate,report};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   else root.MetaPresentation=Object.freeze(api);
 })(typeof window!=='undefined'?window:this);

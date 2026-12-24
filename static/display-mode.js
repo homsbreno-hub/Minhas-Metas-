@@ -237,9 +237,9 @@
    if(box.top<upper||box.bottom>lower)field.scrollIntoView({block:'center',behavior:'instant'});
   },250);
  });
- /* Phone only: opening the chat from the header does not raise the keyboard; the field is focused when the person taps it. */
+ /* Phone only: opening the chat from the header, or from the day teaser right under it, does not raise the keyboard; the field is focused when the person taps it. */
  document.addEventListener('click',event=>{
-  if(root.dataset.displayMode!=='mobile'||!event.target.closest?.('#open-assistant'))return;
+  if(root.dataset.displayMode!=='mobile'||!event.target.closest?.('#open-assistant,#opening-teaser'))return;
   const panel=document.getElementById('assistant-panel');
   if(!panel||panel.hidden||document.activeElement?.id!=='message-input')return;
   panel.tabIndex=-1;panel.addEventListener('blur',()=>panel.removeAttribute('tabindex'),{once:true});panel.focus({preventScroll:true});

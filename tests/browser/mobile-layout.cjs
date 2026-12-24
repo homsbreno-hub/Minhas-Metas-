@@ -937,6 +937,45 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
   assert.equal(await page.evaluate(()=>__qa.domSignature()),signature,`${label}: page structure changed after switching display mode and back`);
   assert.equal(await page.evaluate(()=>document.querySelector('#evolution-chart svg').outerHTML),chart,`${label}: chart markup changed after switching display mode and back`);
   assert.deepEqual(errors,[],'no browser script errors');
+  if([360,390,1440].includes(width)){
+   // Abertura do dia: no computador o chat abre sozinho com a conversa; no celular fica fechado e aparece a pré-mensagem perto do botão do chat.
+   served.setOpeningFirst(true);await page.reload();await loaded(page);
+   assert.equal(await page.locator('#hero-guaranteed').innerText(),financial,`${label}: the day opening must not change the amounts`);
+   // The branch follows the layout the page really uses after the reload, which must still be the one of this width.
+   assert.equal(await page.locator('html').getAttribute('data-display-mode'),mode,`${label}: the reload for the day opening must keep the layout`);
+   await page.waitForTimeout(200);if(await page.locator('#celebration-dialog').isVisible())await page.locator('#skip-celebration').click();
+   if(mode==='mobile'){
+    await page.waitForSelector('#opening-teaser');
+    assert.equal(await page.locator('#assistant-panel').isVisible(),false,`${engine} ${width}: chat stays closed on the first access of the day`);
+    assert.equal(await page.locator('#opening-teaser').innerText(),'Bom dia, Pessoa de teste!');
+    assert(await page.locator('#opening-teaser').evaluate(e=>{const r=e.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth+1&&r.top>=0&&r.bottom<=innerHeight+1;}),`${engine} ${width}: day teaser fits the viewport`);
+    // With the one-line header the "Chat" button sits on the right: the teaser hangs right under it and covers neither the header
+    // controls, the amounts of the hero, the navigation bar nor the "+"; each of them still answers a tap while the teaser is shown.
+    const teaser=await page.evaluate(()=>{
+     const {box,overlaps,hit,visible}=__qa,bubble=document.querySelector('#opening-teaser'),own=box(bubble),chat=box(document.querySelector('#open-assistant'));
+     const targets=['.topbar .brand','#open-assistant','#pending-badge','#quick-add','.view-nav','.goal-ring','#hero-guaranteed','#hero-uncovered','#hero-goal-days'].filter(selector=>visible(document.querySelector(selector)));
+     const taps=['#open-assistant','#pending-badge','#quick-add',...[...document.querySelectorAll('.view-nav [data-open-view]')].filter(visible).map(tab=>`.view-nav [data-open-view="${tab.dataset.openView}"]`)];
+     return {below:own.top>=chat.bottom-.5&&own.top-chat.bottom<=16,beside:own.right>=chat.left&&own.left<=chat.right,covered:targets.filter(selector=>overlaps(own,box(document.querySelector(selector)))),blocked:taps.filter(selector=>!hit(document.querySelector(selector))),header:document.querySelector('.topbar').contains(bubble)};
+    });
+    assert(teaser.below&&teaser.beside&&!teaser.header,`${label}: the day teaser must hang right under the "Chat" button (${JSON.stringify(teaser)})`);
+    assert.deepEqual(teaser.covered,[],`${label}: the day teaser covers the header, the hero amounts, the bar or the "+"`);
+    assert.deepEqual(teaser.blocked,[],`${label}: the header buttons, the tabs and the "+" must still answer a tap while the day teaser is shown`);
+    await page.locator('#opening-teaser').click();
+    assert(await page.locator('#message-input').isVisible(),`${engine} ${width}: tapping the teaser opens the chat`);
+    assert.equal(await page.locator('#opening-teaser').count(),0);
+    // Same as opening from the header (M25-12): the panel gets the focus, not the field, and the open chat covers the "+".
+    const opened=await page.evaluate(()=>({field:document.activeElement?.id==='message-input',panel:!!document.activeElement?.closest('#assistant-panel')}));
+    assert(!opened.field&&opened.panel,`${label}: opening the chat from the day teaser must focus the panel, not the message field (${JSON.stringify(opened)})`);
+    if(width>=360)assert(await page.evaluate(()=>{const r=__qa.box(document.querySelector('#quick-add'));return !!document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)?.closest('#assistant-panel');}),`${label}: the chat opened from the day teaser must cover the "+"`);
+    await page.locator('#close-assistant').click();
+    assert(await page.evaluate(()=>[...document.querySelectorAll('.view-nav [data-open-view]')].filter(__qa.visible).filter(__qa.hit).length===5&&__qa.hit(document.querySelector('#quick-add'))),`${label}: closing the chat must give the tabs and the "+" back`);
+   }else{
+    await page.waitForFunction(()=>!document.querySelector('#assistant-panel').hidden);
+    assert(await page.locator('#message-input').isVisible(),`${engine} ${width}: chat opens by itself on the first access of the day`);
+    assert.equal(await page.locator('#opening-teaser').count(),0);
+   }
+   served.setOpeningFirst(false);assert.deepEqual(errors,[],'no browser script errors after the day opening');
+  }
   results.push({engine,width,mode,views:5,forms:6,recordMenus:menus.menus,inlineForms:menus.inline,errors:0,...(mobile?{smallText:Object.fromEntries(Object.entries(audits).map(([view,a])=>[view,a.smallText.length])),smallTargets:Object.fromEntries(Object.entries(audits).map(([view,a])=>[view,a.smallTargets.length])),audits}:{})});
   await browser.close();
  }
@@ -945,6 +984,7 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
  fs.writeFileSync(path.join(output,baselineRef?'baseline.json':'results.json'),JSON.stringify({cases:results,writes,failures},null,2));
  assert.equal(writes,0,'visual tests never submit financial data');
  assert.deepEqual(failures,[],`${failures.length} layout check(s) failed`);
+ if(!baselineRef)assert(served.dayOpenings()>=cases.length,'every load asks for the day opening');
  const phone=results.filter(r=>r.audits),sum=key=>phone.reduce((total,r)=>total+Object.values(r[key]).reduce((a,b)=>a+b,0),0);
  console.log(JSON.stringify({cases:results.length,viewChecks:baselineRef?0:results.length*5,forms:baselineRef?0:results.length*6,recordMenus:results.reduce((t,r)=>t+(r.recordMenus||0),0),inlineForms:results.reduce((t,r)=>t+(r.inlineForms||0),0),pendingAudit:baselineRef?undefined:{strict,smallText:sum('smallText'),smallTargets:sum('smallTargets')},writes,output}));
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{for(const browser of openBrowsers)await browser.close();served?.close();});

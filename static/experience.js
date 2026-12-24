@@ -1,5 +1,8 @@
 /* Product experience. Changes presentation; the ledger remains authoritative. */
 let currentView='home',experienceReady=false,productInsights=null,assistantOpen=false;
+// assistantRestored: o painel foi aberto no carregamento pela preferência guardada e a pessoa ainda não mexeu nele.
+// assistantCloseTimer: fechamento automático depois de "Só vim conferir"; qualquer abertura, fechamento ou envio o cancela.
+let assistantRestored=false,assistantCloseTimer;
 const preference={get(key,fallback=null){try{return localStorage.getItem('meta-ui:'+key)??fallback;}catch{return fallback;}},set(key,value){try{localStorage.setItem('meta-ui:'+key,String(value));}catch{}}};
 function template(markup){const holder=document.createElement('template');holder.innerHTML=markup;return holder.content;}
 function presentToast(){const dialogs=[...document.querySelectorAll('dialog[open]')];const parent=dialogs[dialogs.length-1]||document.body;if($('toast').parentElement!==parent)parent.append($('toast'));}
@@ -11,7 +14,8 @@ function showView(view){
  if(productInsights){renderMonthlyClosing();if(typeof renderGeneralGoals==='function')renderGeneralGoals();}
  window.scrollTo({top:0,behavior:'instant'});
 }
-function toggleAssistant(open){assistantOpen=open;preference.set('assistant',open?'open':'closed');const panel=$('assistant-panel');panel.hidden=!open;document.body.classList.toggle('assistant-open',open);$('open-assistant').setAttribute('aria-expanded',String(open));if(open){$('message-input').focus({preventScroll:true});requestAnimationFrame(()=>{$('messages').scrollTop=$('messages').scrollHeight;});}else $('open-assistant').focus({preventScroll:true});}
+// remember=false: abertura ou fechamento automático (abertura do dia), que não muda a preferência guardada da pessoa.
+function toggleAssistant(open,remember=true){assistantOpen=open;if(remember)preference.set('assistant',open?'open':'closed');assistantRestored=false;clearTimeout(assistantCloseTimer);if(open&&typeof hideOpeningTeaser==='function')hideOpeningTeaser();const panel=$('assistant-panel');panel.hidden=!open;document.body.classList.toggle('assistant-open',open);$('open-assistant').setAttribute('aria-expanded',String(open));if(open){$('message-input').focus({preventScroll:true});requestAnimationFrame(()=>{$('messages').scrollTop=$('messages').scrollHeight;});}else $('open-assistant').focus({preventScroll:true});}
 function initializeExperience(){
  const hero=document.querySelector('.hero');hero.dataset.view='home';hero.classList.add('command-room');
  const lion=hero.querySelector('img');hero.replaceChildren(template(`<div class="command-content"><div class="eyebrow">FOCO · CORAGEM · CONSTÂNCIA</div><div class="command-greeting"><span id="greeting">Vamos juntos.</span><span id="today"></span></div><p id="context-phrase">Um trabalho por vez. Um dia de cada vez.</p><div class="command-progress"><div class="goal-ring" role="img" id="goal-ring" aria-label="Progresso do objetivo maior"><svg viewBox="0 0 120 120" aria-hidden="true"><circle class="ring-track" cx="60" cy="60" r="50"/><circle id="ring-confirmed" class="ring-confirmed" cx="60" cy="60" r="50"/><circle id="ring-received" class="ring-received" cx="60" cy="60" r="50"/></svg><div><strong id="ring-percent">—</strong><span>com o programado</span></div></div><div class="command-numbers"><span>RECEBIDO + PROGRAMADO</span><h1 id="hero-guaranteed">Carregando…</h1><span class="command-goal"><small>SEU GRANDE OBJETIVO</small><strong id="hero-goal-target">—</strong><span>Um passo de cada vez. Cada trabalho conta.</span></span><div class="goal-countdown"><div><strong id="hero-goal-days">—</strong><span id="hero-goal-days-label">dias para a meta maior</span></div><p id="hero-goal-encouragement"></p><small id="hero-goal-deadline"></small></div><div class="hero-gap" id="hero-uncovered"></div><div class="hero-breakdown"><span>✓ <b id="hero-pocket">—</b> no bolso</span><span>◷ <b id="hero-confirmed">—</b> a receber</span></div><p id="hero-action-plan"></p></div></div><div class="command-sprint"><div><b id="hero-sprint-title">Meta de freelance</b><span id="hero-sprint-gap">—</span></div><div class="track"><span class="bar received" id="hero-month-received"></span><span class="bar provision" id="hero-month-pending"></span></div><small id="hero-sprint-pace">—</small></div><div class="next-step"><span id="next-action-label">Carregando sua próxima ação…</span><button class="button" id="next-action" type="button">Conferir</button></div></div>`),lion);
@@ -39,7 +43,8 @@ function initializeExperience(){
  const observer=new IntersectionObserver(entries=>{for(const entry of entries){hero.classList.toggle('offscreen',!entry.isIntersecting);$('sticky-command').hidden=entry.isIntersecting||currentView!=='home';}},{threshold:0});observer.observe(hero);
 
  new MutationObserver(presentToast).observe(document.body,{subtree:true,attributes:true,attributeFilter:['open']});
- experienceReady=true;showView('home');if(preference.get('assistant')==='open')toggleAssistant(true);if(typeof state!=='undefined'&&state)renderExperience();
+ for(const type of ['pointerdown','input'])$('assistant-panel').addEventListener(type,()=>{assistantRestored=false;});
+ experienceReady=true;showView('home');if(preference.get('assistant')==='open'){toggleAssistant(true);assistantRestored=true;}if(typeof state!=='undefined'&&state)renderExperience();
 }
 function renderExperience(){
  if(!experienceReady||!state)return;for(const placeholder of document.querySelectorAll('.loading-placeholder'))placeholder.remove();productInsights=MetaInsights.analyze(state);const metric=MetaPresentation.metrics(state),days=MetaPresentation.inclusiveDays(state.month_end,state.date);

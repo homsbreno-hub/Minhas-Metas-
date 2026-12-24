@@ -1,45 +1,103 @@
 function initializeAssistant(){
  const panel=$('assistant-panel'),shortcuts=node('div','assistant-shortcuts');shortcuts.id='assistant-shortcuts';
- for(const [label,prompt]of[['Recebi um pagamento','Recebi R$ … da empresa … em …'],['Enviar comandas',null],['Quanto falta?','Quanto falta para a meta do mês e a meta geral, considerando só o recebido e também o programado?'],['Resumo da semana','Faça um resumo desta semana. Separe trabalhos realizados de créditos recebidos e não atribua data exata aos recebimentos importados.']]){const button=centralButton(label,()=>{if(prompt){$('message-input').value=prompt;$('message-input').focus();if(label!=='Recebi um pagamento')$('chat-form').requestSubmit();}else{$('message-input').value='Confira os totais finais destas comandas da RT166 e prepare os valores para eu confirmar.';$('photo-input').click();}});shortcuts.append(button);}
+ // Atalhos: fill só preenche o campo, send envia na hora e photos abre a escolha de fotos. Nenhum envia nada ao abrir o painel.
+ const shortcutList=[{label:'Fazer um registro',mode:'send',text:'fazer um registro'},{label:'Lançar recebimento',mode:'fill',text:'Recebi R$ … de … em …'},{label:'Quanto falta?',mode:'send',text:'quanto falta?'},{label:'A receber',mode:'send',text:'o que tenho a receber?'},{label:'Últimos lançamentos',mode:'send',text:'últimos lançamentos'},{label:'Cancelar último',mode:'send',text:'cancela o último lançamento'},{label:'Enviar comandas',mode:'photos',text:'Confira os totais finais destas comandas e prepare os valores para eu confirmar.'}];
+ for(const item of shortcutList){const button=centralButton(item.label,()=>{const input=$('message-input');input.value=item.text;if(item.mode==='photos'){$('photo-input').click();return;}input.focus();if(item.mode==='send')$('chat-form').requestSubmit();});shortcuts.append(button);}
  panel.querySelector('.chat-composer').before(shortcuts);
  const fab=centralButton('IA sob consulta',()=>toggleAssistant(true));fab.id='assistant-fab';fab.setAttribute('aria-label','Abrir IA sob consulta');const image=node('img');image.src='/lion-real.png';image.alt='';image.width=28;image.height=28;fab.prepend(image);document.body.append(fab);
  const mobile=node('button','mobile-assistant','IA sob consulta');mobile.type='button';mobile.addEventListener('click',()=>toggleAssistant(!assistantOpen));document.querySelector('.view-nav').append(mobile);
  const quick=$('quick-add-dialog').querySelector('.quick-actions');quick.append(node('span','eyebrow','EXPLORAR'));for(const [view,label]of[['analysis','Análises e projeções'],['settings','Empresas e ajustes']])quick.append(centralButton(label,()=>{$('quick-add-dialog').close();showView(view);}));
- document.body.append(template('<dialog id="privacy-dialog"><div class="dialog-heading"><h2>Sobre seus dados</h2><button type="button" class="close-dialog" aria-label="Fechar">×</button></div><p>Quando a IA está disponível, sua mensagem, fotos e o contexto necessário das metas são enviados à OpenAI para análise. A memória combina regras, histórico relevante e os registros atuais.</p><p>Mensagens, registros e fotos ficam também neste computador. O agente só propõe lançamentos: você confere e confirma antes de entrarem nas metas.</p><p>Esta prévia é local. O assistente do site tem a memória importada, mas não é esta mesma conversa do Codex.</p></dialog>'));
+ document.body.append(template('<dialog id="privacy-dialog"><div class="dialog-heading"><h2>Sobre seus dados</h2><button type="button" class="close-dialog" aria-label="Fechar">×</button></div><p>O assistente responde primeiro por regras, neste servidor, sem IA.</p><p>Se houver IA configurada, ela só é chamada quando as regras não entendem o pedido ou quando há fotos. Nessa chamada vão para a OpenAI a mensagem, as fotos, a conversa recente (incluindo mensagens já respondidas por regras e cartões em aberto) e o contexto das metas.</p><p>O assistente só propõe: você confere e confirma no cartão antes de qualquer valor entrar nas metas.</p></dialog>'));
  $('privacy-dialog').querySelector('.close-dialog').addEventListener('click',()=>$('privacy-dialog').close());
  renderMessages=renderStructuredMessages;renderProposal=renderStructuredProposal;if(state){renderMessages();renderAssistantPrivacy();}
 }
-function renderAssistantPrivacy(){if(!$('privacy-dialog'))return;const box=$('chat-note');box.replaceChildren(node('span','','Na IA, dados e fotos são enviados à OpenAI.'),centralButton('Saiba mais',()=>$('privacy-dialog').showModal()));}
+function renderAssistantPrivacy(){if(!$('privacy-dialog'))return;const box=$('chat-note');box.replaceChildren(node('span','',state.ai_available?'Regras primeiro. A IA (OpenAI) só é chamada quando elas não entendem ou há fotos; nessa chamada vai também a conversa recente.':'Funciona por regras: nada é enviado a serviços de IA. Você confirma antes de gravar.'),centralButton('Saiba mais',()=>$('privacy-dialog').showModal()));}
+// Data de um cartão: com o ano sempre que ele não for o ano de hoje, para "05/01" não esconder 2027.
+function cardDate(iso){return dateLabel(iso)+(iso&&state.date&&iso.slice(0,4)!==state.date.slice(0,4)?'/'+iso.slice(0,4):'');}
+const incomeTypes=[['salary','Salário'],['project','Projeto'],['freelance','Freelance']];
 function miniNumber(label,value,status='estimated'){const card=node('div','mini-number status-'+status);card.append(node('span','',label),node('strong','',value));return card;}
 function renderStructuredMessages(){
  const root=$('messages'),nearBottom=root.scrollHeight-root.scrollTop-root.clientHeight<120;root.replaceChildren();
- if(!state.messages.length){const welcome=node('div','message assistant');welcome.append(node('span','message-title','Seu próximo passo'),node('p','','Envie um recebimento ou as comandas da RT166. Eu preparo os dados e você confirma.'));root.append(welcome);}
+ if(!state.messages.length){const welcome=node('div','message assistant');welcome.append(node('span','message-title','Seu próximo passo'),node('p','','Escreva um recebimento ou trabalho com valor e data, por exemplo “recebi 180 de uma empresa ontem”. Eu monto o lançamento e você confirma. Se preferir, toque em “Fazer um registro” e eu pergunto um passo de cada vez.'));root.append(welcome);}
  const lastAssistant=[...state.messages].reverse().find(m=>m.role==='assistant');
- for(const m of state.messages){const card=node('article','message '+m.role);card.append(node('span','message-title',m.role==='user'?'Você':'IA'));
+ for(const m of state.messages){const card=node('article','message '+m.role);card.append(node('span','message-title',m.role==='user'?'Você':'Assistente'));
   const raw=m.role==='assistant'?m.text.replace(/[🔴🟥🚨❌]/gu,'').replace(/^\s*[-*]\s+/gm,'').trim():m.text;
   if(m.role==='assistant'&&m.id===lastAssistant?.id){const numbers=node('div','assistant-numbers');numbers.setAttribute('aria-label','Visão atual dos registros');numbers.append(miniNumber('No bolso',cash(state.received_cents),'received'),miniNumber('A receber',cash(state.pending_cents),'confirmed'),miniNumber('Próximo passo · mês',state.monthly_gap_cents===null?'A definir':cash(state.monthly_gap_cents)));card.append(node('small','muted-note','Visão atual dos registros'),numbers);}
   if(raw.length>420&&m.role==='assistant'){const detail=node('details','message-details');detail.append(node('summary','',raw.slice(0,170).replace(/\s+\S*$/,'')+'… · ler análise'),node('p','',raw));card.append(detail);}else card.append(node('p','',raw));
   if(m.created_at)card.append(node('small','message-date',new Date(m.created_at).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',timeZone:'America/Sao_Paulo'})));
-  for(const id of m.photo_ids){const image=node('img');image.src='/api/photos/'+encodeURIComponent(id);image.alt='Foto anexada à conversa';image.loading='lazy';card.append(image);}if(m.proposal)card.append(renderStructuredProposal(m.proposal));root.append(card);
+  for(const id of m.photo_ids){const image=node('img');image.src='/api/photos/'+encodeURIComponent(id);image.alt='Foto anexada à conversa';image.loading='lazy';card.append(image);}if(m.proposal)card.append(renderStructuredProposal(m.proposal,true));
+  if(m.id===lastAssistant?.id){const replies=MetaPresentation.quickReplies(state);if(replies.length)card.append(renderQuickReplies(replies));}
+  root.append(card);
  }
  if(nearBottom||busy)root.scrollTop=root.scrollHeight;
 }
-function renderStructuredProposal(p){
+// Botões de resposta rápida, abaixo da última mensagem do assistente: tocar envia o valor como se a pessoa tivesse digitado.
+// Rótulos e valores vêm do servidor e entram só por textContent.
+function renderQuickReplies(options){const box=node('div','quick-replies');box.setAttribute('role','group');box.setAttribute('aria-label','Respostas rápidas');for(const option of options)box.append(centralButton(option.label,()=>sendChat(option.value)));return box;}
+// Celular, primeiro acesso do dia: pré-mensagem pequena perto do botão do chat. Some sozinha; tocar nela (ou no botão) abre a conversa.
+let openingTeaserTimer;
+function hideOpeningTeaser(){clearTimeout(openingTeaserTimer);const bubble=$('opening-teaser');if(bubble)bubble.remove();}
+function showOpeningTeaser(greeting,ms){
+ hideOpeningTeaser();const anchor=$('open-assistant');if(!anchor||!greeting)return;
+ const bubble=node('button','opening-teaser',greeting);bubble.type='button';bubble.id='opening-teaser';bubble.setAttribute('aria-label',greeting+' Abrir a conversa de hoje.');
+ bubble.addEventListener('click',()=>{hideOpeningTeaser();toggleAssistant(true);});
+ // A bolha é medida já na página (largura final) e só então posicionada: sai da esquerda do botão quando cabe; senão (botão
+ // "Chat" à direita do cabeçalho de uma linha) encosta pela direita do botão. Nos dois casos fica dentro da tela.
+ const rect=anchor.getBoundingClientRect();bubble.style.top=(rect.bottom+window.scrollY+8)+'px';bubble.style.left='0px';bubble.style.visibility='hidden';
+ document.body.append(bubble);
+ const width=bubble.getBoundingClientRect().width,room=document.documentElement.clientWidth,fromLeft=rect.left+width<=room-8;
+ bubble.dataset.side=fromLeft?'start':'end';bubble.style.left=(Math.max(8,fromLeft?rect.left:Math.min(rect.right,room-8)-width)+window.scrollX)+'px';bubble.style.visibility='';
+ openingTeaserTimer=setTimeout(hideOpeningTeaser,ms);
+}
+// inChat: o cartão está dentro da mensagem do chat que o trouxe. Fora dela (lista "Esperando você") ele mostra os próprios dados.
+function renderStructuredProposal(p,inChat=false){
  const root=node('div','proposal structured-proposal');root.dataset.proposalId=p.id;
+ if(p.kind==='cancel_entry')return renderCancelProposal(root,p);
  if(p.status!=='pending'){const row=state.ledger.find(r=>r.request_key===p.id||r.id===p.entry_id);root.append(statusBadge(row?.status==='cancelled'?{key:'estimated',label:'Desfeito / cancelado no histórico',icon:'−'}:{key:p.status==='applied'&&row?.status==='received'?'received':p.status==='applied'&&['pending','scheduled'].includes(row?.status)?'confirmed':'estimated',label:p.status==='applied'?(row?.status==='received'?'Recebimento registrado':['pending','scheduled'].includes(row?.status)?'Registrado a receber':'Registrado no histórico'):'Descartado',icon:p.status==='applied'?'✓':'−'}));return root;}
- const row=p.entry_id?state.ledger.find(r=>r.id===p.entry_id):null,titles={receive:'Recebimento a confirmar',payment:'Novo recebimento',pending:'Trabalho a receber',scheduled:'Valor programado',tickets:'Comandas da RT166',start:'Iniciar turno',close:'Encerrar turno',not_received:'Pagamento ainda não entrou'};
+ if(p.guided)return renderGuidedProposal(root,p,inChat);
+ const row=p.entry_id?state.ledger.find(r=>r.id===p.entry_id):null,titles={receive:'Recebimento a confirmar',payment:'Novo recebimento',pending:'Trabalho a receber',scheduled:'Valor programado',tickets:'Comandas do turno',start:'Iniciar turno',close:'Encerrar turno',not_received:'Pagamento ainda não entrou'};
  root.append(node('strong','',titles[p.kind]||'Confira a proposta'),node('small','muted-note','Sugestão · só entra depois da confirmação'));
  const values=node('div','proposal-values'),amounts=p.amounts?.length?p.amounts:row?[(row.amount_cents/100).toFixed(2)]:[];
  if(p.kind==='tickets'){const cents=amounts.map(centralMoney),sum=cents.reduce((n,c)=>n+(Number.isFinite(c)?c:0),0);const shift=state.active_shift&&(!p.shift_id||state.active_shift.id===p.shift_id)?state.active_shift:state.ledger.find(r=>r.shift_id&&r.shift_id===p.shift_id)?.shift_detail,divisor=shift?.commission_divisor||null;values.append(miniNumber('Comandas fechadas',cash(sum)),divisor?miniNumber('Comissão · total '+MetaPresentation.commissionFormula(divisor),cash(Math.round(sum/divisor))):miniNumber('Comissão','calculada ao confirmar'));root.append(node('small','',amounts.length+' comanda(s) para conferir'));}
  else if(amounts.length)values.append(miniNumber(row?.source||p.source||'Valor',cash(centralMoney(amounts[0]))));
  if(p.source&&!amounts.length)root.append(node('p','',p.source));if(p.label)root.append(node('small','',p.label));if(values.childElementCount)root.append(values);
- const detail=node('div','proposal-dates');if(p.work_date)detail.append(node('span','','Trabalho '+dateLabel(p.work_date)));if(p.date)detail.append(node('span','',(p.kind==='pending'||p.kind==='scheduled'?'Pagamento previsto ':'Data ')+dateLabel(p.date)));if(p.start_time||p.end_time)detail.append(node('span','',p.start_time||p.end_time));if(p.fixed_amount)detail.append(node('span','','Valor fechado: '+cash(centralMoney(p.fixed_amount))));root.append(detail);
+ // O tipo de renda decide se o valor conta na meta do mês (só freelances): fica à vista antes de confirmar.
+ if(['payment','pending','scheduled'].includes(p.kind))root.append(node('small','proposal-category','Tipo de renda: '+MetaPresentation.categoryLabel(p)));
+ const detail=node('div','proposal-dates');if(p.work_date)detail.append(node('span','','Trabalho '+cardDate(p.work_date)));if(p.date)detail.append(node('span','',(p.kind==='pending'||p.kind==='scheduled'?'Pagamento previsto ':'Data ')+cardDate(p.date)));if(p.start_time||p.end_time)detail.append(node('span','',p.start_time||p.end_time));if(p.fixed_amount)detail.append(node('span','','Valor fechado: '+cash(centralMoney(p.fixed_amount))));root.append(detail);
  const actions=node('div','proposal-actions');actions.append(centralButton('Confirmar',()=>applyCentralProposal(p),true),centralButton('Editar',()=>editProposalInline(root,p,amounts)),centralButton('Descartar',async()=>{try{await api('/api/discard',{id:p.id});await refresh();}catch(error){toast(error.message,true);}}));root.append(actions);return root;
 }
+// Cartão do passo a passo: no chat, o resumo de uma linha é a própria mensagem e aqui ficam só os três botões, sem limite de tempo.
+// Fora do chat (lista "Esperando você") a mensagem não está à vista: o cartão traz o resumo, para ninguém confirmar sem ver os dados.
+function renderGuidedProposal(root,p,inChat){
+ const row=p.entry_id?state.ledger.find(r=>r.id===p.entry_id):null,amounts=p.amounts?.length?p.amounts:row?[(row.amount_cents/100).toFixed(2)]:[];
+ if(!inChat)root.append(node('strong','','Registro do passo a passo'),node('p','guided-summary',MetaPresentation.guidedSummary(p,state)));
+ const actions=node('div','proposal-actions');
+ actions.append(centralButton('Confirmar lançamento',()=>applyCentralProposal(p),true),centralButton('Editar',()=>editProposalInline(root,p,amounts)),centralButton('Desfazer',async()=>{try{await api('/api/discard',{id:p.id});await refresh();}catch(error){toast(error.message,true);}}));
+ root.append(actions);return root;
+}
+// Cartão de cancelamento pedido pelo chat: mostra o lançamento atual e só cancela na confirmação. Não tem edição.
+function renderCancelProposal(root,p){
+ const row=state.ledger.find(r=>r.id===p.entry_id),view=MetaPresentation.cancelProposalView(p,row);
+ if(['cancelled','undone','kept'].includes(view.mode)){root.append(statusBadge({key:'estimated',label:view.label,icon:view.mode==='kept'?'−':'✓'}));return root;}
+ const discard=label=>centralButton(label,async()=>{try{await api('/api/discard',{id:p.id});await refresh();}catch(error){toast(error.message,true);}});
+ const values=node('div','proposal-values'),actions=node('div','proposal-actions');
+ if(view.mode==='stale'){root.append(node('strong','',view.label));values.append(miniNumber(row?.source||p.source||'Lançamento',cash(row?.amount_cents??p.amount_cents??0)));actions.append(discard('Descartar'));root.append(values,actions);return root;}
+ root.append(node('strong','','Cancelar lançamento'),node('small','muted-note','Nada muda até você confirmar. O histórico é preservado.'));
+ values.append(miniNumber(row.source,cash(row.amount_cents)));root.append(values);if(row.label)root.append(node('small','',row.label));
+ const detail=node('div','proposal-dates');
+ if(row.status==='received')detail.append(node('span','','Recebido em '+(row.received_date_exact===false?new Date(row.received_on+'T12:00:00').toLocaleDateString('pt-BR',{month:'2-digit',year:'numeric'}):cardDate(row.received_on))));
+ else detail.append(node('span','','Pagamento previsto '+cardDate(row.due_on)));
+ if(row.work_on)detail.append(node('span','','Trabalho '+cardDate(row.work_on)));
+ root.append(detail,statusBadge(MetaPresentation.status(row,state.date)));
+ const confirm=centralButton('Cancelar lançamento',()=>applyCentralProposal(p));confirm.classList.add('danger');
+ actions.append(confirm,discard('Manter'));root.append(actions);return root;
+}
 function editProposalInline(root,p,amounts){
+ if(p.kind==='cancel_entry')return;
  if(root.querySelector('.proposal-editor'))return;const form=node('form','proposal-editor'),fields={};
  if(amounts.length||['tickets','payment','pending','scheduled','receive'].includes(p.kind)){const label=node('label','field',p.kind==='tickets'?'Comandas, uma por linha (R$)':'Valor (R$)'),input=node('textarea');input.rows=p.kind==='tickets'?Math.min(5,Math.max(2,amounts.length)):1;input.value=amounts.join('\n');input.inputMode='decimal';input.required=true;label.append(input);form.append(label);fields.amounts=input;}
- if(['payment','pending','scheduled'].includes(p.kind)){fields.source=centralField(form,'Empresa / origem','text',p.source||'');fields.source.required=true;fields.label=centralField(form,'Descrição','text',p.label||'Trabalho informado');}
+ if(['payment','pending','scheduled'].includes(p.kind)){fields.source=centralField(form,'Empresa / origem','text',p.source||'');fields.source.required=true;fields.label=centralField(form,'Descrição','text',p.label||'Trabalho informado');
+  fields.income_category=centralField(form,'Tipo de renda','select','');for(const [value,label]of incomeTypes){const option=node('option','',label);option.value=value;fields.income_category.append(option);}fields.income_category.value=MetaPresentation.incomeCategory(p);}
  if(p.kind!=='tickets'){fields.date=centralField(form,['pending','scheduled'].includes(p.kind)?'Previsão de recebimento':'Data','date',p.date||state.date);fields.date.required=true;if(['receive','payment','start','close'].includes(p.kind))fields.date.max=state.date;}
  if(p.work_date||p.kind==='scheduled'){fields.work_date=centralField(form,'Data do trabalho','date',p.work_date||state.date);fields.work_date.required=true;}
  for(const [key,label]of[['start_time','Chegada'],['end_time','Saída'],['expected_end','Saída prevista']])if(p[key])fields[key]=centralField(form,label,'time',p[key]);
