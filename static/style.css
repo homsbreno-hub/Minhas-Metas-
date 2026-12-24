@@ -662,6 +662,14 @@ dialog::backdrop{
   justify-content:space-between;
   align-items:center;
   gap:var(--space-4)}
+/* Título com nome digitado ("contato@restauranteexemplo.com.br · forma de pagamento"): uma palavra longa quebra a linha
+   em vez de alargar o diálogo e esconder o formulário para o lado. O botão de fechar não encolhe. */
+.dialog-heading>:first-child{
+  min-width:0}
+.dialog-heading h2{
+  overflow-wrap:anywhere}
+.dialog-heading>.close-dialog{
+  flex:none}
 .close-dialog{
   border:0;
   background:var(--color-surface-soft);

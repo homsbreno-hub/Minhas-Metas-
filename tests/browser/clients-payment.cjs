@@ -183,6 +183,23 @@ async function run(engine,width){
   assert.equal(JSON.stringify(state.ledger),before,'nenhum lançamento mudou');
   assert(plain(await page.locator('#places').innerText()).includes('R$ 100,00/h'));
 
+  // 5. Revisão: nome com uma palavra longa, sem espaço (site, e-mail; o servidor aceita até 100 caracteres). O título do
+  // diálogo alargava o diálogo, que abria rolado para o lado e escondia o formulário. No celular, conferido também em 360 px.
+  if(width<1024)await page.setViewportSize({width:360,height:900});
+  const longName='contato@restauranteexemplo.com.br'+'x'.repeat(67);
+  const added=await page.evaluate(name=>fetch('/api/workplaces',{method:'POST',headers:{'Content-Type':'application/json','X-Meta-Request':'1'},
+   body:JSON.stringify({name,category:'freelance',mode:'hourly',amount:'50'})}).then(r=>r.status),longName);
+  assert.equal(added,200);
+  await page.evaluate(()=>refresh());await until(page,n=>state.workplaces.some(p=>p.name===n),longName);
+  await view(page,'settings');await page.locator(`button[aria-label="Alterar forma de pagamento de ${longName}"]`).click();
+  const fit=await page.evaluate(()=>{const d=document.querySelector('#place-dialog'),h=document.querySelector('#place-heading').getBoundingClientRect(),r=d.getBoundingClientRect();
+   return {overflow:d.scrollWidth-d.clientWidth,scrollLeft:d.scrollLeft,headingInside:h.left>=r.left-1&&h.right<=r.right+1,page:document.documentElement.scrollWidth-document.documentElement.clientWidth};});
+  assert.deepEqual(fit,{overflow:0,scrollLeft:0,headingInside:true,page:0},'o título quebra a linha e o diálogo não rola para o lado');
+  assert.deepEqual(await visibleWidths(page),[],'formulário com nome longo cabe na tela');
+  assert.equal(await page.locator('#place-submit').isVisible(),true);
+  await page.screenshot({path:path.join(output,`${engine}-${width}-nome-longo.png`)});
+  await page.locator('#place-dialog .close-dialog').click();
+
   assert.deepEqual(errors,[],'sem erros de script');
   assert.deepEqual([...hosts],[new URL(server.origin).host],'só o servidor local recebeu pedidos');
   return {engine,width,clients:5,counter:'projeto por hora',manual:['entrega de valor fixo','horas','cliente novo'],edit:'sem mudar lançamentos'};
