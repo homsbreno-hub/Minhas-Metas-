@@ -14,10 +14,34 @@ from datetime import date, datetime, timedelta
 from calculations import goal_totals
 
 MAX_MONTHS = 60
+KEEP_RECENT_BACKUPS = 20
 
 
 class GeneralGoalError(ValueError):
     """Validação que pode ser apresentada na interface."""
+
+
+def prune_backups(folder, keep):
+    """Limita os backups automáticos de metas: ficam os mais recentes e o último de cada mês.
+
+    Só toca em ``antes-meta-*.sqlite3`` dentro de ``folder``. ``keep`` (o backup da
+    operação em curso) nunca é removido. Uma falha aqui não impede a operação.
+    """
+    try:
+        dated = sorted(((path.stat().st_mtime, path) for path in folder.glob('antes-meta-*.sqlite3') if path.is_file()), reverse=True)
+    except OSError:
+        return
+    months = set()
+    for index, (modified, path) in enumerate(dated):
+        month = datetime.fromtimestamp(modified).strftime('%Y-%m')
+        newest_of_month = month not in months
+        months.add(month)
+        if index < KEEP_RECENT_BACKUPS or newest_of_month or path == keep:
+            continue
+        try:
+            path.unlink()
+        except OSError:
+            pass
 
 
 def goal_list(db, config):
@@ -175,6 +199,7 @@ class GeneralGoals:
                 backup_path.chmod(0o600)
             except (sqlite3.Error, OSError):
                 raise GeneralGoalError('Não foi possível fazer o backup. Nenhuma meta foi alterada.') from None
+            prune_backups(backups, backup_path)
             if closing:
                 db.execute('INSERT INTO meta VALUES(?,?)', ('general_closed:' + ident, json.dumps(closing)))
             else:

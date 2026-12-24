@@ -7,7 +7,7 @@ import uuid
 from datetime import date, datetime
 
 from calculations import goal_totals
-from general_goals import goal_list, current_goal, months_range
+from general_goals import goal_list, current_goal, months_range, prune_backups
 
 
 class MonthlyGoalError(ValueError):
@@ -125,6 +125,7 @@ class MonthlyGoals:
                 backup_path.chmod(0o600)
             except (sqlite3.Error, OSError):
                 raise MonthlyGoalError('Não foi possível fazer o backup. Nenhuma meta foi alterada.') from None
+            prune_backups(backups, backup_path)
             if action == 'close':
                 db.execute('INSERT INTO meta VALUES(?,?)', ('monthly_closed:' + month, json.dumps(closing)))
             else:
