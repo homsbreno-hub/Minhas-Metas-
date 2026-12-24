@@ -369,6 +369,7 @@ class Operations:
         event=db.execute('SELECT * FROM action_events WHERE id=?',(a.get('event_id'),)).fetchone()
         if not event: raise ActionValidationError('Ação não encontrada.')
         if event['undone']: return {'repeated':True}
+        if event['entity'] not in ('ledger','agenda'): raise ActionValidationError('Esta alteração não pode ser desfeita. Edite o cadastro de novo, se precisar.')
         if datetime.now(TZ)>datetime.fromisoformat(event['undo_until']): raise ActionValidationError('O prazo de 10 segundos terminou. Você pode editar o registro.')
         before=json.loads(event['before_json']) if event['before_json'] is not None else None
         if event['entity']=='ledger':

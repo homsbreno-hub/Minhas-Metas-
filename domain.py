@@ -901,16 +901,69 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             db.execute('INSERT INTO proposal_versions VALUES(?,?) ON CONFLICT(proposal_id) DO UPDATE SET revision=excluded.revision',(ident,revision+1))
         return {'id':ident,'revision':revision+1}
 
+    @staticmethod
+    def _client_amount(mode, raw):
+        """Valor do cadastro: valor da hora (obrigatório) ou valor fixo combinado (0 = varia a cada trabalho)."""
+        raw = str(raw if raw is not None else "").strip()
+        if mode == "fixed" and raw in ("", "0", "0,00", "0.00"):
+            return 0
+        if not raw:
+            raise ValueError("Informe o valor da hora." if mode == "hourly" else "Informe o valor combinado ou marque que varia a cada trabalho.")
+        return money(raw)
+
     def add_workplace(self, a):
+        """Cliente novo de freelance ou projeto, com a forma de pagamento. Um tipo por nome: nomes iguais não se repetem."""
         name = str(a.get("name") or "").strip()[:100]
-        mode = a.get("mode")
+        mode, category = a.get("mode"), a.get("category") or "freelance"
+        if category not in clients.CLIENT_CATEGORIES:
+            raise ValueError("Escolha Freelance ou Projeto.")
         if not name or mode not in ("hourly", "fixed"):
-            raise ValueError("Informe o nome e como esse local paga.")
-        amount = money(a.get("amount"))
+            raise ValueError("Informe o nome e como esse cliente paga: por hora ou valor fixo.")
+        amount = self._client_amount(mode, a.get("amount"))
         with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            clash = next((r["name"] for r in db.execute("SELECT name FROM workplaces").fetchall() if place_key(r["name"]) == place_key(name)), None)
+            if clash:
+                raise ValueError(f"Já existe um cadastro chamado “{clash}”. Cada nome tem um tipo só; use outro nome.")
             ident = uuid.uuid4().hex
-            db.execute("INSERT INTO workplaces(id,name,mode,amount_cents,commission_divisor) VALUES(?,?,?,?,NULL)", (ident, name, mode, amount))
+            db.execute("INSERT INTO workplaces(id,name,mode,amount_cents,commission_divisor,category) VALUES(?,?,?,?,NULL,?)", (ident, name, mode, amount, category))
         return ident
+
+    def edit_workplace(self, a):
+        """Muda a forma de pagamento de um cliente. Vale só para o que for lançado depois.
+
+        Lançamentos e condições já gravados (``entry_terms``) e um contador já aberto ficam com o valor da época.
+        ``expected`` é a forma de pagamento que a tela mostrava: se mudou nesse meio tempo, nada é gravado.
+        A mudança fica registrada em ``action_events`` (entidade ``workplace``), sem desfazer.
+        """
+        key, mode, expected = a.get("request_key"), a.get("mode"), a.get("expected")
+        if not isinstance(key, str) or not 1 <= len(key) <= 100:
+            raise ValueError("Atualize a página antes de alterar a forma de pagamento.")
+        if mode not in ("hourly", "fixed"):
+            raise ValueError("Escolha como esse cliente paga: por hora ou valor fixo.")
+        amount = self._client_amount(mode, a.get("amount"))
+        after = {"mode": mode, "amount_cents": amount}
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            done = db.execute("SELECT entity_id,after_json FROM action_events WHERE request_key=?", ("workplace-edit:" + key,)).fetchone()
+            if done:
+                if done["entity_id"] != a.get("id") or json.loads(done["after_json"]) != after:
+                    raise ValueError("Esta alteração já foi usada com outros dados. Atualize a página e confira o cadastro.")
+                return {"changed": False, "repeated": True}
+            place = db.execute("SELECT * FROM workplaces WHERE id=?", (a.get("id"),)).fetchone()
+            if not place:
+                raise ValueError("Cliente não encontrado. Atualize a página.")
+            before = {"mode": place["mode"], "amount_cents": place["amount_cents"]}
+            if expected != before:
+                raise ValueError("A forma de pagamento deste cliente mudou em outra ação. Atualize e confira antes de salvar.")
+            if after == before:
+                return {"changed": False}
+            db.execute("UPDATE workplaces SET mode=?,amount_cents=? WHERE id=?", (mode, amount, place["id"]))
+            revision = db.execute("SELECT COUNT(*) FROM action_events WHERE entity='workplace' AND entity_id=?", (place["id"],)).fetchone()[0] + 1
+            moment = datetime.now(TZ).isoformat()
+            db.execute("INSERT INTO action_events VALUES(?,?,?,?,?,?,?,?,?,0)", (uuid.uuid4().hex, "workplace-edit:" + key, "workplace", place["id"],
+                                                                                json.dumps(before), json.dumps(after), revision, moment, moment))
+        return {"changed": True}
 
     def export(self):
         with self.connection() as db:

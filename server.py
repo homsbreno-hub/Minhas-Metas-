@@ -340,6 +340,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(store.update_goal_start(a["date"], a.get("estimated", False)))
         if path == "/api/workplaces":
             return self.respond({"id": store.add_workplace(a)})
+        if path == "/api/workplace-edit":
+            return self.respond({**store.edit_workplace(a), "state": store.snapshot()})
         if path == "/api/propose":
             ident = store.proposal(a)
             store.message("assistant", "Confira os dados do lançamento.", proposal_id=ident, request_key="proposal:"+ident)

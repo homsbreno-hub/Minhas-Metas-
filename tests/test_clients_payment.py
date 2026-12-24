@@ -5,7 +5,10 @@ Banco temporário e dados fictícios ("Cliente Exemplo", "Bar Teste", R$ 80/h). 
 import copy
 import json
 import tempfile
+import threading
 import unittest
+import urllib.error
+import urllib.request
 import uuid
 from pathlib import Path
 
@@ -128,6 +131,95 @@ class CounterByClientTest(ClientCase):
             reply, proposal = ai_agent.validate_answer({**answer, 'workplace_id': place}, state, [])
             self.assertEqual((reply.startswith(expected), proposal), (True, None))
         self.assertEqual(ai_agent.validate_answer({**answer, 'workplace_id': project}, state, [])[1]['workplace_id'], project)
+
+
+class ClientRegistrationTest(ClientCase):
+    def test_new_client_of_each_type_with_each_way_of_paying(self):
+        made = {name: self.store.add_workplace(payload) for name, payload in (
+            ('hora-freela', {'name': 'Bar Teste', 'category': 'freelance', 'mode': 'hourly', 'amount': '30,00'}),
+            ('fixo-freela', {'name': 'Buffet Teste', 'category': 'freelance', 'mode': 'fixed', 'amount': '180'}),
+            ('hora-projeto', {'name': 'Cliente Exemplo', 'category': 'project', 'mode': 'hourly', 'amount': '80'}),
+            ('fixo-projeto', {'name': 'Estudio Fixo', 'category': 'project', 'mode': 'fixed', 'amount': '0'}))}
+        places = {p['id']: p for p in self.store.snapshot(DAY)['workplaces']}
+        self.assertEqual({name: (places[i]['category'], places[i]['mode'], places[i]['amount_cents']) for name, i in made.items()},
+                         {'hora-freela': ('freelance', 'hourly', 3000), 'fixo-freela': ('freelance', 'fixed', 18000),
+                          'hora-projeto': ('project', 'hourly', 8000), 'fixo-projeto': ('project', 'fixed', 0)})
+        # Sem tipo informado (chamadas antigas), o cliente é freelance, como antes.
+        legacy = self.store.add_workplace({'name': 'Local Antigo', 'mode': 'fixed', 'amount': '100'})
+        self.assertEqual(next(p for p in self.store.snapshot(DAY)['workplaces'] if p['id'] == legacy)['category'], 'freelance')
+
+    def test_invalid_registrations_are_refused(self):
+        self.store.add_workplace({'name': 'Cliente Exemplo', 'category': 'project', 'mode': 'hourly', 'amount': '80'})
+        for payload, message in (({'name': 'cliente exemplo', 'category': 'freelance', 'mode': 'fixed', 'amount': '100'}, 'Já existe um cadastro chamado “Cliente Exemplo”'),
+                                 ({'name': 'CLIENTE EXEMPLO', 'category': 'project', 'mode': 'fixed', 'amount': '100'}, 'Cada nome tem um tipo só'),
+                                 ({'name': 'Outro', 'category': 'salary', 'mode': 'hourly', 'amount': '10'}, 'Freelance ou Projeto'),
+                                 ({'name': 'Outro', 'category': 'project', 'amount': '10'}, 'por hora ou valor fixo'),
+                                 ({'name': 'Outro', 'category': 'project', 'mode': 'hourly', 'amount': ''}, 'valor da hora'),
+                                 ({'name': 'Outro', 'category': 'project', 'mode': 'hourly', 'amount': '0'}, 'valor positivo'),
+                                 ({'name': '', 'category': 'project', 'mode': 'fixed', 'amount': '10'}, 'Informe o nome')):
+            with self.subTest(payload=payload):
+                with self.assertRaisesRegex(ValueError, message):
+                    self.store.add_workplace(payload)
+        self.assertEqual(len(self.store.snapshot(DAY)['workplaces']), 3)
+
+    def test_changing_the_way_of_paying_only_affects_what_comes_next(self):
+        project = self.store.add_workplace({'name': 'Cliente Exemplo', 'category': 'project', 'mode': 'hourly', 'amount': '80'})
+        self.act(kind='start', date=DAY, start_time='08:00', workplace_id=project)
+        self.act(kind='close', date=DAY, end_time='10:00', payment_date=DAY)
+        self.act(kind='start', date=DAY, start_time='11:00', workplace_id=project)  # contador aberto antes da mudança
+        before = self.financial()
+        changed = self.store.edit_workplace({'id': project, 'mode': 'hourly', 'amount': '100', 'expected': {'mode': 'hourly', 'amount_cents': 8000}, 'request_key': 'muda-1'})
+        self.assertEqual(changed, {'changed': True})
+        self.assertEqual(self.financial(), before, 'lançamentos, condições e contador aberto ficam com o valor da época')
+        self.assertEqual(self.store.snapshot(DAY)['active_shift']['rate_cents'], 8000)
+        self.act(kind='close', date=DAY, end_time='12:00', payment_date=DAY)
+        self.assertEqual(self.ledger()[0]['amount_cents'], 8000, 'o contador aberto antes da mudança fecha com R$ 80/h')
+        self.act(kind='start', date=DAY, start_time='13:00', workplace_id=project)
+        self.act(kind='close', date=DAY, end_time='14:00', payment_date=DAY)
+        self.assertEqual(self.ledger()[0]['amount_cents'], 10000, 'o contador novo usa R$ 100/h')
+        # Repetir o mesmo pedido não muda nada; a mesma chave com outros dados é recusada; dado desatualizado é recusado.
+        self.assertEqual(self.store.edit_workplace({'id': project, 'mode': 'hourly', 'amount': '100', 'expected': {'mode': 'hourly', 'amount_cents': 8000}, 'request_key': 'muda-1'}),
+                         {'changed': False, 'repeated': True})
+        with self.assertRaisesRegex(ValueError, 'outros dados'):
+            self.store.edit_workplace({'id': project, 'mode': 'fixed', 'amount': '500', 'expected': {'mode': 'hourly', 'amount_cents': 10000}, 'request_key': 'muda-1'})
+        with self.assertRaisesRegex(ValueError, 'mudou em outra ação'):
+            self.store.edit_workplace({'id': project, 'mode': 'fixed', 'amount': '500', 'expected': {'mode': 'hourly', 'amount_cents': 8000}, 'request_key': 'muda-2'})
+        self.store.edit_workplace({'id': project, 'mode': 'fixed', 'amount': '0', 'expected': {'mode': 'hourly', 'amount_cents': 10000}, 'request_key': 'muda-3'})
+        place = next(p for p in self.store.snapshot(DAY)['workplaces'] if p['id'] == project)
+        self.assertEqual((place['mode'], place['amount_cents'], place['category']), ('fixed', 0, 'project'))
+        with self.store.connection() as db:
+            events = [dict(r) for r in db.execute("SELECT * FROM action_events WHERE entity='workplace' ORDER BY revision")]
+        self.assertEqual([(json.loads(e['before_json']), json.loads(e['after_json'])) for e in events],
+                         [({'mode': 'hourly', 'amount_cents': 8000}, {'mode': 'hourly', 'amount_cents': 10000}),
+                          ({'mode': 'hourly', 'amount_cents': 10000}, {'mode': 'fixed', 'amount_cents': 0})])
+        with self.assertRaisesRegex(ValueError, 'não pode ser desfeita'):
+            self.store.command({'action': 'undo', 'event_id': events[0]['id'], 'request_key': 'desfaz-cadastro'})
+
+    def test_http_routes_register_and_edit_a_client(self):
+        app = server.build_server(self.tmp.name + '/http', 0, 'rules')
+        thread = threading.Thread(target=app.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(app.server_close)
+        self.addCleanup(app.shutdown)
+        host = f'127.0.0.1:{app.server_port}'
+
+        def post(path, payload):
+            request = urllib.request.Request(f'http://{host}{path}', data=json.dumps(payload).encode(), method='POST',
+                                             headers={'Content-Type': 'application/json', 'X-Meta-Request': '1', 'Host': host})
+            try:
+                with urllib.request.urlopen(request, timeout=10) as response:
+                    return response.status, json.loads(response.read())
+            except urllib.error.HTTPError as error:
+                return error.code, json.loads(error.read())
+
+        status, created = post('/api/workplaces', {'name': 'Cliente Exemplo', 'category': 'project', 'mode': 'hourly', 'amount': '80'})
+        self.assertEqual(status, 200)
+        status, edited = post('/api/workplace-edit', {'id': created['id'], 'mode': 'fixed', 'amount': '1500', 'expected': {'mode': 'hourly', 'amount_cents': 8000}, 'request_key': 'http-1'})
+        self.assertEqual((status, edited['changed']), (200, True))
+        self.assertEqual([(p['name'], p['category'], p['mode'], p['amount_cents']) for p in edited['state']['workplaces'] if p['id'] == created['id']],
+                         [('Cliente Exemplo', 'project', 'fixed', 150000)])
+        status, error = post('/api/workplace-edit', {'id': created['id'], 'mode': 'fixed', 'amount': '10', 'expected': {'mode': 'hourly', 'amount_cents': 8000}, 'request_key': 'http-2'})
+        self.assertEqual((status, error['error'][:42]), (400, 'A forma de pagamento deste cliente mudou e'))
 
 
 if __name__ == '__main__':

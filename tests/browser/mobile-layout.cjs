@@ -865,7 +865,11 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
   for(const shortcut of ['quick-shift','quick-place','quick-schedule']){
    await page.locator('#quick-add').click();await page.locator('#'+shortcut).click();
    assert.deepEqual(await visibleWidths(page),[],`${label} ${shortcut}: fields fit`);
-   if(mobile)check(await selectChecks(page,check,`${label} ${shortcut}`,'dialog[open]')>=1,`${label} ${shortcut}: fixture dialog must show its selects`);
+   if(mobile&&shortcut==='quick-place'){
+    // Novo cliente (issue #34): tipo e forma de pagamento são botões de escolha, não selects; cada um com alvo de 44 px.
+    const choices=await page.evaluate(()=>[...document.querySelectorAll('dialog[open] .choice span')].filter(__qa.visible).map(e=>Math.round(e.getBoundingClientRect().height)));
+    check(choices.length===4&&choices.every(height=>height>=44),`${label} ${shortcut}: choice buttons must be 4 and 44 px tall (${choices.join(', ')})`);
+   }else if(mobile)check(await selectChecks(page,check,`${label} ${shortcut}`,'dialog[open]')>=1,`${label} ${shortcut}: fixture dialog must show its selects`);
    if(mobile)await openedChecks(page,check,`${label} ${shortcut}`);
    await page.locator('dialog[open] .close-dialog').click();
   }
