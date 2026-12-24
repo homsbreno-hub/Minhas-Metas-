@@ -180,6 +180,50 @@ class RequestKeyTest(unittest.TestCase):
         self.assertEqual(self.tables(), before)
         self.assertEqual(self.entry('Trabalho feito')['status'], 'pending')
 
+    def test_key_of_an_undone_action_does_not_answer_for_a_new_request(self):
+        """Pedido feito agora, com a revisão atual, não pode receber o sucesso de uma ação já desfeita."""
+        row = self.add('Primeiro')
+        done = self.cancel(row, 'cancelar')
+        self.command(action='undo', event_id=done['event_id'], request_key='desfazer')
+        current = self.entry('Primeiro')
+        self.assertEqual((current['status'], current['revision']), ('pending', 2))
+        before = self.tables()
+        with self.assertRaisesRegex(ActionValidationError, 'Atualize a página'):
+            self.cancel(current, 'cancelar')
+        self.assertEqual(self.tables(), before)
+        self.assertEqual(self.entry('Primeiro')['status'], 'pending')
+        # O reenvio do corpo original (mesma revisão) continua sendo só uma repetição.
+        replay = self.cancel(row, 'cancelar')
+        self.assertEqual((replay['repeated'], replay['event_id'], replay['undo_until']), (True, done['event_id'], None))
+        self.assertEqual(self.tables(), before)
+        self.cancel(current, 'cancelar-de-novo')
+        self.assertEqual(self.entry('Primeiro')['status'], 'cancelled')
+
+    def test_key_of_a_superseded_action_does_not_answer_for_a_new_request(self):
+        row = self.add('Primeiro')
+        self.command(action='edit', id=row['id'], revision=0, amount='150', request_key='editar')
+        self.command(action='edit', id=row['id'], revision=1, amount='200', request_key='editar-outra')
+        before = self.tables()
+        with self.assertRaisesRegex(ActionValidationError, 'Atualize a página'):
+            self.command(action='edit', id=row['id'], revision=2, amount='150', request_key='editar')
+        self.assertEqual(self.tables(), before)
+        self.assertEqual(self.entry('Primeiro')['amount_cents'], 20000)
+        self.assertTrue(self.command(action='edit', id=row['id'], revision=0, amount='150', request_key='editar')['repeated'])
+
+    def test_agenda_key_of_an_undone_action_does_not_answer_for_a_new_request(self):
+        self.agenda('criar-agenda')
+        job = self.store.snapshot()['schedule'][0]
+        done = self.command(entity='agenda', action='cancel', id=job['id'], revision=0, request_key='cancelar-trabalho')
+        self.command(action='undo', event_id=done['event_id'], request_key='desfazer-trabalho')
+        current = self.store.snapshot()['schedule'][0]
+        self.assertEqual((current['state'], current['revision']), ('possible', 2))
+        before = self.tables()
+        with self.assertRaisesRegex(ActionValidationError, 'Atualize a página'):
+            self.command(entity='agenda', action='cancel', id=job['id'], revision=2, request_key='cancelar-trabalho')
+        self.assertEqual(self.tables(), before)
+        self.assertEqual(self.store.snapshot()['schedule'][0]['state'], 'possible')
+        self.assertTrue(self.command(entity='agenda', action='cancel', id=job['id'], revision=0, request_key='cancelar-trabalho')['repeated'])
+
     def test_refused_request_leaves_the_key_free(self):
         row = self.add('Primeiro')
         with self.assertRaisesRegex(ActionValidationError, 'mudou em outra ação'):
@@ -225,6 +269,24 @@ class ProposalKeyTest(unittest.TestCase):
             self.store.proposal({**payload, 'amounts': ['110']})
         self.store.apply(ident)
         self.assertEqual(self.store.snapshot()['active_shift']['sales_cents'], 33000)
+
+    def test_ticket_proposal_with_an_explicit_shift_repeats_only_for_that_shift(self):
+        """A dispensa de shift_id vale só para o turno que o servidor preencheu, nunca para um turno informado."""
+        shifts = []
+        for day in ('2026-12-03', '2026-12-04'):
+            self.store.apply(self.store.proposal({'kind': 'start', 'date': day, 'start_time': '10:00', 'workplace_id': 'rt166'}))
+            shifts.append(self.store.snapshot()['active_shift']['id'])
+            self.store.apply(self.store.proposal({'kind': 'close', 'date': day, 'end_time': '14:00'}))
+        payload = {'kind': 'tickets', 'shift_id': shifts[0], 'amounts': ['110'], 'ticket_times': ['12:30'], 'request_key': 'comandas-do-turno'}
+        ident = self.store.proposal(payload)
+        before = self.store.export()['tables']
+        self.assertEqual(self.store.proposal(dict(payload)), ident)
+        with self.assertRaisesRegex(ValueError, 'outros dados'):
+            self.store.proposal({**payload, 'shift_id': shifts[1]})
+        self.assertEqual(self.store.export()['tables'], before)
+        self.store.apply(ident)
+        sales = {row['shift_id']: row['shift_detail']['sales_cents'] for row in self.store.snapshot()['ledger']}
+        self.assertEqual(sales, {shifts[0]: 11000, shifts[1]: 0})
 
     def test_applied_proposal_is_not_applied_again_with_other_amounts(self):
         ident = self.store.proposal(self.payload)
