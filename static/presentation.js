@@ -24,7 +24,10 @@
   const sourceCategory=(source,state)=>{
     const key=placeKey(source),ledger=state&&Array.isArray(state.ledger)?state.ledger:[];
     const known=ledger.filter(r=>r&&r.status!=='cancelled'&&placeKey(r.source)===key&&['salary','project','freelance'].includes(r.income_category));
-    return known.length?known[known.length-1].income_category:incomeCategory({source});
+    if(known.length)return known[known.length-1].income_category;
+    // Sem histórico, um cliente cadastrado diz o próprio tipo (issue #34): projeto ou freelance.
+    const place=(state&&Array.isArray(state.workplaces)?state.workplaces:[]).find(w=>placeKey(w.name)===key);
+    return place&&place.category==='project'?'project':incomeCategory({source});
   };
   const categoryLabel=entry=>({salary:'Salário',project:'Projeto',freelance:'Freelance'})[incomeCategory(entry)];
   const commissionDivisor=(place,date)=>place.id==='rt166'?(date>='2026-11-13'?33:11):place.commission_divisor;
@@ -91,10 +94,12 @@
     if(p.kind==='receive')return 'Recebimento'+(cents?' de '+brl(cents):'')+(row&&row.source?' de '+row.source:'')+' em '+day(p.date)+', quitando o valor que já estava a receber.'+(note?' Observação: “'+note+'”.':'');
     const category=incomeCategory(p),situation=p.kind==='payment'?'recebido':p.kind==='pending'?'a receber':category==='freelance'?'agendado':'programado';
     const automatic=categoryLabel(p)+' '+situation,source=String(p.source||'').trim(),parts=[automatic,source||'empresa a conferir',cents?brl(cents):'valor a conferir'];
+    const minutes=p.hours?hoursMinutes(p.hours):null;if(minutes)parts[2]+=' ('+hoursLabel(minutes)+')';  // horas de cliente por hora (issue #34)
     if(p.kind==='payment')parts.push('em '+day(p.date));
     else{if(p.work_date)parts.push('trabalho em '+day(p.work_date));parts.push('pagamento previsto para '+day(p.date));}
     const place=p.new_workplace,known=places.some(w=>placeKey(w.name)===placeKey(source));
-    if(place&&typeof place==='object'&&category==='freelance'&&!known){const rate=moneyCents(place.amount||'');parts.push('local novo: '+(place.mode==='hourly'&&rate?brl(rate)+' por hora':rate?'valor fixo de '+brl(rate):'valor a combinar'));}
+    // Freelance cadastra um local; projeto, um cliente (issue #34). O valor fixo de projeto é por entrega.
+    if(place&&typeof place==='object'&&(category==='freelance'||category==='project')&&!known){const rate=moneyCents(place.amount||''),project=category==='project';parts.push((project?'cliente novo: ':'local novo: ')+(place.mode==='hourly'&&rate?brl(rate)+' por hora':rate?'valor fixo de '+brl(rate)+(project?' por entrega':''):'valor a combinar'));}
     const label=String(p.label||'').trim().replace(/\s+/g,' ');
     if(label&&label!==automatic)parts.push('“'+label+'”');
     return parts.join(' · ')+'.';
@@ -115,6 +120,29 @@
     const paid=job.awaiting_shift?ledger.find(row=>row.id===job.entry_id):null;
     return paid?paid.amount_cents:job.agreed_cents||null;
   };
+
+  // Clientes (issue #34): tipo e forma de pagamento do cadastro. Cadastro sem tipo (base antiga) é freelance.
+  const brlText=cents=>{const digits=String(Math.round(cents)).padStart(3,'0');return 'R$ '+digits.slice(0,-2).replace(/\B(?=(\d{3})+(?!\d))/g,'.')+','+digits.slice(-2);};
+  const clientCategory=place=>place&&place.category==='project'?'project':'freelance';
+  // Linha da forma de pagamento: "Por hora: R$ 80,00/h", "Valor fixo por entrega: R$ 500,00", "Valor fixo por turno: a combinar".
+  const clientPayLabel=place=>{
+    if(!place)return '';
+    if(place.mode==='hourly')return 'Por hora: '+brlText(place.amount_cents)+'/h';
+    return 'Valor fixo por '+(clientCategory(place)==='project'?'entrega':'turno')+': '+(place.amount_cents>0?brlText(place.amount_cents):'varia a cada trabalho');
+  };
+  // Clientes que usam o contador: freelance (por hora ou valor fixo por turno) e projeto por hora.
+  const usesCounter=place=>!!place&&(clientCategory(place)==='freelance'||place.mode==='hourly');
+  // Horas escritas como 3:30, 3h30, 3h, 3,5 ou 3.5: minutos inteiros de 1 a 24 horas, ou null.
+  const hoursMinutes=value=>{
+    const raw=String(value==null?'':value).trim().toLowerCase().replace(/\s+/g,'');
+    let minutes=null,m=/^(\d{1,2})(?::|h)([0-5]\d)?(?:min)?$/.exec(raw);
+    if(m)minutes=Number(m[1])*60+Number(m[2]||0);
+    else if((m=/^(\d{1,2})(?:[.,](\d{1,2}))?h?$/.exec(raw))){const fraction=m[2]?Number('0.'+m[2]):0;minutes=Math.round((Number(m[1])+fraction)*60);}
+    return minutes!==null&&minutes>=1&&minutes<=1440?minutes:null;
+  };
+  const hoursLabel=minutes=>Math.floor(minutes/60)+'h'+String(minutes%60).padStart(2,'0');
+  // Mesmo arredondamento do servidor (meio centavo para cima).
+  const hourlyCents=(minutes,rate)=>Math.floor((2*minutes*rate+60)/120);  // inteiro, sem erro de ponto flutuante
 
   const recalculate=state=>{
     const rows=state.ledger,active=rows.filter(r=>['pending','scheduled'].includes(r.status));
@@ -150,7 +178,7 @@
     const companies=sources.filter(s=>rows.some(r=>r.source===s)).map(source=>({source,...totals(rows.filter(r=>r.source===source))})).sort((a,b)=>b.received_cents-a.received_cents||b.mapped_cents-a.mapped_cents||a.source.localeCompare(b.source));
     return {filters:f,sources,rows,totals:totals(rows),undated:totals(unknown),companies};
   };
-  const api={moneyCents,placeKey,sourceCategory,isFixedIncome,incomeCategory,isFreelance,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,agendaAwaitsShift,agendaListed,shiftJob,shiftJobCents,cancelProposalView,quickReplies,dayOpeningPlan,dayOpeningDue,chatSignature,guidedSummary,recalculate,report};
+  const api={clientCategory,clientPayLabel,usesCounter,hoursMinutes,hoursLabel,hourlyCents,moneyCents,placeKey,sourceCategory,isFixedIncome,incomeCategory,isFreelance,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,agendaAwaitsShift,agendaListed,shiftJob,shiftJobCents,cancelProposalView,quickReplies,dayOpeningPlan,dayOpeningDue,chatSignature,guidedSummary,recalculate,report};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   else root.MetaPresentation=Object.freeze(api);
 })(typeof window!=='undefined'?window:this);

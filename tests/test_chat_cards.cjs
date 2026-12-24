@@ -128,6 +128,25 @@ test('editar o cartao permite trocar o tipo de renda e envia a mudanca',async()=
  sandbox.editProposalInline(receive,{id:'p9',kind:'receive',status:'pending',entry_id:'e1',date:'2026-12-22',revision:0},[]);
  assert.equal(flat(receive).some(n=>n.tag==='select'),false,'confirmar um pagamento existente não muda o tipo');
 });
+test('editar cartao por horas mostra as horas e so as envia quando mudam',async()=>{
+ // Revisão: o editor só tinha o valor; editar a descrição apagava as horas do lançamento.
+ const sandbox=page({date:'2026-12-23',ledger:[],workplaces:[],active_shift:null});
+ const proposal={id:'p10',kind:'pending',status:'pending',source:'Cliente Exemplo',amounts:['280.00'],hours:'3:30',date:'2026-12-24',income_category:'project',label:'Projeto a receber',revision:1};
+ const root=sandbox.renderStructuredProposal(proposal);
+ sandbox.editProposalInline(root,proposal,['280.00']);
+ const form=flat(root).find(n=>n.tag==='form'),hours=flat(form).find(n=>n.label==='Horas trabalhadas');
+ assert.equal(hours.value,'3:30');
+ flat(form).find(n=>n.label==='Descrição').value='Etapa 1';
+ await form.onsubmit({preventDefault(){}});
+ let data=JSON.parse(JSON.stringify(sandbox.calls.posted)).pop()[1];
+ assert.equal('hours' in data.changes,false,'horas iguais não vão');assert.equal(data.changes.label,'Etapa 1');
+ hours.value='4';await form.onsubmit({preventDefault(){}});
+ data=JSON.parse(JSON.stringify(sandbox.calls.posted)).pop()[1];
+ assert.equal(data.changes.hours,'4');
+ const plain={id:'p11',kind:'pending',status:'pending',source:'Bar Exemplo',amounts:['100.00'],date:'2026-12-24',income_category:'freelance',label:'x',revision:0};
+ const other=sandbox.renderStructuredProposal(plain);sandbox.editProposalInline(other,plain,['100.00']);
+ assert.equal(flat(other).some(n=>n.label==='Horas trabalhadas'),false,'cartão por valor não mostra horas');
+});
 test('aviso de privacidade diz o que vai para a IA quando ela e chamada',()=>{
  const source=fs.readFileSync(path.join(__dirname,'../static/assistant.js'),'utf8');
  assert(source.includes('a conversa recente (incluindo mensagens já respondidas por regras e cartões em aberto)'));

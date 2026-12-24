@@ -859,13 +859,19 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
     const gaps=await page.evaluate(()=>{const fields=[...document.querySelectorAll('#job-form .field')].filter(__qa.visible);return fields.slice(1).map((field,index)=>Math.round(__qa.box(field).top-__qa.box(fields[index]).bottom));});
     check(gaps.length>=5&&Math.max(...gaps)-Math.min(...gaps)<=8,`${label} ${shortcut}: space between fields varies too much (${gaps.join(', ')})`);
    }
+   // Freelance e projeto escolhem o cliente na lista (issue #34); "+ Cliente novo" abre o nome e a forma de pagamento.
+   if(category!=='salary'){await page.locator('#job-client').selectOption('new');assert.deepEqual(await visibleWidths(page),[],`${label}: new client fields fit`);}
    await page.locator('#job-source').fill('Origem fictícia');await page.locator('#job-value').fill('123,45');
    await page.locator('#job-dialog .close-dialog').click();
   }
   for(const shortcut of ['quick-shift','quick-place','quick-schedule']){
    await page.locator('#quick-add').click();await page.locator('#'+shortcut).click();
    assert.deepEqual(await visibleWidths(page),[],`${label} ${shortcut}: fields fit`);
-   if(mobile)check(await selectChecks(page,check,`${label} ${shortcut}`,'dialog[open]')>=1,`${label} ${shortcut}: fixture dialog must show its selects`);
+   if(mobile&&shortcut==='quick-place'){
+    // Novo cliente (issue #34): tipo e forma de pagamento são botões de escolha, não selects; cada um com alvo de 44 px.
+    const choices=await page.evaluate(()=>[...document.querySelectorAll('dialog[open] .choice span')].filter(__qa.visible).map(e=>Math.round(e.getBoundingClientRect().height)));
+    check(choices.length===4&&choices.every(height=>height>=44),`${label} ${shortcut}: choice buttons must be 4 and 44 px tall (${choices.join(', ')})`);
+   }else if(mobile)check(await selectChecks(page,check,`${label} ${shortcut}`,'dialog[open]')>=1,`${label} ${shortcut}: fixture dialog must show its selects`);
    if(mobile)await openedChecks(page,check,`${label} ${shortcut}`);
    await page.locator('dialog[open] .close-dialog').click();
   }

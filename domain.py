@@ -12,8 +12,9 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from zoneinfo import ZoneInfo
-from calculations import calendar_progress, goal_totals, shift_amounts, commission_divisor, income_category, INCOME_CATEGORIES
+from calculations import calendar_progress, goal_totals, shift_amounts, commission_divisor, income_category, hours_minutes, INCOME_CATEGORIES
 import chat_rules
+import clients
 
 TZ = ZoneInfo("America/Sao_Paulo")
 OPENING_VISIBLE = timedelta(hours=10)  # por quanto tempo a conversa de abertura do dia aparece no chat
@@ -79,6 +80,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
         self.db_path = self.folder / "metas.sqlite3"
         self.config = config
         with self.connection() as db:
+            # Base que já existia antes desta abertura: a migração de clientes precisa de backup antes de mudar algo.
+            existed = clients.table_exists(db, "workplaces")
             db.executescript("""
             CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS ledger(
@@ -98,7 +101,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             CREATE TABLE IF NOT EXISTS workplaces(
               id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL,
               mode TEXT NOT NULL CHECK(mode IN ('hourly','fixed')),
-              amount_cents INTEGER NOT NULL CHECK(amount_cents>=0), commission_divisor INTEGER
+              amount_cents INTEGER NOT NULL CHECK(amount_cents>=0), commission_divisor INTEGER,
+              category TEXT NOT NULL DEFAULT 'freelance' CHECK(category IN ('freelance','project'))
             );
             CREATE UNIQUE INDEX IF NOT EXISTS one_open_shift ON shifts(status) WHERE status='open';
             CREATE TABLE IF NOT EXISTS tickets(
@@ -126,9 +130,13 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             );
             CREATE TABLE IF NOT EXISTS job_dates(entry_id TEXT PRIMARY KEY REFERENCES ledger(id),work_on TEXT NOT NULL);
             """)
+        # Antes de qualquer outra gravação: backup, coluna de tipo do cliente e tabela de condições (ver clients.migrate).
+        clients.migrate(self, existed)
+        with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            db.execute("INSERT OR IGNORE INTO workplaces VALUES('rt166','RT166','hourly',2200,11)")
-            db.execute("INSERT OR IGNORE INTO workplaces VALUES('aplus','A+ Gastronomia','fixed',0,NULL)")
+            # Colunas sempre nomeadas: a tabela pode ter colunas a mais conforme a idade da base.
+            db.execute("INSERT OR IGNORE INTO workplaces(id,name,mode,amount_cents,commission_divisor) VALUES('rt166','RT166','hourly',2200,11)")
+            db.execute("INSERT OR IGNORE INTO workplaces(id,name,mode,amount_cents,commission_divisor) VALUES('aplus','A+ Gastronomia','fixed',0,NULL)")
             if not db.execute("SELECT value FROM meta WHERE key='seeded'").fetchone():
                 for i, row in enumerate(config["seed"]):
                     db.execute("INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)", (
@@ -230,7 +238,11 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                         msg["proposal"] = {**json.loads(p["payload"]),"id": p["id"], "status": p["status"],"revision":proposal_versions.get(p['id'],0)}
             opened = db.execute("SELECT * FROM shifts WHERE status='open'").fetchone()
             active = self.shift_summary(db, opened) if opened else None
-            workplaces = [dict(r) for r in db.execute("SELECT * FROM workplaces ORDER BY name")]
+            # Base ainda não migrada (só a leitura pública abre assim): todo local é freelance, como sempre foi.
+            workplaces = [{**dict(r), "category": clients.place_category(r)} for r in db.execute("SELECT * FROM workplaces ORDER BY name")]
+            if active:
+                # Tipo do contador aberto: projeto por hora ou freelance (local apagado conta como freelance, como sempre).
+                active["category"] = next((p["category"] for p in workplaces if p["id"] == active["workplace_id"]), "freelance")
             monthly_goals = {**self.config["monthly_goals"], **{r["key"].split(":",1)[1]:int(r["value"]) for r in db.execute("SELECT key,value FROM meta WHERE key LIKE 'monthly_goal:%'")}}
             cycles = monthly_state(db, self.config, monthly_goals, ledger, day)
             general = general_state(db, self.config, ledger, day)
@@ -507,14 +519,18 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             guided=payload['guided'] is True
             payload={k:v for k,v in payload.items() if k!='guided'}
             if guided: payload['guided']=True
+        if payload.get('hours') not in (None, ''):
+            # Horas trabalhadas (cliente por hora): conferidas aqui; o valor é calculado na confirmação.
+            if payload['kind'] not in ('payment', 'pending', 'scheduled'): raise ValueError('Horas só valem em um lançamento de freelance ou projeto.')
+            hours_minutes(payload['hours'])
         if 'new_workplace' in payload:
-            # Empresa nova de freelance: o local só é cadastrado junto com o lançamento, na confirmação.
+            # Cliente novo de freelance ou projeto: só é cadastrado junto com o lançamento, na confirmação.
             place=payload['new_workplace']
             if payload['kind'] not in ('payment','pending','scheduled') or not isinstance(place,dict) or place.get('mode') not in ('hourly','fixed'):
                 raise ValueError('Confira como esse local paga: por hora ou valor fixo.')
             raw=str(place.get('amount') or '0').strip()
             cents=0 if raw in ('0','0.00','0,00') else money(raw)
-            if place['mode']=='hourly' and not cents: raise ValueError('Informe o valor por hora desse local.')
+            if place['mode']=='hourly' and not cents: raise ValueError('Informe o valor da hora desse cliente.')
             payload={**payload,'new_workplace':{'mode':place['mode'],'amount':f'{cents//100}.{cents%100:02d}'}}
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -558,8 +574,12 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 if opened:
                     raise ValueError("Já existe um turno em andamento. Encerre-o antes de iniciar outro.")
                 started = local_time(day, a.get("start_time"))
-                place = db.execute("SELECT * FROM workplaces WHERE id=?", (a.get("workplace_id") or "rt166",)).fetchone()
-                if not place: raise ValueError("Cadastre ou selecione o local desse freelance.")
+                # Sem trabalho escolhido não há contador: nenhum local é presumido.
+                place = db.execute("SELECT * FROM workplaces WHERE id=?", (a["workplace_id"],)).fetchone() if a.get("workplace_id") else None
+                if not place: raise ValueError("Escolha em qual trabalho o contador vai rodar.")
+                project = clients.place_category(place) == "project"
+                if project and place["mode"] == "fixed": raise ValueError("Projeto de valor fixo é lançado por entrega, sem contador.")
+                if project and a.get("agenda_id"): raise ValueError("A agenda é só de freelance. Inicie o contador do projeto sem agenda.")
                 rate = place["amount_cents"] if place["mode"] == "hourly" else 0
                 fixed = money(a.get("fixed_amount")) if place["mode"] == "fixed" and a.get("fixed_amount") else place["amount_cents"] if place["mode"] == "fixed" else 0
                 if place["mode"] == "fixed" and fixed <= 0: raise ValueError("Informe o valor combinado para esse turno.")
@@ -575,7 +595,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                     # Agenda já paga antes do trabalho consta como concluída, mas ainda espera este turno.
                     if not job or not (job['state']=='confirmed' or self._paid_before_work(db,a['agenda_id'],job)) or job.get('workplace_id')!=place['id'] or job['date']!=day: raise ValueError('Confira o local e a data do trabalho agendado.')
                     db.execute('INSERT INTO shift_agenda VALUES(?,?)',(shift_id,a['agenda_id']))
-                result = f"Turno na {place['name']} iniciado às {started:%H:%M}. A estimativa já começou; o total só entra nas metas como a receber ao encerrar o turno."
+                result = (f"Contador do projeto {place['name']} iniciado às {started:%H:%M}. As horas só entram nas metas como a receber ao encerrar." if project else
+                          f"Turno na {place['name']} iniciado às {started:%H:%M}. A estimativa já começou; o total só entra nas metas como a receber ao encerrar o turno.")
             elif kind == "tickets":
                 if a.get("shift_id"):
                     target = db.execute("SELECT * FROM shifts WHERE id=?", (a["shift_id"],)).fetchone()
@@ -668,58 +689,79 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 db.execute("UPDATE shifts SET ended_at=?,status='closed' WHERE id=?", (ended.isoformat(), opened["id"]))
                 closed = db.execute("SELECT * FROM shifts WHERE id=?", (opened["id"],)).fetchone()
                 summary = self.shift_summary(db, closed)
-                link=db.execute('SELECT agenda_id FROM shift_agenda WHERE shift_id=?',(opened['id'],)).fetchone()
-                agenda_id=link['agenda_id'] if link else None
-                jobs=[(job['id'],json.loads(job['payload'])) for job in db.execute('SELECT * FROM agenda').fetchall()]
-                jobs=[(ident,payload) for ident,payload in jobs if place_key(payload.get('place'))==place_key(summary['source']) and payload.get('date')==started.date().isoformat() and (not agenda_id or ident==agenda_id)]
-                # Primeiro a agenda que ainda espera o trabalho; sem ela, a que foi paga antes de o trabalho ser
-                # registrado: o lançamento recebido é reaproveitado em vez de nascer outro a receber.
-                # Em bases antigas, mais de uma agenda pode apontar para o mesmo lançamento: conta como um destino só.
-                destinations=lambda found: list({payload.get('entry_id') or ('agenda',ident):payload for ident,payload in found}.values())
-                matches=destinations([job for job in jobs if job[1].get('state')=='confirmed'])
-                if not matches:
-                    matches=destinations([job for job in jobs if self._paid_before_work(db,*job)])
-                    if len(matches)>1:
-                        # Mais de um trabalho pago antes no mesmo local e dia: vale o de valor igual ao fechamento.
-                        # Valores iguais são equivalentes; o primeiro da agenda recebe este turno e o outro fica para o próximo.
-                        paid=[(payload,db.execute('SELECT amount_cents FROM ledger WHERE id=?',(payload['entry_id'],)).fetchone()['amount_cents']) for payload in matches]
-                        matches=[payload for payload,cents in paid if cents==summary['total_cents']][:1]
-                        if not matches:
-                            way_out='Corrija o valor combinado do turno ao encerrar ou edite o recebimento correspondente.' if fixed_shift else 'Edite o recebimento correspondente antes de encerrar.'
-                            raise ValueError(f"Há mais de um trabalho já pago neste local e dia ({' e '.join(brl(cents) for payload,cents in paid)}) e nenhum tem o valor deste fechamento ({brl(summary['total_cents'])}). {way_out}")
-                existing=None;prepaid=False;twin=False
-                if len(matches)==1 and matches[0].get('entry_id'):
-                    row=db.execute('SELECT * FROM ledger WHERE id=?',(matches[0]['entry_id'],)).fetchone()
-                    if row and self._effective_entry(db,row)['status']!='cancelled': existing=row
-                if not existing:
-                    # Sem lançamento pela agenda: o mesmo trabalho pode ter sido lançado antes pelo chat ou pelo formulário
-                    # (agendado ou a receber). Ele é reaproveitado, como o da agenda, para não contar duas vezes.
-                    twins=self._shift_twins(db,summary['source'],started.date().isoformat())
-                    if len(twins)>1:
-                        # Mais de um lançamento desse local e dia: vale o de valor igual ao fechamento (o primeiro, se houver vários).
-                        same=[row for row in twins if row['amount_cents']==summary['total_cents']][:1]
-                        if not same:
-                            raise ValueError(f"Há mais de um lançamento deste local para este dia ({' e '.join(brl(row['amount_cents']) for row in twins)}) e nenhum tem o valor deste fechamento ({brl(summary['total_cents'])}). Para não contar o trabalho duas vezes, edite ou cancele na lista o lançamento que corresponde a este turno antes de encerrar.")
-                        twins=same
-                    if twins: existing,twin=twins[0],True
-                due=iso_day(a.get('payment_date') or (existing['due_on'] if existing else None) or ended.date().isoformat())
-                label=f"Turno de {started:%d/%m} — {summary['minutes']//60}h{summary['minutes']%60:02}"
-                if existing:
-                    effective=self._effective_entry(db,existing)
-                    if effective['status']=='received' and existing['amount_cents']!=summary['total_cents']:
-                        way_out='Se o recebimento está certo, corrija o valor combinado do turno ao encerrar; se o valor do turno está certo, edite o recebimento antes de encerrar.' if fixed_shift else 'Confira e edite o recebimento antes de encerrar.'
-                        raise ValueError(f"O valor recebido antecipadamente ({brl(existing['amount_cents'])}) difere do fechamento ({brl(summary['total_cents'])}). {way_out}")
-                    entry_id=existing['id'];prepaid=effective['status']=='received'
-                    # No recebido, a previsão original fica como estava: a data pedida no fechamento vale para o que ainda vai entrar.
-                    self._ledger_change(db,existing,{'amount_cents':summary['total_cents'],'status':'received' if prepaid else 'pending','due_on':existing['due_on'] if prepaid else due,'shift_id':opened['id'],'label':label},'close:'+proposal_id)
+                place = db.execute("SELECT * FROM workplaces WHERE id=?", (opened["workplace_id"],)).fetchone()
+                # Condições da época: as do turno, mesmo que a forma de pagamento do cliente tenha mudado depois do início.
+                terms = {"id": place["id"], "mode": "fixed" if fixed_shift else "hourly", "amount_cents": closed["fixed_cents"] if fixed_shift else closed["rate_cents"]} if place else None
+                if place and clients.place_category(place) == "project":
+                    # Projeto por hora: as horas viram um lançamento de projeto (fora da meta mensal de freelance). A agenda é só de freelance.
+                    # O mesmo trabalho lançado antes (agendado ou a receber, mesmo cliente e dia) é reaproveitado, como no freelance.
+                    existing = self._shift_twin(db, summary, started.date().isoformat(), 'project')
+                    due = iso_day(a.get('payment_date') or (existing['due_on'] if existing else None) or ended.date().isoformat())
+                    label = f"Horas de {started:%d/%m} — {summary['minutes']//60}h{summary['minutes']%60:02}"
+                    if existing:
+                        entry_id = existing['id']
+                        self._ledger_change(db, existing, {'amount_cents': summary['total_cents'], 'status': 'pending', 'due_on': due, 'shift_id': opened['id'], 'label': label}, 'close:' + proposal_id)
+                        if terms: clients.update_terms(db, entry_id, terms, summary["minutes"] or None)
+                    else:
+                        entry_id = uuid.uuid4().hex
+                        db.execute("INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)", (entry_id, summary["source"], label, summary["total_cents"], "pending", None, due, opened["id"], now, proposal_id))
+                        db.execute('INSERT INTO meta VALUES(?,?)', ('income_category:' + entry_id, 'project'))
+                        clients.record_terms(db, entry_id, terms, summary["minutes"] or None)
+                    result = f"Contador encerrado: {summary['minutes']//60}h{summary['minutes']%60:02} × {brl(closed['rate_cents'])}/h = {brl(summary['total_cents'])} a receber do projeto."
+                    if existing: result += " O lançamento que já existia para este trabalho foi atualizado; nenhum outro foi criado."
+                    result += " Quando o pagamento entrar, marque como recebido."
                 else:
-                    entry_id=uuid.uuid4().hex
-                    db.execute("INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)", (entry_id, summary["source"],label, summary["total_cents"], "pending", None,due, opened["id"], now, proposal_id))
-                self._link_agenda(db, summary["source"], started.date().isoformat(), entry_id,agenda_id)
-                result = f"Turno encerrado: {brl(summary['hourly_cents'] + summary['fixed_cents'])} pelo trabalho + {brl(summary['commission_cents'])} de comissão = {brl(summary['total_cents'])}"
-                if prepaid: result += ". Esse valor já estava recebido antecipadamente; nenhum lançamento novo foi criado."
-                elif twin: result += " a receber. O lançamento que já existia para este trabalho foi atualizado; nenhum outro foi criado. Quando o pagamento entrar, marque como recebido."
-                else: result += " a receber. Quando o pagamento entrar, marque como recebido."
+                    link=db.execute('SELECT agenda_id FROM shift_agenda WHERE shift_id=?',(opened['id'],)).fetchone()
+                    agenda_id=link['agenda_id'] if link else None
+                    jobs=[(job['id'],json.loads(job['payload'])) for job in db.execute('SELECT * FROM agenda').fetchall()]
+                    jobs=[(ident,payload) for ident,payload in jobs if place_key(payload.get('place'))==place_key(summary['source']) and payload.get('date')==started.date().isoformat() and (not agenda_id or ident==agenda_id)]
+                    # Primeiro a agenda que ainda espera o trabalho; sem ela, a que foi paga antes de o trabalho ser
+                    # registrado: o lançamento recebido é reaproveitado em vez de nascer outro a receber.
+                    # Em bases antigas, mais de uma agenda pode apontar para o mesmo lançamento: conta como um destino só.
+                    destinations=lambda found: list({payload.get('entry_id') or ('agenda',ident):payload for ident,payload in found}.values())
+                    matches=destinations([job for job in jobs if job[1].get('state')=='confirmed'])
+                    if not matches:
+                        matches=destinations([job for job in jobs if self._paid_before_work(db,*job)])
+                        if len(matches)>1:
+                            # Mais de um trabalho pago antes no mesmo local e dia: vale o de valor igual ao fechamento.
+                            # Valores iguais são equivalentes; o primeiro da agenda recebe este turno e o outro fica para o próximo.
+                            paid=[(payload,db.execute('SELECT amount_cents FROM ledger WHERE id=?',(payload['entry_id'],)).fetchone()['amount_cents']) for payload in matches]
+                            matches=[payload for payload,cents in paid if cents==summary['total_cents']][:1]
+                            if not matches:
+                                way_out='Corrija o valor combinado do turno ao encerrar ou edite o recebimento correspondente.' if fixed_shift else 'Edite o recebimento correspondente antes de encerrar.'
+                                raise ValueError(f"Há mais de um trabalho já pago neste local e dia ({' e '.join(brl(cents) for payload,cents in paid)}) e nenhum tem o valor deste fechamento ({brl(summary['total_cents'])}). {way_out}")
+                    existing=None;prepaid=False;twin=False
+                    if len(matches)==1 and matches[0].get('entry_id'):
+                        row=db.execute('SELECT * FROM ledger WHERE id=?',(matches[0]['entry_id'],)).fetchone()
+                        if row and self._effective_entry(db,row)['status']!='cancelled': existing=row
+                    if not existing:
+                        # Sem lançamento pela agenda: o mesmo trabalho pode ter sido lançado antes pelo chat ou pelo formulário
+                        # (agendado ou a receber). Ele é reaproveitado, como o da agenda, para não contar duas vezes.
+                        existing=self._shift_twin(db,summary,started.date().isoformat(),'freelance')
+                        twin=bool(existing)
+                    due=iso_day(a.get('payment_date') or (existing['due_on'] if existing else None) or ended.date().isoformat())
+                    label=f"Turno de {started:%d/%m} — {summary['minutes']//60}h{summary['minutes']%60:02}"
+                    if existing:
+                        effective=self._effective_entry(db,existing)
+                        if effective['status']=='received' and existing['amount_cents']!=summary['total_cents']:
+                            way_out='Se o recebimento está certo, corrija o valor combinado do turno ao encerrar; se o valor do turno está certo, edite o recebimento antes de encerrar.' if fixed_shift else 'Confira e edite o recebimento antes de encerrar.'
+                            raise ValueError(f"O valor recebido antecipadamente ({brl(existing['amount_cents'])}) difere do fechamento ({brl(summary['total_cents'])}). {way_out}")
+                        entry_id=existing['id'];prepaid=effective['status']=='received'
+                        # No recebido, a previsão original fica como estava: a data pedida no fechamento vale para o que ainda vai entrar.
+                        self._ledger_change(db,existing,{'amount_cents':summary['total_cents'],'status':'received' if prepaid else 'pending','due_on':existing['due_on'] if prepaid else due,'shift_id':opened['id'],'label':label},'close:'+proposal_id)
+                        # Condições gravadas desse lançamento (só os criados depois da migração têm): passam a ser as do turno.
+                        if terms: clients.update_terms(db,entry_id,terms,summary["minutes"] or None)
+                    else:
+                        entry_id=uuid.uuid4().hex
+                        db.execute("INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)", (entry_id, summary["source"],label, summary["total_cents"], "pending", None,due, opened["id"], now, proposal_id))
+                        # Só o lançamento novo ganha tipo e condições gravados; um lançamento que já existia (agenda ou mesmo trabalho) fica como estava.
+                        db.execute('INSERT INTO meta VALUES(?,?)',('income_category:'+entry_id,'freelance'))
+                        if terms: clients.record_terms(db, entry_id, terms, summary["minutes"] or None)
+                    self._link_agenda(db, summary["source"], started.date().isoformat(), entry_id,agenda_id)
+                    result = f"Turno encerrado: {brl(summary['hourly_cents'] + summary['fixed_cents'])} pelo trabalho + {brl(summary['commission_cents'])} de comissão = {brl(summary['total_cents'])}"
+                    if prepaid: result += ". Esse valor já estava recebido antecipadamente; nenhum lançamento novo foi criado."
+                    elif twin: result += " a receber. O lançamento que já existia para este trabalho foi atualizado; nenhum outro foi criado. Quando o pagamento entrar, marque como recebido."
+                    else: result += " a receber. Quando o pagamento entrar, marque como recebido."
             elif kind == "receive":
                 row = db.execute("SELECT * FROM ledger WHERE id=?", (a.get("entry_id"),)).fetchone()
                 if not row:
@@ -765,19 +807,55 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 self._sync_agenda(db, row["id"], "cancelled", "ledger-agenda:" + proposal_id, also=prepaid)
                 result = f"Cancelado: {brl(row['amount_cents'])} · {row['source']}. O registro continua no histórico."
             else:
-                source = str(a.get("source") or "").strip()[:100]
-                if not source:
-                    raise ValueError("Informe a origem do pagamento.")
-                # Origem digitada com outra grafia de um local cadastrado ('bar exemplo' para 'Bar Exemplo'): vale o nome
-                # cadastrado, o mesmo da agenda e do turno, para o trabalho ser reconhecido e não contar duas vezes.
-                source = next((r['name'] for r in db.execute('SELECT name FROM workplaces ORDER BY name').fetchall() if place_key(r['name']) == place_key(source)), source)
-                amounts = edited_amounts if edited_amounts is not None else a.get("amounts", [])
-                if not isinstance(amounts, list) or len(amounts) != 1:
-                    raise ValueError("Informe o valor desse pagamento.")
-                value = money(amounts[0])
                 if 'income_category' in a and a['income_category'] not in INCOME_CATEGORIES:
                     raise ValueError('Escolha Salário, Projeto ou Freelance.')
                 category = income_category(a)
+                # Cliente escolhido na lista (workplace_id) ou digitado: com outra grafia de um cadastro ('bar exemplo' para
+                # 'Bar Exemplo') vale o nome cadastrado, o mesmo da agenda e do turno, para o trabalho não contar duas vezes.
+                chosen = self._chosen_place(db, a)
+                place = chosen
+                source = place['name'] if place else str(a.get("source") or "").strip()[:100]
+                if not source:
+                    raise ValueError("Informe a origem do pagamento.")
+                place = place or next((r for r in db.execute('SELECT * FROM workplaces ORDER BY name').fetchall() if place_key(r['name']) == place_key(source)), None)
+                source = place['name'] if place else source
+                registering = self._registers_place(db, a)
+                if place and category in clients.CLIENT_CATEGORIES and clients.place_category(place) != category:
+                    # Um tipo por nome. Sem cliente escolhido, horas ou cadastro novo, o lançamento segue como sempre, sem condições.
+                    if chosen or a.get('hours') not in (None, '') or isinstance(a.get('new_workplace'), dict):
+                        kind_label = {'freelance': 'freelance', 'project': 'projeto'}[clients.place_category(place)]
+                        raise ValueError(f"“{place['name']}” já está cadastrado como {kind_label}. Cada nome tem um tipo só; escolha o cliente certo ou use outro nome.")
+                    place = None
+                new = a.get('new_workplace')
+                if isinstance(new, dict) and not registering and place and category in clients.CLIENT_CATEGORIES and a.get('hours') not in (None, ''):
+                    # "Cliente novo" por horas com o nome de um cadastro do mesmo tipo: a conta mostrada usou o valor da hora
+                    # informado, e o do cadastro mudaria o valor em silêncio. Igual à do cadastro, segue com ele. Sem horas, o
+                    # valor é o mostrado e o lançamento segue com o cadastro, como antes (cartão do chat com a origem corrigida).
+                    asked = (new.get('mode'), money(new['amount']) if new.get('amount') not in (None, '0', '0.00') else 0)
+                    if asked != (place['mode'], place['amount_cents']):
+                        raise ValueError(f"“{place['name']}” já está cadastrado ({clients.pay_label(place)}). Escolha-o na lista ou altere a forma de pagamento em Empresas e ajustes. Nada foi gravado.")
+                terms_place = None
+                if category in clients.CLIENT_CATEGORIES:
+                    if registering:
+                        terms_place = {'id': None, 'mode': new['mode'], 'amount_cents': money(new['amount']) if new['amount'] != '0.00' else 0}
+                    elif place:
+                        terms_place = dict(place)
+                minutes = None
+                if a.get('hours') not in (None, ''):
+                    # Horas × valor da hora do cliente, calculado aqui: o valor digitado não vale para um lançamento por horas.
+                    if not terms_place or terms_place['mode'] != 'hourly':
+                        raise ValueError("Horas só valem para cliente de freelance ou projeto que paga por hora. Informe o valor.")
+                    if terms_place.get('commission_divisor'):
+                        raise ValueError(f"{terms_place.get('name') or source} paga comissão, que as horas não incluem. Informe o valor recebido em reais. Nada foi gravado.")
+                    minutes = hours_minutes(a['hours'])
+                    value = shift_amounts(minutes, terms_place['amount_cents'], 0, 0, None)['total_cents']
+                    if edited_amounts is not None and (not isinstance(edited_amounts, list) or len(edited_amounts) != 1 or money(edited_amounts[0]) != value):
+                        raise ValueError(f"Este lançamento é por horas ({minutes // 60}h{minutes % 60:02} = {brl(value)}). Para mudar o valor, toque em Editar no cartão e corrija as horas ou o valor.")
+                else:
+                    amounts = edited_amounts if edited_amounts is not None else a.get("amounts", [])
+                    if not isinstance(amounts, list) or len(amounts) != 1:
+                        raise ValueError("Informe o valor desse pagamento.")
+                    value = money(amounts[0])
                 status = "received" if kind == "payment" else ("scheduled" if kind == "scheduled" else "pending")
                 if status == "received" and day > today():
                     raise ValueError("A data de recebimento não pode estar no futuro.")
@@ -804,23 +882,58 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                         # A agenda desse dia já tem um lançamento ativo: a recusa desfaz tudo, e o mesmo trabalho não conta duas vezes.
                         raise ValueError("Este trabalho já está agendado nesta data. Confirme o trabalho pela agenda ou marque o recebimento do lançamento que já existe. Nada foi duplicado.")
                 result = f"{brl(value)} da {source}: {dict(received='recebido', pending='a receber', scheduled='agendado')[status]} registrado."
-                if self._registers_place(db, a):
-                    # Empresa nova informada no passo a passo: o cadastro do local acontece aqui, junto com o lançamento confirmado.
-                    place, place_id = a['new_workplace'], uuid.uuid4().hex
-                    db.execute("INSERT INTO workplaces VALUES(?,?,?,?,NULL)", (place_id, source, place['mode'], money(place['amount']) if place['amount'] != '0.00' else 0))
-                    # O local nasceu com este lançamento: se a confirmação for desfeita, ele sai junto (ver Operations._undo).
+                if registering:
+                    # Cliente novo informado no lançamento (tela ou passo a passo): o cadastro acontece aqui, junto com o lançamento confirmado.
+                    place_id = uuid.uuid4().hex
+                    db.execute("INSERT INTO workplaces(id,name,mode,amount_cents,commission_divisor,category) VALUES(?,?,?,?,NULL,?)",
+                               (place_id, source, terms_place['mode'], terms_place['amount_cents'], category))
+                    terms_place['id'] = place_id
+                    # O cliente nasceu com este lançamento: se a confirmação for desfeita, ele sai junto (ver Operations._undo).
                     db.execute("INSERT INTO meta(key,value) VALUES(?,?)", ('created_workplace:' + entry_id, place_id))
-                    result = result[:-1] + f", e {source} entrou no cadastro de locais."
+                    result = result[:-1] + f", e {source} entrou no cadastro de {'locais' if category == 'freelance' else 'clientes'}."
+                if terms_place:
+                    # Condições deste lançamento novo: cliente, forma de pagamento e valor da época e, quando houver, as horas.
+                    clients.record_terms(db, entry_id, terms_place, minutes)
             db.execute("UPDATE proposals SET status='applied' WHERE id=?", (proposal_id,))
         self.message("assistant", result)
         return result
 
     @staticmethod
+    def _chosen_place(db, payload):
+        """Cliente escolhido na lista (``workplace_id``) de um lançamento, ou None.
+
+        Só vale quando a origem do cartão é o nome desse cadastro (ou está vazia). A origem corrigida no Editar vale mais do
+        que um ``workplace_id`` que sobrou no cartão, e um ``workplace_id`` que não existe com a origem preenchida é ignorado,
+        como antes desta issue: o lançamento segue pela origem. Sem origem, o cliente sumido é recusado.
+        """
+        ident = payload.get('workplace_id')
+        if not ident:
+            return None
+        place = db.execute('SELECT * FROM workplaces WHERE id=?', (ident,)).fetchone() if isinstance(ident, str) else None
+        source = str(payload.get('source') or '').strip()
+        if place and (not source or place_key(source) == place_key(place['name'])):
+            return place
+        if not source:
+            raise ValueError("Cliente não encontrado. Atualize a página.")
+        return None
+
+    @staticmethod
     def _registers_place(db, payload):
-        """O cartão vai cadastrar um local novo na confirmação: freelance, com os dados do local, e ainda sem cadastro com esse nome."""
+        """O cartão vai cadastrar um cliente novo na confirmação: freelance ou projeto, com a forma de pagamento, e ainda sem cadastro com esse nome."""
         place, source = payload.get('new_workplace'), str(payload.get('source') or '').strip()[:100]
-        return isinstance(place, dict) and bool(source) and income_category(payload) == 'freelance' \
+        return isinstance(place, dict) and bool(source) and income_category(payload) in clients.CLIENT_CATEGORIES and not Store._chosen_place(db, payload) \
             and not any(place_key(r['name']) == place_key(source) for r in db.execute('SELECT name FROM workplaces').fetchall())  # mesma chave do apply
+
+    @staticmethod
+    def _hourly_rate(db, payload):
+        """Valor da hora de um cartão: do cliente novo ou do cadastro (por id ou nome). None quando o cliente não paga por hora."""
+        new = payload.get('new_workplace')
+        if isinstance(new, dict) and Store._registers_place(db, payload):
+            return money(new['amount']) if new.get('mode') == 'hourly' and new.get('amount') not in (None, '0.00') else None
+        place = Store._chosen_place(db, payload) or \
+            next((r for r in db.execute('SELECT * FROM workplaces').fetchall() if place_key(r['name']) == place_key(payload.get('source'))), None)
+        # Cliente com comissão (RT166): horas × valor da hora deixariam a comissão de fora; o lançamento manual vai em reais.
+        return place['amount_cents'] if place and place['mode'] == 'hourly' and not place['commission_divisor'] else None
 
     def discard(self, ident, announce=True):
         """Descarta um cartão pendente. Devolve True quando havia um cartão pendente com esse id.
@@ -838,7 +951,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             return bool(row)
 
     def edit_proposal(self,ident,changes,expected_revision=None):
-        allowed={'amounts','source','label','date','work_date','workplace_id','start_time','end_time','fixed_amount','expected_end','income_category'}
+        allowed={'amounts','source','label','date','work_date','workplace_id','start_time','end_time','fixed_amount','expected_end','income_category','hours'}
         if not isinstance(changes,dict) or not set(changes)<=allowed: raise ValueError('Campos de revisão inválidos.')
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -859,12 +972,35 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 if field in changes:
                     if not isinstance(changes[field],str) or not changes[field].strip(): raise ValueError('Preencha a origem e a descrição.')
                     draft[field]=changes[field].strip()[:100 if field=='source' else 250]
+            if 'source' in changes and draft.get('workplace_id') and payload['kind'] in ('payment','pending','scheduled'):
+                # Origem corrigida para outro nome: o cliente que estava no cartão deixa de valer (vale a origem digitada).
+                kept=db.execute('SELECT name FROM workplaces WHERE id=?',(draft['workplace_id'],)).fetchone() if isinstance(draft['workplace_id'],str) else None
+                if not kept or place_key(kept['name'])!=place_key(draft['source']): draft.pop('workplace_id')
             for field in ('date','work_date'):
                 if changes.get(field): draft[field]=iso_day(changes[field])
             if changes.get('workplace_id') and not db.execute('SELECT id FROM workplaces WHERE id=?',(changes['workplace_id'],)).fetchone(): raise ValueError('Selecione uma empresa cadastrada.')
             for field in ('start_time','end_time','expected_end'):
                 if changes.get(field): local_time(draft.get('date') or today(),changes[field])
             if changes.get('fixed_amount'): money(changes['fixed_amount'])
+            if changes.get('hours') not in (None,''):
+                # Horas novas: o valor mostrado no cartão acompanha, pela forma de pagamento do cliente (a conta final é na confirmação).
+                minutes=hours_minutes(changes['hours'])
+                rate=self._hourly_rate(db,draft)
+                if rate is None: raise ValueError('Horas só valem para cliente que paga por hora.')
+                cents=shift_amounts(minutes,rate,0,0,None)['total_cents'];draft['amounts']=[f'{cents//100}.{cents%100:02d}']
+            elif 'amounts' in changes and draft.get('hours'):
+                # Valor digitado no cartão: o lançamento deixa de ser por horas. O editor sempre manda o valor, mesmo sem
+                # mudança (só a descrição foi editada, por exemplo): valor igual ao do cartão mantém as horas.
+                try: same=[money(v) for v in changes['amounts']]==[money(v) for v in payload.get('amounts') or []]
+                except ValueError: same=False
+                if same: draft['amounts']=payload['amounts']
+                else: draft.pop('hours')
+            if draft.get('hours') and changes.get('hours') in (None,'') and any(f in changes and changes[f]!=payload.get(f) for f in ('source','workplace_id','income_category')):
+                # Cliente trocado num cartão por horas: as horas ficam e o valor passa a ser o do novo cliente, como a confirmação
+                # vai gravar. Cliente que não cobra por hora não aceita horas: a pessoa corrige o valor.
+                rate=self._hourly_rate(db,draft)
+                if rate is None: raise ValueError(f"{draft.get('source') or 'Esse cliente'} não cobra por hora. Corrija o valor do cartão junto com a troca. Nada foi alterado.")
+                cents=shift_amounts(hours_minutes(draft['hours']),rate,0,0,None)['total_cents'];draft['amounts']=[f'{cents//100}.{cents%100:02d}']
             if draft.get('guided') and draft['kind'] in ('payment','pending','scheduled'):
                 # A descrição automática ("Freelance a receber") acompanha o tipo de renda corrigido no cartão; a digitada fica como está.
                 draft['label']=chat_rules.relabel_after_edit(payload,draft)
@@ -878,21 +1014,76 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             db.execute('INSERT INTO proposal_versions VALUES(?,?) ON CONFLICT(proposal_id) DO UPDATE SET revision=excluded.revision',(ident,revision+1))
         return {'id':ident,'revision':revision+1}
 
+    @staticmethod
+    def _client_amount(mode, raw):
+        """Valor do cadastro: valor da hora (obrigatório) ou valor fixo combinado (0 = varia a cada trabalho)."""
+        raw = str(raw if raw is not None else "").strip()
+        if mode == "fixed" and raw in ("", "0", "0,00", "0.00"):
+            return 0
+        if not raw:
+            raise ValueError("Informe o valor da hora." if mode == "hourly" else "Informe o valor combinado ou marque que varia a cada trabalho.")
+        return money(raw)
+
     def add_workplace(self, a):
+        """Cliente novo de freelance ou projeto, com a forma de pagamento. Um tipo por nome: nomes iguais não se repetem."""
         name = str(a.get("name") or "").strip()[:100]
-        mode = a.get("mode")
+        mode, category = a.get("mode"), a.get("category") or "freelance"
+        if category not in clients.CLIENT_CATEGORIES:
+            raise ValueError("Escolha Freelance ou Projeto.")
         if not name or mode not in ("hourly", "fixed"):
-            raise ValueError("Informe o nome e como esse local paga.")
-        amount = money(a.get("amount"))
+            raise ValueError("Informe o nome e como esse cliente paga: por hora ou valor fixo.")
+        amount = self._client_amount(mode, a.get("amount"))
         with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            clash = next((r["name"] for r in db.execute("SELECT name FROM workplaces").fetchall() if place_key(r["name"]) == place_key(name)), None)
+            if clash:
+                raise ValueError(f"Já existe um cadastro chamado “{clash}”. Cada nome tem um tipo só; use outro nome.")
             ident = uuid.uuid4().hex
-            db.execute("INSERT INTO workplaces VALUES(?,?,?,?,NULL)", (ident, name, mode, amount))
+            db.execute("INSERT INTO workplaces(id,name,mode,amount_cents,commission_divisor,category) VALUES(?,?,?,?,NULL,?)", (ident, name, mode, amount, category))
         return ident
+
+    def edit_workplace(self, a):
+        """Muda a forma de pagamento de um cliente. Vale só para o que for lançado depois.
+
+        Lançamentos e condições já gravados (``entry_terms``) e um contador já aberto ficam com o valor da época.
+        ``expected`` é a forma de pagamento que a tela mostrava: se mudou nesse meio tempo, nada é gravado.
+        A mudança fica registrada em ``action_events`` (entidade ``workplace``), sem desfazer.
+        """
+        key, mode, expected = a.get("request_key"), a.get("mode"), a.get("expected")
+        if not isinstance(key, str) or not 1 <= len(key) <= 100:
+            raise ValueError("Atualize a página antes de alterar a forma de pagamento.")
+        if not isinstance(a.get("id"), str) or not isinstance(expected, dict):
+            raise ValueError("Cliente não encontrado. Atualize a página.")
+        if mode not in ("hourly", "fixed"):
+            raise ValueError("Escolha como esse cliente paga: por hora ou valor fixo.")
+        amount = self._client_amount(mode, a.get("amount"))
+        after = {"mode": mode, "amount_cents": amount}
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            done = db.execute("SELECT entity_id,after_json FROM action_events WHERE request_key=?", ("workplace-edit:" + key,)).fetchone()
+            if done:
+                if done["entity_id"] != a.get("id") or json.loads(done["after_json"]) != after:
+                    raise ValueError("Esta alteração já foi usada com outros dados. Atualize a página e confira o cadastro.")
+                return {"changed": False, "repeated": True}
+            place = db.execute("SELECT * FROM workplaces WHERE id=?", (a.get("id"),)).fetchone()
+            if not place:
+                raise ValueError("Cliente não encontrado. Atualize a página.")
+            before = {"mode": place["mode"], "amount_cents": place["amount_cents"]}
+            if expected != before:
+                raise ValueError("A forma de pagamento deste cliente mudou em outra ação. Atualize e confira antes de salvar.")
+            if after == before:
+                return {"changed": False}
+            db.execute("UPDATE workplaces SET mode=?,amount_cents=? WHERE id=?", (mode, amount, place["id"]))
+            revision = db.execute("SELECT COUNT(*) FROM action_events WHERE entity='workplace' AND entity_id=?", (place["id"],)).fetchone()[0] + 1
+            moment = datetime.now(TZ).isoformat()
+            db.execute("INSERT INTO action_events VALUES(?,?,?,?,?,?,?,?,?,0)", (uuid.uuid4().hex, "workplace-edit:" + key, "workplace", place["id"],
+                                                                                json.dumps(before), json.dumps(after), revision, moment, moment))
+        return {"changed": True}
 
     def export(self):
         with self.connection() as db:
             result = {"version": 2, "exported_at": datetime.now(TZ).isoformat(), "config": {**self.config, **self.goal_period()},
-                    "tables": {name: [dict(r) for r in db.execute(f"SELECT * FROM {name}")] for name in ("meta", "ledger", "shifts", "tickets", "photos", "messages", "proposals", "payment_checks", "workplaces", "job_dates", "entry_versions", "entry_notes", "action_events", "agenda", "shift_settlements", "shift_agenda", "proposal_versions", "ticket_cancellations")}}
+                    "tables": {name: [dict(r) for r in db.execute(f"SELECT * FROM {name}")] for name in ("meta", "ledger", "shifts", "tickets", "photos", "messages", "proposals", "payment_checks", "workplaces", "job_dates", "entry_versions", "entry_notes", "action_events", "agenda", "shift_settlements", "shift_agenda", "proposal_versions", "ticket_cancellations", "entry_terms")}}
             result["config"]["monthly_goals"] = {**self.config["monthly_goals"],**{r["key"].split(":",1)[1]:int(r["value"]) for r in result["tables"]["meta"] if r["key"].startswith("monthly_goal:")}}
             overrides = {r["entry_id"]:r["status_override"] for r in result["tables"]["entry_versions"] if r["status_override"]}
             for row in result["tables"]["ledger"]:

@@ -12,6 +12,8 @@ import unicodedata
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
+from calculations import hours_minutes, shift_amounts
+
 REPLY_LIMIT = 400
 DRAFT_VERSION = 1
 MAX_TURNS = 8
@@ -450,14 +452,15 @@ def _sources(state):
         if not key:
             return None
         entry = entries.setdefault(key, {"key": key, "name": str(name).strip(), "category": None, "has_rows": False, "workplace_id": None,
-                                         "cancelled_category": None})
+                                         "cancelled_category": None, "place_category": None, "place_mode": None})
         for field, value in extra.items():
             if value and not entry[field]:
                 entry[field] = value
         return entry
 
     for place in state.get("workplaces") or []:
-        add(place.get("name"), workplace_id=place.get("id"))
+        # Cadastro de cliente: tipo (freelance ou projeto) e forma de pagamento. Retrato antigo, sem tipo, é freelance.
+        add(place.get("name"), workplace_id=place.get("id"), place_category=place.get("category") or "freelance", place_mode=place.get("mode"))
     for row in state.get("ledger") or []:
         entry = add(row.get("source"))
         if entry and row.get("status") != "cancelled":
@@ -1094,12 +1097,11 @@ def _shift(msg):
     start = re.search(r"\b(?:entrei|comecei|cheguei|iniciar|iniciei|inicio)\b", text)
     close = re.search(r"\b(?:sai|encerrar|encerrei|fechei o turno)\b", text)
     if clocks and start:
-        proposal = {"kind": "start", "date": msg.state["date"], "start_time": clocks[0][1]}
         place = next((entry for entry in ([s[2] for s in msg.known] + _token_matches(msg.norm, msg.index)) if entry["workplace_id"]), None)
-        if place:
-            proposal["workplace_id"] = place["workplace_id"]
-        reply = "Confira o horário de início remunerado do turno." + (" Depois de confirmar, envie a saída." if close and len(clocks) > 1 else "")
-        return _result(reply, proposal, intent="shift_start")
+        if not place:
+            # Sem o trabalho dito, nenhum local é presumido: o chat pergunta e mostra os clientes que usam o contador.
+            return _shift_pick(msg.state, clocks[0][1])
+        return _shift_proposal(msg.state, place, clocks[0][1], close and len(clocks) > 1)
     if clocks and close:
         return _result("Vou encerrar o turno com as comandas registradas e deixar o total a receber. Confira a saída.",
                        {"kind": "close", "date": msg.state["date"], "end_time": clocks[0][1]}, intent="shift_close")
@@ -1110,6 +1112,50 @@ def _shift(msg):
     if re.search(r"\b(?:encerr\w+|fech\w+|termin\w+)\s+(?:o |meu )?turno\b", text) or re.fullmatch(r"sai(?: agora)?[.!]*", msg.plain):
         return _result("Que horas você saiu? Escreva, por exemplo, “saí 02h30”.", intent="shift_close")
     return None
+
+
+def _counter_places(state):
+    """Clientes que usam o contador: freelance (por hora ou valor fixo por turno) e projeto por hora. Os usados por último primeiro."""
+    recent = {}
+    for index, row in enumerate(state.get("ledger") or []):
+        recent.setdefault(_key(row.get("source")), index)
+    places = [p for p in state.get("workplaces") or [] if p.get("name") and ((p.get("category") or "freelance") == "freelance" or p.get("mode") == "hourly")]
+    return sorted(places, key=lambda p: (recent.get(_key(p["name"]), len(recent)), _key(p["name"])))
+
+
+def _shift_proposal(state, place, time, more=False):
+    """Cartão de início do contador num cliente cadastrado; projeto de valor fixo não usa contador."""
+    if place.get("place_category") == "project" and place.get("place_mode") == "fixed":
+        return _result(f"{place['name']} é projeto de valor fixo: cada entrega é um lançamento, sem contador. Para lançar, toque em “Fazer um registro”.",
+                       intent="shift_start", options=_START_OPTIONS[:1])
+    reply = "Confira o horário de início remunerado do turno." + (" Depois de confirmar, envie a saída." if more else "")
+    return _result(reply, {"kind": "start", "date": state["date"], "start_time": time, "workplace_id": place["workplace_id"]}, intent="shift_start")
+
+
+# Palavras que podem acompanhar o nome do cliente na resposta a "Em qual trabalho?" ("no Bar Exemplo", "foi na Delta").
+_SHIFT_PICK_FILLER = frozenset("no na nos nas num numa em o a os as e foi era la ali entrei cheguei comecei trabalho cliente local "
+                               "pro pra para ao do da de isso sim agora hoje".split())
+
+
+def _shift_pick_answer(msg, time):
+    """Cartão de início quando a mensagem é só o nome de um cliente cadastrado (resposta a "Em qual trabalho?"); senão None."""
+    if msg.times or msg.amounts or msg.dates or msg.is_question or not (isinstance(time, str) and re.fullmatch(r"\d{2}:\d{2}", time)):
+        return None
+    place = next((entry for entry in ([s[2] for s in msg.known] + _token_matches(msg.norm, msg.index)) if entry["workplace_id"]), None)
+    # "recebi do bar exemplo" ou "cancela o bar exemplo" citam o cliente mas pedem outra coisa: sobra palavra além do nome.
+    if place and set(_tokens(msg.blank)) <= (_SHIFT_PICK_FILLER | set(_tokens(_norm(place["name"])))):
+        return _shift_proposal(msg.state, place, time)
+    return None
+
+
+def _shift_pick(state, time):
+    """Pergunta "Em qual trabalho?" com um botão por cliente; o horário fica guardado para a resposta digitada."""
+    places = _counter_places(state)
+    if not places:
+        return _result("Para usar o contador, cadastre o cliente em Empresas e ajustes, dizendo como ele paga.", intent="shift_start")
+    draft = {"v": DRAFT_VERSION, "intent": "shift_pick", "time": time, "day": state["date"], "turns": 0, "misses": 0}
+    options = [_option(place["name"], f"entrei {time} em {place['name']}") for place in places[:MAX_OPTIONS]]
+    return _result(f"Em qual trabalho você entrou às {time}? Toque no cliente ou escreva o nome.", draft=draft, intent="shift_start", options=options)
 
 
 def _tickets(msg):
@@ -1447,14 +1493,14 @@ def _apply_message(d, msg, weak=False, filling=False):
 def _category_of(d, index):
     """Tipo de renda: o que foi dito, depois o histórico ativo da empresa. Sem isso, o chat pergunta.
 
-    Local cadastrado vale como freelance. Empresa nova, só com lançamentos cancelados ou só da agenda não tem tipo
+    Cliente cadastrado vale pelo tipo do cadastro. Empresa nova, só com lançamentos cancelados ou só da agenda não tem tipo
     presumido: uma pista ("adiantamento", o tipo do lançamento cancelado) entra apenas como sugestão na pergunta.
     """
     if d.get("category"):
         return d["category"]
     entry = _entry_for(d["source"], index) if d.get("source") else None
     if entry:
-        return entry["category"] or ("freelance" if entry["workplace_id"] else None)
+        return entry["category"] or (entry["place_category"] if entry["workplace_id"] else None)
     return None
 
 
@@ -1938,6 +1984,9 @@ def _with_draft(d, msg):
             row = next((r for r in msg.state.get("ledger") or [] if r["id"] == d["candidates"][int(answer) - 1] and r.get("status") != "cancelled"), None)
             return _cancel_proposal(row, msg.state) if row else _result("Esse lançamento mudou. Peça o cancelamento de novo.", intent="cancel")
         return None
+    if d["intent"] == "shift_pick":
+        # Resposta a "Em qual trabalho?": só o nome do cliente. Qualquer outra coisa segue o caminho normal, sem o rascunho.
+        return _shift_pick_answer(msg, d.get("time"))
     if d["intent"] == "cancel_confirm":
         if re.fullmatch(r"(?:sim|s|ss|isso|pode|quero|claro|confirmo|isso mesmo|pode sim)", answer):
             return _cancel_last(msg.state)
@@ -1990,7 +2039,7 @@ _NEW_COMPANY = re.compile(r"(?:e |eh )?(?:uma? )?(?:(?:empresa|local|outra) )?no
 _SAME_COMPANY = re.compile(r"(?:sim,? )?(?:e |eh )?(?:ela|essa|a mesma|mesma|isso|sim|ja existe|a que ja existe)(?: mesmo| mesma)?")
 # Rótulos dos botões e respostas fechadas do passo a passo: nunca viram o nome de uma empresa.
 _RESERVED_ANSWERS = frozenset("""salario|projeto|freelance|freela|ja recebi|trabalho feito, vao me pagar|trabalho feito|trabalho futuro combinado|trabalho futuro|por hora
-|valor fixo por trabalho|valor fixo|varia a cada trabalho|hoje|ontem|amanha|sem descricao|outra data|outra empresa|empresa nova|no dia do trabalho|confirmar lancamento
+|valor fixo por trabalho|valor fixo por entrega|valor fixo|varia a cada trabalho|varia a cada entrega|hoje|ontem|amanha|sem descricao|outra data|outra empresa|empresa nova|no dia do trabalho|confirmar lancamento
 |confirmar|editar|desfazer|descartar|sim|nao|quanto falta|so vim conferir|fazer um registro|lancar|ultimos lancamentos|cancelar ultimo|a receber""".replace("\n", "").split("|"))
 # Com o cartão do passo a passo esperando a escolha: o que a pessoa escreve em vez de tocar em um dos três botões.
 _CARD_DISCARD = re.compile(r"(?:quero |queria |pode |vou |melhor )?(?:desfazer|desfaz|desfaca|descartar|descarta|descarte|apagar|apaga|apague)"
@@ -2008,8 +2057,8 @@ _BROWSE = re.compile(r"(?:eu )?(?:(?:vim|quero|queria|vou|to|tou|estou) )?(?:so|
 def _guided_new(state, category=None):
     """Rascunho do passo a passo: guarda só campos estruturados e a etapa em que a conversa está."""
     return {"v": DRAFT_VERSION, "intent": "guided", "step": "category", "day": state["date"], "turns": 0, "misses": 0, "category": category,
-            "source": None, "known": False, "mode": None, "rate": None, "situation": None, "amount": None, "work_date": None, "date": None,
-            "typing": False}
+            "source": None, "known": False, "registered": False, "mode": None, "rate": None, "situation": None, "amount": None, "minutes": None,
+            "work_date": None, "date": None, "typing": False}
 
 
 def _situation_label(kind, category):
@@ -2055,6 +2104,12 @@ def proposal_summary(proposal, ref, row=None):
         return _clip(f"Resumo: recebimento{value}{who} em {_day(day, ref)}, quitando o valor que já estava a receber.{note}")
     category = proposal.get("income_category") if proposal.get("income_category") in CATEGORY_LABELS else "freelance"
     parts = [_auto_label(kind, category), str(proposal.get("source") or "").strip() or "empresa a conferir", _brl(cents) if cents else "valor a conferir"]
+    if proposal.get("hours"):
+        try:
+            minutes = hours_minutes(proposal["hours"])
+            parts[-1] += f" ({minutes // 60}h{minutes % 60:02})"
+        except ValueError:
+            pass
     if kind == "payment":
         parts.append("em " + _day(day, ref))
     else:
@@ -2063,8 +2118,10 @@ def proposal_summary(proposal, ref, row=None):
         parts.append("pagamento previsto para " + _day(day, ref))
     place = proposal.get("new_workplace")
     if isinstance(place, dict):
-        rate = _cents_of(place.get("amount"))
-        parts.append("local novo: " + (f"{_brl(rate)} por hora" if place.get("mode") == "hourly" and rate else f"valor fixo de {_brl(rate)}" if rate else "valor a combinar"))
+        # Freelance cadastra um local; projeto, um cliente (issue #34). O valor fixo de projeto é por entrega.
+        rate, project = _cents_of(place.get("amount")), category == "project"
+        fixed = f"valor fixo de {_brl(rate)}" + (" por entrega" if project else "") if rate else "valor a combinar"
+        parts.append(("cliente novo: " if project else "local novo: ") + (f"{_brl(rate)} por hora" if place.get("mode") == "hourly" and rate else fixed))
     label = " ".join(str(proposal.get("label") or "").split())
     if label and label != _auto_label(kind, category):
         parts.append(f"“{label}”")
@@ -2072,7 +2129,7 @@ def proposal_summary(proposal, ref, row=None):
 
 
 def _guided_companies(category, state, index):
-    """Empresas conhecidas daquele tipo de renda: histórico ativo (mais recente primeiro) e, em freelance, os locais cadastrados."""
+    """Empresas conhecidas daquele tipo de renda: histórico ativo (mais recente primeiro) e, em freelance e projeto, os clientes cadastrados."""
     names, seen = [], set()
 
     def add(name):
@@ -2084,22 +2141,46 @@ def _guided_companies(category, state, index):
     for row in state.get("ledger") or []:
         if row.get("status") != "cancelled" and row.get("income_category") == category:
             add(row.get("source"))
-    if category == "freelance":
+    if category in ("freelance", "project"):
+        # Clientes cadastrados do tipo (cadastro sem tipo, de retrato antigo, é freelance).
         for place in state.get("workplaces") or []:
             entry = _entry_for(place.get("name"), index)
-            if not entry or entry["category"] in (None, "freelance"):
+            if (place.get("category") or "freelance") == category and (not entry or entry["category"] in (None, category)):
                 add(place.get("name"))
     return names
 
 
 def _guided_usual_amount(d, state):
-    """Valor fixo combinado com o local (cadastro ou resposta desta conversa), para virar um botão na pergunta do valor."""
-    if d["category"] != "freelance":
+    """Valor fixo combinado com o cliente (cadastro ou resposta desta conversa), para virar um botão na pergunta do valor."""
+    if d["category"] not in ("freelance", "project"):
         return None
     if d.get("mode") == "fixed" and d.get("rate") and _parse_number(d["rate"]):
         return _parse_number(d["rate"])
     place = next((p for p in state.get("workplaces") or [] if _key(p.get("name")) == _key(d["source"])), None)
     return place["amount_cents"] if place and place.get("mode") == "fixed" and (place.get("amount_cents") or 0) > 0 else None
+
+
+def _guided_asks_terms(d):
+    """Pergunta como o cliente paga: freelance novo (como sempre) e projeto ainda sem cadastro, mesmo com histórico (issue #34)."""
+    return (d["category"] == "freelance" and not d["known"]) or (d["category"] == "project" and not d.get("registered"))
+
+
+def _guided_hourly_rate(d, state):
+    """Valor da hora do cliente desta conversa (resposta de agora ou cadastro). None quando ele não paga por hora."""
+    if d.get("mode"):
+        return _parse_number(d["rate"]) if d["mode"] == "hourly" and d.get("rate") else None
+    if not d.get("registered"):
+        return None
+    place = _guided_place(d, state)
+    # Cliente com comissão: horas × valor da hora deixariam a comissão de fora. O lançamento manual pede o valor em reais.
+    if place and place.get("commission_divisor"):
+        return None
+    return place["amount_cents"] if place and place.get("mode") == "hourly" and (place.get("amount_cents") or 0) > 0 else None
+
+
+def _guided_place(d, state):
+    """Cliente cadastrado com o nome da conversa, ou None."""
+    return next((p for p in state.get("workplaces") or [] if _key(p.get("name")) == _key(d.get("source"))), None) if d.get("source") else None
 
 
 def _guided_step(d):
@@ -2108,7 +2189,7 @@ def _guided_step(d):
         return "category"
     if not d["source"]:
         return "source"
-    if d["category"] == "freelance" and not d["known"]:
+    if _guided_asks_terms(d):
         if not d["mode"]:
             return "mode"
         if d["rate"] is None:
@@ -2140,17 +2221,36 @@ def _guided_question(d, msg):
             return f"Ainda não há empresa de {CATEGORY_LABELS[d['category']]} no seu histórico. Qual o nome da empresa?", []
         return ("De qual empresa? Toque em uma ou em “Outra empresa” para digitar o nome.",
                 [_option(name) for name in names[:MAX_OPTIONS - 2]] + [_option("Outra empresa")])
+    project = d["category"] == "project"
     if step == "mode":
+        if project:
+            return "Paga por hora ou valor fixo por entrega?", _options("Por hora", "Valor fixo por entrega")
         return "Paga por hora ou valor fixo por trabalho?", _options("Por hora", "Valor fixo por trabalho")
     if step == "rate":
         if d["mode"] == "hourly":
             return "Qual o valor por hora?", []
+        if project:
+            return "Qual o valor fixo por entrega?", _options("Varia a cada entrega")
         return "Qual o valor fixo por trabalho?", _options("Varia a cada trabalho")
     if step == "situation":
         return "Qual a situação desse valor?", _options("Já recebi", "Trabalho feito, vão me pagar", "Trabalho futuro combinado")
     if step == "amount":
+        rate = _guided_hourly_rate(d, msg.state)
+        if rate:
+            doubt = d.get("hours_doubt")
+            if doubt:
+                # "20,00" pode ser hora ou dinheiro: a pessoa escolhe, em vez de o chat anotar 20 horas por conta própria.
+                minutes, cents = doubt["minutes"], doubt["cents"]
+                hours = f"{minutes // 60}h{minutes % 60:02}"
+                return (f"“{doubt['text']}” são {hours} trabalhadas ou {_brl(cents)}?",
+                        [_option(f"{hours} trabalhadas", hours), _option(_brl(cents))])
+            # Cliente por hora: número sozinho é hora; com R$ ou "reais", é o valor.
+            return f"Quantas horas, a {_brl(rate)} por hora? Escreva como 3:30 ou 3,5, ou o valor com R$.", []
         usual = _guided_usual_amount(d, msg.state)
         question = {"received": "Qual o valor recebido?", "pending": "Qual o valor a receber?"}.get(situation, "Qual o valor combinado?")
+        place = _guided_place(d, msg.state) if d.get("registered") and not d.get("mode") else None
+        if place and place.get("commission_divisor"):
+            question = question[:-1] + ", em reais, com a comissão?"
         return question, [_option(_brl(usual))] if usual else []
     if step == "work_date":
         if d["typing"]:
@@ -2198,13 +2298,25 @@ def _guided_known(entry):
     return bool(entry and (entry["has_rows"] or entry["workplace_id"]))
 
 
-def _guided_set_source(d, name, known):
-    d["source"], d["known"], d["typing"] = name, bool(known), False
+def _guided_set_source(d, name, known, entry=None):
+    """Guarda a empresa da conversa. ``entry`` é a origem conhecida (histórico e cadastro), quando houver."""
+    registered = bool(entry and entry.get("workplace_id"))
+    if registered and d["category"] in ("freelance", "project") and entry.get("place_category") not in (None, d["category"]):
+        # Um tipo por nome: o cadastro de outro tipo não vira cliente deste.
+        d["source"], d["typing"] = None, False
+        d.pop("maybe", None)
+        other = "freelance" if entry["place_category"] == "freelance" else "projeto"
+        return f"“{entry['name']}” está cadastrado como {other}. Escolha outro cliente ou use outro nome."
+    d["source"], d["known"], d["registered"], d["typing"] = name, bool(known), registered, False
     d.pop("maybe", None)
     if known:
+        if d["category"] == "project" and not registered:
+            return f"“{name}” ainda não tem forma de pagamento cadastrada: cadastro junto com o lançamento."
         return True
     if d["category"] == "freelance":
         return f"“{name}” é nova: cadastro o local junto com o lançamento, depois que você confirmar."
+    if d["category"] == "project":
+        return f"“{name}” é nova: cadastro o cliente junto com o lançamento, depois que você confirmar."
     return f"“{name}” é nova: ela fica registrada junto com o lançamento, depois que você confirmar."
 
 
@@ -2263,14 +2375,14 @@ def _guided_answer(d, msg):
             return _guided_set_source(d, maybe["typed"], False)
         same = _entry_for(maybe["known"], msg.index) if maybe and not exact and _SAME_COMPANY.fullmatch(answer) else None
         if same:
-            return _guided_set_source(d, same["name"], _guided_known(same))
+            return _guided_set_source(d, same["name"], _guided_known(same), same)
         other = not maybe and _OTHER_COMPANY.fullmatch(answer)
         if other and not d["typing"]:
             # O botão "Outra empresa" sempre abre a digitação, mesmo que exista uma empresa com esse nome.
             d["typing"] = True
             return True
         if exact:
-            return _guided_set_source(d, exact["name"], _guided_known(exact))
+            return _guided_set_source(d, exact["name"], _guided_known(exact), exact)
         if other:
             return "Certo, é outra empresa."
         return None
@@ -2312,9 +2424,23 @@ def _guided_answer(d, msg):
                 d["date"] = probe["date"]
         return True
     if step == "amount":
+        rate = _guided_hourly_rate(d, msg.state)
+        if rate and not re.search(r"r\$|\breais?\b", msg.plain):
+            minutes = _guided_hours(answer)
+            two_places = re.fullmatch(r"(\d{1,2})[,.](\d{2})", answer)
+            if minutes and two_places:
+                # Duas casas decimais ("20,00", "12,50") parecem dinheiro: pergunta, com um botão para cada leitura.
+                d["hours_doubt"] = {"text": answer, "minutes": minutes, "cents": int(two_places[1]) * 100 + int(two_places[2])}
+                return True
+            if minutes:
+                total = shift_amounts(minutes, rate, 0, 0, None)["total_cents"]
+                d["amount"], d["minutes"] = _money_str(total), minutes
+                d.pop("hours_doubt", None)
+                return f"Anotei {minutes // 60}h{minutes % 60:02} × {_brl(rate)} = {_brl(total)}."
         value = _guided_amount(msg)
         if isinstance(value, int):
-            d["amount"] = _money_str(value)
+            d["amount"], d["minutes"] = _money_str(value), None
+            d.pop("hours_doubt", None)
             return True
         return value
     if step in ("work_date", "date"):
@@ -2323,6 +2449,15 @@ def _guided_answer(d, msg):
         d["label"] = ""
         return True
     return None
+
+
+def _guided_hours(answer):
+    """Horas respondidas na etapa do valor de um cliente por hora ("3:30", "3h30", "3,5", "3 horas"), em minutos, ou None."""
+    text = re.sub(r"\s*(?:horas?|hrs?|hs)$", "h", answer.strip())
+    try:
+        return hours_minutes(text)
+    except ValueError:
+        return None  # fora de 1 minuto a 24 horas ("250"): segue como valor em reais
 
 
 def _guided_reserved(answer):
@@ -2353,7 +2488,7 @@ def _guided_free_text(d, msg):
             if plausible and (d["typing"] or extra):
                 d["maybe"], d["typing"] = {"known": found["name"], "typed": _display(raw, 0, len(raw))}, False
                 return True
-            return _guided_set_source(d, found["name"], _guided_known(entry))
+            return _guided_set_source(d, found["name"], _guided_known(entry), entry)
         if found:
             # Aqui a pessoa está respondendo "qual o nome?": um número no fim ("Studio 54") faz parte do nome, não é um valor.
             start, end = found["span"]
@@ -2371,9 +2506,11 @@ def _guided_free_text(d, msg):
     return None
 
 
-def _guided_remind(d, msg, result):
+def _guided_remind(d, msg, result, keep_options=False):
     """Acrescenta à resposta de um pedido feito no meio do passo a passo o lembrete da etapa em aberto, com os botões dela."""
     question, options = _guided_question(d, msg)
+    if keep_options:
+        options = result["options"]
     reminder = "Seu registro continua. " + (question.split("?")[0] + "?" if "?" in question else question)
     lines, room = result["reply"].split("\n"), REPLY_LIMIT - len(reminder) - 1
     while len(lines) > 1 and len("\n".join(lines)) > room:
@@ -2414,7 +2551,12 @@ def _guided_detour(d, msg):
     if not result and ("comanda" in msg.norm or (msg.state.get("active_shift") and "\n" in msg.text.strip())):
         result = _tickets(msg)
     if result:
-        return _guided_remind(d, msg, result)  # o turno e as comandas seguem o caminho de sempre; o registro continua de onde parou
+        # O turno e as comandas seguem o caminho de sempre; o registro continua de onde parou. Na pergunta "Em qual trabalho?",
+        # os botões são os dos clientes (cada um já traz o horário), e não os da etapa.
+        pick = result["intent"] == "shift_start" and not result["proposal"] and bool(result["options"])
+        if pick and isinstance(result.get("draft"), dict):
+            d["shift_time"] = result["draft"].get("time")  # o nome digitado na próxima mensagem vira o cartão de início
+        return _guided_remind(d, msg, result, keep_options=pick)
     if _guided_other_launch(d, msg):
         result = _register(msg)
         if result:
@@ -2455,8 +2597,11 @@ def _guided_finish(d, msg):
     proposal["guided"] = True
     if proposal["kind"] != "receive":
         proposal["label"] = d.get("label") or _auto_label(proposal["kind"], proposal["income_category"])
-        if d["category"] == "freelance" and not d["known"] and d["mode"]:
+        if _guided_asks_terms(d) and d["mode"]:
             proposal["new_workplace"] = {"mode": d["mode"], "amount": d["rate"] or "0.00"}
+        if d.get("minutes"):
+            # Horas de cliente por hora: o servidor refaz a conta com o valor da hora e grava as horas nas condições.
+            proposal["hours"] = f"{d['minutes'] // 60}:{d['minutes'] % 60:02}"
     elif d.get("label"):
         # Quitação de um valor que já estava lançado: a descrição dele não muda; o que a pessoa escreveu fica como observação.
         proposal["notes"] = d["label"]
@@ -2468,6 +2613,10 @@ def _guided_finish(d, msg):
 def _guided(d, msg):
     """Uma resposta dentro do passo a passo."""
     d["turns"] += 1
+    shift_time = d.pop("shift_time", None)  # horário de "entrei 18h10" à espera do cliente: vale só para a mensagem seguinte
+    picked = _shift_pick_answer(msg, shift_time) if shift_time else None
+    if picked:
+        return _guided_remind(d, msg, picked, keep_options=not picked["proposal"] and bool(picked["options"]))
     detour = _guided_detour(d, msg)
     if detour:
         return detour

@@ -217,7 +217,10 @@ test('resumo do cartao acompanha a proposta: datas com ano, local novo so quando
  const pending={kind:'pending',guided:true,source:'Cantina Fictícia',amounts:['1250,50'],income_category:'freelance',date:'2027-01-05',work_date:'2026-12-22',label:'Freelance a receber',new_workplace:{mode:'hourly',amount:'25.00'}};
  assert.equal(p.guidedSummary(pending,state),'Freelance a receber · Cantina Fictícia · R$ 1.250,50 · trabalho em 22/12 · pagamento previsto para 05/01/2027 · local novo: R$ 25,00 por hora.');
  assert.equal(p.guidedSummary({...pending,source:'bar exemplo'},state),'Freelance a receber · bar exemplo · R$ 1.250,50 · trabalho em 22/12 · pagamento previsto para 05/01/2027.');
- assert.equal(p.guidedSummary({...pending,income_category:'project',label:'parcela final',work_date:null},state),'Projeto a receber · Cantina Fictícia · R$ 1.250,50 · pagamento previsto para 05/01/2027 · “parcela final”.');
+ assert.equal(p.guidedSummary({...pending,income_category:'project',label:'parcela final',work_date:null},state),'Projeto a receber · Cantina Fictícia · R$ 1.250,50 · pagamento previsto para 05/01/2027 · cliente novo: R$ 25,00 por hora · “parcela final”.');
+ // Projeto também cadastra o cliente junto (issue #34); o valor fixo de projeto é por entrega. Salário não tem cadastro.
+ assert.equal(p.guidedSummary({...pending,income_category:'project',work_date:null,new_workplace:{mode:'fixed',amount:'1500.00'}},state).endsWith(' · cliente novo: valor fixo de R$ 1.500,00 por entrega · “Freelance a receber”.'),true);
+ assert.equal(p.guidedSummary({...pending,income_category:'salary',label:'Salário a receber'},state),'Salário a receber · Cantina Fictícia · R$ 1.250,50 · trabalho em 22/12 · pagamento previsto para 05/01/2027.');
  assert.equal(p.guidedSummary({...pending,new_workplace:{mode:'fixed',amount:'0.00'}},state).endsWith(' · local novo: valor a combinar.'),true);
  assert.equal(p.guidedSummary({...pending,new_workplace:{mode:'fixed',amount:'200.00'}},state).endsWith(' · local novo: valor fixo de R$ 200,00.'),true);
  assert.equal(p.guidedSummary({kind:'scheduled',guided:true,source:'Empresa Beta',amounts:['2800.00'],income_category:'salary',date:'2027-01-05',label:'Salário programado'},state),'Salário programado · Empresa Beta · R$ 2.800,00 · pagamento previsto para 05/01/2027.');
@@ -284,4 +287,5 @@ test('botoes de resposta quebram linha e a nota do chat nao empurra o campo com 
  assert(mode.includes('html[data-display-mode="mobile"][data-compact-viewport="true"] .chat-panel .chat-note>span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}'));
  const central=fs.readFileSync(path.join(__dirname,'../static/central.js'),'utf8');
  assert(central.includes('saved.removed_workplace'),'o aviso do desfazer diz quando o local cadastrado junto saiu');
+ assert(central.includes('saved.kept_workplace'),'e quando o cliente cadastrado junto ficou porque já está em uso');
 });

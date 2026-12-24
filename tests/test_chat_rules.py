@@ -208,12 +208,12 @@ CASES = [
     (124, 'recebi 2 mensagens do bar exemplo', 'unknown', None, None),
     (125, 'o evento alfa tem 300 convidados sabado', 'unknown', None, None),
     # M. Turno e comandas
-    (126, 'entrei 18h10', 'shift_start', {'kind': 'start', 'date': TODAY, 'start_time': '18:10', 'workplace_id': None}, None),
+    (126, 'entrei 18h10', 'shift_start', None, None),  # sem o trabalho dito, o chat pergunta qual (issue #34)
     (127, 'cheguei no bar exemplo 18h', 'shift_start', {'kind': 'start', 'date': TODAY, 'start_time': '18:00', 'workplace_id': 'bar-exemplo'}, None),
     (128, 'começando o turno agora', 'shift_start', None, None),
     (129, 'sai 02h30', 'shift_close', {'kind': 'close', 'date': TODAY, 'end_time': '02:30'}, None),
     (130, 'encerrei o turno', 'shift_close', None, None),
-    (131, 'entrei as 19:00 e sai 01:15', 'shift_start', {'kind': 'start', 'date': TODAY, 'start_time': '19:00'}, None),
+    (131, 'entrei as 19:00 no bar exemplo e sai 01:15', 'shift_start', {'kind': 'start', 'date': TODAY, 'start_time': '19:00', 'workplace_id': 'bar-exemplo'}, None),
     (132, 'comanda 152', 'tickets', None, None),
     (133, 'comandas 101, 102 e 110', 'tickets', None, None),
     (134, 'fechei a comanda 87 de 240', 'tickets', None, None),
@@ -284,7 +284,7 @@ class PhraseTableTest(unittest.TestCase):
                         else:
                             self.assertEqual(result['proposal'].get(key), value, key)
                 if missing is None:
-                    if intent not in ('cancel_confirm', 'cancel_pick', 'guided'):
+                    if intent not in ('cancel_confirm', 'cancel_pick', 'guided', 'shift_start'):
                         self.assertIsNone(result['draft'])
                 else:
                     self.assertEqual(result['draft']['missing'], missing)
@@ -877,9 +877,33 @@ class ShiftAndTicketsTest(unittest.TestCase):
     def test_shift_needs_a_written_time(self):
         self.assertIn('Que horas você entrou?', run('começando o turno agora')['reply'])
         self.assertIn('Que horas você saiu?', run('encerrei o turno')['reply'])
-        both = run('entrei as 19:00 e sai 01:15')
+        both = run('entrei as 19:00 no Bar Exemplo e sai 01:15')
         self.assertIn('Depois de confirmar, envie a saída.', both['reply'])
-        self.assertNotIn('workplace_id', run('entrei 18h10')['proposal'])
+
+    def test_start_without_the_job_asks_which_one_instead_of_assuming_a_place(self):
+        state = make_state()
+        state['workplaces'] += [{'id': 'proj-hora', 'name': 'Cliente Exemplo', 'mode': 'hourly', 'amount_cents': 8000, 'commission_divisor': None, 'category': 'project'},
+                                {'id': 'proj-fixo', 'name': 'Estudio Fixo', 'mode': 'fixed', 'amount_cents': 50000, 'commission_divisor': None, 'category': 'project'}]
+        asked = run('entrei 18h10', state)
+        self.assertEqual((asked['intent'], asked['proposal']), ('shift_start', None))
+        self.assertEqual(asked['reply'], 'Em qual trabalho você entrou às 18:10? Toque no cliente ou escreva o nome.')
+        # Freelance (qualquer forma) e projeto por hora usam o contador; projeto de valor fixo não aparece.
+        self.assertEqual(asked['options'], [{'label': 'Bar Exemplo', 'value': 'entrei 18:10 em Bar Exemplo'},
+                                            {'label': 'Cliente Exemplo', 'value': 'entrei 18:10 em Cliente Exemplo'}])
+        self.assertEqual((asked['draft']['intent'], asked['draft']['time']), ('shift_pick', '18:10'))
+        for answer, place in (('Cliente Exemplo', 'proj-hora'), ('bar exemplo', 'bar-exemplo'), (asked['options'][1]['value'], 'proj-hora')):
+            with self.subTest(answer=answer):
+                picked = run(answer, state, asked['draft'])
+                self.assertEqual((picked['intent'], picked['proposal'], picked['draft']),
+                                 ('shift_start', {'kind': 'start', 'date': TODAY, 'start_time': '18:10', 'workplace_id': place}, None))
+        fixed = run('Estudio Fixo', state, asked['draft'])
+        self.assertEqual((fixed['proposal'], fixed['reply'].split(':')[0]), (None, 'Estudio Fixo é projeto de valor fixo'))
+        self.assertIsNone(run('entrei 9h no estudio fixo', state)['proposal'])
+        other = run('quanto falta?', state, asked['draft'])  # outra pergunta segue o caminho de sempre
+        self.assertEqual((other['intent'], other['proposal']), ('q_month_gap', None))
+        nobody = run('entrei 18h10', {**make_state(), 'workplaces': []})
+        self.assertEqual((nobody['proposal'], nobody['options'], nobody['draft']), (None, [], None))
+        self.assertIn('cadastre o cliente', nobody['reply'])
 
     def test_tickets_need_an_open_shift_with_commission(self):
         table = [('comanda 152', ['152.00'], []), ('comandas 101, 102 e 110', ['101.00', '102.00', '110.00'], []),
@@ -951,6 +975,52 @@ class GuidedFlowTest(unittest.TestCase):
         self.assertEqual(lost['reply'], 'Não entendi. Qual o tipo de renda? Para sair, escreva “cancelar”.')
         self.assertEqual((labels(lost), lost['draft']['step'], lost['draft']['misses']), (INCOME_BUTTONS, 'category', 1))
 
+    def test_project_asks_how_the_client_pays_and_hours_for_a_client_by_the_hour(self):
+        """Issue #34: projeto faz as mesmas perguntas do freelance novo; cliente por hora informa horas."""
+        mode = talk(START, 'Projeto', 'Outra empresa', 'Cliente Novo')
+        self.assertEqual((mode['reply'], labels(mode), mode['draft']['step']),
+                         ('“Cliente Novo” é nova: cadastro o cliente junto com o lançamento, depois que você confirmar. Paga por hora ou valor fixo por entrega?',
+                          ['Por hora', 'Valor fixo por entrega'], 'mode'))
+        fixed = interpret('Valor fixo por entrega', make_state(), mode['draft'])
+        self.assertEqual((fixed['reply'], labels(fixed)), ('Qual o valor fixo por entrega?', ['Varia a cada entrega']))
+        delivery = talk(START, 'Projeto', 'Outra empresa', 'Cliente Novo', 'Valor fixo por entrega', '1.500', 'Trabalho feito, vão me pagar')
+        self.assertEqual((delivery['reply'], labels(delivery)), ('Qual o valor a receber?', ['R$ 1.500,00']))
+        path = (START, 'Projeto', 'Outra empresa', 'Cliente Novo', 'Por hora', '80', 'Trabalho feito, vão me pagar')
+        asked = talk(*path)
+        self.assertEqual((asked['reply'], asked['options']), ('Quantas horas, a R$ 80,00 por hora? Escreva como 3:30 ou 3,5, ou o valor com R$.', []))
+        for answer, amount, minutes in (('3:30', '280.00', 210), ('3h30', '280.00', 210), ('3,5', '280.00', 210), ('3 horas', '240.00', 180),
+                                        ('R$ 200', '200.00', None), ('200 reais', '200.00', None), ('250', '250.00', None)):
+            with self.subTest(answer=answer):
+                told = interpret(answer, make_state(), asked['draft'])
+                self.assertEqual((told['draft']['amount'], told['draft']['minutes'], told['draft']['step']), (amount, minutes, 'date'))
+                if minutes:
+                    self.assertTrue(told['reply'].startswith(f'Anotei {minutes // 60}h{minutes % 60:02} × R$ 80,00 = R$ {amount[:-3]},00. '), told['reply'])
+        done = talk(*path, '3:30', 'Amanhã', 'Sem descrição')
+        self.assertEqual({k: done['proposal'].get(k) for k in ('kind', 'source', 'amounts', 'income_category', 'hours', 'new_workplace', 'guided')},
+                         {'kind': 'pending', 'source': 'Cliente Novo', 'amounts': ['280.00'], 'income_category': 'project', 'hours': '3:30',
+                          'new_workplace': {'mode': 'hourly', 'amount': '80.00'}, 'guided': True})
+        self.assertEqual(done['reply'], 'Resumo: Projeto a receber · Cliente Novo · R$ 280,00 (3h30) · pagamento previsto para 24/12 · cliente novo: R$ 80,00 por hora.')
+        typed_value = talk(*path, 'R$ 200', 'Amanhã', 'Sem descrição')['proposal']
+        self.assertEqual((typed_value['amounts'], 'hours' in typed_value), (['200.00'], False))
+
+    def test_registered_project_client_goes_straight_to_the_situation(self):
+        state = make_state()
+        state['workplaces'] += [{'id': 'p-hora', 'name': 'Cliente Exemplo', 'mode': 'hourly', 'amount_cents': 8000, 'commission_divisor': None, 'category': 'project'},
+                                {'id': 'p-fixo', 'name': 'Estudio Fixo', 'mode': 'fixed', 'amount_cents': 150000, 'commission_divisor': None, 'category': 'project'}]
+        asked = talk(START, 'Projeto', state=state)
+        self.assertEqual(labels(asked), ['Agencia Sigma', 'Cliente Exemplo', 'Estudio Fixo', 'Outra empresa'])
+        self.assertNotIn('Cliente Exemplo', labels(talk(START, 'Freelance', state=state)), 'cliente de projeto não aparece em freelance')
+        hourly = talk(START, 'Projeto', 'Cliente Exemplo', 'Trabalho feito, vão me pagar', state=state)
+        self.assertEqual((hourly['draft']['registered'], hourly['reply']), (True, 'Quantas horas, a R$ 80,00 por hora? Escreva como 3:30 ou 3,5, ou o valor com R$.'))
+        done = talk(START, 'Projeto', 'Cliente Exemplo', 'Trabalho feito, vão me pagar', '2', 'Amanhã', 'Sem descrição', state=state)
+        self.assertEqual((done['proposal']['amounts'], done['proposal']['hours'], 'new_workplace' in done['proposal']), (['160.00'], '2:00', False))
+        fixed = talk(START, 'Projeto', 'Estudio Fixo', 'Trabalho feito, vão me pagar', state=state)
+        self.assertEqual((fixed['reply'], labels(fixed)), ('Qual o valor a receber?', ['R$ 1.500,00']))
+        # Um tipo por nome: o cadastro de freelance não vira cliente de projeto.
+        other = talk(START, 'Projeto', 'Outra empresa', 'Bar Exemplo', state=state)
+        self.assertEqual((other['draft']['source'], other['draft']['step']), (None, 'source'))
+        self.assertTrue(other['reply'].startswith('“Bar Exemplo” está cadastrado como freelance. Escolha outro cliente ou use outro nome.'))
+
     def test_step_2_company_buttons_come_from_the_registry_and_the_history_of_that_income_type(self):
         table = (('Freelance', ['Bar Exemplo', 'Evento Alfa', 'Buffet Gama', 'Restaurante Delta']), ('Salário', ['Empresa Beta']), ('Projeto', ['Agencia Sigma']))
         for answer, names in table:
@@ -959,6 +1029,12 @@ class GuidedFlowTest(unittest.TestCase):
                 self.assertEqual(asked['reply'], 'De qual empresa? Toque em uma ou em “Outra empresa” para digitar o nome.')
                 self.assertEqual(asked['options'], [{'label': name, 'value': name} for name in names + ['Outra empresa']])
                 picked = interpret(names[0], make_state(), asked['draft'])
+                if answer == 'Projeto':
+                    # Projeto com histórico, mas sem cadastro: pergunta como o cliente paga (issue #34).
+                    self.assertEqual((picked['draft']['source'], picked['draft']['known'], picked['draft']['step']), (names[0], True, 'mode'))
+                    self.assertEqual((picked['reply'], labels(picked)), ('“Agencia Sigma” ainda não tem forma de pagamento cadastrada: cadastro junto com o lançamento. '
+                                                                         'Paga por hora ou valor fixo por entrega?', ['Por hora', 'Valor fixo por entrega']))
+                    continue
                 self.assertEqual((picked['draft']['source'], picked['draft']['known'], picked['draft']['step']), (names[0], True, 'situation'))
                 self.assertEqual((picked['reply'], labels(picked)), ('Qual a situação desse valor?', SITUATION_BUTTONS))
         # As empresas são as da própria conta: outro cadastro e outro histórico dão outros botões; cancelado não conta.
@@ -1031,7 +1107,8 @@ class GuidedFlowTest(unittest.TestCase):
         }
         for (income, company, button), (situation, amount_question, dates) in expected.items():
             with self.subTest(income=income, button=SITUATION_BUTTONS[button]):
-                result = talk(START, income, company, SITUATION_BUTTONS[button])
+                terms = ('Valor fixo por entrega', 'Varia a cada entrega') if income == 'Projeto' else ()  # projeto sem cadastro diz como paga
+                result = talk(START, income, company, *terms, SITUATION_BUTTONS[button])
                 self.assertEqual((result['draft']['situation'], result['reply'], result['draft']['step']), (situation, amount_question, 'amount'))
                 state, draft = make_state(), interpret('300', make_state(), result['draft'])
                 for step, question, buttons in dates:
@@ -1121,7 +1198,8 @@ class GuidedFlowTest(unittest.TestCase):
                 ('Freelance', 'Restaurante Delta', 0): 'Freelance recebido'}
         for (income, company, button), label in auto.items():
             with self.subTest(label=label):
-                done = talk(START, income, company, SITUATION_BUTTONS[button], '300', 'Hoje', 'Sem descrição')
+                terms = ('Valor fixo por entrega', 'Varia a cada entrega') if income == 'Projeto' else ()
+                done = talk(START, income, company, *terms, SITUATION_BUTTONS[button], '300', 'Hoje', 'Sem descrição')
                 self.assertEqual(done['proposal']['label'], label)
 
     def test_the_end_is_one_summary_line_and_a_guided_proposal_for_the_card(self):
@@ -1300,8 +1378,16 @@ class GuidedReviewTest(unittest.TestCase):
         for name, path in self.STEPS.items():
             before = talk(*path)
             with self.subTest(step=name):
-                started = interpret('entrei 18h10', make_state(), before['draft'])
-                self.assertEqual((started['intent'], started['proposal']), ('shift_start', {'kind': 'start', 'date': TODAY, 'start_time': '18:10'}))
+                # Sem o trabalho dito, a pergunta "Em qual trabalho?" traz os botões dos clientes; o registro continua.
+                asked = interpret('entrei 18h10', make_state(), before['draft'])
+                self.assertEqual((asked['intent'], asked['proposal']), ('shift_start', None))
+                # O horário fica guardado no rascunho para o nome digitado na resposta seguinte (revisão das skills, 3.5.0).
+                self.assertEqual(asked['draft']['shift_time'], '18:10')
+                self.assertEqual({k: v for k, v in asked['draft'].items() if k not in ('turns', 'shift_time')}, {k: v for k, v in before['draft'].items() if k != 'turns'})
+                self.assertTrue(asked['reply'].startswith('Em qual trabalho você entrou às 18:10? Toque no cliente ou escreva o nome.\nSeu registro continua. '))
+                self.assertEqual(asked['options'], [{'label': 'Bar Exemplo', 'value': 'entrei 18:10 em Bar Exemplo'}])
+                started = interpret(asked['options'][0]['value'], make_state(), before['draft'])
+                self.assertEqual((started['intent'], started['proposal']), ('shift_start', {'kind': 'start', 'date': TODAY, 'start_time': '18:10', 'workplace_id': 'bar-exemplo'}))
                 self.assertEqual({k: v for k, v in started['draft'].items() if k != 'turns'}, {k: v for k, v in before['draft'].items() if k != 'turns'})
                 self.assertTrue(started['reply'].startswith('Confira o horário de início remunerado do turno.\nSeu registro continua. '))
                 self.assertEqual(started['options'], before['options'])
@@ -1888,7 +1974,8 @@ class ReviewIntentTest(unittest.TestCase):
         receipt = run('recebi 300 do Bar Exemplo hoje, caiu 14:30 quando saí do banco')
         self.assertEqual((receipt['proposal']['kind'], receipt['proposal']['amounts']), ('payment', ['300.00']))
         self.assertEqual(run('cheguei no bar exemplo 18h')['proposal']['kind'], 'start')  # o turno de hoje continua igual
-        self.assertEqual(run('trabalhei hoje, entrei 18h')['proposal'], {'kind': 'start', 'date': TODAY, 'start_time': '18:00'})
+        self.assertEqual(run('trabalhei hoje no Bar Exemplo, entrei 18h')['proposal'], {'kind': 'start', 'date': TODAY, 'start_time': '18:00', 'workplace_id': 'bar-exemplo'})
+        self.assertEqual((run('trabalhei hoje, entrei 18h')['proposal'], run('trabalhei hoje, entrei 18h')['intent']), (None, 'shift_start'))
 
     def test_ticket_lines_without_a_shift_explain_what_to_do(self):
         result = run('152,00\n98,50\n210')

@@ -143,21 +143,37 @@ class Operations:
         """Agendas que só constam concluídas por causa deste recebimento: acompanham o cancelamento dele."""
         return [row['id'] for row in db.execute('SELECT * FROM agenda').fetchall() if json.loads(row['payload']).get('entry_id')==entry_id and self._received_without_shift(db,row['id'],json.loads(row['payload']))]
 
-    def _shift_twins(self, db, source, work_on):
-        """Lançamentos em aberto (agendado ou a receber), sem turno e sem agenda, do freelance deste local e dia.
+    def _shift_twins(self, db, source, work_on, category='freelance'):
+        """Lançamentos em aberto (agendado ou a receber), sem turno e sem agenda, deste local e dia, do tipo pedido.
 
-        É o mesmo trabalho lançado antes pelo chat ou pelo formulário: o fechamento do turno o reaproveita, como o chat
-        já faz na ordem inversa. O lançamento ligado a uma agenda segue a regra da agenda (a agenda concluída pelo
-        registro do trabalho deixa outro turno no mesmo dia ser outro trabalho). Recebido não entra: sem agenda, não
-        dá para saber se foi pagamento antecipado deste trabalho ou outro trabalho do dia já pago.
+        É o mesmo trabalho lançado antes pelo chat ou pelo formulário: o fechamento do turno (freelance) ou do contador
+        (projeto por hora) o reaproveita, como o chat já faz na ordem inversa. O lançamento ligado a uma agenda segue a
+        regra da agenda (a agenda concluída pelo registro do trabalho deixa outro turno no mesmo dia ser outro trabalho).
+        Recebido não entra: sem agenda, não dá para saber se foi pagamento antecipado deste trabalho ou outro trabalho do
+        dia já pago.
         """
         linked={json.loads(row['payload']).get('entry_id') for row in db.execute('SELECT payload FROM agenda').fetchall()}
         found=[]
         for raw in db.execute('SELECT l.* FROM ledger l JOIN job_dates j ON j.entry_id=l.id WHERE l.shift_id IS NULL AND j.work_on=? ORDER BY l.created_at,l.id',(work_on,)).fetchall():
             if place_key(raw['source'])!=place_key(source) or raw['id'] in linked: continue
             row=self._effective_entry(db,raw)
-            if row['income_category']=='freelance' and row['status'] in ('pending','scheduled'): found.append(raw)
+            if row['income_category']==category and row['status'] in ('pending','scheduled'): found.append(raw)
         return found
+
+    def _shift_twin(self, db, summary, work_on, category):
+        """O lançamento em aberto que o fechamento do contador reaproveita, ou None.
+
+        Com mais de um do mesmo local e dia, vale o de valor igual ao fechamento (o primeiro, se houver vários); sem nenhum
+        igual, a recusa pede para editar ou cancelar o lançamento certo, para o trabalho não contar duas vezes.
+        """
+        from domain import brl
+        twins=self._shift_twins(db,summary['source'],work_on,category)
+        if len(twins)>1:
+            same=[row for row in twins if row['amount_cents']==summary['total_cents']][:1]
+            if not same:
+                raise ValueError(f"Há mais de um lançamento deste local para este dia ({' e '.join(brl(row['amount_cents']) for row in twins)}) e nenhum tem o valor deste fechamento ({brl(summary['total_cents'])}). Para não contar o trabalho duas vezes, edite ou cancele na lista o lançamento que corresponde a este turno antes de encerrar.")
+            twins=same
+        return twins[0] if twins else None
 
     def _reconcile_agenda(self, db):
         """Corrige agendas que ficaram abertas depois de o lançamento ser cancelado ou recebido."""
@@ -387,6 +403,7 @@ class Operations:
         event=db.execute('SELECT * FROM action_events WHERE id=?',(a.get('event_id'),)).fetchone()
         if not event: raise ActionValidationError('Ação não encontrada.')
         if event['undone']: return {'repeated':True}
+        if event['entity'] not in ('ledger','agenda'): raise ActionValidationError('Esta alteração não pode ser desfeita. Edite o cadastro de novo, se precisar.')
         if datetime.now(TZ)>datetime.fromisoformat(event['undo_until']): raise ActionValidationError('O prazo de 10 segundos terminou. Você pode editar o registro.')
         before=json.loads(event['before_json']) if event['before_json'] is not None else None
         if event['entity']=='ledger':
@@ -420,13 +437,17 @@ class Operations:
             db.execute('UPDATE agenda SET payload=?,revision=revision+1 WHERE id=?',(json.dumps(restored),row['id']))
             result=self._record_change(db,'agenda',row['id'],after,restored,row['revision']+1,a['request_key'])
         db.execute('UPDATE action_events SET undone=1 WHERE id IN (?,?)',(event['id'],result['event_id']))
-        return {'undone':True,**({'removed_workplace':removed} if removed else {})}
+        # O cliente criado junto sai com o lançamento, ou fica (já em uso) e a resposta diz qual dos dois.
+        return {'undone':True,**({removed[0]+'_workplace':removed[1]} if removed else {})}
 
     def _remove_created_workplace(self, db, entry_id):
-        """Desfazer um lançamento do passo a passo também tira o local cadastrado junto com ele, se nada mais o usa.
+        """Desfazer um lançamento do passo a passo (ou do formulário) também tira o cliente cadastrado junto com ele, se nada mais o usa.
 
-        Devolve o nome do local removido, ou None quando não havia local criado por esse lançamento ou ele já está em uso
-        (outro lançamento ativo, turno ou agenda): nesse caso o cadastro fica.
+        Devolve ``('removed', nome)``, ``('kept', nome)`` quando o cliente já está em uso
+        depois de criado (turno, agenda ou condições que apontam para ele, ou outro lançamento ativo do mesmo nome feito
+        depois): nesse caso o cadastro fica. Lançamentos do mesmo nome anteriores ao cadastro (um projeto antigo, sem forma
+        de pagamento) não contam: eles já existiam sem cadastro e continuam iguais sem ele. None quando não havia cliente
+        criado por esse lançamento.
         """
         key='created_workplace:'+entry_id
         mark=db.execute('SELECT value FROM meta WHERE key=?',(key,)).fetchone()
@@ -434,14 +455,23 @@ class Operations:
         db.execute('DELETE FROM meta WHERE key=?',(key,))
         place=db.execute('SELECT * FROM workplaces WHERE id=?',(mark['value'],)).fetchone()
         if not place: return None
-        if db.execute('SELECT 1 FROM shifts WHERE workplace_id=? LIMIT 1',(place['id'],)).fetchone(): return None
+        kept=('kept',place['name'])
+        if db.execute('SELECT 1 FROM shifts WHERE workplace_id=? LIMIT 1',(place['id'],)).fetchone(): return kept
         for job in db.execute('SELECT payload FROM agenda').fetchall():
             payload=json.loads(job['payload'])
-            if payload.get('workplace_id')==place['id'] or payload.get('place')==place['name']: return None
-        for other in db.execute('SELECT * FROM ledger WHERE source=? AND id!=?',(place['name'],entry_id)).fetchall():
-            if self._effective_entry(db,other)['status']!='cancelled': return None
+            # A agenda que nasce com um cliente cadastrado guarda o id dele; só pelo nome, ela é anterior ao cadastro.
+            if payload.get('workplace_id')==place['id']: return kept
+        born=db.execute('SELECT created_at FROM ledger WHERE id=?',(entry_id,)).fetchone()['created_at']
+        def later(other):
+            try: return datetime.fromisoformat(other['created_at'])>datetime.fromisoformat(born)
+            except (TypeError,ValueError): return False  # data fora do padrão (importação antiga): é anterior ao cadastro
+        for other in db.execute('SELECT * FROM ledger WHERE id!=?',(entry_id,)).fetchall():
+            if place_key(other['source'])==place_key(place['name']) and later(other) and self._effective_entry(db,other)['status']!='cancelled': return kept
+        if db.execute('SELECT 1 FROM entry_terms WHERE workplace_id=? AND entry_id!=? LIMIT 1',(place['id'],entry_id)).fetchone(): return kept
+        # As condições do lançamento desfeito apontam para o cliente criado junto: saem com ele.
+        db.execute('DELETE FROM entry_terms WHERE entry_id=? AND workplace_id=?',(entry_id,place['id']))
         db.execute('DELETE FROM workplaces WHERE id=?',(place['id'],))
-        return place['name']
+        return ('removed',place['name'])
 
     def _refuse_revived_duplicate(self, db, row, restored, event):
         """Desfazer um cancelamento não devolve o lançamento se, depois dele, o mesmo trabalho ganhou outro registro.

@@ -104,6 +104,9 @@ def validate_answer(answer, state, photo_ids):
     if kind == "none":
         return reply[:6000], None
     proposal = {k: v for k, v in answer.items() if v is not None and k != "reply"}
+    if kind != "start":
+        # O cadastro só escolhe o trabalho do contador. Num lançamento vale a origem, que a pessoa pode corrigir no cartão.
+        proposal.pop("workplace_id", None)
     proposal["photo_ids"] = photo_ids
     if kind in ("tickets", "payment", "pending", "scheduled"):
         amounts = answer["amounts"]
@@ -144,8 +147,12 @@ def validate_answer(answer, state, photo_ids):
         iso_day(answer["work_date"])
     if kind in ("payment", "pending", "scheduled") and not answer["source"]:
         raise ValueError("Informe a origem desse valor.")
-    if kind == "start" and answer["workplace_id"] not in {p["id"] for p in state["workplaces"]}:
-        return "Informe em qual local você está começando. Se for um local novo, cadastre o acordo de pagamento em Locais de trabalho.", None
+    if kind == "start":
+        place = next((p for p in state["workplaces"] if p["id"] == answer["workplace_id"]), None)
+        if not place:
+            return "Em qual trabalho você está começando? Se for um cliente novo, cadastre como ele paga em Empresas e ajustes.", None
+        if place.get("category") == "project" and place.get("mode") == "fixed":
+            return "Projeto de valor fixo é lançado por entrega, sem contador. Registre a entrega como um lançamento.", None
     return reply[:6000], proposal
 
 

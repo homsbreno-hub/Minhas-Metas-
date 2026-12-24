@@ -969,9 +969,14 @@ class GuidedStoreTest(StoreCase):
         self.assertEqual(self.store.snapshot()['ledger'][0]['source'], 'Bar Exemplo')
         self.assertEqual(self.places(), places)
         ident = self.store.proposal(self.guided(source='Firma Fictícia', work_date=None))
-        self.store.edit_proposal(ident, {'income_category': 'project'}, 0)  # corrigido no cartão antes de confirmar
+        self.store.edit_proposal(ident, {'income_category': 'salary'}, 0)  # corrigido no cartão antes de confirmar: salário não tem cadastro
         self.store.apply(ident, expected_revision=1)
         self.assertEqual(self.places(), places)
+        project = self.store.proposal(self.guided(source='Firma Projeto', work_date=None))
+        self.store.edit_proposal(project, {'income_category': 'project'}, 0)  # projeto também cadastra o cliente junto (issue #34)
+        self.store.apply(project, expected_revision=1)
+        self.assertEqual(self.places(), {**places, 'Firma Projeto': ('hourly', 2500)})
+        places = self.places()
         fixed = self.store.proposal(self.guided(source='Salão Fictício', new_workplace={'mode': 'fixed', 'amount': '0'}))
         self.store.apply(fixed)
         self.assertEqual(self.places()['Salão Fictício'], ('fixed', 0))
@@ -1210,7 +1215,7 @@ class GuidedReviewRouteTest(RouteCase):
         self.assertEqual((self.store.chat_draft(), self.state()['chat_options']), (None, []))
         self.request('/api/discard', {'id': card['id']})
         self.walk(self.RECEIVED[:6])  # parou na pergunta da descrição
-        self.say('entrei 18h10')
+        self.say('entrei 18h10 no Bar Exemplo')
         shift = self.last_card()
         self.assertEqual((shift['kind'], shift['start_time'], 'label' in shift), ('start', '18:10', False))
         self.assertEqual(self.last_reply(), 'Confira o horário de início remunerado do turno.\nSeu registro continua. Quer acrescentar uma descrição?')
@@ -1367,12 +1372,17 @@ class GuidedReviewRouteTest(RouteCase):
         self.assertEqual(self.edit(card, 1, source='Cantina Fictícia Dois', label=card['label'])['status'], 200)  # de volta a um nome novo
         self.assertEqual(self.last_reply(), 'Resumo: Freelance a receber · Cantina Fictícia Dois · R$ 250,00 · trabalho em 22/12 · pagamento previsto para 05/01/2027 · '
                                             'local novo: R$ 25,00 por hora.')
-        self.assertEqual(self.edit(card, 2, income_category='project', label=card['label'])['status'], 200)  # o tipo deixa de ser freelance
-        self.assertEqual(self.last_reply(), 'Resumo: Projeto a receber · Cantina Fictícia Dois · R$ 250,00 · trabalho em 22/12 · pagamento previsto para 05/01/2027.')
+        self.assertEqual(self.edit(card, 2, income_category='salary', label=card['label'])['status'], 200)  # salário não tem cadastro de cliente
+        self.assertEqual(self.last_reply(), 'Resumo: Salário a receber · Cantina Fictícia Dois · R$ 250,00 · trabalho em 22/12 · pagamento previsto para 05/01/2027.')
+        self.assertEqual(self.edit(card, 3, income_category='project', label=self.last_card()['label'])['status'], 200)  # projeto também cadastra o cliente (issue #34)
+        self.assertEqual(self.last_reply(), 'Resumo: Projeto a receber · Cantina Fictícia Dois · R$ 250,00 · trabalho em 22/12 · pagamento previsto para 05/01/2027 · '
+                                            'cliente novo: R$ 25,00 por hora.')
         self.assertEqual(self.last_card()['label'], 'Projeto a receber')
-        state = self.request('/api/apply', {'id': card['id'], 'revision': 3})['body']['state']
+        state = self.request('/api/apply', {'id': card['id'], 'revision': 4})['body']['state']
         self.assertEqual([(r['source'], r['income_category'], r['label']) for r in state['ledger']], [('Cantina Fictícia Dois', 'project', 'Projeto a receber')])
-        self.assertEqual((self.places(), self.last_reply()), (places, 'R$ 250,00 da Cantina Fictícia Dois: a receber registrado.'))
+        self.assertEqual((self.places(), self.last_reply()), ({**places, 'Cantina Fictícia Dois': ('hourly', 2500)},
+                                                              'R$ 250,00 da Cantina Fictícia Dois: a receber registrado, e Cantina Fictícia Dois entrou no cadastro de clientes.'))
+        self.assertEqual([p['category'] for p in state['workplaces'] if p['name'] == 'Cantina Fictícia Dois'], ['project'])
         # A descrição digitada pela pessoa não é trocada quando o tipo muda.
         self.walk(self.RECEIVED[:-1] + ['turno da noite'])
         typed = self.last_card()
