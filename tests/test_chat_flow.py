@@ -796,6 +796,116 @@ class ReviewRouteTest(RouteCase):
         self.assertIn('Registre a chegada primeiro', self.last_reply())
 
 
+class ChatAndAgendaReviewRouteTest(RouteCase):
+    """Chat por regras junto com as correções da agenda: pago antes, agendas duplicadas de bases antigas e desfazer."""
+
+    def book(self, **extra):
+        self.store.command({'entity': 'agenda', 'action': 'create', 'request_key': 'trabalho-ficticio', 'state': 'confirmed', 'workplace_id': self.place(),
+                            'date': '2026-12-20', **extra})
+        return self.state()['schedule'][0]
+
+    def duplicate(self, ident):
+        with self.store.connection() as db:
+            payload = db.execute('SELECT payload FROM agenda WHERE id=?', (ident,)).fetchone()[0]
+            db.execute("INSERT INTO agenda VALUES('agenda-duplicada',?,0)", (payload,))
+
+    def jobs(self, state=None):
+        return sorted((j['state'], j.get('entry_id'), j.get('awaiting_shift')) for j in (state or self.state())['schedule'])
+
+    def undo(self, applied, key):
+        return self.request('/api/action', {'action': 'undo', 'event_id': applied['body']['event_id'], 'request_key': key})
+
+    def reopened(self):
+        return Store(self.tmp.name, copy.deepcopy(CONFIG)).snapshot()
+
+    def test_job_paid_before_is_refused_by_the_chat_without_a_card_and_the_guided_flow_ends_clean(self):
+        job = self.book(amount='200', payment_date='2026-12-30')
+        self.say('recebi 200 do bar exemplo hoje')
+        self.confirm()
+        self.assertEqual(self.jobs(), [('worked', job['entry_id'], True)])
+        before = self.store.export()['tables']
+        refusal = 'Esse trabalho já foi pago antes (R$ 200,00 em 23/12) e está na agenda esperando o turno. Não criei outro lançamento'
+        for text in ('trabalhei no Bar Exemplo dia 20/12 por 200, pagam dia 05/01', 'recebi 200 do bar exemplo hoje pelo freela do dia 20/12'):
+            with self.subTest(text=text):
+                self.say(text)
+                self.assertIsNone(self.last_card())
+                self.assertTrue(self.last_reply().startswith(refusal), self.last_reply())
+                self.assertIn('inicie o turno desse dia pela agenda', self.last_reply())
+        for text in ('fazer um registro', 'Freelance', 'Bar Exemplo', 'Trabalho feito, vão me pagar', '200', 'Outra data', '20/12', 'Outra data', '05/01'):
+            self.assertEqual(self.say(text)['status'], 200, text)
+        self.say('Sem descrição')
+        state = self.state()
+        self.assertIsNone(self.last_card())
+        self.assertTrue(self.last_reply().startswith(refusal), self.last_reply())
+        self.assertEqual((state['pending_proposals'], state['chat_options'], self.store.chat_draft()), ([], [], None))  # nada fica preso
+        self.assertEqual({k: v for k, v in self.store.export()['tables'].items() if k not in ('messages', 'meta')},
+                         {k: v for k, v in before.items() if k not in ('messages', 'meta')})
+        # A próxima mensagem começa do zero.
+        self.say('recebi 90 do bar exemplo hoje')
+        self.assertEqual(self.last_card()['kind'], 'payment')
+
+    def test_cancel_through_chat_cancels_jobs_paid_before_and_undo_restores_them(self):
+        job = self.book(amount='200', payment_date='2026-12-30')
+        self.duplicate(job['id'])
+        self.say('recebi 200 do bar exemplo hoje')
+        self.confirm()
+        self.assertEqual(self.jobs(), [('worked', job['entry_id'], True)] * 2)
+        self.say('cancela o último lançamento')
+        cancelled = self.confirm()
+        self.assertEqual(cancelled['status'], 200)
+        # Na hora, e não só quando a base é reaberta: a agenda paga antes sai junto com o lançamento.
+        self.assertEqual(self.jobs(), [('cancelled', job['entry_id'], False)] * 2)
+        self.assertEqual(self.jobs(self.reopened()), [('cancelled', job['entry_id'], False)] * 2)
+        self.assertEqual(self.undo(cancelled, 'desfazer-cancelamento')['status'], 200)
+        self.assertEqual(self.jobs(), [('worked', job['entry_id'], True)] * 2)
+        self.assertEqual([r['status'] for r in self.state()['ledger']], ['received'])
+
+    def test_two_old_jobs_on_one_entry_follow_launch_cancel_and_relaunch_and_undo_restores_both(self):
+        job = self.book(amount='200', payment_date='2026-12-30')
+        self.duplicate(job['id'])
+        old = job['entry_id']
+        with self.store.connection() as db:  # base antiga: agendas sem valor, lançamento agendado cancelado e agendas ainda confirmadas
+            for row in db.execute('SELECT id,payload FROM agenda').fetchall():
+                payload = {k: v for k, v in json.loads(row['payload']).items() if k not in ('agreed_cents', 'due_on')}
+                db.execute('UPDATE agenda SET payload=? WHERE id=?', (json.dumps(payload), row['id']))
+        self.store.command({'action': 'cancel', 'id': old, 'revision': 0, 'request_key': 'limpar'})
+        with self.store.connection() as db:
+            for row in db.execute('SELECT id,payload FROM agenda').fetchall():
+                db.execute('UPDATE agenda SET payload=? WHERE id=?', (json.dumps({**json.loads(row['payload']), 'state': 'confirmed'}), row['id']))
+        launch = 'trabalhei no Bar Exemplo dia 20/12 por 520, pagam dia 05/01'
+        self.say(launch)
+        first = self.confirm()
+        created = next(r['id'] for r in first['body']['state']['ledger'] if r['status'] == 'pending')
+        self.assertEqual(self.jobs(), [('worked', created, False)] * 2)
+        with self.store.connection() as db:
+            keys = {r[0] for r in db.execute("SELECT request_key FROM action_events WHERE request_key LIKE 'linked:%'")}
+        self.assertEqual(keys, {'linked:' + created, 'linked:' + created + ':agenda-duplicada'})
+        self.assertEqual(self.undo(first, 'desfazer-lancamento')['status'], 200)
+        self.assertEqual(self.jobs(), [('confirmed', old, False)] * 2)
+        self.say(launch)
+        first = next(r['id'] for r in self.confirm()['body']['state']['ledger'] if r['status'] == 'pending')
+        self.say('recebi 520 do bar exemplo hoje')
+        self.assertEqual(self.confirm()['status'], 200)
+        self.assertEqual(self.jobs(), [('worked', first, False)] * 2)
+        self.say('cancela o último lançamento')
+        card = self.last_card()
+        cancelled = self.confirm(card)
+        self.assertEqual(self.jobs(), [('worked', first, False)] * 2)  # trabalho feito: espera o lançamento certo
+        self.assertEqual(self.jobs(self.reopened()), self.jobs())
+        self.assertEqual(self.undo(cancelled, 'desfazer-cancelamento')['status'], 200)
+        card = next(m['proposal'] for m in self.state()['messages'] if m.get('proposal') and m['proposal']['id'] == card['id'])
+        self.assertEqual((card['status'], next(r['status'] for r in self.state()['ledger'] if r['id'] == first)), ('applied', 'received'))
+        self.say('cancela o último lançamento')
+        self.assertEqual(self.confirm()['status'], 200)
+        self.say('trabalhei no Bar Exemplo dia 20/12 por 500, pagam dia 05/01')
+        again = self.confirm()
+        second = next(r['id'] for r in again['body']['state']['ledger'] if r['status'] == 'pending')
+        self.assertEqual(self.jobs(), [('worked', second, False)] * 2)
+        self.assertEqual(again['body']['state']['pending_cents'], 0)  # previsto para 2027, fora do prazo da meta; nada em dobro
+        self.assertEqual(self.undo(again, 'desfazer-relancamento')['status'], 200)
+        self.assertEqual(self.jobs(), [('worked', first, False)] * 2)
+
+
 def clock(stamp):
     """Fixa a data e a hora de São Paulo usadas pela abertura do dia e pelas mensagens ("2026-12-23T08:30")."""
     moment = datetime.fromisoformat(stamp).replace(tzinfo=domain.TZ)

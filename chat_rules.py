@@ -1610,6 +1610,28 @@ def _propose(reply, notes, proposal, d, msg, intent):
     return _result(_fit([reply] + notes), proposal, intent=intent)
 
 
+def _paid_before_work(d, state, category):
+    """Recebimento do trabalho da agenda que foi pago antes e ainda espera o turno (awaiting_shift no retrato).
+
+    Outro lançamento desse trabalho contaria o valor duas vezes; o servidor também recusa. Devolve o lançamento
+    recebido ({} se ele não estiver no retrato) ou None.
+    """
+    if category != "freelance" or not d.get("work_date"):
+        return None
+    for job in state.get("schedule") or []:
+        if job.get("awaiting_shift") is True and job.get("date") == d["work_date"] and _key(job.get("place")) == _key(d["source"]):
+            return next((r for r in _rows(state, ("received",)) if r.get("id") == job.get("entry_id")), {})
+    return None
+
+
+def _paid_before_reply(paid, ref):
+    """Resposta sem cartão para o trabalho pago antes: diz o que já está registrado e o próximo passo."""
+    detail = f" ({_brl(paid['amount_cents'])} em {_day(paid['received_on'], ref)})" if paid.get("amount_cents") and paid.get("received_on") else ""
+    return _result(_clip(f"Esse trabalho já foi pago antes{detail} e está na agenda esperando o turno. Não criei outro lançamento, para não contar em dobro. "
+                         "Para registrar o trabalho, inicie o turno desse dia pela agenda. Se for outro trabalho do mesmo dia, lance depois de encerrar o turno."),
+                   intent="register_duplicate")
+
+
 def _evaluate(d, msg):
     """Decide o próximo passo do lançamento: perguntar o que falta ou montar a proposta."""
     state, ref = msg.state, msg.state["date"]
@@ -1669,6 +1691,9 @@ def _evaluate(d, msg):
                             {"kind": "receive", "entry_id": same_job[0]["id"], "date": day, "amounts": [d["amount"]]}, d, msg, "register_received")
         proposal = {"kind": "payment", **base, "date": day, "label": "Recebimento informado no chat"}
         if d.get("work_date") and d["work_date"] <= day:
+            paid = _paid_before_work(d, state, category)
+            if paid is not None:
+                return _paid_before_reply(paid, ref)
             proposal["work_date"] = d["work_date"]
         other_job = next((r for r in _rows(state, ("pending", "scheduled")) if _key(r.get("source")) == _key(d["source"]) and r["amount_cents"] == cents), None)
         if other_job:
@@ -1689,6 +1714,9 @@ def _evaluate(d, msg):
     if d.get("work_date") and d.get("date") and d["date"] < d["work_date"]:
         notes.append(f"Atenção: o pagamento ({_day(d['date'], ref)}) ficou antes do dia do trabalho ({_day(d['work_date'], ref)}). Se estiver trocado, toque em Editar.")
     if intent == "pending":
+        paid = _paid_before_work(d, state, category)
+        if paid is not None:
+            return _paid_before_reply(paid, ref)
         if d.get("no_forecast"):
             notes.append("Sem previsão: deixei para hoje, assim aparece em Esperando você.")
         elif d["date"] < ref:

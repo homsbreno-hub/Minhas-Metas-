@@ -2024,6 +2024,23 @@ class ReviewDuplicateTest(unittest.TestCase):
         other_day = run('fiz um freela de 250 no bar exemplo dia 14/12, pagam dia 05/01')
         self.assertEqual(other_day['proposal']['kind'], 'pending')
 
+    def test_job_paid_before_and_awaiting_the_shift_is_not_launched_again(self):
+        state = make_state()
+        state['ledger'].insert(0, row('e-pago', 'Bar Exemplo', 20000, 'received', 'freelance', received_on='2026-12-19'))
+        state['schedule'].append({'id': 'ag-pago', 'revision': 1, 'date': '2026-12-20', 'place': 'Bar Exemplo', 'state': 'worked',
+                                  'workplace_id': 'bar-exemplo', 'entry_id': 'e-pago', 'awaiting_shift': True})
+        for text in ('trabalhei no bar exemplo dia 20/12 por 200, pagam dia 05/01', 'recebi 200 do bar exemplo hoje pelo freela do dia 20/12'):
+            with self.subTest(text=text):
+                result = run(text, state)
+                self.assertEqual((result['intent'], result['proposal'], result['draft']), ('register_duplicate', None, None))
+                self.assertIn('Esse trabalho já foi pago antes (R$ 200,00 em 19/12) e está na agenda esperando o turno.', result['reply'])
+                self.assertIn('inicie o turno desse dia pela agenda', result['reply'])
+        # Outro dia, outra empresa e agenda que já teve o turno (awaiting_shift falso) seguem o caminho normal.
+        self.assertEqual(run('trabalhei no bar exemplo dia 21/12 por 200, pagam dia 05/01', state)['proposal']['kind'], 'pending')
+        self.assertEqual(run('trabalhei no evento alfa dia 20/12 por 200, pagam dia 05/01', state)['proposal']['kind'], 'pending')
+        state['schedule'][-1]['awaiting_shift'] = False
+        self.assertEqual(run('trabalhei no bar exemplo dia 20/12 por 200, pagam dia 05/01', state)['proposal']['kind'], 'pending')
+
     def test_same_card_is_not_created_twice(self):
         state = make_state()
         state['pending_proposals'] = [{'id': 'p1', 'kind': 'payment', 'source': 'Bar Exemplo', 'amounts': ['180.00'], 'date': '2026-12-22',
