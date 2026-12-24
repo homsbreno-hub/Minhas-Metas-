@@ -2,6 +2,15 @@
 
 Aplicação pessoal de metas: Python 3.13, WSGI, SQLite e HTML/CSS/JavaScript.
 
+## Estado em 24/12/2026
+
+No ar no PythonAnywhere: **versão 3.5.0** (commit `4caafd9`), publicada em 24/12/2026 logo depois da 3.4.0 (commit `b57b5fb`). As duas foram instaladas pelos instaladores de `deploy/versao-3.4.0/` e `deploy/versao-3.5.0/`, com backup do banco e do código, ensaio numa cópia do banco e tabelas financeiras iguais antes e depois. Registros: `deploy/versao-3.4.0/publicacao.json` e `deploy/versao-3.5.0/publicacao.json`. O que mudou: `CHANGELOG.md`.
+
+- Página pública 200, `/entrar` 200, API sem sessão 401, `/health` ok e nenhum erro novo no log depois do Reload.
+- A 3.5.0 foi comprovada no ar com a sessão do dono (a exportação traz a tabela `entry_terms`).
+- Pendente com o dono: conferir os números do painel no computador e no celular, e o tipo de cada cliente em Empresas e ajustes.
+- Toda mudança na hospedagem passa por pacote, instalador e registro. Antes da 3.4.0 havia arquivos trocados direto na hospedagem (01/12, 12/12 e 19/12) sem registro; um commit no GitHub não atualiza a hospedagem automaticamente.
+
 ## Estado em 20/11/2026
 
 A revisão pós-login foi aprovada e instalada no PythonAnywhere em 20/11/2026, usando o pacote enviado pelo proprietário como `3.3.3..zip`. O Reload foi concluído. Os 33 arquivos de código foram conferidos contra a revisão aprovada; o banco após Reload corresponde integralmente ao backup e passou na integridade. A página pública respondeu 200, os recursos de apresentação ficaram idênticos e a API sem sessão respondeu 401. A conferência visual do painel com a senha pessoal depende do acesso do proprietário. Um commit no GitHub não atualiza a hospedagem automaticamente.
