@@ -137,7 +137,8 @@ class CloudApplication:
         try:
             cookies=SimpleCookie();cookies.load(environ.get('HTTP_COOKIE',''));token=cookies[SESSION_COOKIE].value if SESSION_COOKIE in cookies else ''
         except Exception:token=''
-        owner=self.auth.valid(token)
+        try:owner=self.auth.valid(token)
+        except sqlite3.Error:owner=False  # banco de sessões ocupado: trata como visitante, sem derrubar a página
         request=OwnerRequest(self.server,environ) if owner else VisitorRequest(self.public_server,environ)
         try:
             if environ.get('HTTP_HOST','').lower()!=self.host:
@@ -162,7 +163,8 @@ class CloudApplication:
                 elif environ.get('HTTP_ORIGIN')!=self.origin or environ.get('HTTP_X_META_REQUEST')!='1' or not environ.get('CONTENT_TYPE','').startswith('application/json'):
                     request.respond({'error':'Origem ou formato do envio não permitido.'},403)
                 else:
-                    length=int(environ.get('CONTENT_LENGTH') or 0)
+                    length=environ.get('CONTENT_LENGTH') or '0'
+                    length=int(length) if length.isdigit() else 0
                     limit=8192 if path=='/entrar' else 14000000
                     if not 0<length<=limit:raise ValueError('O envio excedeu o tamanho permitido.')
                     raw=environ['wsgi.input'].read(length)
@@ -176,8 +178,11 @@ class CloudApplication:
                         self.auth.logout(token);request.respond({'ok':True},extra={'Set-Cookie':self.cookie('',True)})
                     else:request.route_post(path,data)
             else:request.respond({'error':'Método não permitido.'},405)
-        except (ValueError,KeyError,TypeError,json.JSONDecodeError):
+        except (KeyError,TypeError,json.JSONDecodeError,UnicodeError):
             request.respond({'error':'Não foi possível concluir. Confira os dados e tente novamente.'},400)
+        except ValueError as error:
+            # As validações do domínio são escritas para quem usa o painel: o motivo precisa chegar à tela.
+            request.respond({'error':str(error)[:300] or 'Não foi possível concluir. Confira os dados e tente novamente.'},400)
         except sqlite3.IntegrityError:
             request.respond({'error':'O registro já existe ou foi atualizado. Recarregue antes de repetir.'},409)
         except Exception:

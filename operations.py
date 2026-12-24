@@ -151,11 +151,13 @@ class Operations:
                     local_time(after['date'],a['start_time']);after['start_time']=a['start_time'];after['time_note']='Chegada confirmada: '+a['start_time']
                 if a.get('payment_date'): after['due_on']=iso_day(a['payment_date'])
                 if not after.get('entry_id') and after['state']=='confirmed' and after.get('agreed_cents') and after.get('due_on'):
+                    if not after.get('workplace_id') and after.get('place')=='Local a definir': raise ActionValidationError('Selecione o local antes de confirmar o valor combinado.')
                     entry=uuid.uuid4().hex;after['entry_id']=entry
                     db.execute('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)',(entry,after['place'],'Trabalho agendado de '+after['date'],after['agreed_cents'],'scheduled',None,after['due_on'],None,datetime.now(TZ).isoformat(),'agenda-confirm:'+key))
                     db.execute('INSERT INTO job_dates VALUES(?,?)',(entry,after['date']))
-                if after.get('entry_id'):
-                    entry=db.execute('SELECT * FROM ledger WHERE id=?',(after['entry_id'],)).fetchone()
+                entry=db.execute('SELECT * FROM ledger WHERE id=?',(after['entry_id'],)).fetchone() if after.get('entry_id') else None
+                # Agendas legadas podem manter o vínculo depois que o lançamento deixou de existir.
+                if entry:
                     effective=self._effective_entry(db,entry)
                     if effective['status']!='scheduled': raise ActionValidationError('Este trabalho já tem ganhos registrados. Edite pelos registros.')
                     if before.get('entry_id') and (after.get('place')!=before.get('place') or after.get('agreed_cents')!=before.get('agreed_cents') or after.get('due_on')!=before.get('due_on') or after.get('date')!=before.get('date')):
@@ -176,8 +178,9 @@ class Operations:
                 duplicate=db.execute("SELECT l.* FROM ledger l LEFT JOIN job_dates j ON j.entry_id=l.id LEFT JOIN shifts s ON s.id=l.shift_id WHERE l.source=? AND l.id!=? AND (j.work_on=? OR substr(s.started_at,1,10)=?)",(place['name'],before.get('entry_id',''),before['date'],before['date'])).fetchall()
                 if any(self._effective_entry(db,r)['status']!='cancelled' for r in duplicate): raise ActionValidationError('Já existe um lançamento deste local nesta data. Confira os registros antes de repetir o turno.')
                 due=iso_day(a.get('date'));ident=uuid.uuid4().hex
-                if before.get('entry_id'):
-                    ident=before['entry_id'];entry=db.execute('SELECT * FROM ledger WHERE id=?',(ident,)).fetchone()
+                entry=db.execute('SELECT * FROM ledger WHERE id=?',(before['entry_id'],)).fetchone() if before.get('entry_id') else None
+                if entry:
+                    ident=before['entry_id']
                     if self._effective_entry(db,entry)['status']!='scheduled': raise ActionValidationError('Os ganhos deste trabalho já foram registrados. Confira os registros.')
                     self._ledger_change(db,entry,{'amount_cents':value,'status':'pending','source':place['name'],'due_on':due},'agenda-ledger:'+key)
                 else:

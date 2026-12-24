@@ -3,7 +3,7 @@ function initializeAnalysis(){
  const advanced=node('div','simulation-advanced');advanced.id='simulation-advanced';advanced.setAttribute('aria-live','polite');document.querySelector('.simulation-result').after(advanced);
  const error=node('p','report-error');error.id='simulation-error';error.hidden=true;error.setAttribute('role','alert');advanced.after(error);
  const contribution=node('section','panel');contribution.dataset.view='analysis';contribution.hidden=true;contribution.id='contribution';contribution.append(node('span','eyebrow','CADA FONTE, UMA PARTE DO CAMINHO'),node('h2','','De onde vem sua conquista'),node('div','contribution-bars'));contribution.lastChild.id='contribution-content';panel.after(contribution);
- const graph=node('section','panel');graph.dataset.view='analysis';graph.hidden=true;graph.id='evolution';graph.append(node('span','eyebrow','OLHO NO CAMINHO'),node('h2','','Sua evolução até 31/12'),node('div','evolution-chart'));graph.lastChild.id='evolution-chart';contribution.after(graph);
+ const graph=node('section','panel');graph.dataset.view='analysis';graph.hidden=true;graph.id='evolution';graph.append(node('span','eyebrow','OLHO NO CAMINHO'),Object.assign(node('h2','','Sua evolução até o prazo'),{id:'evolution-title'}),node('div','evolution-chart'));graph.lastChild.id='evolution-chart';contribution.after(graph);
  simulate=simulateProduct;if(state)renderAnalytics();
 }
 function simulationExtra(){const n=centralMoney($('simulation').value);return Number.isFinite(n)&&n>=0?n:0;}

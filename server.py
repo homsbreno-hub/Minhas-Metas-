@@ -19,6 +19,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from monthly_goals import MonthlyGoalError
+from general_goals import GeneralGoalError
 from domain import Store, TZ, brl, money, today
 from operations import ActionValidationError
 from calculations import income_category
@@ -95,7 +96,7 @@ def offline(text, state, photo_ids):
         if state.get("active_shift") and state["active_shift"]["workplace_id"] != "rt166":
             return "Guardei a foto. Este local usa apenas o pagamento combinado, sem comissão da RT. A leitura automática ainda não está conectada nesta prévia; registre o valor fechado do trabalho no cadastro de freelance.", None
         return "Guardei a foto. A leitura automática ainda não está conectada nesta prévia. Digite os totais das comandas, um por linha, para eu calcular a comissão e preparar o lançamento.", None
-    return (f"Hoje temos {brl(state['received_cents'])} recebidos e {brl(state['mapped_cents'])} entre recebidos e pagamentos programados. Faltam {brl(state['gap_cents'])} nesse cenário para os R$ 30 mil. "
+    return (f"Hoje temos {brl(state['received_cents'])} recebidos e {brl(state['mapped_cents'])} entre recebidos e pagamentos programados. Faltam {brl(state['gap_cents'])} nesse cenário para a meta de {brl(state['goal_cents'])}. "
             "Nesta prévia, posso registrar mensagens como “entrei 18h10”, valores de comandas em linhas separadas ou “recebi 180 da A+”. Para agendar um novo trabalho, use Novo freelance. A conversa livre e a leitura de fotos dependem de conectar a IA."), None
 
 
@@ -186,7 +187,7 @@ class Handler(BaseHTTPRequestHandler):
                 row = db.execute("SELECT * FROM photos WHERE id=?", (path.rsplit("/", 1)[-1],)).fetchone()
             if row:
                 return self.respond((store.folder / "photos" / row["filename"]).read_bytes(), content_type=row["mime"])
-        allowed_files = {"/monthly.js": "monthly.js", "/display-mode.js": "display-mode.js", "/display-mode.css": "display-mode.css", "/": "index.html", "/style.css": "style.css", "/tokens.css": "tokens.css", "/presentation.js": "presentation.js", "/app.js": "app.js", "/central.js":"central.js", "/experience.js":"experience.js", "/experience.css":"experience.css", "/insights.js":"insights.js", "/work.js":"work.js", "/analysis.js":"analysis.js", "/assistant.js":"assistant.js", "/emotion.js":"emotion.js", "/lion.svg": "lion.svg", "/lion-real.png": "lion-real.png"}
+        allowed_files = {"/monthly.js": "monthly.js", "/general.js": "general.js", "/display-mode.js": "display-mode.js", "/display-mode.css": "display-mode.css", "/": "index.html", "/style.css": "style.css", "/tokens.css": "tokens.css", "/presentation.js": "presentation.js", "/app.js": "app.js", "/central.js":"central.js", "/experience.js":"experience.js", "/experience.css":"experience.css", "/insights.js":"insights.js", "/work.js":"work.js", "/analysis.js":"analysis.js", "/assistant.js":"assistant.js", "/emotion.js":"emotion.js", "/lion.svg": "lion.svg", "/lion-real.png": "lion-real.png"}
         if path in allowed_files:
             file = ROOT / "static" / allowed_files[path]
             return self.respond(file.read_bytes(), content_type=mimetypes.guess_type(file.name)[0] or "application/octet-stream")
@@ -219,6 +220,12 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 result = store.manage_monthly_goal(a.get("action"), a.get("month"), a.get("amount"), a.get("request_key"), a.get("expected"))
             except MonthlyGoalError as error:
+                return self.respond({"error":str(error)},400)
+            return self.respond({**result, "state":store.snapshot()})
+        if path == "/api/general-goal":
+            try:
+                result = store.manage_general_goal(a.get("action"), a.get("id"), a.get("amount"), a.get("start"), a.get("deadline"), a.get("months"), a.get("request_key"), a.get("expected"), a.get("monthly"))
+            except GeneralGoalError as error:
                 return self.respond({"error":str(error)},400)
             return self.respond({**result, "state":store.snapshot()})
         if path == "/api/action":

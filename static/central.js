@@ -30,7 +30,7 @@ function centralMoney(value){let s=String(value).replace(/R\$|\s/g,'');if(s.incl
 function centralSnapshot(){return structuredClone(state);}
 function centralImpact(a,before){
  const row=state.ledger.find(r=>r.id===a.id);
- if(a.action==='receive')return cash(row?.amount_cents||0)+' confirmado. '+(state.monthly_gap_cents===null?'Mais um passo nos R$ 30 mil.':'Faltam '+cash(state.monthly_gap_cents)+' para fechar '+new Date(state.date+'T12:00:00').toLocaleDateString('pt-BR',{month:'long'})+'.');
+ if(a.action==='receive')return cash(row?.amount_cents||0)+' confirmado. '+(state.monthly_gap_cents===null?'Mais um passo na sua meta de '+goalLabel(state.goal_cents)+'.':'Faltam '+cash(state.monthly_gap_cents)+' para fechar '+new Date(state.date+'T12:00:00').toLocaleDateString('pt-BR',{month:'long'})+'.');
  return {notes:'Notas salvas. Os valores e o status foram mantidos.',cancel:'Cancelado. O registro continua no histórico.',reschedule:'Previsão atualizada em todas as metas.',edit:'Dados atualizados.',confirm:'Trabalho confirmado. Ganhos serão registrados depois do turno.',complete:'Trabalho registrado como a receber. Confirme quando o dinheiro entrar.',undo:'Ação desfeita. Valores restaurados.'}[a.action]||'Atualizado.';
 }
 function centralNotice(message,result,before){
