@@ -71,3 +71,18 @@ node --test tests/*.cjs
 ```
 
 Em 23/12/2026 passaram 59 testes Python e 20 JavaScript na cópia local, com dados fictícios. O fluxo de encerrar, criar e planejar meses foi conferido no navegador em uma prévia local com data simulada (31/12/2026 e 05/01/2027). Isso não comprova publicação: a hospedagem só muda após instalação e Reload.
+
+## Apresentação pública (issue #27)
+
+`/` mostra a apresentação (`static/landing.html`, `landing.css`, `landing.js`) e `/entrar` mostra só o formulário de senha (`static/entrar.html`, `login.js`). O visitante sem senha recebe apenas os arquivos listados em `PUBLIC_ASSETS` de `cloud_app.py`; o resto continua redirecionando para `/entrar`. A página segue com `noindex`. O botão "Assinar o plano mensal" só avisa que a assinatura ainda não está aberta: não há fluxo, preço nem cadastro.
+
+As três imagens da demonstração (`static/demo/*.webp`) são capturas reais do painel com a base fictícia de `scripts/landing_demo/demo_state.py`. Para regerar quando o painel mudar:
+
+```sh
+NODE_PATH="$HOME/Library/Caches/metas-browser/node_modules" node scripts/landing_demo/capture.cjs
+NODE_PATH="$HOME/Library/Caches/metas-browser/node_modules" node tests/browser/landing.cjs
+```
+
+O gerador falha se o texto fotografado ou as páginas públicas tiverem nomes reais, se a landing não repetir os números da captura ou se `width`/`height` das imagens no HTML não acompanharem a captura. Abra as três imagens e confira a olho antes de publicar.
+
+A trava de nomes usa duas listas, lidas pelo gerador e por `tests/test_landing.py`: `scripts/landing_demo/termos-proibidos.txt`, no Git, só com termos que já estão no código; e `scripts/landing_demo/termos-privados.txt`, fora do Git (`.gitignore`), com valores reais do proprietário, um por linha (ou o arquivo indicado em `LANDING_PRIVATE_TERMS`). Sem o arquivo privado, o gerador avisa e o teste correspondente aparece como pulado. O balão da abertura do dia na landing repete o texto que `chat_rules.day_opening` gera para a base fictícia; `tests/test_landing.py` confere.

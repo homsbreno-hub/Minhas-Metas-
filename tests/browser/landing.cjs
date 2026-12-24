@@ -1,0 +1,219 @@
+/* Apresentação pública (/) no navegador, servida pelo cloud_app.py de verdade (CSP, lista de arquivos do visitante e /entrar).
+ * Uso, a partir da raiz do repositório (mesmo Playwright de tests/browser/mobile-layout.cjs):
+ *   NODE_PATH="$HOME/Library/Caches/metas-browser/node_modules" node tests/browser/landing.cjs
+ * Capturas em LANDING_QA_OUTPUT (padrão /tmp/minhas-metas-landing-qa).
+ * Base, senha e pasta temporárias e fictícias; o servidor escuta só em 127.0.0.1. Nenhum dado real.
+ * Confere de 320 a 1440 px, incluindo celular deitado (667x375) e tablet em pé (768): sem rolagem lateral, sem erro de script
+ * nem bloqueio da CSP, cabeçalho em uma linha sem a marca encostar nos links, primeira dobra no celular em pé, texto e alvos
+ * de toque, botão de assinatura (mensagem sem navegar e sem cobrir o botão tocado), imagens da demonstração e "Entrar"
+ * levando ao formulário.
+ */
+const {webkit,chromium}=require('playwright');
+const {spawn}=require('node:child_process');
+const fs=require('node:fs'),path=require('node:path'),readline=require('node:readline');
+const assert=require('node:assert/strict');
+const root=path.resolve(__dirname,'../..');
+const output=process.env.LANDING_QA_OUTPUT||'/tmp/minhas-metas-landing-qa';
+fs.mkdirSync(output,{recursive:true});
+const MESSAGE='A assinatura ainda não está aberta. Em breve.';
+// Etiquetas curtas (selos e marcadores) podem ter 12 px; o texto de leitura precisa de 14 px.
+// A captura de tela do Playwright no WebKit injeta um estilo próprio, que a CSP (corretamente) recusa. Só os avisos
+// emitidos durante a captura são descartados; qualquer outro bloqueio da CSP continua reprovando o teste.
+const SMALL_LABELS='.state-tag,.fictional-tag,.soon-tag';
+
+const SERVER=`
+import copy,hashlib,json,sys,tempfile,threading
+from pathlib import Path
+from wsgiref.simple_server import make_server,WSGIRequestHandler
+sys.path.insert(0,${JSON.stringify(root)})
+from domain import Store
+from cloud_app import CloudApplication
+class Quiet(WSGIRequestHandler):
+    def log_message(self,*args):pass
+config=json.loads(Path(${JSON.stringify(path.join(root,'config.example.json'))}).read_text());config.update(owner='Pessoa fictícia',seed=[],schedule=[])
+folder=Path(tempfile.mkdtemp(prefix='metas-landing-'))
+Store(folder,copy.deepcopy(config));(folder/'config.json').write_text(json.dumps(config))
+salt=bytes(range(16));password='senha-apenas-ficticia-123'
+(folder/'owner-auth.json').write_text(json.dumps({'salt':salt.hex(),'iterations':600000,'password_hash':hashlib.pbkdf2_hmac('sha256',password.encode(),salt,600000).hex()}))
+holder={}
+server=make_server('127.0.0.1',0,lambda env,start:holder['app'](env,start),handler_class=Quiet)
+holder['app']=CloudApplication(folder,f'http://127.0.0.1:{server.server_port}',allow_insecure_local=True)
+print(server.server_port,flush=True)
+server.serve_forever()
+`;
+
+function startServer(){
+ const child=spawn('python3',['-c',SERVER],{cwd:root,stdio:['ignore','pipe','inherit']});
+ return new Promise((resolve,reject)=>{
+  child.once('exit',code=>reject(Error('servidor local terminou: '+code)));
+  readline.createInterface({input:child.stdout}).once('line',line=>resolve({child,port:Number(line)}));
+ });
+}
+
+const cases=[['webkit',320,568],['webkit',360,640],['webkit',390,664],['webkit',667,375],['webkit',768,1024],['webkit',1440,900],
+ ['chromium',320,568],['chromium',390,844],['chromium',768,1024],['chromium',1440,900]];
+
+(async()=>{
+ const {child,port}=await startServer();
+ const origin=`http://127.0.0.1:${port}`;
+ const results=[],heights={};
+ try{
+  for(const [engine,width,height] of cases){
+   const mobile=width<1024;
+   const browser=await (engine==='webkit'?webkit:chromium).launch(engine==='webkit'?{}:{channel:'chrome'});
+   try{
+    const context=await browser.newContext({viewport:{width,height},isMobile:mobile,hasTouch:mobile,reducedMotion:'reduce',locale:'pt-BR'});
+    const page=await context.newPage(),errors=[],failed=[];
+    const label=`${engine} ${width}`;
+    const shoot=async options=>{
+     const start=errors.length;await page.screenshot({...options,caret:'initial'});await page.waitForTimeout(50);
+     const during=errors.splice(start);errors.push(...during.filter(text=>!/^Refused to apply a stylesheet/.test(text)));
+    };
+    page.on('pageerror',error=>errors.push(error.message));
+    page.on('console',message=>{if(message.type()==='error')errors.push(message.text());});
+    page.on('requestfailed',request=>failed.push(request.method()+' '+request.url()+' '+(request.failure()?.errorText||'')));
+    page.on('response',response=>{if(response.status()>=400)failed.push(response.status()+' '+response.url());});
+    const response=await page.goto(origin+'/');
+    assert.equal(response.status(),200);
+    assert.match(response.headers()['x-robots-tag'],/noindex/);
+    await page.waitForLoadState('load');
+
+    // Sem rolagem lateral da página.
+    const overflow=await page.evaluate(()=>({doc:document.documentElement.scrollWidth,body:document.body.scrollWidth,width:innerWidth}));
+    assert(overflow.doc<=overflow.width+1&&overflow.body<=overflow.width+1,`${label}: rolagem lateral ${JSON.stringify(overflow)}`);
+
+    // Cabeçalho: uma linha só, nenhum texto da marca sobre os links ou o botão, e o botão de assinatura com 44 a 48 px.
+    const header=await page.evaluate(()=>{
+     const words=[],walker=document.createTreeWalker(document.querySelector('.site-header'),NodeFilter.SHOW_TEXT);
+     while(walker.nextNode()){
+      const node=walker.currentNode;if(!node.textContent.trim())continue;
+      const range=document.createRange();range.selectNodeContents(node);
+      for(const box of range.getClientRects())if(box.width>0)words.push({text:node.textContent.trim(),box,brand:!!node.parentElement.closest('.identity')});
+     }
+     const overlaps=[];
+     for(const a of words)for(const b of words){
+      if(!a.brand||b.brand)continue;
+      const x=Math.min(a.box.right,b.box.right)-Math.max(a.box.left,b.box.left),y=Math.min(a.box.bottom,b.box.bottom)-Math.max(a.box.top,b.box.top);
+      if(x>0.5&&y>0.5)overlaps.push(`${a.text} x ${b.text}`);
+     }
+     const identity=document.querySelector('.identity').getBoundingClientRect(),nav=document.querySelector('.site-header nav').getBoundingClientRect();
+     const links=[...document.querySelectorAll('.site-header .nav-link')].filter(link=>link.getClientRects().length).map(link=>link.getClientRects().length);
+     return {overlaps,gap:Math.round(nav.left-identity.right),button:Math.round(document.querySelector('.subscribe-small').getBoundingClientRect().height),links};
+    });
+    assert.deepEqual(header.overlaps,[],`${label}: marca sobre os links do cabeçalho`);
+    assert(header.gap>=4,`${label}: marca encostada no menu (${header.gap} px)`);
+    assert(header.button>=44&&header.button<=48,`${label}: botão de assinatura do cabeçalho com ${header.button} px de altura`);
+    assert(header.links.every(lines=>lines===1),`${label}: link do cabeçalho quebrado em mais de uma linha`);
+
+    // Primeira dobra no celular em pé: chamada, subtítulo e botão principal; a partir de 640 px de altura, também o topo do
+    // cartão de números (em 320x568 ele começa logo abaixo da dobra).
+    if(mobile&&height>width&&width<=430){
+     const selectors=['.pain-line','#hero-title','.hero-description','.hero-actions .primary-button',...(height>=640?['.goal-card-value','.goal-card-percent']:[])];
+     const fold=await page.evaluate(list=>Object.fromEntries(list.map(s=>[s,Math.round(document.querySelector(s).getBoundingClientRect().bottom)])),selectors);
+     for(const [selector,bottom] of Object.entries(fold))assert(bottom<=height,`${label}: ${selector} fora da primeira dobra (${bottom} > ${height})`);
+    }
+
+    // Texto de leitura com 14 px ou mais (etiquetas curtas com 12 px ou mais); alvos de toque com 44 px ou mais.
+    const sizes=await page.evaluate(small=>{
+     const tooSmall=[],targets=[];
+     for(const element of document.querySelectorAll('body *')){
+      if(!element.getClientRects().length||getComputedStyle(element).visibility==='hidden'||element.closest('[aria-hidden="true"]:not(.demo-hint)'))continue;
+      const own=[...element.childNodes].some(node=>node.nodeType===3&&node.textContent.trim());
+      if(!own||element.closest('#subscribe-status:empty'))continue;
+      const size=parseFloat(getComputedStyle(element).fontSize),min=element.closest(small)?12:14;
+      if(size<min)tooSmall.push(`${element.tagName}.${element.className} ${size}px`);
+     }
+     for(const element of document.querySelectorAll('a,button,summary')){
+      if(!element.getClientRects().length||element.classList.contains('skip-link')||element.closest('p'))continue;
+      const box=element.getBoundingClientRect();if(box.height<44||box.width<44)targets.push(`${element.tagName} "${element.textContent.trim().slice(0,30)}" ${Math.round(box.width)}x${Math.round(box.height)}`);
+     }
+     return {tooSmall,targets};
+    },SMALL_LABELS);
+    assert.deepEqual(sizes.tooSmall,[],`${label}: texto pequeno`);
+    assert.deepEqual(sizes.targets,[],`${label}: alvo de toque pequeno`);
+
+    if(engine==='webkit'&&(width===390||width===1440))await shoot({path:path.join(output,`landing-${width}-dobra.png`)});
+
+    // Demonstração: as três imagens carregam; celular com rolagem lateral e encaixe, computador lado a lado.
+    const images=page.locator('.demo-track img');
+    assert.equal(await images.count(),3);
+    for(let i=0;i<3;i++){
+     await images.nth(i).evaluate(img=>img.scrollIntoView({block:'center',inline:'start'}));
+     await page.waitForFunction(index=>{const img=document.querySelectorAll('.demo-track img')[index];return img.complete&&img.naturalWidth>0;},i,{timeout:10000});
+    }
+    const track=await page.evaluate(()=>{
+     const track=document.querySelector('.demo-track'),style=getComputedStyle(track),tops=[...track.querySelectorAll('img')].map(img=>Math.round(img.getBoundingClientRect().top));
+     return {snap:style.scrollSnapType,overflow:style.overflowX,scrolls:track.scrollWidth>track.clientWidth,tops,alts:[...track.querySelectorAll('img')].map(img=>img.alt)};
+    });
+    if(mobile){assert.match(track.snap,/x/);assert.equal(track.overflow,'auto');assert(track.scrolls,`${label}: a demonstração deveria rolar para o lado`);}
+    else{assert.equal(track.scrolls,false);assert.equal(new Set(track.tops).size,1,`${label}: imagens lado a lado`);}
+    for(const alt of track.alts){assert.match(alt,/dados fictícios/);assert.match(alt,/R\$|\d{2}\/\d{2}/);}
+    await page.evaluate(()=>document.querySelector('.demo-track').scrollTo({left:0}));
+    await page.evaluate(()=>window.scrollTo(0,0));
+    const pageHeight=await page.evaluate(()=>document.documentElement.scrollHeight);
+    heights[label]=pageHeight;
+    if(engine==='webkit'&&(width===390||width===1440))await shoot({path:path.join(output,`landing-${width}-inteira.png`),fullPage:true});
+
+    // Assinar o plano mensal: mostra a mensagem, não navega e não envia nada.
+    const before=page.url();let navigations=0,requests=0;
+    page.on('framenavigated',frame=>{if(frame===page.mainFrame())navigations++;});
+    page.on('request',()=>requests++);
+    const buttons=page.locator('[data-subscribe]');
+    assert.equal(await buttons.count(),2);
+    for(let i=0;i<2;i++){
+     const button=buttons.nth(i);
+     assert.equal(await button.evaluate(element=>element.tagName),'BUTTON');
+     assert.match(await button.evaluate(element=>element.textContent.replace(/\s+/g,' ')),/Assinar o plano mensal/);
+     assert.match(await button.innerText(),/Em breve/i);
+     await page.evaluate(()=>{document.querySelector('#subscribe-status').textContent='';});
+     await button.scrollIntoViewIfNeeded();await button.click();
+     await page.waitForFunction(text=>document.querySelector('#subscribe-status').textContent===text,MESSAGE);
+     await page.waitForFunction(()=>getComputedStyle(document.querySelector('#subscribe-status')).opacity==='1');
+     const status=await button.evaluate(tapped=>{
+      const element=document.querySelector('#subscribe-status'),box=element.getBoundingClientRect(),own=tapped.getBoundingClientRect();
+      const covers=box.left<own.right&&own.left<box.right&&box.top<own.bottom&&own.top<box.bottom;
+      return {role:element.getAttribute('role'),live:element.getAttribute('aria-live'),inside:box.left>=0&&box.right<=innerWidth&&box.top>=0&&box.bottom<=innerHeight,covers,background:getComputedStyle(element).backgroundColor};
+     });
+     assert.deepEqual(status,{role:'status',live:'polite',inside:true,covers:false,background:'rgb(255, 255, 255)'},`${label}: aviso do botão ${i}`);
+    }
+    // Teclado: o botão recebe foco e responde ao Enter.
+    await page.evaluate(()=>{document.querySelector('#subscribe-status').textContent='';});
+    await buttons.first().focus();await page.keyboard.press('Enter');
+    await page.waitForFunction(text=>document.querySelector('#subscribe-status').textContent===text,MESSAGE);
+    assert.equal(page.url(),before);assert.equal(navigations,0,`${label}: o botão de assinatura não pode navegar`);assert.equal(requests,0,`${label}: o botão de assinatura não pode enviar nada`);
+
+    // Entrar leva ao formulário de senha (página /entrar), e o link de volta leva à apresentação.
+    await page.evaluate(()=>window.scrollTo(0,0));
+    await page.locator('header a[href="/entrar"]').click();
+    await page.waitForURL(origin+'/entrar');
+    assert(await page.locator('#owner-password').isVisible(),`${label}: campo de senha visível`);
+    assert.equal(await page.locator('#owner-password').getAttribute('type'),'password');
+    assert(await page.evaluate(()=>document.querySelector('.login-submit').getBoundingClientRect().bottom<=innerHeight),`${label}: botão de entrar na primeira dobra`);
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),`${label}: /entrar sem rolagem lateral`);
+    if(width===390){
+     // Senha errada (fictícia): mensagem e foco de volta no campo. Só em dois casos, para não chegar ao limite de tentativas.
+     await page.locator('#owner-password').fill('senha-ficticia-errada');
+     await page.locator('.login-submit').click();
+     await page.waitForSelector('#login-error:not([hidden])');
+     assert.equal(await page.evaluate(()=>document.activeElement.id),'owner-password');
+     assert.equal(await page.locator('#owner-password').getAttribute('aria-describedby'),'login-error');
+    }
+    await page.locator('a.login-back').click();
+    await page.waitForURL(origin+'/');
+    if(width===390){
+     // A recusa da senha errada é esperada: o 400 e, no Chrome, o corpo dessa resposta abandonado ao sair da página.
+     errors.splice(0,errors.length,...errors.filter(text=>!/400|Bad Request/.test(text)));
+     failed.splice(0,failed.length,...failed.filter(text=>!/^(400 |POST ).*\/entrar( net::ERR_ABORTED)?$/.test(text)));
+    }
+    assert.deepEqual(errors,[],`${label}: erros de script ou da CSP`);
+    assert.deepEqual(failed,[],`${label}: requisições com falha`);
+    results.push({engine,width,height,pageHeight,checks:['sem rolagem lateral','primeira dobra','texto e alvos','demonstração','assinatura','entrar']});
+   }finally{await browser.close();}
+  }
+  // Celular sem ficar muito mais comprido que o computador.
+  const ratio=heights['webkit 390']/heights['webkit 1440'];
+  assert(ratio<=1.5,`altura no celular ${heights['webkit 390']} px contra ${heights['webkit 1440']} px no computador (${ratio.toFixed(2)}x)`);
+  fs.writeFileSync(path.join(output,'results.json'),JSON.stringify({cases:results,heights,ratio},null,2));
+  console.log(JSON.stringify({cases:results.length,heights,ratio:Number(ratio.toFixed(2)),output}));
+ }finally{child.kill();}
+})().catch(error=>{console.error(error);process.exitCode=1;});

@@ -41,8 +41,13 @@ function showOpeningTeaser(greeting,ms){
  hideOpeningTeaser();const anchor=$('open-assistant');if(!anchor||!greeting)return;
  const bubble=node('button','opening-teaser',greeting);bubble.type='button';bubble.id='opening-teaser';bubble.setAttribute('aria-label',greeting+' Abrir a conversa de hoje.');
  bubble.addEventListener('click',()=>{hideOpeningTeaser();toggleAssistant(true);});
- const rect=anchor.getBoundingClientRect();bubble.style.top=(rect.bottom+window.scrollY+8)+'px';bubble.style.left=Math.max(8,rect.left+window.scrollX)+'px';
- document.body.append(bubble);openingTeaserTimer=setTimeout(hideOpeningTeaser,ms);
+ // A bolha é medida já na página (largura final) e só então posicionada: sai da esquerda do botão quando cabe; senão (botão
+ // "Chat" à direita do cabeçalho de uma linha) encosta pela direita do botão. Nos dois casos fica dentro da tela.
+ const rect=anchor.getBoundingClientRect();bubble.style.top=(rect.bottom+window.scrollY+8)+'px';bubble.style.left='0px';bubble.style.visibility='hidden';
+ document.body.append(bubble);
+ const width=bubble.getBoundingClientRect().width,room=document.documentElement.clientWidth,fromLeft=rect.left+width<=room-8;
+ bubble.dataset.side=fromLeft?'start':'end';bubble.style.left=(Math.max(8,fromLeft?rect.left:Math.min(rect.right,room-8)-width)+window.scrollX)+'px';bubble.style.visibility='';
+ openingTeaserTimer=setTimeout(hideOpeningTeaser,ms);
 }
 // inChat: o cartão está dentro da mensagem do chat que o trouxe. Fora dela (lista "Esperando você") ele mostra os próprios dados.
 function renderStructuredProposal(p,inChat=false){

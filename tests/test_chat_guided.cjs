@@ -42,7 +42,7 @@ function page(state,{open=false}={}){
    setAttribute(name,value){made.attributes[name]=value;},
    addEventListener(type,fn){made['on'+type]=fn;},
    remove(){made.removed=true;if(made.id&&registry.get(made.id)===made)registry.delete(made.id);},
-   focus(){},querySelector(){return null;},getBoundingClientRect(){return {left:16,bottom:120};},
+   focus(){},querySelector(){return null;},getBoundingClientRect(){return made.rect||{left:16,right:60,bottom:120,width:0};},
    get childElementCount(){return made.children.length;}};
   return made;
  };
@@ -51,7 +51,7 @@ function page(state,{open=false}={}){
  registry.set('messages',messages);registry.set('open-assistant',anchor);
  const body=make('body','');
  const sandbox={state,calls,node:make,MetaPresentation:p,console,busy:false,assistantOpen:open,
-  document:{addEventListener(){},body},window:{scrollX:0,scrollY:40},
+  document:{addEventListener(){},body,documentElement:{clientWidth:390}},window:{scrollX:0,scrollY:40},
   $:id=>registry.get(id)||null,
   setTimeout:(fn,ms)=>{timers.push({fn,ms,cleared:false});return timers.length;},clearTimeout:id=>{if(id&&timers[id-1])timers[id-1].cleared=true;},
   cash:cents=>'R$ '+(cents/100).toFixed(2).replace('.',','),
@@ -154,6 +154,21 @@ test('pre-mensagem do celular: fica perto do botao do chat, some sozinha e abre 
  sandbox.showOpeningTeaser('Boa tarde!',8000);sandbox.toggleAssistant(true);assert.equal(sandbox.$('opening-teaser'),null);
  sandbox.showOpeningTeaser('',8000);assert.equal(sandbox.$('opening-teaser'),null);
  sandbox.registry.delete('open-assistant');sandbox.showOpeningTeaser('Bom dia!',8000);assert.equal(sandbox.$('opening-teaser'),null);
+});
+test('pre-mensagem com o botao do chat a direita do cabecalho encosta pela direita dele, dentro da tela',()=>{
+ const sandbox=page({date:'2026-12-23',ledger:[]}),anchor=sandbox.$('open-assistant'),append=sandbox.document.body.append;
+ // Cabeçalho de uma linha do celular (390 px): botão "Chat" entre 262 e 330 px; a bolha tem 220 px e não cabe a partir da esquerda dele.
+ anchor.rect={left:262,right:330,bottom:60,width:68};
+ sandbox.document.body.append=(...items)=>{for(const item of items)if(item.id==='opening-teaser')item.rect={left:0,right:220,bottom:0,width:220};return append(...items);};
+ sandbox.showOpeningTeaser('Bom dia, Pessoa fictícia!',8000);
+ const bubble=sandbox.$('opening-teaser');
+ assert.deepEqual([bubble.style.top,bubble.style.left,bubble.dataset.side,bubble.style.visibility],['108px','110px','end',''],'termina na borda direita do botão');
+ // Botão quase na borda: a bolha não passa da margem de 8 px da tela.
+ anchor.rect={left:330,right:388,bottom:60,width:58};sandbox.showOpeningTeaser('Bom dia!',8000);
+ assert.equal(sandbox.$('opening-teaser').style.left,'162px');
+ // Botão à esquerda (consulta ou cabeçalho antigo): continua saindo da esquerda dele.
+ anchor.rect={left:16,right:80,bottom:60,width:64};sandbox.showOpeningTeaser('Bom dia!',8000);
+ assert.deepEqual([sandbox.$('opening-teaser').style.left,sandbox.$('opening-teaser').dataset.side],['16px','start']);
 });
 test('pre-mensagem leva a saudacao como texto, nunca como marcacao',()=>{
  const sandbox=page({date:'2026-12-23',ledger:[]});

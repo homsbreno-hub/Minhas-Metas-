@@ -91,7 +91,7 @@ class PrivacyTest(unittest.TestCase):
         result['body']=b''.join(self.app(env,start));return result
     def test_landing_private(self):
         r=self.request('/');self.assertEqual(r['status'],200)
-        self.assertIn('Faça seu acesso'.encode(),r['body']);self.assertNotIn('Pessoa fictícia'.encode(),r['body'])
+        self.assertIn('Assinar o plano mensal'.encode(),r['body']);self.assertNotIn('Pessoa fictícia'.encode(),r['body'])
         self.assertNotIn(b'/api/state',r['body']);self.assertIn('no-store',r['headers']['Cache-Control'])
     def test_data_endpoints_locked(self):
         for path in ['/api/state','/api/history','/api/export','/api/context','/api/report']:
@@ -112,7 +112,7 @@ class PrivacyTest(unittest.TestCase):
     def test_invalid_session(self):
         self.assertEqual(self.request('/api/state',cookie=SESSION_COOKIE+'=inexistente')['status'],401)
     def test_landing_assets(self):
-        for path in ['/landing.css','/login.js','/lion-real.png']:
+        for path in ['/landing.css','/login.js','/lion-mark.webp']:
             with self.subTest(path=path):self.assertEqual(self.request(path)['status'],200)
     def test_visitor_cannot_read_panel_assets_and_landing_is_clean(self):
         for path in ['/tokens.css','/style.css','/cloud.css','/cloud.js','/app.js']:

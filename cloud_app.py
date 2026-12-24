@@ -23,8 +23,17 @@ from server import Handler, ROOT
 
 SESSION_COOKIE='__Host-metas-session'
 SESSION_SECONDS=12*60*60
-LOGIN_HTML=(ROOT/'static'/'landing.html').read_text()
-CLOUD_ASSETS={'/cloud.js':'cloud.js','/cloud.css':'cloud.css','/login.js':'login.js','/landing.css':'landing.css'}
+LANDING_HTML=(ROOT/'static'/'landing.html').read_text()
+LOGIN_HTML=(ROOT/'static'/'entrar.html').read_text()
+CLOUD_ASSETS={'/cloud.js':'cloud.js','/cloud.css':'cloud.css'}
+# Únicos arquivos de static/ que o visitante sem senha recebe, além das páginas / e /entrar (e de /health, que não é arquivo).
+# Cada arquivo novo da apresentação entra aqui pelo nome; nenhum outro caminho fica público (tokens.css, app.js e
+# lion-real.png, que só o painel usa, continuam bloqueados).
+PUBLIC_ASSETS={'/landing.css':('landing.css','text/css; charset=utf-8'),'/landing.js':('landing.js','text/javascript; charset=utf-8'),
+               '/login.js':('login.js','text/javascript; charset=utf-8'),'/lion-mark.webp':('lion-mark.webp','image/webp'),
+               '/demo/inicio.webp':('demo/inicio.webp','image/webp'),'/demo/agenda.webp':('demo/agenda.webp','image/webp'),
+               '/demo/registros.webp':('demo/registros.webp','image/webp')}
+VISITOR_PATHS=frozenset(PUBLIC_ASSETS)|{'/health'}
 LOGIN_ATTEMPTS=5
 LOGIN_BLOCK_SECONDS=15*60
 # Vaga de cálculo deixada por um processo que morreu no meio: depois deste prazo deixa de contar.
@@ -206,13 +215,17 @@ class CloudApplication:
             elif not self.insecure and environ.get('wsgi.url_scheme')!='https' and environ.get('HTTP_X_FORWARDED_PROTO')!='https':
                 request.respond(b'',308,extra={'Location':self.origin+path})
             elif method in ('GET','HEAD'):
-                if path=='/entrar' or (path=='/' and not owner):
+                if path=='/entrar':
                     if owner:request.respond(b'',303,extra={'Location':'/'})
                     else:request.respond(LOGIN_HTML.encode(),content_type='text/html; charset=utf-8')
+                elif path=='/' and not owner:
+                    request.respond(LANDING_HTML.encode(),content_type='text/html; charset=utf-8')
                 elif not owner and path.startswith('/api/'):
                     request.respond({'error':'Digite sua senha para acessar seus dados.'},401)
-                elif not owner and path not in ('/landing.css','/login.js','/lion-real.png','/health'):
+                elif not owner and path not in VISITOR_PATHS:
                     request.respond(b'',303,extra={'Location':'/entrar'})
+                elif path in PUBLIC_ASSETS:
+                    name,kind=PUBLIC_ASSETS[path];request.respond((ROOT/'static'/name).read_bytes(),content_type=kind)
                 elif path in CLOUD_ASSETS:
                     name=CLOUD_ASSETS[path];request.respond((ROOT/'static'/name).read_bytes(),content_type='text/css; charset=utf-8' if name.endswith('.css') else 'text/javascript; charset=utf-8')
                 elif path=='/health':request.respond({'status':'ok','mode':'cloud','owner_authenticated':owner})
