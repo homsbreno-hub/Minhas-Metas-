@@ -688,6 +688,31 @@ class UndoAfterTheShiftClosedTest(Scenario):
         self.assertEqual((self.job()['state'], self.entry()['status']), ('confirmed', 'scheduled'))
 
 
+class PaidAfterTheWorkDayTest(Scenario):
+    """Recebido depois do dia do trabalho não é pagamento antecipado: a agenda só fica concluída, sem esperar turno."""
+
+    def test_job_paid_after_its_day_does_not_wait_for_a_shift_nor_block_other_entries(self):
+        self.pay(day=DUE)
+        self.assertEqual((self.job()['state'], self.job()['awaiting_shift']), ('worked', False))
+        self.clock.return_value = ASKED
+        for kind in ('pending', 'payment'):
+            with self.subTest(kind=kind):
+                self.store.apply(self.store.proposal({'kind': kind, 'source': 'Buffet fictício', 'label': 'Hora extra ' + kind,
+                                                      'date': ASKED, 'work_date': WORK, 'amounts': ['50'], 'income_category': 'freelance'}))
+        self.assertEqual(sorted((r['status'], r['amount_cents']) for r in self.store.snapshot()['ledger']),
+                         [('pending', 5000), ('received', 5000), ('received', 20000)])
+        self.assertEqual(self.job()['state'], 'worked')
+
+    def test_cancelling_a_payment_made_after_the_day_still_cancels_the_job_it_concluded(self):
+        """A agenda só constava concluída por esse recebimento: segue o cancelamento, ao vivo e ao reabrir."""
+        self.pay(day=DUE)
+        entry = self.entry()
+        self.store.command({'action': 'cancel', 'id': entry['id'], 'revision': entry['revision'], 'request_key': 'cancelar'})
+        live = self.job()['state']
+        self.open_store()
+        self.assertEqual((live, self.job()['state'], self.job()['awaiting_shift']), ('cancelled', 'cancelled', False))
+
+
 class EarlyPaymentHttpTest(Scenario):
     def setUp(self):
         super().setUp()
