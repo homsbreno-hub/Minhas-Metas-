@@ -92,7 +92,8 @@ async function captureOpening(browser,server,width){
 (async()=>{
  try{execFileSync('git',['rev-parse','--verify','--quiet',ref+'^{commit}'],{cwd:root,stdio:'ignore'});}catch{throw Error(`base ref "${ref}" not found; set MOBILE_BASE_REF`);}
  // The day opening exists from origin/main on; an older base (like the default) has nothing to compare there, and says so in the result.
- let opening=true;try{execFileSync('git',['grep','-q','api/day-open',ref,'--','static/app.js'],{cwd:root,stdio:'ignore'});}catch{opening=false;}
+ // git grep answers 1 when nothing matches; any other failure stops the run instead of silently skipping the comparison.
+ let opening=true;try{execFileSync('git',['grep','-q','api/day-open',ref,'--','static'],{cwd:root,stdio:'ignore'});}catch(error){if(error.status!==1)throw Error(`git grep on "${ref}" failed (${error.status}): cannot tell whether the base has the day opening`);opening=false;}
  fs.rmSync(output,{recursive:true,force:true});fs.mkdirSync(output,{recursive:true});
  const state=buildState(),base=await startServer(state,ref),head=await startServer(state);
  const different=[];let compared=0,retried=0;
@@ -105,7 +106,9 @@ async function captureOpening(browser,server,width){
      for(let attempt=1;attempt<=ATTEMPTS&&(pending===null||pending.size);attempt++){
       if(attempt>1)retried++;
       const before=await capture(browser,base.origin,width,false),after=await capture(browser,head.origin,width,true);
-      if(opening){before.set('assistant-opening.png',await captureOpening(browser,base,width));after.set('assistant-opening.png',await captureOpening(browser,head,width));}
+      // Without the day opening in the base there is nothing to compare, but the working tree must still open the chat by itself (captureOpening throws otherwise).
+      const opened=await captureOpening(browser,head,width);
+      if(opening){before.set('assistant-opening.png',await captureOpening(browser,base,width));after.set('assistant-opening.png',opened);}
       // Round trip: compare the working tree with itself (before and after visiting the phone layout).
       const pairs=[...before.keys()].map(name=>[name,before.get(name),after.get(name)]).concat(ROUND_TRIP.map(view=>['roundtrip-'+view+'.png',after.get('roundtrip-before-'+view+'.png'),after.get('roundtrip-after-'+view+'.png')]),[['roundtrip-evolution-chart.svg',before.get('evolution-chart.svg'),after.get('roundtrip-after-chart.svg')]]);
       const expected=opening?16:15;

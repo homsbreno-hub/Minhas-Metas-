@@ -669,25 +669,30 @@ const chatPolishChecks=async(page,check,label)=>{
 const chatNoticeChecks=async(page,check,label,withPhotos)=>{
  const notice=await page.evaluate(withPhotos=>new Promise(resolve=>{
   // The notice moves into any dialog that opens later (experience.js): its earlier content comes back, so no "Desfazer" is left behind.
-  const saved=[...document.querySelector('#toast').childNodes],savedClass=document.querySelector('#toast').className;
+  // The photos of the page come back too. Whatever fails, the page is restored and the check fails with the error instead of hanging.
+  const toast=document.querySelector('#toast'),saved=[...toast.childNodes],savedClass=toast.className,savedPhotos=attached;
+  const done=(first,photos,error)=>{clearTimeout(centralUndoTimer);clearTimeout(toastTimer);toast.hidden=true;toast.replaceChildren(...saved);toast.className=savedClass;if(attached!==savedPhotos){attached=savedPhotos;renderAttachments();}resolve(error?{error:String(error)}:{first,photos});};
+  const step=action=>requestAnimationFrame(()=>{try{action();}catch(error){done(null,null,error);}});
   centralNotice('R$ 180,00 da Bar Exemplo: recebido registrado.',{event_id:'teste-sem-envio',undo_until:new Date(Date.now()+10000).toISOString()},null);
   const measure=()=>{
-   const {box,overlaps,hit,visible,within,name}=__qa,toast=document.querySelector('#toast'),own=box(toast),screen={left:0,top:0,right:innerWidth,bottom:innerHeight};
+   const {box,overlaps,hit,visible,within,name}=__qa,own=box(toast),screen={left:0,top:0,right:innerWidth,bottom:innerHeight};
    const guarded=['.chat-header','#close-assistant','#message-input','#send-chat','#assistant-shortcuts','#attachment-list'].map(selector=>document.querySelector(selector)).filter(e=>e&&visible(e));
    // The shortcut row scrolls sideways: only the shortcuts shown in it right now can be tapped.
    const row=document.querySelector('#assistant-shortcuts'),shortcuts=row&&visible(row)?[...row.querySelectorAll('.button')].filter(e=>visible(e)&&within(box(e),box(row))):[];
    const taps=[document.querySelector('#close-assistant'),document.querySelector('#message-input'),document.querySelector('#send-chat'),...shortcuts,...document.querySelectorAll('#attachment-list .attachment-chip')].filter(e=>e&&visible(e)&&within(box(e),screen));
    return {shown:!toast.hidden&&!!toast.querySelector('.undo-button'),inside:within(own,screen),top:Math.round(own.top),bottom:Math.round(own.bottom),covered:guarded.filter(e=>overlaps(own,box(e))).map(name),blocked:taps.filter(e=>!hit(e)).map(name)};
   };
-  requestAnimationFrame(()=>{
-   const first=measure(),toast=document.querySelector('#toast'),done=photos=>{clearTimeout(centralUndoTimer);clearTimeout(toastTimer);toast.hidden=true;toast.replaceChildren(...saved);toast.className=savedClass;resolve({first,photos});};
-   if(!withPhotos){done(null);return;}
+  step(()=>{
+   const first=measure();
+   if(!withPhotos){done(first,null);return;}
    // Photos attached while the notice is shown take room above the field: the notice moves up with them. Chips drawn in memory only, nothing is uploaded.
    // Checked on a full-height screen only: with the keyboard open there is no room left between the header and three photos.
    attached=[1,2,3].map(n=>({id:'teste-'+n,name:'comanda-'+n+'.jpg'}));renderAttachments();
-   requestAnimationFrame(()=>{const photos=measure();attached=[];renderAttachments();done(photos);});
+   step(()=>done(first,measure()));
   });
  }),withPhotos);
+ check(!notice.error,`${label}: the notice check failed: ${notice.error}`);
+ if(notice.error)return;
  for(const [moment,result] of [['',notice.first],[' after attaching photos',notice.photos]].filter(([,result])=>result))check(result.shown&&result.inside&&result.covered.length===0&&result.blocked.length===0,`${label}: the notice of a confirmation${moment} must float inside the screen without covering the chat header, the message field, "Enviar", the shortcuts or the photos (${JSON.stringify(result)})`);
 };
 const quickSheetChecks=async(page,check,label,mobile)=>{
