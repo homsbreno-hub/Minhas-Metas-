@@ -432,8 +432,14 @@ class Handler(BaseHTTPRequestHandler):
         raise ValueError("Ação não encontrada.")
 
 
+class PreviewServer(ThreadingHTTPServer):
+    # A página pede de uma vez uns 20 arquivos (com earnings.js e earnings.css, issue #29). Com a fila padrão de 5 conexões,
+    # numa máquina ocupada o sistema recusa as que sobram (ERR_CONNECTION_RESET) e o painel abre sem app.js.
+    request_queue_size = 64
+
+
 def build_server(folder, port=8810, agent_backend=None):
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server = PreviewServer(("127.0.0.1", port), Handler)
     server.store = Store(folder, CONFIG)
     server.chat_lock = threading.Lock()
     server.agent = LocalAgent(ROOT, agent_backend)

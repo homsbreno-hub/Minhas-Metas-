@@ -137,6 +137,9 @@ async function downloadEarnings(){
  }
 }
 function openAgreement(client){
+ // O acordo salvo agora há pouco já está em state (resposta do salvar), antes de a consulta recarregar: é dele que a edição parte.
+ const place=state.workplaces.find(p=>p.id===client.id);
+ if(place)client={...client,payment_days:Number.isInteger(place.payment_days)?place.payment_days:null,agreement_notes:place.agreement_notes||''};
  agreementEditing=client;agreementKey=crypto.randomUUID();$('agreement-form').reset();
  text('agreement-heading',client.name+' · acordo');text('agreement-pay',(client.category==='project'?'Projeto · ':'Freelance · ')+client.pay_label);
  $('agreement-days').value=Number.isInteger(client.payment_days)?String(client.payment_days):'';$('agreement-notes').value=client.agreement_notes||'';

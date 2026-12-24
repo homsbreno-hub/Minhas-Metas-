@@ -323,6 +323,30 @@ class DetailsTest(Base):
         self.assertTrue(made)
 
 
+class DetailsUndoTest(Base):
+    def test_undoing_an_agenda_completion_restores_the_details_the_entry_already_had(self):
+        # Revisão da #29: a conclusão da agenda sobre um lançamento agendado que já tinha serviço sobrescrevia a linha, e o
+        # desfazer (que apagava só linhas com a chave da ação) deixava o serviço e a duração da ação desfeita.
+        buffet = self.client('Buffet Exemplo', 'freelance', 'fixed', '250')
+        self.store.command({'entity': 'agenda', 'action': 'create', 'request_key': 'ag-x', 'state': 'confirmed', 'workplace_id': buffet,
+                            'date': '2026-12-18', 'amount': '250', 'payment_date': '2026-12-19'})
+        job = next(j for j in self.store.snapshot(DAY)['schedule'] if j['workplace_id'] == buffet)
+        entry = job['entry_id']
+        self.assertTrue(entry, 'agenda com valor cria o lançamento agendado')
+        with self.store.connection() as db:
+            earnings.record_details(db, entry, 'Garçom', None, 'lancamento-antes')
+        row = lambda: next(r for r in self.store.snapshot(DAY)['ledger'] if r['id'] == entry)
+        result = self.store.command({'entity': 'agenda', 'action': 'complete', 'request_key': 'fim-x', 'id': job['id'], 'revision': job['revision'],
+                                     'amount': '250', 'date': '2026-12-26', 'service': 'Copeiro', 'duration': '3'})
+        self.assertEqual((row()['status'], row()['service'], row()['duration_minutes']), ('pending', 'Copeiro', 180))
+        self.store.command({'action': 'undo', 'event_id': result['event_id'], 'request_key': 'desfaz-x'})
+        self.assertEqual((row()['status'], row()['service'], row()['duration_minutes']), ('scheduled', 'Garçom', None),
+                         'o desfazer volta ao serviço de antes e tira a duração da ação desfeita')
+        with self.store.connection() as db:
+            earnings.forget_details(db, 'lancamento-antes')
+        self.assertEqual(row()['service'], None, 'o desfazer da ação que criou a linha ainda a remove')
+
+
 class ReportTest(Scenario):
     def test_totals_and_averages_of_the_current_month(self):
         r = self.report()
@@ -448,7 +472,9 @@ class ReportTest(Scenario):
         self.assertIn('Cancelado', [row[5] for row in book['Lançamentos'][1:]])
         self.assertIn('Tempo não informado', [row[8] for row in book['Lançamentos'][1:]])
         with self.assertRaisesRegex(ValueError, 'dia mudou'):
-            self.store.earnings_spreadsheet({'period': 'month', 'expected_date': '2026-12-19'}, DAY)
+            self.store.earnings_spreadsheet({'period': 'month', 'expected_date': '2026-11-30'}, DAY)
+        # Mesmo mês, outro dia: o período é o mesmo da tela e a planilha sai.
+        self.store.earnings_spreadsheet({'period': 'month', 'expected_date': '2026-12-19'}, DAY)
 
     def test_spreadsheet_text_is_never_a_formula_and_bad_characters_are_dropped(self):
         self.launch(kind='payment', income_category='freelance', source='=HYPERLINK("x")', label='Ação\x07 & <teste>', amounts=['10'], date='2026-12-05', work_date='2026-12-05')
@@ -501,6 +527,8 @@ class ImportedAndSalaryTest(Base):
         self.assertEqual(summary['Valores sem data exata, incluídos pelo mês do recebimento'], [500.0, 1.0])
         self.assertEqual(summary['Recebido'], [500.0])
         self.assertEqual(book['Lançamentos'][1][0], '12/2026 (sem dia)')
+        self.assertEqual(book['Lançamentos'][0][10], 'Recebido em')
+        self.assertEqual(book['Lançamentos'][1][10], '12/2026 (sem dia)', 'revisão: "Recebido em" não inventa o dia 01')
         _, data, _ = self.store.earnings_spreadsheet({'include_undated': False}, DAY)
         self.assertEqual({row[0]: row[1:] for row in read_xlsx(data)['Resumo'] if row}['Valores sem data exata'], ['Fora do total'])
 
@@ -585,6 +613,16 @@ class UndatedManualSumTest(Base):
                 else:
                     self.assertNotIn('Valores sem data exata, incluídos pelo mês do recebimento', summary)
 
+    def test_client_name_with_extra_space_can_be_filtered(self):
+        # Revisão: o filtro tirava os espaços do nome escolhido e não achava o cliente antigo gravado com espaço sobrando.
+        seed = [{'source': 'Bar Velho ', 'label': 'Antigo', 'amount_cents': 7000, 'status': 'received', 'received_on': '2026-12-01', 'due_on': None}]
+        self.store = Store(Path(self.tmp.name) / 'espaco', {**copy.deepcopy(CONFIG), 'seed': seed})
+        self.assertIn('Bar Velho ', self.report()['options']['sources'])
+        report = self.report(source='Bar Velho ')
+        self.assertEqual((report['totals']['received_cents'], [r['source'] for r in report['rows']]), (7000, ['Bar Velho ']))
+        with self.assertRaisesRegex(ValueError, 'Cliente não encontrado'):
+            self.report(source=['Bar Velho'])
+
     def test_default_is_to_include(self):
         self.assertTrue(self.report()['filters']['include_undated'])
         self.assertEqual(self.report()['totals']['received_cents'], self.report(include_undated=True)['totals']['received_cents'])
@@ -621,6 +659,25 @@ class RouteTest(Scenario):
         except urllib.error.HTTPError as error:
             return error.code, dict(error.headers), error.read()
 
+    def test_preview_server_accepts_the_page_burst_of_requests(self):
+        # A página pede uns 20 arquivos de uma vez; com a fila padrão (5), a máquina ocupada recusava conexões no navegador.
+        self.assertGreaterEqual(self.app.request_queue_size, 32)
+        errors = []
+
+        def fetch(name):
+            try:
+                with urllib.request.urlopen(f'http://{self.host}/{name}', timeout=20) as response:
+                    response.read()
+            except Exception as error:  # noqa: BLE001 - qualquer falha conta
+                errors.append(f'{name}: {error}')
+        names = ['app.js', 'earnings.js', 'earnings.css', 'presentation.js', 'central.js', 'style.css', 'tokens.css'] * 6
+        workers = [threading.Thread(target=fetch, args=(name,)) for name in names]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join()
+        self.assertEqual(errors, [])
+
     def test_report_spreadsheet_and_agreement_routes(self):
         with patch('domain.today', return_value=DAY):
             status, _, body = self.post('/api/earnings', {'period': 'month', 'service': 'Garçom'})
@@ -636,6 +693,14 @@ class RouteTest(Scenario):
             self.assertEqual(dict((row[0], row[1:]) for row in book['Resumo'] if row)['Serviço ou projeto'], ['Garçom'])
             status, _, body = self.post('/api/earnings/xlsx', {'period': 'month', 'expected_date': '2026-11-30'})
             self.assertEqual((status, json.loads(body)['error']), (400, 'O dia mudou desde a consulta na tela. Atualize a consulta antes de exportar.'))
+            # Revisão: o dia virou, mas o mês é o mesmo: o período não mudou e a planilha sai.
+            for period, shown in (('month', '2026-12-19'), ('previous', '2026-12-01')):
+                status, _, _ = self.post('/api/earnings/xlsx', {'period': period, 'expected_date': shown})
+                self.assertEqual(status, 200, (period, shown))
+            status, _, body = self.post('/api/earnings/xlsx', {'period': 'previous', 'expected_date': '2026-11-30'})
+            self.assertEqual(status, 400)
+            status, _, body = self.post('/api/earnings/xlsx', {'period': 'month', 'expected_date': 'ontem'})
+            self.assertEqual(status, 400)
             status, _, body = self.post('/api/earnings', {'period': 'range', 'from': 'ontem', 'to': '2026-12-01'})
             self.assertEqual((status, json.loads(body)['error']), (400, 'Informe a data inicial do período.'))
             status, _, body = self.post('/api/client-agreement', {'id': self.bar, 'payment_days': '10', 'notes': 'Pix',

@@ -43,7 +43,12 @@ const layoutReport=page=>page.evaluate(()=>({mode:document.documentElement.datas
  wide:[...document.querySelectorAll('body *')].filter(e=>e.getClientRects().length&&e.getBoundingClientRect().right>innerWidth+1).slice(0,8)
   .map(e=>(e.id?'#'+e.id:e.tagName.toLowerCase()+'.'+[...e.classList].join('.'))+' '+Math.round(e.getBoundingClientRect().right))})).then(found=>({...found,failed:page.failedRequests||[]}));
 async function ready(page){
- await until(page,()=>typeof state!=='undefined'&&!!state&&document.querySelector('#hero-guaranteed')?.dataset.cents!==undefined);
+ // Se o painel não subir, o erro diz o que faltou e quais pedidos falharam (máquina carregada já derrubou um arquivo estático).
+ try{await until(page,()=>typeof state!=='undefined'&&!!state&&document.querySelector('#hero-guaranteed')?.dataset.cents!==undefined);}
+ catch(error){
+  const seen=await page.evaluate(()=>({readyState:document.readyState,state:typeof state!=='undefined'&&!!state,hero:document.querySelector('#hero-guaranteed')?.dataset.cents??null,error:document.querySelector('#report-error,.load-error')?.textContent||''}));
+  throw Error('o painel não subiu: '+JSON.stringify({...seen,failed:page.failedRequests||[],errors:page.pageErrors||[]}));
+ }
  await page.waitForTimeout(300);
  if(await page.locator('#celebration-dialog').isVisible())await page.locator('#skip-celebration').click();
  if(await page.locator('#assistant-panel').isVisible())await page.locator('#close-assistant').click();
@@ -79,7 +84,7 @@ async function run(engine,width){
  const server=await startServer();
  const browser=await (engine==='webkit'?webkit:chromium).launch(engine==='webkit'?{headless:true}:{headless:true,channel:'chrome'});
  const context=await browser.newContext({viewport:{width,height:900},isMobile:width<1024,hasTouch:width<1024,reducedMotion:'reduce'});
- const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+ const page=await context.newPage(),errors=[];page.pageErrors=errors;page.on('pageerror',e=>errors.push(e.message));
  page.failedRequests=[];page.on('requestfailed',r=>page.failedRequests.push(r.url()+' '+(r.failure()?.errorText||'')));
  const hosts=new Set();page.on('request',r=>hosts.add(new URL(r.url()).host));
  try{
@@ -226,7 +231,7 @@ async function run(engine,width){
 
 (async()=>{
  const results=[];
- for(const [engine,width] of [['webkit',390],['webkit',1440],['chromium',390],['chromium',1440]])results.push(await run(engine,width));
+ for(const [engine,width] of [['webkit',390],['webkit',1440],['chromium',390],['chromium',1440]]){try{results.push(await run(engine,width));}catch(error){error.message=engine+' '+width+': '+error.message;throw error;}}
  fs.writeFileSync(path.join(output,'results.json'),JSON.stringify(results,null,2));
  console.log(JSON.stringify({cases:results.length,output}));
 })().catch(e=>{console.error(e);process.exitCode=1;});

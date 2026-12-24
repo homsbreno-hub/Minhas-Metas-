@@ -102,6 +102,10 @@ async function run(engine,width){
   await page.locator('#agreement-submit').click();
   await until(page,()=>!document.querySelector('#agreement-dialog').open&&[...document.querySelectorAll('#earnings-agreement-list .earnings-agreement')].some(row=>row.textContent.includes('Paga 15 dias depois do trabalho')));
   assert.equal(JSON.stringify((await api(page)).ledger),ledgerBefore,'o acordo não mexe em nenhum lançamento');
+  // Revisão: reabrir o acordo logo depois de salvar (consulta ainda com o acordo antigo) parte do acordo salvo, sem conflito falso.
+  const reopened=await page.evaluate(()=>{const stale={...earningsReport.clients.find(c=>c.name==='Buffet Teste'),payment_days:null,agreement_notes:''};openAgreement(stale);
+   const shown={days:document.querySelector('#agreement-days').value,notes:document.querySelector('#agreement-notes').value,expected:agreementEditing.payment_days};document.querySelector('#agreement-dialog').close();return shown;});
+  assert.deepEqual(reopened,{days:'15',notes:'Paga por Pix; pede nota até o dia 5.',expected:15});
   const empty=plain(await page.locator(`#earnings-agreement-list [data-client-id="${ids['Local Vazio']}"]`).innerText());
   assert.match(empty,/Local Vazio.*Prazo habitual não informado.*Nenhum trabalho neste período/,'local sem trabalhos aparece com o acordo e sem valores');
 

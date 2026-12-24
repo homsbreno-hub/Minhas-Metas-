@@ -27,7 +27,7 @@ from calculations import INCOME_CATEGORIES, hours_minutes
 TZ = ZoneInfo('America/Sao_Paulo')
 ENTRY_DETAILS = ("CREATE TABLE IF NOT EXISTS entry_details(entry_id TEXT PRIMARY KEY REFERENCES ledger(id),"
                  "service TEXT CHECK(service IS NULL OR length(service) BETWEEN 1 AND 100),"
-                 "minutes INTEGER CHECK(minutes IS NULL OR minutes>0),request_key TEXT,created_at TEXT NOT NULL)")
+                 "minutes INTEGER CHECK(minutes IS NULL OR minutes>0),request_key TEXT,created_at TEXT NOT NULL,previous TEXT)")
 # Sem REFERENCES para workplaces de propósito: numa volta para a 3.5.0 (só o código), ela desfaz um lançamento que criou um
 # cliente apagando o cadastro com as chaves estrangeiras ligadas, e um acordo salvo desse cliente travaria o desfazer
 # (FOREIGN KEY constraint failed). O código atual apaga o acordo antes do cadastro; um acordo órfão não aparece em lugar nenhum.
@@ -103,20 +103,32 @@ def record_details(db, entry_id, service=None, minutes=None, key=None):
     """Serviço e duração de um lançamento novo. Sem nenhum dos dois, nada é gravado.
 
     Numa linha que já existe, só o que veio preenchido muda (a conclusão da agenda acrescenta a duração a um lançamento
-    agendado que já tinha o serviço). ``key`` é a ação que criou a linha: o desfazer dessa ação a remove.
+    agendado que já tinha o serviço). ``key`` é a ação que gravou por último: o desfazer dessa ação remove a linha ou, se
+    ela já existia, volta aos valores de antes (guardados em ``previous``).
     """
     if service is None and minutes is None:
         return
-    db.execute('INSERT INTO entry_details(entry_id,service,minutes,request_key,created_at) VALUES(?,?,?,?,?) '
-               'ON CONFLICT(entry_id) DO UPDATE SET service=COALESCE(excluded.service,entry_details.service),'
-               'minutes=COALESCE(excluded.minutes,entry_details.minutes)',
-               (entry_id, service, minutes, key, datetime.now(TZ).isoformat()))
+    old = db.execute('SELECT service,minutes,request_key,previous FROM entry_details WHERE entry_id=?', (entry_id,)).fetchone()
+    if old is None:
+        db.execute('INSERT INTO entry_details(entry_id,service,minutes,request_key,created_at) VALUES(?,?,?,?,?)',
+                   (entry_id, service, minutes, key, datetime.now(TZ).isoformat()))
+        return
+    previous = json.dumps({'service': old[0], 'minutes': old[1], 'request_key': old[2], 'previous': old[3]})
+    db.execute('UPDATE entry_details SET service=COALESCE(?,service),minutes=COALESCE(?,minutes),request_key=?,previous=? WHERE entry_id=?',
+               (service, minutes, key, previous, entry_id))
 
 
 def forget_details(db, key):
-    """O desfazer de uma ação tira o serviço e a duração que ela gravou."""
-    if key and clients.table_exists(db, 'entry_details'):
-        db.execute('DELETE FROM entry_details WHERE request_key=?', (key,))
+    """O desfazer de uma ação tira o serviço e a duração que ela gravou, ou volta aos de antes se a linha já existia."""
+    if not key or not clients.table_exists(db, 'entry_details'):
+        return
+    for entry_id, previous in db.execute('SELECT entry_id,previous FROM entry_details WHERE request_key=?', (key,)).fetchall():
+        if previous:
+            old = json.loads(previous)
+            db.execute('UPDATE entry_details SET service=?,minutes=?,request_key=?,previous=? WHERE entry_id=?',
+                       (old['service'], old['minutes'], old['request_key'], old['previous'], entry_id))
+        else:
+            db.execute('DELETE FROM entry_details WHERE entry_id=?', (entry_id,))
 
 
 def read_extras(db):
@@ -166,6 +178,11 @@ def month_bounds(year, month):
 
 def short_date(iso):
     return f'{iso[8:10]}/{iso[5:7]}/{iso[:4]}' if iso else ''
+
+
+def month_text(iso):
+    """Recebido importado só com o mês: o dia não é mostrado como se fosse conhecido."""
+    return f'{iso[5:7]}/{iso[:4]} (sem dia)' if iso else ''
 
 
 def hours_text(minutes):
@@ -256,10 +273,16 @@ def build_report(state, filters=None, generated_at=None):
     today = state['date']
     period, start, end, period_label = resolve_period(filters, today)
     if filters.get('expected_date') and period in ('month', 'previous') and filters['expected_date'] != today:
-        # A exportação manda o dia da consulta da tela: se o dia virou, "mês atual" já não é o mesmo mês que a tela mostra.
-        raise ValueError('O dia mudou desde a consulta na tela. Atualize a consulta antes de exportar.')
+        # A exportação manda o dia da consulta da tela: se o mês virou, "mês atual" já não é o mesmo mês que a tela mostra.
+        # Dia diferente no mesmo mês não muda o período: a planilha sai igual à tela.
+        shown = resolve_period({'period': period}, _day(filters['expected_date'], 'Atualize a consulta antes de exportar.'))
+        if shown[1:3] != (start, end):
+            raise ValueError('O dia mudou desde a consulta na tela. Atualize a consulta antes de exportar.')
     basis, status = filters.get('basis') or 'payment', filters.get('status') or 'all'
-    source, service = str(filters.get('source') or '').strip(), filters.get('service') or ''
+    # O cliente vem da lista, com o nome exatamente como está nos lançamentos (nome antigo pode ter espaço sobrando).
+    source, service = filters.get('source') or '', filters.get('service') or ''
+    if not isinstance(source, str):
+        raise ValueError('Cliente não encontrado. Escolha um da lista.')
     category = filters.get('income_category') or ''
     include_undated = filters.get('include_undated', True)
     if basis not in BASES or status not in STATUSES or not isinstance(service, str) or not isinstance(include_undated, bool):
@@ -389,12 +412,12 @@ def spreadsheet(report, owner=''):
     entries = [[xlsx.Bold(name) for name in ('Data', 'Cliente ou local', 'Serviço ou projeto', 'Descrição', 'Tipo de renda', 'Situação', 'Valor',
                                               'Duração (horas)', 'Tempo', 'Dia do trabalho', 'Recebido em', 'Previsão')]]
     for row in report['rows']:
-        month = report['filters']['basis'] == 'payment' and row['received_on'] and not row['received_date_exact'] and f"{row['received_on'][5:7]}/{row['received_on'][:4]} (sem dia)"
+        month = report['filters']['basis'] == 'payment' and row['received_on'] and not row['received_date_exact'] and month_text(row['received_on'])
         entries.append([short_date(row['date']) or month or 'Sem data', row['source'], row['service'] or UNCLASSIFIED, row['label'],
                         CATEGORY_LABELS.get(row['income_category'], ''), STATUS_LABELS.get(row['status'], row['status']), xlsx.Money(row['amount_cents']),
                         xlsx.Hours(row['duration_minutes']) if row['duration_minutes'] else None,
                         hours_text(row['duration_minutes']) if row['duration_minutes'] else 'Tempo não informado',
-                        short_date(row['work_on']), short_date(row['received_on']) if row['status'] == 'received' else '',
+                        short_date(row['work_on']), (short_date(row['received_on']) if row['received_date_exact'] else month_text(row['received_on'])) if row['status'] == 'received' else '',
                         short_date(row['due_on']) if row['status'] != 'received' else ''])
     return xlsx.workbook([
         ('Resumo', summary, (44, 22, 14), 0),
