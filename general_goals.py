@@ -65,7 +65,8 @@ def general_state(db, config, ledger, day):
                        'can_close': day >= goal['deadline'] and not goal['closed'],
                        'can_update': goal is goals[-1] and goal['id'] != 'base' and not goal['closed']})
     latest = goals[-1]
-    return {'general_goals': cycles, 'general_can_create': bool(latest['closed']),
+    # A próxima meta pode ser planejada com antecedência; só uma por vez.
+    return {'general_goals': cycles, 'general_can_create': bool(latest['closed']) or latest['goal_start'] <= day,
             'general_next_start': (date.fromisoformat(latest['deadline']) + timedelta(days=1)).isoformat()}
 
 
@@ -114,8 +115,8 @@ class GeneralGoals:
             if monthly and action != 'create':
                 raise GeneralGoalError('As metas mensais são planejadas ao criar a meta geral.')
             if action == 'create':
-                if not latest['closed']:
-                    raise GeneralGoalError('Encerre a meta atual antes de criar a próxima. O histórico dela será preservado.')
+                if not latest['closed'] and latest['goal_start'] > day:
+                    raise GeneralGoalError('Já existe uma próxima meta planejada. Ajuste-a ou aguarde o início dela para planejar outra.')
                 value, first, last = self._general_period(latest, amount, start, deadline, months)
                 if monthly is not None:
                     # Alvos mensais de freelance do novo período, opcionais. Alvo não é renda.

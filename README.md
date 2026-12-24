@@ -61,9 +61,9 @@ Em 12/12/2026 passaram 40 testes Python, 17 JavaScript e 10 cenários de navegad
 
 ## Ciclos da meta geral (a partir de 2027)
 
-A meta inicial continua em `config.json`. A partir do último dia do prazo, o proprietário encerra a meta pelo painel (fica um retrato do resultado em `meta`, sob `general_closed:<id>`) e cria a próxima, escolhendo valor, início e duração (3, 6, 12 meses, outra quantidade de meses ou data final). As metas seguintes ficam em `general_goal:<id>`; os períodos não se sobrepõem, então cada recebimento conta em uma única meta geral. Na criação é possível planejar as metas mensais de freelance do novo período. Nenhum lançamento é alterado ou apagado, e há backup do SQLite em `data/backups/antes-meta-geral-<id>.sqlite3` antes de cada confirmação. Regras em `general_goals.py`; interface em `static/general.js`.
+A meta inicial continua em `config.json`. A partir do último dia do prazo, o proprietário encerra a meta pelo painel (fica um retrato do resultado em `meta`, sob `general_closed:<id>`). A próxima pode ser criada antes ou depois do encerramento (o painel oferece o botão no último mês do prazo), uma planejada por vez, escolhendo valor, início e duração (3, 6, 12 meses, outra quantidade de meses ou data final). As metas seguintes ficam em `general_goal:<id>`; os períodos não se sobrepõem, então cada recebimento conta em uma única meta geral. Na criação é possível planejar as metas mensais de freelance do novo período. Nenhum lançamento é alterado ou apagado, e há backup do SQLite em `data/backups/antes-meta-geral-<id>.sqlite3` antes de cada confirmação. Regras em `general_goals.py`; interface em `static/general.js`.
 
-Enquanto a meta de 2026 não for encerrada e a seguinte criada, recebimentos após 31/12/2026 não entram no objetivo geral e não é possível criar metas mensais de 2027.
+Enquanto a meta seguinte não for criada, recebimentos após 31/12/2026 não entram no objetivo geral e não é possível criar metas mensais de 2027.
 
 ```sh
 python3 -m unittest discover -s tests -p 'test_*.py'

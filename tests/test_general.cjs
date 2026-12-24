@@ -19,15 +19,17 @@ test('rotulos da meta nao dependem de valor fixo',()=>{
  assert.match(g.goalLabel(4550000),/45\.500,00/);
  assert.equal(g.generalPeriod({goal_start:'2027-01-01',deadline:'2027-12-31'}),'01/01/2027 a 31/12/2027');
 });
-test('acoes: encerrar antes de criar, ajustar somente a mais recente',()=>{
- const base={id:'base',goal_cents:3000000,can_close:true,closed:null,current:true,upcoming:false,can_update:false};
- let a=g.generalActions({general_goals:[base],general_can_create:false});
- assert.equal(a.close.length,1);assert.equal(a.create,false);assert.equal(a.update,null);
- const closed={...base,can_close:false,closed:{outcome:'not_reached'}};
- a=g.generalActions({general_goals:[closed],general_can_create:true});
- assert.equal(a.close.length,0);assert.equal(a.create,true);
- const next={id:'x',goal_cents:6000000,can_close:false,closed:null,current:false,upcoming:true,can_update:true};
- a=g.generalActions({general_goals:[closed,next],general_can_create:false});
- assert.equal(a.update.id,'x');assert.equal(a.upcoming.length,1);assert.equal(a.current.id,'base');
+test('acoes: criar a proxima no ultimo mes ou apos encerrar, uma planejada por vez',()=>{
+ const base={id:'base',goal_cents:3000000,deadline:'2026-12-31',can_close:false,closed:null,current:true,upcoming:false,can_update:false};
+ let a=g.generalActions({date:'2026-10-20',general_goals:[base],general_can_create:true});
+ assert.equal(a.create,false);
+ a=g.generalActions({date:'2026-12-23',general_goals:[base],general_can_create:true});
+ assert.equal(a.create,true);assert.equal(a.close.length,0);assert.equal(a.update,null);
+ const next={id:'x',goal_cents:6000000,deadline:'2027-12-31',can_close:false,closed:null,current:false,upcoming:true,can_update:true};
+ a=g.generalActions({date:'2026-12-31',general_goals:[{...base,can_close:true},next],general_can_create:false});
+ assert.equal(a.create,false);assert.equal(a.close.length,1);assert.equal(a.update.id,'x');assert.equal(a.upcoming.length,1);assert.equal(a.current.id,'base');
+ const closed={...base,closed:{outcome:'not_reached'}};
+ a=g.generalActions({date:'2027-03-01',general_goals:[closed],general_can_create:true});
+ assert.equal(a.create,true);
  assert.deepEqual(g.generalActions({}),{close:[],create:false,update:null,upcoming:[],current:null});
 });

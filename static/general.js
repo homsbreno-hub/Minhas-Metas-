@@ -23,9 +23,11 @@ function generalMonths(start,deadline){
  for(let i=0;i<=60;i++){const key=y+'-'+String(m).padStart(2,'0');if(key>end)break;months.push(key);m++;if(m>12){m=1;y++;}}
  return months;
 }
+function generalDaysBetween(from,to){return Math.round((Date.parse(to+'T00:00:00Z')-Date.parse(from+'T00:00:00Z'))/86400000);}
 function generalActions(s){
- const goals=s.general_goals||[],latest=goals[goals.length-1]||null;
- return {close:goals.filter(g=>g.can_close&&!g.closed),create:!!s.general_can_create,update:latest&&latest.can_update?latest:null,
+ // O servidor aceita planejar a próxima meta a qualquer momento; o painel só oferece o botão no último mês ou após o encerramento.
+ const goals=s.general_goals||[],latest=goals[goals.length-1]||null,soon=!!latest&&(!!latest.closed||!s.date||generalDaysBetween(s.date,latest.deadline)<=31);
+ return {close:goals.filter(g=>g.can_close&&!g.closed),create:!!s.general_can_create&&soon,update:latest&&latest.can_update?latest:null,
   upcoming:goals.filter(g=>g.upcoming),current:goals.find(g=>g.current)||null};
 }
 if(typeof module!=='undefined')module.exports={generalAddMonths,generalMonthsBetween,generalMonths,goalLabel,generalPeriod,generalActions};
@@ -81,7 +83,7 @@ function generalPlan(){
 }
 function openGeneralGoal(goal=null){
  const actions=generalActions(state);
- if(!goal&&!actions.create){toast('Encerre a meta atual para criar a próxima.');return;}
+ if(!goal&&!state.general_can_create){toast('Já existe uma próxima meta planejada. Use Ajustar meta.');return;}
  const minimum=goal?(state.general_goals[state.general_goals.indexOf(goal)-1]?.deadline||null):null;
  generalContext={action:goal?'update':'create',id:goal?.id||null,expected:goal?{goal_cents:goal.goal_cents,goal_start:goal.goal_start,deadline:goal.deadline}:null,request_key:crypto.randomUUID()};
  text('general-goal-heading',goal?'Ajustar meta':'Nova meta');
@@ -113,7 +115,7 @@ async function submitGeneral(event,prefix){
  try{
   const result=await api('/api/general-goal',payload);state={...state,...result.state};activeFilters=null;setDefaultFilters();activeFilters=readFilters();updateEverywhere();$(prefix+'-dialog').close();
   // Após encerrar, o próximo passo é a nova meta; o aviso só aparece quando não há diálogo a cobrir.
-  if(payload.action==='close'&&state.general_can_create){openGeneralGoal();text('general-goal-heading','Meta encerrada. Qual é a próxima?');}
+  if(payload.action==='close'&&state.general_can_create&&state.general_goals[state.general_goals.length-1].id===payload.id){openGeneralGoal();text('general-goal-heading','Meta encerrada. Qual é a próxima?');}
   else toast(payload.action==='close'?'Meta encerrada por você. O resultado ficou guardado no histórico.':'Meta confirmada. Seus recebimentos permanecem iguais.');
  }
  catch(e){error.textContent=e.message;error.hidden=false;}
@@ -123,7 +125,7 @@ function renderGeneralGoals(){
  if(!$('general-actions')||!state)return;
  const actions=generalActions(state),controls=$('general-actions');controls.replaceChildren();
  for(const goal of actions.close)controls.append(centralButton('Encerrar meta de '+goalLabel(goal.goal_cents),()=>openGeneralClose(goal),true));
- if(actions.create)controls.append(centralButton('Criar nova meta',()=>openGeneralGoal(),true));
+ if(actions.create)controls.append(centralButton('Criar metas de '+state.general_next_start.slice(0,4),()=>openGeneralGoal(),true));
  if(actions.update)controls.append(centralButton('Ajustar meta',()=>openGeneralGoal(actions.update)));
  for(const goal of actions.upcoming)controls.append(node('p','muted-note','Próxima meta: '+goalLabel(goal.goal_cents)+' de '+generalPeriod(goal)+'. Ela passa a valer no dia do início.'));
  if(actions.current?.closed&&!actions.upcoming.length)controls.append(node('p','muted-note',actions.create?'Meta encerrada por você. Quando quiser, crie a próxima.':'Meta encerrada por você. O resumo está no histórico.'));

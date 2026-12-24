@@ -56,7 +56,7 @@ class GeneralGoalsTest(unittest.TestCase):
         self.assertEqual((state['goal_id'], state['goal_cents'], state['goal_start'], state['deadline']),
                          ('base', 3000000, '2026-10-08', '2026-12-31'))
         self.assertEqual(len(state['general_goals']), 1)
-        self.assertFalse(state['general_can_create'])
+        self.assertTrue(state['general_can_create'])
         self.assertEqual(state['general_next_start'], '2027-01-01')
         self.clock.return_value = '2027-02-10'
         late = self.store.snapshot()
@@ -99,10 +99,33 @@ class GeneralGoalsTest(unittest.TestCase):
         self.close()
         self.assertEqual(self.base()['closed']['outcome'], 'reached')
 
-    def test_create_requires_closing_and_non_overlapping_period(self):
-        with self.assertRaisesRegex(GeneralGoalError, 'Encerre'):
-            self.create()
-        self.close()
+    def test_next_goal_can_be_planned_before_closing_and_history_is_kept(self):
+        self.clock.return_value = '2026-12-23'
+        self.add('payment', '1000', '2026-12-10')
+        before = self.financial_rows()
+        self.create(monthly={'2027-01': '800'})
+        self.assertEqual(self.financial_rows(), before)
+        state = self.store.snapshot()
+        self.assertEqual((state['goal_id'], state['deadline'], state['received_cents']), ('base', '2026-12-31', 100000))
+        self.assertTrue(state['general_goals'][1]['upcoming'])
+        self.assertFalse(state['general_can_create'])
+        self.assertFalse(state['general_goals'][0]['can_close'])
+        with self.assertRaisesRegex(GeneralGoalError, 'próxima meta planejada'):
+            self.create(key='second-plan', start='2028-01-01')
+        self.clock.return_value = '2027-01-05'
+        state = self.store.snapshot()
+        self.assertEqual((state['goal_cents'], state['goal_start'], state['monthly_target_cents']), (6000000, '2027-01-01', 80000))
+        old = state['general_goals'][0]
+        self.assertTrue(old['can_close'])
+        self.assertIsNone(old['closed'])
+        self.assertEqual(old['received_cents'], 100000)
+        self.close(goal=old)
+        closed = self.store.snapshot()['general_goals'][0]['closed']
+        self.assertEqual((closed['received_cents'], closed['deadline'], closed['outcome']), (100000, '2026-12-31', 'not_reached'))
+        self.assertEqual(self.store.snapshot()['goal_start'], '2027-01-01')
+        self.assertEqual(self.financial_rows(), before)
+
+    def test_create_rejects_overlap_and_invalid_periods(self):
         with self.assertRaisesRegex(GeneralGoalError, 'depois do prazo'):
             self.create(key='overlap', start='2026-12-31')
         with self.assertRaisesRegex(GeneralGoalError, 'duração'):
@@ -298,9 +321,9 @@ class GeneralHttpTest(unittest.TestCase):
             asset = request('/general.js', cookie=header)
             self.assertEqual(asset['status'], 200)
             self.assertIn(b'function openGeneralClose', asset['body'])
-            error = request('/api/general-goal', {'action': 'create', 'amount': '60000', 'start': '2027-01-01', 'months': 12, 'request_key': 'http-early'}, header)
+            error = request('/api/general-goal', {'action': 'create', 'amount': '60000', 'start': '2026-12-31', 'months': 12, 'request_key': 'http-overlap'}, header)
             self.assertEqual(error['status'], 400)
-            self.assertIn('Encerre', json.loads(error['body'])['error'])
+            self.assertIn('depois do prazo', json.loads(error['body'])['error'])
             goal = json.loads(request('/api/state', cookie=header)['body'])['general_goals'][0]
             result = request('/api/general-goal', {'action': 'close', 'id': 'base', 'request_key': 'http-close',
                 'expected': {k: goal[k] for k in ('goal_cents', 'received_cents', 'pending_cents')}}, header)
