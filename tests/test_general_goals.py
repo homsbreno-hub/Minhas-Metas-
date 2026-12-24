@@ -37,7 +37,7 @@ class GeneralGoalsTest(unittest.TestCase):
     def close(self, key='close-base', goal=None):
         goal = goal or self.base()
         return self.store.manage_general_goal('close', goal['id'], request_key=key,
-            expected={k: goal[k] for k in ('goal_cents', 'received_cents', 'pending_cents')})
+            expected={k: goal[k] for k in ('goal_cents', 'goal_start', 'deadline', 'received_cents', 'pending_cents')})
 
     def create(self, key='create-2027', **fields):
         fields = {'amount': '60000', 'start': '2027-01-01', 'months': 12, **fields}
@@ -126,8 +126,10 @@ class GeneralGoalsTest(unittest.TestCase):
         self.assertEqual(self.financial_rows(), before)
 
     def test_create_rejects_overlap_and_invalid_periods(self):
-        with self.assertRaisesRegex(GeneralGoalError, 'depois do prazo'):
+        with self.assertRaisesRegex(GeneralGoalError, 'dia seguinte ao prazo'):
             self.create(key='overlap', start='2026-12-31')
+        with self.assertRaisesRegex(GeneralGoalError, '01/01/2027'):
+            self.create(key='gap', start='2027-02-01')
         with self.assertRaisesRegex(GeneralGoalError, 'duração'):
             self.create(key='zero', months=0)
         with self.assertRaisesRegex(GeneralGoalError, 'duração'):
@@ -136,7 +138,7 @@ class GeneralGoalsTest(unittest.TestCase):
             self.create(key='text', months='12')
         with self.assertRaisesRegex(GeneralGoalError, 'posterior'):
             self.create(key='inverted', months=None, deadline='2027-01-01')
-        with self.assertRaisesRegex(GeneralGoalError, 'próximos 12 meses'):
+        with self.assertRaisesRegex(GeneralGoalError, 'dia seguinte ao prazo'):
             self.create(key='far', start='2029-01-01')
         with self.assertRaisesRegex(GeneralGoalError, 'valor'):
             self.create(key='no-amount', amount='abc')
@@ -243,6 +245,54 @@ class GeneralGoalsTest(unittest.TestCase):
             self.store.manage_general_goal('update', goal['id'], amount='1', start='2027-01-01', months=3, request_key='plan-on-update',
                 expected={k: goal[k] for k in ('goal_cents', 'goal_start', 'deadline')}, monthly={'2027-02': '10'})
 
+    def test_no_gap_means_no_receipt_outside_every_goal(self):
+        self.close()
+        self.create(months=2)
+        self.clock.return_value = '2027-01-15'
+        self.add('payment', '100', '2027-01-15')
+        state = self.store.snapshot()
+        self.assertEqual(sum(g['received_cents'] for g in state['general_goals']), 10000)
+        self.assertEqual(state['received_cents'], 10000)
+        goal = state['general_goals'][1]
+        with self.assertRaisesRegex(GeneralGoalError, 'dia seguinte ao prazo'):
+            self.store.manage_general_goal('update', goal['id'], amount='60000', start='2027-02-01', months=2, request_key='open-gap',
+                                           expected={k: goal[k] for k in ('goal_cents', 'goal_start', 'deadline')})
+
+    def test_close_rejects_a_period_changed_after_the_summary_was_shown(self):
+        self.clock.return_value = '2027-01-10'
+        shown = {k: self.base()[k] for k in ('goal_cents', 'goal_start', 'deadline', 'received_cents', 'pending_cents')}
+        self.store.update_goal_start('2026-10-09')
+        before = self.store.export()['tables']
+        with self.assertRaisesRegex(GeneralGoalError, 'período foi ajustado'):
+            self.store.manage_general_goal('close', 'base', request_key='stale-period', expected=shown)
+        self.assertEqual(self.store.export()['tables'], before)
+        self.close('fresh-summary')
+        self.assertEqual(self.base()['closed']['goal_start'], '2026-10-09')
+
+    def test_request_key_only_repeats_the_identical_request(self):
+        self.close()
+        self.create(key='same-key')
+        self.assertTrue(self.create(key='same-key')['repeated'])
+        before = self.store.export()['tables']
+        with self.assertRaisesRegex(GeneralGoalError, 'outros dados'):
+            self.create(key='same-key', amount='90000')
+        with self.assertRaisesRegex(GeneralGoalError, 'outros dados'):
+            self.create(key='same-key', monthly={'2027-01': '500'})
+        self.assertEqual(self.store.export()['tables'], before)
+        self.assertEqual(self.store.snapshot()['general_goals'][1]['goal_cents'], 6000000)
+
+    def test_snapshot_reads_period_and_goal_list_from_one_connection(self):
+        self.close()
+        original = self.store.goal_period
+        def interleaved(day=None):
+            raise AssertionError('snapshot não deve abrir outra leitura para o período')
+        self.store.goal_period = interleaved
+        try:
+            state = self.store.snapshot()
+        finally:
+            self.store.goal_period = original
+        self.assertIn(state['goal_id'], [g['id'] for g in state['general_goals']])
+
     def test_second_cycle_closes_and_third_can_be_created(self):
         self.close()
         self.create(months=3)
@@ -262,7 +312,7 @@ class GeneralGoalsTest(unittest.TestCase):
             self.close('again', goals[1])
 
     def test_stale_summary_and_backup_failure_change_nothing(self):
-        expected = {k: self.base()[k] for k in ('goal_cents', 'received_cents', 'pending_cents')}
+        expected = {k: self.base()[k] for k in ('goal_cents', 'goal_start', 'deadline', 'received_cents', 'pending_cents')}
         self.add('payment', '100', '2026-12-31')
         before = self.store.export()['tables']
         with self.assertRaisesRegex(GeneralGoalError, 'valores mudaram'):
@@ -277,11 +327,11 @@ class GeneralGoalsTest(unittest.TestCase):
         self.close()
         self.create()
         self.clock.return_value = '2027-01-10'
-        with self.assertRaisesRegex(ValueError, 'posterior ao prazo da meta anterior'):
-            self.store.update_goal_start('2026-12-31')
-        period = self.store.update_goal_start('2027-01-05', True)
-        self.assertEqual((period['goal_start'], period['goal_start_estimated']), ('2027-01-05', True))
-        self.assertEqual(self.store.snapshot()['general_goals'][0]['goal_start'], '2026-10-08')
+        for value in ('2026-12-31', '2027-01-05'):
+            with self.assertRaisesRegex(ValueError, 'não pode ser alterado'):
+                self.store.update_goal_start(value)
+        goals = self.store.snapshot()['general_goals']
+        self.assertEqual([g['goal_start'] for g in goals], ['2026-10-08', '2027-01-01'])
 
 
 class GeneralHttpTest(unittest.TestCase):
@@ -323,10 +373,10 @@ class GeneralHttpTest(unittest.TestCase):
             self.assertIn(b'function openGeneralClose', asset['body'])
             error = request('/api/general-goal', {'action': 'create', 'amount': '60000', 'start': '2026-12-31', 'months': 12, 'request_key': 'http-overlap'}, header)
             self.assertEqual(error['status'], 400)
-            self.assertIn('depois do prazo', json.loads(error['body'])['error'])
+            self.assertIn('dia seguinte ao prazo', json.loads(error['body'])['error'])
             goal = json.loads(request('/api/state', cookie=header)['body'])['general_goals'][0]
             result = request('/api/general-goal', {'action': 'close', 'id': 'base', 'request_key': 'http-close',
-                'expected': {k: goal[k] for k in ('goal_cents', 'received_cents', 'pending_cents')}}, header)
+                'expected': {k: goal[k] for k in ('goal_cents', 'goal_start', 'deadline', 'received_cents', 'pending_cents')}}, header)
             self.assertEqual(result['status'], 200)
             self.assertTrue(json.loads(result['body'])['state']['general_can_create'])
             result = request('/api/general-goal', {'action': 'create', 'amount': '60000', 'start': '2027-01-01', 'months': 6, 'request_key': 'http-create'}, header)
