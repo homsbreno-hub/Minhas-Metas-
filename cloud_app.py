@@ -25,6 +25,27 @@ SESSION_COOKIE='__Host-metas-session'
 SESSION_SECONDS=12*60*60
 LOGIN_HTML=(ROOT/'static'/'landing.html').read_text()
 CLOUD_ASSETS={'/cloud.js':'cloud.js','/cloud.css':'cloud.css','/login.js':'login.js','/landing.css':'landing.css'}
+LOGIN_ATTEMPTS=5
+LOGIN_BLOCK_SECONDS=15*60
+# Vaga de cálculo deixada por um processo que morreu no meio: depois deste prazo deixa de contar.
+LOGIN_CHECK_SECONDS=60
+WRONG_PASSWORD='Não foi possível entrar. Confira sua senha.'
+TOO_MANY_ATTEMPTS='Muitas tentativas. Aguarde 15 minutos antes de tentar novamente.'
+TOO_MANY_AT_ONCE='Há muitas tentativas de entrada ao mesmo tempo. Aguarde alguns segundos e tente novamente.'
+
+def client_address(environ):
+    """Endereço que identifica quem está tentando a senha; único ponto em que o limite de tentativas obtém essa informação.
+
+    Hoje devolve REMOTE_ADDR, o endereço da conexão recebida pelo servidor WSGI. Atrás de um proxy da hospedagem esse
+    valor pode ser o do próprio proxy: nesse caso todos os visitantes dividem a mesma contagem e cinco erros de um
+    visitante bloqueiam o proprietário por 15 minutos.
+
+    Não trocar por cabeçalhos como X-Forwarded-For, X-Real-IP ou Forwarded sem antes conferir, na hospedagem em uso,
+    qual cabeçalho o proxy sobrescreve com o endereço real e que ele descarta o valor enviado pelo visitante. Um
+    cabeçalho que o visitante controla permitiria escapar do limite a cada tentativa ou bloquear o endereço de outra
+    pessoa. Quando isso estiver conferido, a troca é feita somente aqui.
+    """
+    return environ.get('REMOTE_ADDR','unknown')
 
 class CloudAgent:
     """Apenas a API configurada na hospedagem. Não procura login ou executável local."""
@@ -34,8 +55,10 @@ class CloudAgent:
     failed=False
     def status(self):
         available=bool(os.environ.get('OPENAI_API_KEY') and os.environ.get('OPENAI_MODEL'))
-        return {'ai_available':available,'ai_connected':bool(self.last_success),'ai_backend':'openai' if available else 'rules',
-                'ai_status':'connected' if self.last_success else 'ready' if available else 'offline'}
+        # failed: a última consulta à IA falhou (o chat respondeu só com as regras); volta ao normal na próxima resposta da IA.
+        failed=bool(self.failed and available)
+        return {'ai_available':available,'ai_connected':bool(self.last_success) and not failed,'ai_backend':'openai' if available else 'rules',
+                'ai_status':'error' if failed else 'connected' if self.last_success else 'ready' if available else 'offline'}
 
 class CloudAuth:
     def __init__(self,folder,credentials):
@@ -46,7 +69,7 @@ class CloudAuth:
             raise ValueError('Configuração de acesso inválida.')
         self.path=Path(folder)/'access.sqlite3'
         with self.db() as db:
-            db.executescript('CREATE TABLE IF NOT EXISTS sessions(digest TEXT PRIMARY KEY,expires REAL NOT NULL); CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,count INTEGER NOT NULL,expires REAL NOT NULL);')
+            db.executescript('CREATE TABLE IF NOT EXISTS sessions(digest TEXT PRIMARY KEY,expires REAL NOT NULL); CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,count INTEGER NOT NULL,expires REAL NOT NULL); CREATE TABLE IF NOT EXISTS checking(id TEXT PRIMARY KEY,bucket TEXT NOT NULL,started REAL NOT NULL);')
         self.path.chmod(0o600)
     @contextmanager
     def db(self):
@@ -59,26 +82,63 @@ class CloudAuth:
             raise
         finally:
             db.close()
+    def _attempts(self,db,bucket):
+        return db.execute('SELECT count,expires FROM attempts WHERE bucket=?',(bucket,)).fetchone()
+    @staticmethod
+    def _blocked(attempts,moment):
+        return bool(attempts and attempts[0]>=LOGIN_ATTEMPTS and attempts[1]>moment)
+    def _password_matches(self,password):
+        """Cálculo caro (PBKDF2). Nunca chamar com transação de escrita aberta: seguraria o banco de sessões para todos."""
+        digest=hashlib.pbkdf2_hmac('sha256',password.encode(),bytes.fromhex(self.credentials['salt']),self.credentials['iterations']).hex()
+        return hmac.compare_digest(digest,self.credentials['password_hash'])
     def login(self,password,remote,now=None):
-        now=time.time() if now is None else now
+        clock=time.time if now is None else lambda:now
         if not isinstance(password,str) or not 12<=len(password)<=512:
-            raise ValueError('Não foi possível entrar. Confira sua senha.')
+            raise ValueError(WRONG_PASSWORD)
         bucket=hashlib.sha256((self.credentials['salt']+str(remote)).encode()).hexdigest()
+        # 1. Só leitura: quem já está bloqueado é recusado sem gastar o cálculo da senha nem disputar a gravação.
+        with self.db() as db:
+            if self._blocked(self._attempts(db,bucket),clock()):raise ValueError(TOO_MANY_ATTEMPTS)
+        # 2. Transação curta para reservar uma vaga de cálculo. Sem ela, uma rajada do mesmo endereço passava inteira
+        #    pelo passo 1 e cada pedido gastava um PBKDF2, embora só cinco fossem avaliados. A reserva fica no banco
+        #    porque a hospedagem atende com mais de um processo: um limite em memória valeria só dentro de cada um.
+        slot=secrets.token_hex(16)
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
-            old=db.execute('SELECT count,expires FROM attempts WHERE bucket=?',(bucket,)).fetchone()
-            if old and old[0]>=5 and old[1]>now:
-                raise ValueError('Muitas tentativas. Aguarde 15 minutos antes de tentar novamente.')
-            valid=hmac.compare_digest(hashlib.pbkdf2_hmac('sha256',password.encode(),bytes.fromhex(self.credentials['salt']),self.credentials['iterations']).hex(),self.credentials['password_hash'])
-            if not valid:
-                count=old[0]+1 if old and old[1]>now else 1
-                db.execute('INSERT INTO attempts VALUES(?,?,?) ON CONFLICT(bucket) DO UPDATE SET count=excluded.count,expires=excluded.expires',(bucket,count,now+900))
+            moment=clock()
+            db.execute('DELETE FROM checking WHERE started<=?',(moment-LOGIN_CHECK_SECONDS,))
+            busy=db.execute('SELECT COUNT(*) FROM checking WHERE bucket=?',(bucket,)).fetchone()[0]>=LOGIN_ATTEMPTS
+            if not busy:db.execute('INSERT INTO checking VALUES(?,?,?)',(slot,bucket,moment))
+        if busy:raise ValueError(TOO_MANY_AT_ONCE)
+        # 3. Cálculo da senha sem nenhuma transação aberta; outras tentativas e a conferência de sessão não esperam por ele.
+        try:
+            valid=self._password_matches(password)
+        except BaseException:
+            with self.db() as db:db.execute('DELETE FROM checking WHERE id=?',(slot,))
+            raise
+        # 4. Transação curta para devolver a vaga e registrar o resultado. O limite é lido e conferido de novo aqui
+        #    dentro: tentativas simultâneas passam juntas pelo passo 1, e sem esta conferência a sexta teria a senha
+        #    avaliada ou renovaria um bloqueio iniciado enquanto ela era calculada. Nada é recusado com a transação
+        #    aberta, para a devolução da vaga ser gravada em qualquer resultado.
+        token=None
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('DELETE FROM checking WHERE id=?',(slot,))
+            moment=clock()
+            old=self._attempts(db,bucket)
+            blocked=self._blocked(old,moment)
+            if blocked:pass
+            elif not valid:
+                # A quinta falha grava o fim do bloqueio. Quem está bloqueado não chega aqui, então esse prazo não é mais alterado.
+                count=old[0]+1 if old and old[1]>moment else 1
+                db.execute('INSERT INTO attempts VALUES(?,?,?) ON CONFLICT(bucket) DO UPDATE SET count=excluded.count,expires=excluded.expires',(bucket,count,moment+LOGIN_BLOCK_SECONDS))
             else:
                 db.execute('DELETE FROM attempts WHERE bucket=?',(bucket,))
-                db.execute('DELETE FROM sessions WHERE expires<=?',(now,))
+                db.execute('DELETE FROM sessions WHERE expires<=?',(moment,))
                 token=secrets.token_urlsafe(32)
-                db.execute('INSERT INTO sessions VALUES(?,?)',(hashlib.sha256(token.encode()).hexdigest(),now+SESSION_SECONDS))
-        if not valid:raise ValueError('Não foi possível entrar. Confira sua senha.')
+                db.execute('INSERT INTO sessions VALUES(?,?)',(hashlib.sha256(token.encode()).hexdigest(),moment+SESSION_SECONDS))
+        if blocked:raise ValueError(TOO_MANY_ATTEMPTS)
+        if not valid:raise ValueError(WRONG_PASSWORD)
         return token
     def valid(self,token,now=None):
         if not token or not isinstance(token,str) or len(token)>128:return False
@@ -171,7 +231,7 @@ class CloudApplication:
                     data=json.loads(raw)
                     if not isinstance(data,dict):raise ValueError('Envio inválido.')
                     if path=='/entrar' or (path=='/' and not owner):
-                        new_token=self.auth.login(data.get('password'),environ.get('REMOTE_ADDR','unknown'))
+                        new_token=self.auth.login(data.get('password'),client_address(environ))
                         request.respond({'ok':True},extra={'Set-Cookie':self.cookie(new_token)})
                     elif not owner:request.respond({'error':'Entre no seu painel para alterar registros.'},401)
                     elif path=='/sair':

@@ -59,7 +59,7 @@ async function undoCentral(result,before){
  for(const row of state.ledger){const old=before.ledger.find(r=>r.id===row.id);if(!old)row.status='cancelled';else if(old.revision!==row.revision)Object.assign(row,old,{revision:row.revision+1});}
  for(const job of state.schedule){const old=before.schedule.find(r=>r.id===job.id);if(old&&old.revision!==job.revision)Object.assign(job,old,{revision:job.revision+1});}
  updateEverywhere();
- try{const saved=await api('/api/action',{action:'undo',event_id:result.event_id,request_key:crypto.randomUUID()});state={...state,...saved.state};centralBusy=false;updateEverywhere();centralNotice('Ação desfeita. Valores restaurados.',{},current);}
+ try{const saved=await api('/api/action',{action:'undo',event_id:result.event_id,request_key:crypto.randomUUID()});state={...state,...saved.state};centralBusy=false;updateEverywhere();centralNotice('Ação desfeita. Valores restaurados.'+(saved.removed_workplace?' O local “'+saved.removed_workplace+'”, cadastrado junto, também saiu do cadastro.':''),{},current);}
  catch(error){state=current;centralBusy=false;updateEverywhere();toast(error.message,true);}
 }
 function paymentControls(row,compact=false){
@@ -111,7 +111,9 @@ function openPaymentEditor(row){
 }
 function scheduleControls(job){
  const root=node('div','payment-actions');const cmd=(action,extra={})=>centralCommand({entity:'agenda',action,id:job.id,revision:job.revision,...extra});
- if(job.date===state.date&&job.state==='confirmed'){root.append(centralButton(state.active_shift?'Ver turno':'Iniciar turno',()=>{if(state.active_shift)showView('agenda');else{selectedAgendaId=job.id;openProductShift();}},true));}
+ if(job.date===state.date&&MetaPresentation.agendaAwaitsShift(job)){root.append(centralButton(state.active_shift?'Ver turno':'Iniciar turno',()=>{if(state.active_shift)showView('agenda');else{selectedAgendaId=job.id;openProductShift();}},true));}
+ // Já pago antes do trabalho: só falta o turno. Editar ou cancelar a agenda não cabe mais; o recebimento é ajustado nos registros.
+ if(job.awaiting_shift){root.append(node('small','muted-note',job.date===state.date?'Já recebido. Inicie o turno para registrar o trabalho; nenhum valor novo entra a receber.':'Já recebido. No dia do trabalho, inicie o turno por aqui.'));return root;}
  if(job.date<state.date){root.append(centralButton('Registrar ganhos',()=>openAgendaEditor(job,true),true),centralButton('Não trabalhei',()=>cmd('cancel')));}
  else if(job.state==='possible')root.append(centralButton('Confirmar trabalho',()=>cmd('confirm'),true),centralButton('Definir local e valor',()=>openAgendaEditor(job)),centralButton('Descartar',()=>cmd('cancel')));
  else root.append(centralButton(job.start_time?'Editar horário':'Confirmar horário',()=>openAgendaEditor(job)),centralButton('Editar',()=>openAgendaEditor(job)));

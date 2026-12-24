@@ -27,6 +27,17 @@ Para restaurar: suspender escritas, guardar uma cópia do estado atual, restaura
 
 A portabilidade está documentada; uma migração real para outro provedor ainda não foi executada nem validada.
 
+## Limite de tentativas de senha
+
+Cinco senhas erradas vindas do mesmo endereço bloqueiam novas tentativas desse endereço por 15 minutos, contados da quinta falha. Tentativas feitas durante o bloqueio são recusadas sem conferir a senha e não mudam o prazo; passado o prazo, a senha correta volta a funcionar e a contagem recomeça. Sessões já abertas não são afetadas. O cálculo da senha acontece fora de qualquer transação de gravação do `access.sqlite3`; a gravação do resultado é curta e confere o limite de novo, para que tentativas simultâneas não passem de cinco.
+
+O endereço vem de uma única função, `client_address` em `cloud_app.py`, que hoje devolve `REMOTE_ADDR`. Pendência a conferir na hospedagem em uso, ainda não verificada:
+
+1. O que chega em `REMOTE_ADDR` nas requisições reais: o endereço do visitante ou o do proxy/balanceador da hospedagem. Se for o do proxy, todos os visitantes dividem a mesma contagem e cinco erros de qualquer pessoa bloqueiam a entrada do proprietário por 15 minutos, podendo ser repetidos a cada novo prazo.
+2. Nesse caso, qual cabeçalho o proxy preenche com o endereço real, se ele substitui ou apenas acrescenta ao valor enviado pelo visitante (e qual posição da lista é a confiável) e se a aplicação pode ser alcançada sem passar pelo proxy.
+
+Só depois dessa conferência trocar a origem do endereço, e somente em `client_address`. Não usar `X-Forwarded-For`, `X-Real-IP` ou `Forwarded` sem essa confirmação: um cabeçalho controlado pelo visitante permite escapar do limite a cada tentativa ou bloquear o endereço de outra pessoa.
+
 ## Ciclo mensal pelo painel
 
 Os botões de meta ficam no painel autenticado. No último dia do mês (America/Sao_Paulo), o proprietário pode encerrar esse mês e cadastrar o seguinte. Após a virada, o mês anterior ainda pode ser encerrado; o novo mês passa a vigente. Nenhum mês é encerrado automaticamente.
@@ -34,3 +45,16 @@ Os botões de meta ficam no painel autenticado. No último dia do mês (America/
 Encerrar grava somente metadados em `meta`: alvo, recebido em freelances, programado separado, resultado e horário da confirmação. É um retrato do momento, identificado como “No encerramento”; alterações financeiras posteriores continuam consultáveis em Registros. A criação de uma meta não cria renda nem duplica a contribuição ao objetivo geral. Meses fora do período da meta geral são recusados, sem mudar seu prazo de 31/12.
 
 Antes de confirmar criação, ajuste ou encerramento, o aplicativo faz backup consistente do SQLite em `data/backups/antes-meta-<id>.sqlite3`, com acesso restrito. A gravação é bloqueada se o backup falhar. Esses arquivos são privados e não devem ir para o GitHub. Para restaurar, guardar o estado atual, revisar as alterações posteriores e obter confirmação; preferir recuperar apenas os metadados da meta, sem substituir lançamentos mais recentes. O procedimento geral de restauração acima continua obrigatório.
+
+### Limpeza dos backups automáticos
+
+Para não esgotar o disco, o aplicativo mantém os 20 backups automáticos de metas criados por último e o último de cada mês, e remove os demais. O nome do arquivo não decide nada: cada backup que o aplicativo cria (`antes-meta-<código>.sqlite3` ou `antes-meta-geral-<código>.sqlite3`) é anotado no próprio banco, na tabela `meta`, sob a chave `auto_backup:<nome do arquivo>`, com a data e a hora da criação no horário de São Paulo, a ordem de criação (um contador), o tamanho e o sha256 do arquivo. A anotação é gravada junto com a alteração da meta, na mesma transação.
+
+- A limpeza só remove um arquivo que está anotado, existe em `data/backups` e ainda é o arquivo que o aplicativo gravou (mesmo tamanho e sha256). Ao remover um arquivo, remove também a anotação e registra o nome em `data/backups/backups-removidos.txt`. Anotação de arquivo que não está mais na pasta é descartada.
+- Nunca são removidos: cópias manuais (mesmo com o nome de um backup automático), backups automáticos criados antes de essa anotação existir ou anotados no formato anterior (só a data), o backup de uma operação que falhou e foi desfeita, um arquivo cujo conteúdo foi trocado mantendo o nome anotado, um arquivo recolocado com o nome de um backup que a limpeza já removeu, e qualquer outro arquivo da pasta. Nos dois últimos casos só a anotação é descartada. Esses arquivos ocupam disco até o proprietário decidir apagá-los manualmente.
+- "Criados por último" segue a ordem de criação anotada, não o relógio: se o relógio do servidor atrasar ou for corrigido, os backups realmente mais novos continuam entre os 20. O mês de cada backup vem da data anotada, contada no horário de São Paulo; a data de modificação do arquivo não é usada.
+- O backup da operação em curso nunca é removido, e uma falha na limpeza não impede a alteração da meta.
+
+`backups-removidos.txt` é uma lista de nomes, um por linha, sem dados financeiros. Ele fica fora do banco de propósito e não deve ser apagado nem restaurado junto com um banco antigo: é o que impede a limpeza de apagar de novo um arquivo que o proprietário recolocou.
+
+Para guardar um backup automático por tempo indeterminado, copie-o para fora de `data/backups` ou dê outro nome à cópia. Restaurar um banco antigo também restaura as anotações daquele momento: os backups criados depois dele deixam de estar anotados e passam a ser preservados, e os que estavam anotados naquele momento e continuam na pasta voltam a ser geridos pela limpeza. Uma cópia recolocada com o nome original de um backup que a limpeza já tinha removido é preservada. Limite conhecido: uma cópia idêntica recolocada com o nome de um backup ainda anotado que foi apagado à mão (e não pela limpeza) é tratada como o backup original; para guardá-la, use outro nome.
