@@ -481,6 +481,70 @@ const homeOrderChecks=async(page,check,label,width)=>{
  const again=await places();
  check(without!==before&&!without.includes('undefined')&&again===before,`${label}: "Próximos agendados" must follow the future entries ("${before}" → "${without}" → "${again}")`);
 };
+/* Issue #30, the computer "Início" (sketch approved on 24/12/2026): the overall goal on the left and, stacked on the right, "A receber agora",
+ * the month goal and "Próximos agendados", all on the first screen; the rest below as before. Read only: the buttons only change the screen,
+ * the "no payment due" case and the open chat are drawn in memory or on screen and drawn back. */
+const desktopHomeChecks=async(page,check,label,width)=>{
+ const read=()=>page.evaluate(()=>{
+  const {box,visible,within}=__qa,one=selector=>document.querySelector(selector),wrap=one('#desktop-home'),hero=one('.command-room'),side=one('.desktop-home-side');
+  if(!wrap||!side)return {missing:true};
+  scrollTo(0,0);
+  const screen={left:0,top:0,right:innerWidth,bottom:innerHeight},blocks=['#mobile-due','#desktop-month','#mobile-upcoming'].map(one),text=selector=>one(selector)?.textContent.trim()||'';
+  const heroBox=box(hero),sideBox=box(side),pad=parseFloat(getComputedStyle(hero).paddingRight);
+  const facts=['.goal-ring','#hero-guaranteed','#hero-uncovered','#hero-goal-days','#hero-goal-deadline','#hero-pocket','#hero-confirmed'];
+  const ring=box(one('.goal-ring')),percent=one('#ring-percent'),range=document.createRange();range.selectNodeContents(percent);const number=range.getBoundingClientRect();
+  return {heroIn:wrap.contains(hero)&&hero.parentElement===wrap,sideRight:sideBox.left>=heroBox.right,level:Math.abs(sideBox.top-heroBox.top),
+   stacked:blocks.every(Boolean)&&blocks.every(block=>block.parentElement===side)&&blocks.slice(1).every((block,index)=>box(block).top>=box(blocks[index]).bottom),
+   firstScreen:blocks.concat([hero]).filter(visible).every(block=>within(box(block),screen)),
+   facts:facts.filter(selector=>!(visible(one(selector))&&within(box(one(selector)),heroBox)&&within(box(one(selector)),screen))),
+   fit:box(one('#hero-guaranteed')).right<=heroBox.right-pad+.5&&number.left>=ring.left&&number.right<=ring.right,
+   gone:visible(one('.command-room .next-step'))||hero.contains(one('.command-sprint')),
+   due:{title:text('#mobile-due h2'),count:text('#mobile-due .pill'),total:text('#mobile-due .mobile-due-total'),expected:cash(state.due.reduce((total,row)=>total+row.amount_cents,0)),rows:state.due.length,note:text('#mobile-due .mobile-due-note'),button:text('#mobile-due>.button')},
+   month:{title:text('#desktop-month h2'),inside:one('#desktop-month').contains(one('#hero-sprint-gap'))&&one('#desktop-month').contains(one('#hero-month-received')),gap:text('#hero-sprint-gap'),bar:visible(one('#desktop-month .track')),
+    legend:text('#desktop-month-legend'),cash:text('#month-cash'),pending:text('#month-pending')},
+   upcoming:{title:text('#mobile-upcoming h2'),items:[...document.querySelectorAll('#mobile-upcoming li>span')].map(span=>span.textContent),agenda:text('#mobile-upcoming>.button'),level:Math.abs(box(one('#mobile-upcoming>.button')).top-box(one('#mobile-upcoming h2')).top)<=24},
+   below:!!(wrap.compareDocumentPosition(one('#month-closing'))&Node.DOCUMENT_POSITION_FOLLOWING)&&box(one('.dashboard')).top>=Math.max(heroBox.bottom,sideBox.bottom)&&one('.dashboard').contains(one('.monthly-panel'))&&visible(one('#month-cash')),
+   small:[...side.querySelectorAll('*')].filter(e=>visible(e)&&[...e.childNodes].some(n=>n.nodeType===3&&n.textContent.trim().length>1)&&parseFloat(getComputedStyle(e).fontSize)<12).map(e=>e.textContent.trim().slice(0,30)),
+   page:document.documentElement.scrollWidth,screen:innerWidth};
+ });
+ const home=await read();
+ check(!home.missing,`${label}: the computer home (#desktop-home and its right column) is missing`);
+ if(home.missing)return;
+ check(home.heroIn&&home.sideRight&&home.level<=1&&home.stacked,`${label}: the overall goal must be on the left and "A receber agora", the month goal and "Próximos agendados" stacked on the right (${JSON.stringify({heroIn:home.heroIn,sideRight:home.sideRight,level:home.level,stacked:home.stacked})})`);
+ check(home.firstScreen,`${label}: the overall goal and the three blocks on the right must fit the first screen`);
+ check(home.facts.length===0,`${label}: ring, amount, what is missing, days left, deadline, in the pocket and to receive must show in the hero, on the first screen (missing: ${home.facts.join(', ')})`);
+ check(home.fit,`${label}: the amount and the percentage of the ring must fit the narrower hero`);
+ check(!home.gone,`${label}: the month bar and the next action must leave the hero`);
+ check(home.due.rows>=2&&home.due.title==='A receber agora'&&home.due.total===home.due.expected&&home.due.count.startsWith(home.due.rows+' ')&&home.due.note.length>0&&home.due.button==='Conferir e confirmar',`${label}: "A receber agora" must sum the payments due (${JSON.stringify(home.due)})`);
+ check(home.month.title==='Meta do mês'&&home.month.inside&&home.month.bar&&home.month.gap.includes('R$')&&home.month.legend.includes(home.month.cash)&&home.month.legend.includes(home.month.pending),`${label}: the month card must show what is missing, the bar, received and to receive (${JSON.stringify(home.month)})`);
+ const expected=await page.evaluate(()=>{const active=job=>!['cancelled','worked'].includes(job.state);return [...state.schedule.filter(job=>job.date>=state.date&&active(job)).map(job=>({date:job.date,time:job.start_time||'',place:job.place||'Local a definir'})),...state.ledger.filter(row=>['pending','scheduled'].includes(row.status)&&row.work_on&&row.work_on>=state.date&&!state.schedule.some(job=>job.entry_id===row.id&&active(job))).map(row=>({date:row.work_on,time:'',place:row.source}))].sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time)).slice(0,3).map(job=>job.place);});
+ check(home.upcoming.title==='Próximos agendados'&&home.upcoming.items.join(' | ')===expected.join(' | ')&&home.upcoming.items.length===3&&home.upcoming.agenda==='Ver agenda'&&home.upcoming.level,`${label}: "Próximos agendados" must list the next three jobs, with "Ver agenda" beside the title ("${home.upcoming.items.join(' | ')}", expected "${expected.join(' | ')}")`);
+ check(home.below,`${label}: the histories, the month goal panel and the rest must stay below the first screen blocks`);
+ check(home.small.length===0,`${label}: text under 12 px in the right column (${home.small.join(', ')})`);
+ check(home.page<=home.screen+1,`${label}: horizontal scrolling (page ${home.page} px)`);
+ // The two buttons only change the screen.
+ await page.locator('#mobile-due>.button').click();
+ check(await page.evaluate(()=>document.body.dataset.view)==='confirmations',`${label}: "Conferir e confirmar" must open the confirmations`);
+ await page.locator('.view-nav [data-open-view="home"]').click();
+ await page.locator('#mobile-upcoming>.button').click();
+ check(await page.evaluate(()=>document.body.dataset.view==='agenda'&&!__qa.visible(document.querySelector('#desktop-home'))),`${label}: "Ver agenda" must open the agenda, where the computer home is not shown`);
+ await page.locator('.view-nav [data-open-view="home"]').click();
+ const settle=()=>page.evaluate(()=>new Promise(resolve=>setTimeout(resolve,0)));
+ // With no payment due the block disappears and the month goal goes up to the top of the column; drawn in memory only.
+ const monthTop=await page.evaluate(()=>Math.round(__qa.box(document.querySelector('#desktop-month')).top));
+ await page.evaluate(()=>{window.__due=state.due;state.due=[];render();});await settle();
+ const none=await page.evaluate(()=>({due:__qa.visible(document.querySelector('#mobile-due')),month:Math.round(__qa.box(document.querySelector('#desktop-month')).top),side:Math.round(__qa.box(document.querySelector('.desktop-home-side')).top)}));
+ await page.evaluate(()=>{state.due=window.__due;delete window.__due;render();});await settle();
+ check(!none.due&&none.month===none.side&&none.month<monthTop,`${label}: with no payment due "A receber agora" must disappear and the month goal go up (${JSON.stringify(none)})`);
+ check((await read()).due.total===home.due.total,`${label}: "A receber agora" must come back with the payments due`);
+ if(width>=1200){
+  // Chat open beside the page: the hero numbers still fit, nothing is cut.
+  await page.locator('#open-assistant').click();await page.waitForTimeout(100);
+  const open=await read();
+  check(open.fit&&open.facts.length===0&&open.page<=open.screen+1,`${label}: with the chat open the hero must still show everything, uncut (${JSON.stringify({fit:open.fit,facts:open.facts,page:open.page})})`);
+  await page.locator('#close-assistant').click();
+ }
+};
 /* "Empresas e ajustes": "Sair" and the layout toggle in a block of their own, the first of the screen. */
 const accountChecks=async(page,check,label)=>{
  const block=await page.evaluate(()=>{
@@ -495,7 +559,7 @@ const accountChecks=async(page,check,label)=>{
  check(block.exit&&block.exit.height>=48&&block.exit.width>=48&&block.exit.hit,`${label}: "Sair" must be a 48 px button in the block (${JSON.stringify(block.exit)})`);
  check(block.inside&&block.toggle&&block.exit&&Math.max(block.exit.left-block.toggle.right,block.exit.top-block.toggle.bottom)>=8,`${label}: the two buttons must sit inside the block, at least 8 px apart`);
 };
-/* "Sair" and "Descartar" ask first on the phone. The request that would follow is held by the test page (never reaches the
+/* "Sair" and "Descartar" ask first, on the phone and on the computer. The request that would follow is held by the test page (never reaches the
  * server, so writes stays 0) and counted: none before the confirmation, exactly one after it. */
 const askState=page=>page.evaluate(()=>{
  const dialog=document.querySelector('#mobile-confirm-dialog');if(!dialog)return {open:false,buttons:[],heights:[]};
@@ -520,13 +584,6 @@ const askChecks=async(page,check,label,trigger,count,expected)=>{
  check(count()===before+1,`${label}: the confirmed action must be sent exactly once (${count()-before})`);
 };
 const EXIT_COPY={title:'Sair da sua conta?',yes:'Sair',no:'Continuar no painel'},DISCARD_COPY={title:'Descartar esta proposta?',yes:'Descartar proposta',no:'Manter proposta'};
-/* The computer is unchanged: "Sair" and "Descartar" act at once, with no confirmation. */
-const immediateChecks=async(page,check,label,trigger,count,what)=>{
- const before=count();
- await trigger.click();
- check(await until(()=>count()===before+1)&&await page.evaluate(()=>!document.querySelector('#mobile-confirm-dialog')),`${label}: on the computer ${what} must act at once, with no confirmation (${count()-before} request(s))`);
- await hideNotice(page);
-};
 /* The toggle lives in "Empresas e ajustes" while the phone layout is on; afterwards the test goes back to "Início". */
 const switchMode=async page=>{
  if(await page.evaluate(()=>!!document.querySelector('#mobile-account #display-mode-toggle')))await page.locator('.view-nav [data-open-view="settings"]').click();
@@ -813,6 +870,7 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
     }
    }
    if(view==='records')await menuBehaviourChecks(page,check,`${label} records`,mobile,width);
+   if(!mobile&&view==='home')await desktopHomeChecks(page,check,`${label} home`,width);
   }
   if(mobile){
    // "Esperando você" (confirmations) is not a tab: it opens from the pending count in the header.
@@ -989,7 +1047,9 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
    check(await page.evaluate(()=>document.activeElement?.id)==='message-input',`${label}: tapping the message field must focus it`);
   }else{
    check(focus.field,`${label}: on the computer the chat still focuses the message field`);
-   await immediateChecks(page,check,label,page.locator('#messages .proposal-actions button',{hasText:'Descartar'}),()=>held.discard,'"Descartar"');
+   // Issue #30: "Descartar" asks first on the computer too, with the same words as on the phone.
+   await askChecks(page,check,`${label} "Descartar" in the chat`,page.locator('#messages .proposal-actions button',{hasText:'Descartar'}),()=>held.discard,DISCARD_COPY);
+   check(await page.locator('#messages .proposal-actions button',{hasText:'Descartar'}).count()===1,`${label}: the proposal must still be in the chat after the held request`);
   }
   await page.locator('#message-input').fill('Mensagem fictícia, sem envio');
   if(mobile){
@@ -1002,10 +1062,12 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
   assert.deepEqual(await visibleWidths(page),[],`${label}: assistant fits`);
   await page.locator('#close-assistant').click();
   if(!mobile){
-   // The computer header keeps "Sair" and the layout toggle where they were, and "Sair" acts at once.
-   const place=await page.evaluate(()=>{const exit=[...document.querySelectorAll('.top-actions>button:not([id])')].find(button=>button.textContent.trim()==='Sair'),toggle=document.querySelector('#display-mode-toggle');return {exit:!!exit&&__qa.visible(exit),toggle:toggle.parentElement.className+'|'+getComputedStyle(toggle).position,chat:document.querySelector('#open-assistant').textContent+'|'+(document.querySelector('#open-assistant').getAttribute('aria-label')||''),extra:document.querySelectorAll('[id^="mobile-"],[class*="mobile-home"],[class*="mobile-month"]').length};});
-   check(place.exit&&place.toggle==='topbar|fixed'&&place.chat==='IA sob consulta|'&&place.extra===0,`${label}: the computer header and page must be untouched (${JSON.stringify(place)})`);
-   await immediateChecks(page,check,label,page.locator('.top-actions>button:not([id])',{hasText:'Sair'}),()=>held.exit,'"Sair"');
+   // The computer header keeps "Sair" and the layout toggle where they were; of the phone home only the two blocks the computer reuses exist.
+   const place=await page.evaluate(()=>{const exit=[...document.querySelectorAll('.top-actions>button:not([id])')].find(button=>button.textContent.trim()==='Sair'),toggle=document.querySelector('#display-mode-toggle');return {exit:!!exit&&__qa.visible(exit),toggle:toggle.parentElement.className+'|'+getComputedStyle(toggle).position,chat:document.querySelector('#open-assistant').textContent+'|'+(document.querySelector('#open-assistant').getAttribute('aria-label')||''),extra:[...document.querySelectorAll('[id^="mobile-"],[class*="mobile-home-fold"],[class*="mobile-month"],.mobile-goal-details')].map(e=>e.id||e.className).join(' ')};});
+   check(place.exit&&place.toggle==='topbar|fixed'&&place.chat==='IA sob consulta|'&&place.extra==='mobile-due mobile-due-title mobile-upcoming mobile-upcoming-title',`${label}: the computer header must be untouched and only the computer home blocks must exist (${JSON.stringify(place)})`);
+   // Issue #30: "Sair" asks first on the computer too.
+   await askChecks(page,check,`${label} "Sair"`,page.locator('.top-actions>button:not([id])',{hasText:'Sair'}),()=>held.exit,EXIT_COPY);
+   check(await page.locator('html').getAttribute('data-display-mode')==='desktop',`${label}: the confirmation of "Sair" must leave the computer layout as it was`);
   }
   const original=await page.evaluate(()=>({ledger:state.ledger,received:state.received_cents,pending:state.pending_cents,mapped:state.mapped_cents,monthly:state.monthly_pending_cents}));
   await switchMode(page);
@@ -1020,13 +1082,13 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
   check(swapped.chart===(other==='mobile'?'0 0 320 236':'0 0 760 280'),`${label}: chart after switching to ${other} uses "${swapped.chart}"`);
   // The histories go back to their place after the hero and (M25-23) the pay rule is a bare paragraph again.
   check(swapped.shift===(other==='mobile'?'details.mobile-shift-help':'p.muted-note'),`${label}: shift help after switching to ${other} is "${swapped.shift}"`);
-  check(swapped.histories===(other==='mobile'?'mobile-fold-history>summary mobile-fold-history>month-closing':'main>hero main>month-closing'),`${label}: histories after switching to ${other} are "${swapped.histories}"`);
+  check(swapped.histories===(other==='mobile'?'mobile-fold-history>summary mobile-fold-history>month-closing':'main>desktop-home main>month-closing'),`${label}: histories after switching to ${other} are "${swapped.histories}"`);
   // Decisions of 24/12/2026 undo themselves too: blocks and folds of the phone home, "Sair" and the toggle, the chat label.
-  check(swapped.home===(other==='mobile'?'7|2|mobile-month-more mobile-month-more mobile-fold-achievements mobile-fold-summary mobile-fold-summary mobile-fold-summary':'0|0|monthly-panel monthly-panel dashboard dashboard dashboard dashboard'),`${label}: phone home after switching to ${other} is "${swapped.home}"`);
+  check(swapped.home===(other==='mobile'?'7|2|mobile-month-more mobile-month-more mobile-fold-achievements mobile-fold-summary mobile-fold-summary mobile-fold-summary':'2|0|monthly-panel monthly-panel dashboard dashboard dashboard dashboard'),`${label}: phone home after switching to ${other} is "${swapped.home}"`);
   check(swapped.account===(other==='mobile'?'mobile-account mobile-account':'topbar top-actions'),`${label}: the toggle and "Sair" after switching to ${other} are in "${swapped.account}"`);
   check(swapped.chat===(other==='mobile'?'Chat|Chat · IA sob consulta':'IA sob consulta|'),`${label}: chat button after switching to ${other} is "${swapped.chat}"`);
   check(swapped.tab===(other==='mobile'?'Ajustes|Empresas e ajustes':'Empresas e ajustes|'),`${label}: fifth tab after switching to ${other} is "${swapped.tab}"`);
-  check((other==='mobile'?/command-progress command-sprint next-step mobile-goal-details$/:/command-progress command-sprint next-step$/).test(swapped.hero),`${label}: hero order after switching to ${other} is "${swapped.hero}"`);
+  check((other==='mobile'?/command-progress command-sprint next-step mobile-goal-details$/:/command-progress next-step$/).test(swapped.hero),`${label}: hero order after switching to ${other} is "${swapped.hero}"`);
   await switchMode(page);
   assert.equal(await page.locator('html').getAttribute('data-display-mode'),mode);
   assert.equal(await page.locator('#hero-guaranteed').innerText(),financial);

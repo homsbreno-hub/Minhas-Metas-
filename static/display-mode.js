@@ -1,21 +1,41 @@
-/* Owner interface only. This preference never reads or writes financial data. */
+/* Owner interface only. It arranges the screen for the phone or the computer; it reads the data the page already has to summarise it and never writes financial data. */
 (function () {
  'use strict';
  const key='meta-ui:display-mode';
  function readMode(storage,narrow=false){try{const saved=storage.getItem(key);if(saved==='mobile'||saved==='desktop')return saved;}catch{}return narrow?'mobile':'desktop';}
  function writeMode(storage,value){try{storage.setItem(key,value);return true;}catch{return false;}}
- if(typeof module==='object'&&module.exports)module.exports={readMode,writeMode};
+ const money=cents=>new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(cents/100);
+ /* What "A receber agora" says about the payments due (state.due: forecast date reached, not confirmed). Read only; the same on the phone and on the computer. */
+ function dueSummary(rows){
+  const names=[...new Set(rows.map(row=>row.source))];
+  return {count:rows.length+(rows.length===1?' pagamento':' pagamentos'),total:money(rows.reduce((total,row)=>total+row.amount_cents,0)),
+   note:names.slice(0,2).join(names.length===2?' e ':', ')+(names.length>2?' e mais '+(names.length-2):'')+' · esperando sua confirmação'};
+ }
+ /* The three next jobs of "Próximos agendados": the same two lists the agenda shows under "Próximos freelances", jobs of the agenda and future work registered as an entry (app.js renderPlaces), with the same filters. Read only. */
+ function upcomingLines(data){
+  if(!data)return [];
+  const active=job=>!['cancelled','worked'].includes(job.state),schedule=data.schedule||[];
+  const when=(date,time)=>new Date(date+'T12:00:00').toLocaleDateString('pt-BR',{weekday:'short',day:'2-digit',month:'2-digit'})+(time?' · '+time:'');
+  const jobs=schedule.filter(job=>job.date>=data.date&&active(job)).map(job=>{
+   const place=(data.workplaces||[]).find(item=>item.id===job.workplace_id);
+   return {date:job.date,time:job.start_time||'',when:when(job.date,job.start_time),place:job.place||'Local a definir',possible:job.state==='possible',
+    value:job.agreed_cents?money(job.agreed_cents):place?.amount_cents?money(place.amount_cents)+(place.mode==='hourly'?'/h':'/turno'):'Valor a combinar'};
+  });
+  const entries=(data.ledger||[]).filter(row=>['pending','scheduled'].includes(row.status)&&row.work_on&&row.work_on>=data.date&&!schedule.some(job=>job.entry_id===row.id&&active(job)))
+   .map(row=>({date:row.work_on,time:'',when:when(row.work_on),place:row.source,possible:false,value:money(row.amount_cents)}));
+  return [...jobs,...entries].sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time)).slice(0,3).map(({when,place,possible,value})=>({when,place,possible,value}));
+ }
+ if(typeof module==='object'&&module.exports)module.exports={readMode,writeMode,dueSummary,upcomingLines};
  if(typeof document==='undefined')return;
  const root=document.documentElement,viewport=document.querySelector('meta[name="viewport"]');
  const originalViewport=viewport?.content;
  const narrow=window.matchMedia('(max-width: 1023px)').matches;
  let mode;try{mode=readMode(window.localStorage,narrow);}catch{mode=narrow?'mobile':'desktop';}
- const mediaRules=new Map();let toggle,details,moved=[],breakdowns=[],pendingLabel=null,navLabel=null,filterDetails=null,filterMarker=null,shiftHelpOpen=false,homeParts=[],account=null,accountMoved=[],exitButton=null,chatLabel=null,askBox=null,passing=null;
+ const mediaRules=new Map();let toggle,details,moved=[],breakdowns=[],pendingLabel=null,navLabel=null,filterDetails=null,filterMarker=null,shiftHelpOpen=false,homeParts=[],desktopHome=null,account=null,accountMoved=[],exitButton=null,chatLabel=null,askBox=null,passing=null;
  /* The public page (body.public-access) has no "Sair" and no settings tab: the owner-only arrangements below leave it as it was. */
  const owner=()=>!document.body.classList.contains('public-access');
  const make=(tag,className,text)=>{const element=document.createElement(tag);if(className)element.className=className;if(text!==undefined)element.textContent=text;return element;};
- const money=cents=>new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(cents/100);
- /* Moves an element into a phone-only container and leaves a marker in its place; restoreDetails() brings it back. */
+ /* Moves an element into a container of one layout (phone or computer) and leaves a marker in its place; restoreDetails() brings it back. */
  const lift=(element,target)=>{const marker=document.createComment('mobile-detail-position');element.before(marker);moved.push({element,marker});target.append(element);};
  function adaptLegacyMedia(){
   for(const sheet of document.styleSheets){
@@ -91,12 +111,17 @@
   }else{const help=box.querySelector(':scope>details.mobile-shift-help'),note=help?.querySelector(':scope>p');if(note)help.replaceWith(note);else help?.remove();}
  }
  /* Owner's "Início" on the phone (decision of 24/12/2026), top to bottom: overall goal (the hero), "A receber agora", month goal, "Próximos agendados" and, folded, achievements, histories and the consolidated view. The two new blocks are created here and filled by syncHome(); existing panels move with markers. restoreDetails() undoes all of it. */
- function buildHome(){
-  const monthly=document.querySelector('.dashboard>.monthly-panel');if(!monthly)return;
-  const away=(document.body.dataset.view||'home')!=='home';
-  const part=(element,id)=>{element.id=id;element.dataset.view='home';element.hidden=away;homeParts.push(element);return element;};
+ /* A part of "Início" that exists only while a layout arranges it: shown with the other "Início" panels, removed by restoreDetails(). */
+ const part=(element,id)=>{element.id=id;element.dataset.view='home';element.hidden=(document.body.dataset.view||'home')!=='home';homeParts.push(element);return element;};
+ /* "A receber agora" and "Próximos agendados", empty: syncHome() fills them. The phone (buildHome) and the computer (buildDesktopHome) place the same two blocks; their names come from the phone, where they started. */
+ function homeBlocks(){
   const due=part(make('section','panel mobile-home-block is-empty'),'mobile-due'),upcoming=part(make('section','panel mobile-home-block'),'mobile-upcoming');
   due.setAttribute('aria-labelledby','mobile-due-title');upcoming.setAttribute('aria-labelledby','mobile-upcoming-title');
+  return {due,upcoming};
+ }
+ function buildHome(){
+  const monthly=document.querySelector('.dashboard>.monthly-panel');if(!monthly)return;
+  const {due,upcoming}=homeBlocks();
   monthly.before(due);monthly.after(upcoming);
   let last=upcoming;
   for(const [id,label,selectors] of [['mobile-fold-achievements','Conquistas',['#achievements']],['mobile-fold-history','Históricos das metas',['#month-closing','#general-history']],['mobile-fold-summary','Consolidado da meta',['.dashboard>.section-title[data-view="home"]','.dashboard>.metrics','.dashboard>.status-key','.dashboard>.overall-panel','.dashboard>.goal-journey']]]){
@@ -113,9 +138,26 @@
   }
   syncHome();
  }
- /* Fills the phone-only blocks of "Início" from the data the page already has (read only). Runs when the lists it mirrors are drawn again. */
+ /* Owner's "Início" on the computer (issue #30, sketch approved on 24/12/2026), on the first screen: the overall goal on the left (the hero
+  * keeps ring, amount, what is missing, days left and deadline, in the pocket and to receive) and, stacked on the right, "A receber agora",
+  * the month goal (the bar of the hero moves into its own card) and "Próximos agendados". The next action leaves the hero: "A receber agora"
+  * does its job. Everything below the hero stays as it was. restoreDetails() undoes it. */
+ function buildDesktopHome(){
+  const hero=document.querySelector('main>.command-room'),sprint=hero?.querySelector('.command-sprint');
+  if(desktopHome||!owner()||!hero||!sprint)return;
+  desktopHome=part(make('div','desktop-home'),'desktop-home');hero.before(desktopHome);lift(hero,desktopHome);
+  const side=make('div','desktop-home-side'),{due,upcoming}=homeBlocks(),month=part(make('section','panel mobile-home-block desktop-month'),'desktop-month');
+  const head=make('div','section-title'),title=make('h2','','Meta do mês'),legend=make('div','legend desktop-month-legend');
+  title.id='desktop-month-title';month.setAttribute('aria-labelledby',title.id);legend.id='desktop-month-legend';head.append(title);month.append(head);
+  // The sentence that ties the month goal to the overall goal stays in the hero, under the action plan.
+  const relationship=sprint.querySelector('.goal-relationship'),numbers=hero.querySelector('.command-numbers');if(relationship&&numbers)lift(relationship,numbers);
+  lift(sprint,month);sprint.querySelector('.track')?.after(legend);homeParts.push(legend);
+  side.append(due,month,upcoming);desktopHome.append(side);
+  syncHome();
+ }
+ /* Fills the blocks of "Início" (phone or computer) from the data the page already has (read only). Runs when the lists it mirrors are drawn again. */
  function syncHome(){
-  if(mode!=='mobile'||!homeParts.length)return;
+  if(!homeParts.length)return;
   let data=null;try{if(typeof state==='object')data=state;}catch{}
   const fresh=(box,value)=>{const key=JSON.stringify(value);if(box.dataset.key===key)return false;box.dataset.key=key;return true;};
   const due=document.getElementById('mobile-due'),upcoming=document.getElementById('mobile-upcoming');
@@ -124,25 +166,15 @@
    if(fresh(due,rows.map(row=>[row.id,row.source,row.amount_cents]))){
     due.classList.toggle('is-empty',!rows.length);due.replaceChildren();
     if(rows.length){
-     const head=make('div','section-title'),title=make('h2','','A receber agora'),names=[...new Set(rows.map(row=>row.source))],open=make('button','button primary','Conferir e confirmar');
-     title.id='mobile-due-title';head.append(title,make('span','pill status-attention',rows.length+(rows.length===1?' pagamento':' pagamentos')));
+     const head=make('div','section-title'),title=make('h2','','A receber agora'),summary=dueSummary(rows),open=make('button','button primary','Conferir e confirmar');
+     title.id='mobile-due-title';head.append(title,make('span','pill status-attention',summary.count));
      open.type='button';open.addEventListener('click',()=>document.getElementById('pending-badge')?.click());
-     due.append(head,make('strong','mobile-due-total',money(rows.reduce((total,row)=>total+row.amount_cents,0))),make('p','mobile-due-note',names.slice(0,2).join(names.length===2?' e ':', ')+(names.length>2?' e mais '+(names.length-2):'')+' · esperando sua confirmação'),open);
+     due.append(head,make('strong','mobile-due-total',summary.total),make('p','mobile-due-note',summary.note),open);
     }
    }
   }
   if(upcoming){
-   // The same two lists the agenda shows under "Próximos freelances": jobs of the agenda and future work registered as an entry (app.js renderPlaces), with the same filters.
-   const active=job=>!['cancelled','worked'].includes(job.state),schedule=data?.schedule||[];
-   const when=(date,time)=>new Date(date+'T12:00:00').toLocaleDateString('pt-BR',{weekday:'short',day:'2-digit',month:'2-digit'})+(time?' · '+time:'');
-   const jobs=data?schedule.filter(job=>job.date>=data.date&&active(job)).map(job=>{
-    const place=(data.workplaces||[]).find(item=>item.id===job.workplace_id);
-    return {date:job.date,time:job.start_time||'',when:when(job.date,job.start_time),place:job.place||'Local a definir',possible:job.state==='possible',
-     value:job.agreed_cents?money(job.agreed_cents):place?.amount_cents?money(place.amount_cents)+(place.mode==='hourly'?'/h':'/turno'):'Valor a combinar'};
-   }):[];
-   const entries=data?(data.ledger||[]).filter(row=>['pending','scheduled'].includes(row.status)&&row.work_on&&row.work_on>=data.date&&!schedule.some(job=>job.entry_id===row.id&&active(job)))
-    .map(row=>({date:row.work_on,time:'',when:when(row.work_on),place:row.source,possible:false,value:money(row.amount_cents)})):[];
-   const lines=[...jobs,...entries].sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time)).slice(0,3).map(({when,place,possible,value})=>({when,place,possible,value}));
+   const lines=upcomingLines(data);
    if(fresh(upcoming,[!!data,lines])){
     const head=make('div','section-title'),title=make('h2','','Próximos agendados'),agenda=make('button','button','Ver agenda');
     title.id='mobile-upcoming-title';head.append(title);upcoming.replaceChildren(head);
@@ -154,6 +186,12 @@
   // What is missing in the month: the same sentence the hero shows on the computer.
   const gap=document.getElementById('mobile-month-gap');
   if(gap){const left=document.getElementById('hero-sprint-gap')?.textContent||'',days=(document.getElementById('hero-sprint-title')?.textContent||'').split(' · ')[1];gap.textContent=left&&left!=='—'?left+(days?' · '+days:''):'';}
+  // Computer: the month card repeats, under its bar, the received and to receive amounts of the month goal panel below.
+  const legend=document.getElementById('desktop-month-legend');
+  if(legend){
+   const amounts=['month-cash','month-pending'].map(id=>document.getElementById(id)?.textContent||'—');
+   if(fresh(legend,amounts)){legend.replaceChildren();for(const [index,label] of ['Recebido','Confirmado a receber'].entries()){const item=make('span'),value=make('b','',amounts[index]);item.append(make('i','dot '+(index?'confirmed-dot':'received-dot')),label,value);legend.append(item);}}
+  }
   // A folded line says when something inside waits for the person.
   const hint=(id,text)=>{const element=document.querySelector('#'+id+' .mobile-fold-hint');if(element&&element.textContent!==text)element.textContent=text;};
   const closing=document.querySelectorAll('#month-closing>.button').length,waiting=document.querySelectorAll('#general-actions>.button.primary');
@@ -181,7 +219,7 @@
    breakdowns.push({span,children:[...span.childNodes]});const label=document.createElement('small');label.textContent=index===0?'No bolso':'A receber';span.replaceChildren(value,label);
   }
  }
- function restoreDetails(){for(const {span,children} of breakdowns)span.replaceChildren(...children);breakdowns=[];for(const {element,marker} of moved){marker.before(element);marker.remove();}moved=[];for(const part of homeParts)part.remove();homeParts=[];details?.remove();details=null;}
+ function restoreDetails(){for(const {span,children} of breakdowns)span.replaceChildren(...children);breakdowns=[];for(const {element,marker} of moved){marker.before(element);marker.remove();}moved=[];for(const element of homeParts)element.remove();homeParts=[];desktopHome=null;details?.remove();details=null;}
  /* Owner's phone header (decision of 24/12/2026) keeps the brand, the chat and the pending count on one line: "Sair" and this toggle go to a block of their own at the top of "Empresas e ajustes". restoreAccount() puts both back where the markers are. */
  function moveAccount(){
   if(account||!toggle||!owner())return;
@@ -192,7 +230,7 @@
   for(const element of [toggle,exitButton]){if(!element)continue;const marker=document.createComment('mobile-account-position');element.before(marker);accountMoved.push({element,marker});account.append(element);}
  }
  function restoreAccount(){for(const {element,marker} of accountMoved){marker.before(element);marker.remove();}accountMoved=[];exitButton=null;account?.remove();account=null;}
- /* Phone only (decision of 24/12/2026): "Sair" and "Descartar" (assistant's proposal) ask first. The dialog exists only while it is open. */
+ /* Phone and computer (decisions of 24/12/2026): "Sair" and "Descartar" (assistant's proposal) ask first. The dialog exists only while it is open. */
  function closeAsk(){
   if(!askBox)return;const box=askBox,notice=document.getElementById('toast');askBox=null;
   if(notice&&box.contains(notice))document.body.append(notice);
@@ -219,7 +257,7 @@
  }
  function activate(value,persist=false){
   mode=value;root.dataset.displayMode=mode;setViewport();adaptLegacyMedia();
-  if(document.body){if(mode==='mobile'){addDetails();collapseFilters();moveAccount();}else{restoreDetails();restoreFilters();restoreAccount();closeAsk();}compactPending();compactNav();compactChat();compactShiftHelp();renderToggle();}
+  if(document.body){if(mode==='mobile'){if(desktopHome)restoreDetails();addDetails();collapseFilters();moveAccount();}else{restoreDetails();restoreFilters();restoreAccount();buildDesktopHome();}compactPending();compactNav();compactChat();compactShiftHelp();renderToggle();}
   if(persist){try{writeMode(window.localStorage,mode);}catch{}requestAnimationFrame(()=>window.scrollTo({top:0,left:0,behavior:'instant'}));}
  }
  activate(mode);
@@ -258,11 +296,11 @@
   if(!panel||panel.hidden||document.activeElement?.id!=='message-input')return;
   panel.tabIndex=-1;panel.addEventListener('blur',()=>panel.removeAttribute('tabindex'),{once:true});panel.focus({preventScroll:true});
  });
- /* Phone only: the tap on "Sair" or on "Descartar" of a proposal is held here, before the button hears it, and the confirmation opens. Confirming repeats the tap, which then goes through. */
+ /* Phone and computer: the tap (or click) on "Sair" or on "Descartar" of a proposal is held here, before the button hears it, and the confirmation opens. Confirming repeats the tap, which then goes through. On the computer "Sair" is still in the header. */
+ const isExit=button=>button===exitButton||(!button.id&&button.parentElement?.classList.contains('top-actions')&&button.textContent.trim()==='Sair');
  document.addEventListener('click',event=>{
-  if(root.dataset.displayMode!=='mobile')return;
   const button=event.target.closest?.('button');if(!button||button===passing)return;
-  const copy=button===exitButton?{title:'Sair da sua conta?',text:'Para voltar ao painel será preciso entrar de novo com sua senha.',yes:'Sair',no:'Continuar no painel'}
+  const copy=isExit(button)?{title:'Sair da sua conta?',text:'Para voltar ao painel será preciso entrar de novo com sua senha.',yes:'Sair',no:'Continuar no painel'}
    :button.parentElement?.classList.contains('proposal-actions')&&button.textContent.trim()==='Descartar'?{title:'Descartar esta proposta?',text:'A sugestão do assistente sai da lista e nada é registrado nas suas metas.',yes:'Descartar proposta',no:'Manter proposta'}:null;
   if(!copy)return;
   event.preventDefault();event.stopImmediatePropagation();ask(button,copy);

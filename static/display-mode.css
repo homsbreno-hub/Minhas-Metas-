@@ -532,3 +532,71 @@ html[data-display-mode="mobile"][data-notice-in-chat="true"] body.assistant-open
 html[data-display-mode="mobile"][data-compact-viewport="true"] .chat-panel .chat-note{display:flex;align-items:center;gap:8px;padding-top:4px;padding-bottom:4px;flex-shrink:0}
 html[data-display-mode="mobile"][data-compact-viewport="true"] .chat-panel .chat-note>span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 html[data-display-mode="mobile"][data-compact-viewport="true"] .chat-panel .chat-note .button{flex-shrink:0}
+/* Issue #30: Início do computador (esboço aprovado em 24/12/2026). Na primeira tela, a meta geral à esquerda e, empilhados à direita, "A receber agora", a meta do mês e "Próximos agendados"; o restante segue abaixo como antes. display-mode.js monta o bloco só no painel do dono no computador: o celular e a consulta pública não mudam. */
+html[data-display-mode="desktop"] .desktop-home{max-width:1392px;margin:var(--space-1) auto var(--space-6);display:grid;grid-template-columns:minmax(0,1.5fr) minmax(340px,1fr);gap:var(--space-4);align-items:stretch}
+html[data-display-mode="desktop"] .desktop-home>.command-room{margin:0;max-width:none;min-width:0;align-items:center}
+/* Na coluna mais estreita o leão fica mais discreto atrás dos números. */
+html[data-display-mode="desktop"] .desktop-home>.command-room>.hero-lion{width:42%;opacity:.3}
+html[data-display-mode="desktop"] .desktop-home .command-numbers>.goal-relationship{display:block;max-width:470px;margin-top:var(--space-2);font-size:12px;line-height:1.6;color:var(--color-inverse-muted)}
+/* A próxima ação sai do herói: "A receber agora", ao lado, faz o papel dela. A barra do mês vai para o cartão da meta do mês. */
+html[data-display-mode="desktop"] .desktop-home .command-room .next-step{display:none}
+html[data-display-mode="desktop"] .desktop-home-side{display:flex;flex-direction:column;gap:var(--space-3);min-width:0}
+html[data-display-mode="desktop"] .desktop-home-side>.panel{padding:var(--space-4) var(--space-5)}
+html[data-display-mode="desktop"] .desktop-home-side .section-title{flex-wrap:nowrap;min-width:0}
+html[data-display-mode="desktop"] .desktop-home-side .section-title h2{min-width:0}
+html[data-display-mode="desktop"] .desktop-home-side .section-title .pill{flex-shrink:0;white-space:nowrap;font-size:12px}
+html[data-display-mode="desktop"] .desktop-home-side .button{min-height:44px;font-size:14px;padding:8px 16px;white-space:nowrap}
+/* "A receber agora": título e contagem; o total com as empresas abaixo; o botão de conferir e confirmar ao lado. Some quando não há pagamento vencido. */
+html[data-display-mode="desktop"] #mobile-due{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:var(--space-4);align-items:center}
+html[data-display-mode="desktop"] #mobile-due.is-empty{display:none}
+html[data-display-mode="desktop"] #mobile-due>.section-title{grid-column:1/-1;margin-bottom:var(--space-2)}
+html[data-display-mode="desktop"] .mobile-due-total{grid-column:1;font-size:28px;line-height:1.25;font-weight:800;letter-spacing:-1px;font-variant-numeric:tabular-nums;white-space:nowrap}
+html[data-display-mode="desktop"] .mobile-due-note{grid-column:1;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;margin:2px 0 0;font-size:13px;line-height:1.5;color:var(--color-muted)}
+html[data-display-mode="desktop"] #mobile-due>.button{grid-column:2;grid-row:2/span 2}
+/* Meta do mês: o período e quanto falta, a barra, recebido e a receber e o ritmo, em cores de cartão claro. A frase que liga a meta do mês à meta geral fica no herói. */
+html[data-display-mode="desktop"] .desktop-month .command-sprint{max-width:none;margin:var(--space-2) 0 0;padding:0;border:0}
+html[data-display-mode="desktop"] .desktop-month .command-sprint>div:first-child{align-items:baseline;font-size:14px;margin-bottom:var(--space-2)}
+html[data-display-mode="desktop"] .desktop-month #hero-sprint-gap{font-weight:700;text-align:right}
+html[data-display-mode="desktop"] .desktop-month .command-sprint .track{height:10px;margin:0;background:var(--color-track)}
+html[data-display-mode="desktop"] .desktop-month .command-sprint .received{background:var(--color-received)}
+html[data-display-mode="desktop"] .desktop-month .command-sprint .provision{background:var(--color-confirmed)}
+html[data-display-mode="desktop"] .desktop-month-legend{justify-content:flex-start;gap:4px var(--space-5);margin-top:var(--space-2);font-size:12px;line-height:1.6}
+html[data-display-mode="desktop"] .desktop-month .command-sprint small{display:block;max-width:none;margin-top:var(--space-1);font-size:12px;line-height:1.5;color:var(--color-muted)}
+/* Próximos agendados: "Ver agenda" ao lado do título; cada trabalho com data e valor na mesma linha e o local abaixo. */
+html[data-display-mode="desktop"] #mobile-upcoming{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:var(--space-4);align-items:center}
+html[data-display-mode="desktop"] #mobile-upcoming>.section-title{grid-column:1;grid-row:1}
+html[data-display-mode="desktop"] #mobile-upcoming>.button{grid-column:2;grid-row:1}
+html[data-display-mode="desktop"] #mobile-upcoming>:not(.section-title):not(.button){grid-column:1/-1}
+html[data-display-mode="desktop"] #mobile-upcoming>.muted-note{margin:var(--space-2) 0 0}
+html[data-display-mode="desktop"] .mobile-upcoming-list{list-style:none;margin:var(--space-2) 0 0;padding:0}
+html[data-display-mode="desktop"] .mobile-upcoming-list>li{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:0 var(--space-3);padding:var(--space-2) 0;border-top:1px solid var(--color-line-subtle)}
+html[data-display-mode="desktop"] .mobile-upcoming-list b{font-size:14px;line-height:1.4}
+html[data-display-mode="desktop"] .mobile-upcoming-list strong{font-size:14px;line-height:1.4;white-space:nowrap;font-variant-numeric:tabular-nums}
+html[data-display-mode="desktop"] .mobile-upcoming-list span,html[data-display-mode="desktop"] .mobile-upcoming-list small{grid-column:1/-1;min-width:0;font-size:13px;line-height:1.5;color:var(--color-muted);overflow-wrap:anywhere}
+html[data-display-mode="desktop"] .mobile-upcoming-list small{color:var(--color-estimated-text)}
+/* Coluna da meta geral estreita (tela até 1279 px, ou chat aberto ao lado a partir de 1200 px): anel e valor menores, para caberem sem cortar. */
+@media(max-width:1279px){
+html[data-display-mode="desktop"] .desktop-home>.command-room{padding:28px}
+html[data-display-mode="desktop"] .desktop-home .command-progress{gap:20px}
+html[data-display-mode="desktop"] .desktop-home .goal-ring{flex-basis:140px;width:140px;height:140px}
+html[data-display-mode="desktop"] .desktop-home .goal-ring strong{font-size:24px}
+html[data-display-mode="desktop"] .desktop-home .goal-ring span{font-size:12px}
+html[data-display-mode="desktop"] .desktop-home .command-room h1#hero-guaranteed{font-size:46px;letter-spacing:-1.5px}
+html[data-display-mode="desktop"] .desktop-home-side .mobile-upcoming-list>li{padding:6px 0}
+}
+@media(min-width:1200px){
+html[data-display-mode="desktop"] body.assistant-open .desktop-home>.command-room{padding:28px}
+html[data-display-mode="desktop"] body.assistant-open .desktop-home .goal-ring strong{font-size:24px}
+html[data-display-mode="desktop"] body.assistant-open .desktop-home .goal-ring span{font-size:12px}
+html[data-display-mode="desktop"] body.assistant-open .desktop-home .command-room h1#hero-guaranteed{font-size:46px;letter-spacing:-1.5px}
+}
+/* Com o chat aberto ao lado (a partir de 1200 px) e pouca largura sobrando, os blocos da direita descem para baixo da meta geral. */
+@media(min-width:1200px) and (max-width:1399px){html[data-display-mode="desktop"] body.assistant-open .desktop-home{grid-template-columns:minmax(0,1fr)}}
+/* Confirmação antes de sair e de descartar uma proposta, também no computador: o mesmo texto do celular, os dois botões lado a lado. */
+html[data-display-mode="desktop"] .mobile-confirm{width:min(94vw,440px)}
+html[data-display-mode="desktop"] .mobile-confirm h2{margin:0 0 8px;font-size:20px}
+html[data-display-mode="desktop"] .mobile-confirm p{margin:0;font-size:15px;line-height:1.5;color:var(--color-muted)}
+html[data-display-mode="desktop"] .mobile-confirm-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:20px}
+html[data-display-mode="desktop"] .mobile-confirm-actions .button{flex:1 1 160px;min-height:48px;font-size:15px}
+html[data-display-mode="desktop"] .mobile-confirm-yes{background:var(--color-attention-text);border-color:var(--color-attention-text);color:var(--color-surface)}
+html[data-display-mode="desktop"] .mobile-confirm-yes:hover{background:var(--color-attention-text)}
