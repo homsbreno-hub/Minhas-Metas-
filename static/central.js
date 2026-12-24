@@ -121,7 +121,7 @@ function scheduleControls(job){
   if(waiting.status==='scheduled')root.append(centralButton(job.start_time?'Editar horário':'Confirmar horário',()=>openAgendaEditor(job)),centralButton('Editar',()=>openAgendaEditor(job)));
   else root.append(node('small','muted-note','Ganhos já registrados: ajustes ficam nos registros.'));
   // Com turno aberto neste cliente no dia (pelo botão geral), o turno é o destino do trabalho: cancelar a agenda agora deixaria outro lançamento.
-  const running=state.active_shift&&state.active_shift.workplace_id===job.workplace_id&&job.date===state.date;
+  const running=state.active_shift&&state.active_shift.workplace_id===job.workplace_id&&job.date===state.date&&!MetaPresentation.shiftConflict(job,state);
   if(job.date<=state.date&&!running)root.append(centralButton('Não trabalhei',()=>cmd('cancel')));
   return root;
  }
@@ -129,6 +129,7 @@ function scheduleControls(job){
  // Editar ou cancelar a agenda não cabe mais; o recebimento é ajustado nos registros.
  if(job.awaiting_shift){root.append(node('small','muted-note',!MetaPresentation.agendaUsesShift(job,state.workplaces)?'Já recebido. Nada mais a registrar na agenda; ajustes do recebimento ficam nos registros.':job.date===state.date?'Já recebido. Inicie o turno para registrar o trabalho; nenhum valor novo entra a receber.':'Já recebido. No dia do trabalho, inicie o turno por aqui.'));return root;}
  if(job.date<state.date){root.append(centralButton('Registrar ganhos',()=>openAgendaEditor(job,true),true),centralButton('Não trabalhei',()=>cmd('cancel')));}
+ else if(MetaPresentation.shiftConflict(job,state))root.append(centralButton(job.start_time?'Editar horário':'Confirmar horário',()=>openAgendaEditor(job)),centralButton('Editar',()=>openAgendaEditor(job)),centralButton('Não trabalhei',()=>cmd('cancel')));
  else if(job.state==='possible')root.append(centralButton('Confirmar trabalho',()=>cmd('confirm'),true),centralButton('Definir local e valor',()=>openAgendaEditor(job)),centralButton('Descartar',()=>cmd('cancel')));
  else root.append(centralButton(job.start_time?'Editar horário':'Confirmar horário',()=>openAgendaEditor(job)),centralButton('Editar',()=>openAgendaEditor(job)));
  return root;
@@ -143,7 +144,7 @@ function openAgendaEditor(job,complete=false){
  const amount=centralField(fields,'Valor combinado (R$)','text',job.agreed_cents?(job.agreed_cents/100).toFixed(2).replace('.',','):'','central-amount');amount.inputMode='decimal';
  const tickets=centralField(fields,'Total das comandas fechadas (R$)','text','','central-tickets');tickets.inputMode='decimal';
  // Mesma regra da forma do trabalho (MetaPresentation.jobPayMode): no cliente do trabalho, a forma com que ele foi lançado; em outro cliente, a dele.
- function preview(){const p=state.workplaces.find(r=>r.id===select.value),hourly=(select.value===job.workplace_id?MetaPresentation.jobPayMode(job,state):p?.mode)==='hourly';start.closest('label').hidden=complete&&!hourly;end.closest('label').hidden=!complete||!hourly;amount.closest('label').hidden=complete&&hourly;tickets.closest('label').hidden=!complete||p?.id!=='rt166';start.required=complete&&hourly;end.required=complete&&hourly;amount.required=complete&&!hourly;
+ function preview(){const p=state.workplaces.find(r=>r.id===select.value),hourly=(select.value===job.workplace_id?MetaPresentation.jobPayMode(job,state):p?.mode)==='hourly'&&p?.mode==='hourly';start.closest('label').hidden=complete&&!hourly;end.closest('label').hidden=!complete||!hourly;amount.closest('label').hidden=complete&&hourly;tickets.closest('label').hidden=!complete||p?.id!=='rt166';start.required=complete&&hourly;end.required=complete&&hourly;amount.required=complete&&!hourly;
   if(complete)text('central-dialog-title',hourly?'Como foi o turno?':'Valor do trabalho');
   if(!complete){
    // Revisão da issue #45: a edição mostra como o cliente paga. Por hora não tem valor combinado (o valor sai do turno), a não ser

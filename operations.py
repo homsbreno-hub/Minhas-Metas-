@@ -113,7 +113,7 @@ class Operations:
         from domain import brl
         name = {'fixed': 'com valor fixo', 'hourly': 'por hora'}
         return (f"{source} tem neste dia um trabalho lançado {name[job_mode]} ({brl(cents)}), e este turno é {name[shift_mode]}. "
-                "O turno não troca esse lançamento: cancele o trabalho (“Não trabalhei”) ou ajuste o lançamento antes de encerrar. Nada foi alterado.")
+                "O turno não troca esse lançamento: cancele o trabalho na agenda (“Não trabalhei”) ou o lançamento em Registros antes de encerrar. Nada foi alterado.")
 
     def _job_pay_mode(self, db, payload):
         """Regra única da forma de pagamento de um trabalho da agenda (issue #45): 'hourly', 'fixed' ou None.
@@ -408,8 +408,11 @@ class Operations:
                 if before['date']>today(): raise ActionValidationError('O trabalho ainda está no futuro.')
                 place=db.execute('SELECT * FROM workplaces WHERE id=?',(a.get('workplace_id') or before.get('workplace_id'),)).fetchone()
                 if not place: raise ActionValidationError('Selecione o local trabalhado.')
-                # Regra única da forma (issue #45): no mesmo cliente, vale a forma com que o trabalho foi lançado.
-                if (self._job_pay_mode(db,before) if place['id']==before.get('workplace_id') else place['mode'])=='hourly':
+                # Regra única da forma (issue #45): no mesmo cliente, vale a forma com que o trabalho foi lançado. Horas só quando o
+                # trabalho e o cliente são por hora: com a forma do cliente trocada, o valor da hora do cadastro não é o da época, e
+                # o valor vai em reais.
+                job_mode=self._job_pay_mode(db,before) if place['id']==before.get('workplace_id') else place['mode']
+                if job_mode=='hourly' and place['mode']=='hourly':
                     start=local_time(before['date'],a.get('start_time'));end=local_time(before['date'],a.get('end_time'))
                     if end<=start: end+=timedelta(days=1)
                     if end>datetime.now(TZ)+timedelta(minutes=5): raise ActionValidationError('A saída ainda está no futuro.')

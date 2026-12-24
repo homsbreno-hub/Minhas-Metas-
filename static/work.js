@@ -42,12 +42,13 @@ function agendaPayChange(){
 function pickAgendaMode(mode){
  const place=agendaPlaceRow();
  $('agenda-rate').value=mode==='hourly'&&place?.mode==='hourly'?centsText(place.amount_cents):'';
- $('agenda-amount').value=mode==='fixed'&&place?.mode==='fixed'&&place.amount_cents?centsText(place.amount_cents):'';
  updateAgendaPay();
 }
 function updateAgendaPay(reset=false){
  const place=agendaPlaceRow();
- if(reset){setRadio('agenda-mode',place?place.mode:'');$('agenda-rate').value=place?.mode==='hourly'?centsText(place.amount_cents):'';$('agenda-amount').value=place?.mode==='fixed'&&place.amount_cents?centsText(place.amount_cents):'';}
+ if(reset){setRadio('agenda-mode',place?place.mode:'');$('agenda-rate').value=place?.mode==='hourly'?centsText(place.amount_cents):'';$('agenda-amount').value='';}
+ // O valor do cadastro fica só como sugestão: com valor, a previsão de recebimento passa a ser obrigatória.
+ $('agenda-amount').placeholder=place?.mode==='fixed'&&place.amount_cents?'Ex.: '+centsText(place.amount_cents)+' (valor do cadastro)':'Ex.: 180,00';
  const mode=place?radioValue('agenda-mode'):'',hourly=mode==='hourly',change=agendaPayChange(),note=$('agenda-pay-note');
  $('agenda-pay').hidden=!place;$('agenda-rate-field').hidden=!hourly;$('agenda-rate').required=hourly;
  // Por hora não tem valor fechado: o valor sai do turno.
@@ -91,7 +92,8 @@ function shiftPayload(){
  if(!active){if(selectedAgendaId)payload.agenda_id=selectedAgendaId;return payload;}
  payload.payment_date=$('shift-payment-date').value;if(active.workplace_id==='rt166')payload.closed_total=$('shift-closed-total').value||'0';
  // O valor combinado só segue quando foi corrigido no fechamento; sem mudança, o turno fica como foi iniciado.
- if(fixedShift(active)&&centralMoney($('shift-agreed').value)!==active.fixed_cents)payload.agreed_amount=$('shift-agreed').value;
+ // Com um lançamento a reaproveitar, o valor combinado vai sempre (pedido explícito: o servidor não muda um fixo lançado sem ele).
+ if(fixedShift(active)&&(centralMoney($('shift-agreed').value)!==active.fixed_cents||MetaPresentation.shiftReuseEntry(state)))payload.agreed_amount=$('shift-agreed').value;
  return payload;
 }
 function openProductShift(){

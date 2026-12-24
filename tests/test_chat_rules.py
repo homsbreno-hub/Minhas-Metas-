@@ -2144,6 +2144,12 @@ class ReviewDuplicateTest(unittest.TestCase):
         state['schedule'][-1]['awaiting_shift'] = False
         self.assertEqual(run('trabalhei no bar exemplo dia 20/12 por 200, pagam dia 05/01', state)['proposal']['kind'], 'pending')
 
+    def test_counter_with_only_fixed_clients_says_there_is_no_shift(self):
+        # Revisão da issue #45: com clientes cadastrados, todos de valor fixo, "entrei 18h10" não manda cadastrar cliente.
+        asked = run('entrei 18h10')
+        self.assertEqual((asked['proposal'], asked['draft']), (None, None))
+        self.assertTrue(asked['reply'].startswith('Seus clientes cadastrados são de valor fixo: trabalho de valor fixo não tem turno'), asked['reply'])
+
     def test_payment_before_a_fixed_job_does_not_mention_the_shift(self):
         # Revisão da issue #45: o aviso do pagamento antecipado só fala em turno para trabalho por hora.
         state = make_state()

@@ -209,7 +209,10 @@ test('tela: Agendar freelance pergunta como o cliente paga; por hora pede o valo
  assert.equal(ui.elements['agenda-pay'].hidden,true,'sem cliente, sem pergunta');
  const select=ui.elements['agenda-place'];
  select.value='b2';ui.run('updateAgendaPay(true)');
- assert.deepEqual([checked('agenda-mode'),ui.elements['agenda-pay'].hidden,ui.elements['agenda-rate-field'].hidden,ui.elements['agenda-amount-field'].hidden,ui.elements['agenda-amount'].value],['fixed',false,true,false,'180,00']);
+ assert.deepEqual([checked('agenda-mode'),ui.elements['agenda-pay'].hidden,ui.elements['agenda-rate-field'].hidden,ui.elements['agenda-amount-field'].hidden,ui.elements['agenda-amount'].value],['fixed',false,true,false,'']);
+ // Revisão: o valor do cadastro é só sugestão; preenchido, ele tornava obrigatória a previsão de recebimento.
+ assert.equal(ui.elements['agenda-amount'].placeholder,'Ex.: 180,00 (valor do cadastro)');
+ assert.equal(ui.elements['agenda-payment'].required,false);
  assert.match(ui.elements['agenda-pay-note'].textContent,/^Valor fixo: com o valor e a previsão de recebimento, o trabalho fica aguardando o recebimento, sem turno\.$/);
  select.value='b1';ui.run('updateAgendaPay(true)');
  assert.deepEqual([checked('agenda-mode'),ui.elements['agenda-rate-field'].hidden,ui.elements['agenda-rate'].value,ui.elements['agenda-amount-field'].hidden,ui.elements['agenda-amount'].value],['hourly',false,'30,00',true,'']);

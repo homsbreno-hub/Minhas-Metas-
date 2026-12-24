@@ -293,3 +293,25 @@ test('revisao #45: encerrar o turno fixo vem com o valor do lancamento reaprovei
  alone.run('openProductShift()');
  assert.equal(alone.elements['shift-agreed'].value,'150,00');assert.equal('agreed_amount' in alone.run('shiftPayload()'),false);
 });
+test('revisao #45: turno aberto em outra forma no dia do trabalho lancado deixa "Nao trabalhei" a mao',()=>{
+ // Trabalho lançado com valor fixo; o cliente virou por hora e o turno por hora está aberto: o servidor recusa encerrar até o trabalho
+ // ser cancelado, então "Não trabalhei" aparece.
+ const fixedJob={...agendaJob('fixed-entry',DAY),pay_mode:'fixed'},hourlyShift=liveShift({rate_cents:2000,fixed_cents:0});
+ const s=baseState([fixedJob],{ledger:[agendaEntry('fixed-entry')],workplaces:[{...place,mode:'hourly',amount_cents:2000}],active_shift:hourlyShift});
+ assert.equal(p.shiftConflict(fixedJob,s),true);
+ let ui=screen(s);let root=ui.run('scheduleControls(state.schedule[0])');
+ assert.deepEqual(root.children.filter(n=>n.tag==='button').map(n=>n.textContent),['Confirmar horário','Editar','Não trabalhei']);
+ // O contrário: lançado por hora, cliente virou fixo, turno fixo aberto.
+ const hourlyJob={...agendaJob('hourly',DAY),pay_mode:'hourly'};
+ const r=baseState([hourlyJob],{ledger:[agendaEntry('hourly')],workplaces:[place,{id:'bar-ficticio',name:'Bar fictício',mode:'fixed',amount_cents:3000}],active_shift:liveShift({workplace_id:'bar-ficticio'})});
+ assert.equal(p.shiftConflict(hourlyJob,r),true);
+ ui=screen(r);root=ui.run('scheduleControls(state.schedule[0])');
+ assert.deepEqual(root.children.filter(n=>n.tag==='button').map(n=>n.textContent),['Confirmar horário','Editar','Não trabalhei']);
+ // Mesma forma: o turno é o destino do trabalho e "Não trabalhei" continua escondido.
+ assert.equal(p.shiftConflict({...fixedJob},baseState([fixedJob],{ledger:[agendaEntry('fixed-entry')],active_shift:liveShift()})),false);
+});
+test('revisao #45: com lancamento a reaproveitar, encerrar o turno fixo sempre envia o valor combinado',()=>{
+ const ui=screen(baseState([agendaJob('fixed-entry',DAY)],{ledger:[{...agendaEntry('fixed-entry'),amount_cents:15000}],active_shift:liveShift({started_at:DAY+'T10:00:00-03:00'})}));
+ ui.run('openProductShift()');
+ assert.equal(ui.run('shiftPayload()').agreed_amount,'150,00');
+});

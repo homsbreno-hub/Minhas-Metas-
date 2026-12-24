@@ -1154,6 +1154,9 @@ def _shift_pick_answer(msg, time):
 def _shift_pick(state, time):
     """Pergunta "Em qual trabalho?" com um botão por cliente; o horário fica guardado para a resposta digitada."""
     places = _counter_places(state)
+    if not places and any(p.get("name") for p in state.get("workplaces") or []):
+        return _result("Seus clientes cadastrados são de valor fixo: trabalho de valor fixo não tem turno e fica aguardando o recebimento. "
+                       "Para lançar um trabalho, toque em “Fazer um registro”.", intent="shift_start", options=_START_OPTIONS[:1])
     if not places:
         return _result("Para usar o contador, cadastre o cliente em Empresas e ajustes, dizendo como ele paga.", intent="shift_start")
     draft = {"v": DRAFT_VERSION, "intent": "shift_pick", "time": time, "day": state["date"], "turns": 0, "misses": 0}

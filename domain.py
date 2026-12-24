@@ -770,8 +770,9 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                             way_out='Se o recebimento está certo, corrija o valor combinado do turno ao encerrar; se o valor do turno está certo, edite o recebimento antes de encerrar.' if fixed_shift else 'Confira e edite o recebimento antes de encerrar.'
                             raise ValueError(f"O valor recebido antecipadamente ({brl(existing['amount_cents'])}) difere do fechamento ({brl(summary['total_cents'])}). {way_out}")
                         # Valor fixo já lançado só muda com pedido explícito (o valor combinado informado ao encerrar).
-                        if fixed_shift and effective['status']!='received' and existing['amount_cents']!=summary['total_cents'] and a.get('agreed_amount') in (None,''):
-                            raise ValueError(f"O valor combinado deste turno ({brl(summary['total_cents'])}) é diferente do valor lançado para este trabalho ({brl(existing['amount_cents'])}). Para manter o lançado, informe {brl(existing['amount_cents'])} como valor combinado ao encerrar; para mudar, informe o valor novo. Nada foi alterado.")
+                        # A comissão do turno se soma ao valor; é o valor combinado (fixed_cents) que não pode mudar sozinho.
+                        if fixed_shift and effective['status']!='received' and existing['amount_cents']!=summary['fixed_cents'] and a.get('agreed_amount') in (None,''):
+                            raise ValueError(f"O valor combinado deste turno ({brl(summary['fixed_cents'])}) é diferente do valor lançado para este trabalho ({brl(existing['amount_cents'])}). Para manter o lançado, encerre pela tela com {brl(existing['amount_cents'])} no valor combinado; para mudar, informe o valor novo. Nada foi alterado.")
                         entry_id=existing['id'];prepaid=effective['status']=='received'
                         # No recebido, a previsão original fica como estava: a data pedida no fechamento vale para o que ainda vai entrar.
                         self._ledger_change(db,existing,{'amount_cents':summary['total_cents'],'status':'received' if prepaid else 'pending','due_on':existing['due_on'] if prepaid else due,'shift_id':opened['id'],'label':label},'close:'+proposal_id)
@@ -896,6 +897,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                         waiting = json.loads(job['payload'])
                         if place_key(waiting.get('place')) == place_key(source) and waiting.get('date') == iso_day(a["work_date"]) and self._paid_before_work(db, job['id'], waiting):
                             paid = db.execute('SELECT amount_cents,received_on FROM ledger WHERE id=?', (waiting['entry_id'],)).fetchone()
+                            if self._job_pay_mode(db, waiting) == 'fixed':
+                                raise ValueError(f"Este trabalho já foi pago antes ({brl(paid['amount_cents'])} em {date.fromisoformat(paid['received_on']):%d/%m/%Y}) e já está registrado; trabalho de valor fixo não tem turno. Nenhum lançamento novo foi criado.")
                             raise ValueError(f"Este trabalho já foi pago antes ({brl(paid['amount_cents'])} em {date.fromisoformat(paid['received_on']):%d/%m/%Y}). Inicie o turno para registrar o trabalho; se este for outro trabalho do mesmo dia, lance-o depois do turno. Nenhum lançamento novo foi criado.")
                 entry_id = uuid.uuid4().hex
                 db.execute("INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)", (entry_id, source, str(a.get("label") or "Informado no chat")[:250], value, status, day if status == "received" else None, day if status != "received" else None, None, now, proposal_id))

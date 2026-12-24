@@ -251,3 +251,40 @@ class LegacyOpenShiftTest(Base):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SecondReviewTest(Base):
+    """Code-review do PR #47 (nível high): um teste por achado."""
+
+    def test_register_earnings_after_the_client_changed_form_uses_the_amount_in_reais(self):
+        # Trabalho lançado por hora (R$ 30/h); o cliente passa a valor fixo de R$ 200. "Registrar ganhos" não multiplica as horas
+        # pelo valor fixo (8h × R$ 200 = R$ 1.600): o valor vai em reais.
+        job = self.book(self.hourly, '180')
+        self.store.edit_workplace({'request_key': 'troca', 'id': self.hourly, 'mode': 'fixed', 'amount': '200', 'expected': {'mode': 'hourly', 'amount_cents': 3000}})
+        self.assertEqual(self.job(job)['pay_mode'], 'hourly')
+        self.clock.return_value = AFTER
+        current = self.job(job)
+        self.store.command({'entity': 'agenda', 'action': 'complete', 'id': job, 'revision': current['revision'], 'start_time': '10:00', 'end_time': '18:00',
+                            'amount': '240', 'date': DUE, 'request_key': 'ganhos'})
+        self.assertEqual(self.ledger(), [('Bar Hora', 'pending', 24000, DUE, None)])
+
+    def test_fixed_shift_with_commission_keeps_the_agreed_value_and_adds_the_commission(self):
+        # RT166 passa a valor fixo de R$ 200; trabalho lançado depois, de R$ 200. Comandas de R$ 330 ÷ 33 = R$ 10,00 de comissão:
+        # o encerramento sem valor informado fica R$ 200 + R$ 10 = R$ 210, sem recusa.
+        self.store.edit_workplace({'request_key': 'troca', 'id': 'rt166', 'mode': 'fixed', 'amount': '200', 'expected': {'mode': 'hourly', 'amount_cents': 2200}})
+        self.book('rt166', '200')
+        self.clock.return_value = WORK
+        self.start('rt166', fixed='200')
+        self.store.apply(self.store.proposal({'kind': 'tickets', 'amounts': ['330'], 'date': WORK}))
+        self.close()
+        self.assertEqual(self.ledger(), [('RT166', 'pending', 21000, DUE, None)])
+
+    def test_registering_again_a_fixed_job_paid_before_does_not_mention_the_shift(self):
+        job = self.book(self.fixed, '250')
+        self.clock.return_value = PAID
+        entry = next(r for r in self.store.snapshot()['ledger'])
+        self.store.command({'action': 'receive', 'id': entry['id'], 'revision': entry['revision'], 'date': PAID, 'request_key': 'receber'})
+        self.assertTrue(self.job(job)['awaiting_shift'])
+        with self.assertRaisesRegex(ValueError, r'^Este trabalho já foi pago antes \(R\$ 250,00 em 08/12/2026\) e já está registrado; trabalho de valor fixo não tem turno\. Nenhum lançamento novo foi criado\.$'):
+            self.store.apply(self.store.proposal({'kind': 'pending', 'source': 'Central Fixa', 'amounts': ['250'], 'date': DUE, 'work_date': WORK,
+                                                  'label': 'De novo', 'income_category': 'freelance'}))

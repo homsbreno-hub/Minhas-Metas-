@@ -133,6 +133,10 @@
     if(state.active_shift)return state.active_shift.workplace_id===job.workplace_id?'Ver turno':null;
     return 'Iniciar turno';
   };
+  // Turno aberto do mesmo cliente no dia do trabalho, mas em outra forma: o encerramento é recusado pelo servidor até este trabalho
+  // ser cancelado ou ajustado, então a agenda mostra "Não trabalhei" para ele.
+  const shiftMode=shift=>shift.fixed_cents>0&&!shift.rate_cents?'fixed':'hourly';
+  const shiftConflict=(job,state)=>{const s=state.active_shift;return !!s&&!!job.entry_id&&job.state==='confirmed'&&s.workplace_id===job.workplace_id&&job.date===state.date&&jobPayMode(job,state)!==shiftMode(s);};
   const dayMonth=day=>day.slice(8,10)+'/'+day.slice(5,7);
   const scheduleStatus=(entry,state)=>{
     const waiting=state?agendaAwaitsPayment(entry,state.ledger,state.workplaces):null;
@@ -231,7 +235,7 @@
     const companies=sources.filter(s=>rows.some(r=>r.source===s)).map(source=>({source,...totals(rows.filter(r=>r.source===source))})).sort((a,b)=>b.received_cents-a.received_cents||b.mapped_cents-a.mapped_cents||a.source.localeCompare(b.source));
     return {filters:f,sources,rows,totals:totals(rows),undated:totals(unknown),companies};
   };
-  const api={clientCategory,clientPayLabel,usesCounter,hoursMinutes,hoursLabel,hourlyCents,moneyCents,placeKey,sourceCategory,isFixedIncome,incomeCategory,isFreelance,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,agendaAwaitsShift,agendaPlace,jobPayMode,agendaHourly,agendaUsesShift,agendaAwaitsPayment,agendaShiftLabel,agendaListed,shiftJob,shiftJobCents,shiftReuseEntry,shiftReuseDue,cancelProposalView,quickReplies,dayOpeningPlan,dayOpeningDue,chatSignature,guidedSummary,recalculate,report};
+  const api={clientCategory,clientPayLabel,usesCounter,hoursMinutes,hoursLabel,hourlyCents,moneyCents,placeKey,sourceCategory,isFixedIncome,incomeCategory,isFreelance,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,agendaAwaitsShift,agendaPlace,jobPayMode,shiftConflict,agendaHourly,agendaUsesShift,agendaAwaitsPayment,agendaShiftLabel,agendaListed,shiftJob,shiftJobCents,shiftReuseEntry,shiftReuseDue,cancelProposalView,quickReplies,dayOpeningPlan,dayOpeningDue,chatSignature,guidedSummary,recalculate,report};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   else root.MetaPresentation=Object.freeze(api);
 })(typeof window!=='undefined'?window:this);
