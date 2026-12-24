@@ -463,6 +463,53 @@ class PaidJobStillWaitsForTheShiftTest(Scenario):
         self.assertEqual(self.store.snapshot()['active_shift']['status'], 'open')
 
 
+class ManualEntryForThePaidJobTest(Scenario):
+    """Registrar à mão o trabalho que já foi pago antes criava um segundo valor nas metas, sem aviso."""
+
+    def register(self, kind='pending', **changes):
+        self.clock.return_value = WORK
+        payload = {'kind': kind, 'source': 'Buffet fictício', 'label': 'Trabalho feito', 'date': ASKED if kind == 'pending' else WORK,
+                   'work_date': WORK, 'amounts': ['200'], 'income_category': 'freelance', **changes}
+        return self.store.proposal(payload)
+
+    def test_manual_or_chat_entry_for_the_paid_job_is_refused_without_change(self):
+        self.pay()
+        for kind in ('pending', 'payment'):
+            with self.subTest(kind=kind):
+                proposal = self.register(kind)
+                before = self.tables()
+                with self.assertRaisesRegex(ValueError, r'já foi pago antes \(R\$ 200,00 em 04/12/2026\).*Inicie o turno'):
+                    self.store.apply(proposal)
+                self.assertEqual(self.tables(), before)
+                self.store.discard(proposal)
+        self.assertEqual([(r['status'], r['amount_cents']) for r in self.store.snapshot()['ledger']], [('received', 20000)])
+        self.assert_totals(20000, 0)
+        self.assertTrue(self.job()['awaiting_shift'])
+
+    def test_other_places_days_and_income_types_are_not_affected(self):
+        self.pay()
+        self.store.apply(self.register(source='Outro local fictício', label='Outro local'))
+        self.store.apply(self.register(work_date='2026-12-04', label='Outro dia'))
+        self.store.apply(self.register(income_category='project', label='Projeto'))
+        self.store.apply(self.register('scheduled', date=ASKED, work_date='2026-12-09', label='Outro agendado'))
+        self.assertEqual(len(self.store.snapshot()['ledger']), 5)
+
+    def test_after_the_shift_another_job_of_the_day_can_be_registered(self):
+        self.pay()
+        self.start(linked=True)
+        self.close()
+        self.store.apply(self.register(amounts=['80'], label='Segundo trabalho do dia'))
+        self.assertEqual(sorted((r['status'], r['amount_cents']) for r in self.store.snapshot()['ledger']), [('pending', 8000), ('received', 20000)])
+        self.assert_totals(20000, 8000)
+
+    def test_job_without_early_payment_is_still_linked_to_the_manual_entry(self):
+        other = self.book('sem-valor', amount=None, day='2026-12-08')
+        self.clock.return_value = '2026-12-08'
+        self.store.apply(self.register(amounts=['90'], work_date='2026-12-08', label='Sem pagamento antecipado'))
+        created = next(r for r in self.store.snapshot()['ledger'] if r['label'] == 'Sem pagamento antecipado')
+        self.assertEqual((self.job(other)['state'], self.job(other)['entry_id']), ('worked', created['id']))
+
+
 class EarlyPaymentHttpTest(Scenario):
     def setUp(self):
         super().setUp()

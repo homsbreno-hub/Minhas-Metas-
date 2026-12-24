@@ -538,6 +538,13 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 status = "received" if kind == "payment" else ("scheduled" if kind == "scheduled" else "pending")
                 if status == "received" and day > today():
                     raise ValueError("A data de recebimento não pode estar no futuro.")
+                if a.get("work_date") and status != "scheduled" and category == 'freelance':
+                    # O trabalho pago antes já está nas metas e ainda espera o turno: outro lançamento contaria o valor duas vezes.
+                    for job in db.execute('SELECT * FROM agenda').fetchall():
+                        waiting = json.loads(job['payload'])
+                        if waiting.get('place') == source and waiting.get('date') == iso_day(a["work_date"]) and self._paid_before_work(db, job['id'], waiting):
+                            paid = db.execute('SELECT amount_cents,received_on FROM ledger WHERE id=?', (waiting['entry_id'],)).fetchone()
+                            raise ValueError(f"Este trabalho já foi pago antes ({brl(paid['amount_cents'])} em {date.fromisoformat(paid['received_on']):%d/%m/%Y}). Inicie o turno para registrar o trabalho; se este for outro trabalho do mesmo dia, lance-o depois do turno. Nenhum lançamento novo foi criado.")
                 entry_id = uuid.uuid4().hex
                 db.execute("INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)", (entry_id, source, str(a.get("label") or "Informado no chat")[:250], value, status, day if status == "received" else None, day if status != "received" else None, None, now, proposal_id))
                 created = db.execute("SELECT * FROM ledger WHERE id=?", (entry_id,)).fetchone()
