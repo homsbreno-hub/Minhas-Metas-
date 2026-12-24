@@ -184,7 +184,7 @@ class Operations:
                 if entry:
                     effective=self._effective_entry(db,entry)
                     if effective['status']!='scheduled': raise ActionValidationError('Este trabalho já tem ganhos registrados. Edite pelos registros.')
-                    if before.get('entry_id') and (after.get('place')!=before.get('place') or after.get('agreed_cents')!=before.get('agreed_cents') or after.get('due_on')!=before.get('due_on') or after.get('date')!=before.get('date')):
+                    if before.get('entry_id')==after.get('entry_id') and (after.get('place')!=before.get('place') or after.get('agreed_cents')!=before.get('agreed_cents') or after.get('due_on')!=before.get('due_on') or after.get('date')!=before.get('date')):
                         self._ledger_change(db,entry,{'source':after['place'],'amount_cents':after['agreed_cents'],'due_on':after['due_on'],'_work_on':after['date']},'agenda-ledger:'+key)
             elif kind=='complete':
                 if before['date']>today(): raise ActionValidationError('O trabalho ainda está no futuro.')
@@ -253,7 +253,7 @@ class Operations:
                 if self._effective_entry(db,ledger)['revision']!=linked['revision']: raise ActionValidationError('O pagamento deste trabalho já mudou. Confira os registros.')
                 self._ledger_change(db,ledger,json.loads(linked['before_json']),'undo-agenda-ledger:'+a['request_key'])
                 db.execute('UPDATE action_events SET undone=1 WHERE id=?',(linked['id'],))
-            if after.get('entry_id') and not (before or {}).get('entry_id'):
+            if after.get('entry_id') and after.get('entry_id')!=(before or {}).get('entry_id'):  # lançamento criado por esta ação, inclusive ao substituir um vínculo órfão
                 ledger=db.execute('SELECT * FROM ledger WHERE id=?',(after['entry_id'],)).fetchone()
                 current=self._effective_entry(db,ledger)
                 if current['revision'] or current['status'] not in ('pending','scheduled'): raise ActionValidationError('O pagamento deste trabalho já mudou. Confira os registros.')

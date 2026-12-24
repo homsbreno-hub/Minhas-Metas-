@@ -108,13 +108,17 @@ class AgendaFollowsEntryTest(unittest.TestCase):
             db.execute('DELETE FROM ledger WHERE id=?', (job['entry_id'],))
         self.assertEqual(self.store.snapshot()['ledger'], [])
         job = self.job()
-        self.store.command({'entity': 'agenda', 'action': 'edit', 'id': job['id'], 'revision': job['revision'],
-                            'request_key': 'edit-orphan', 'amount': '350'})
+        event = self.store.command({'entity': 'agenda', 'action': 'edit', 'id': job['id'], 'revision': job['revision'],
+                                    'request_key': 'edit-orphan', 'amount': '350'})
         edited = self.job()
         rows = self.store.snapshot()['ledger']
         self.assertEqual([(r['id'], r['status'], r['amount_cents']) for r in rows], [(edited['entry_id'], 'scheduled', 35000)])
         self.assertNotEqual(edited['entry_id'], job['entry_id'])
-        self.assertEqual(self.store.snapshot()['pending_cents'] >= 0, True)
+        self.store.command({'action': 'undo', 'event_id': event['event_id'], 'request_key': 'undo-edit-orphan'})
+        after_undo = self.store.snapshot()
+        self.assertEqual([r['status'] for r in after_undo['ledger']], ['cancelled'])
+        self.assertEqual(after_undo['pending_cents'], 0)
+        self.assertEqual(self.job()['entry_id'], job['entry_id'])
 
     def test_stuck_jobs_are_reconciled_when_the_store_opens(self):
         entry = self.entry()
