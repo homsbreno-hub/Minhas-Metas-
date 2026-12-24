@@ -142,21 +142,37 @@ class Operations:
         """Agendas que só constam concluídas por causa deste recebimento: acompanham o cancelamento dele."""
         return [row['id'] for row in db.execute('SELECT * FROM agenda').fetchall() if json.loads(row['payload']).get('entry_id')==entry_id and self._received_without_shift(db,row['id'],json.loads(row['payload']))]
 
-    def _shift_twins(self, db, source, work_on):
-        """Lançamentos em aberto (agendado ou a receber), sem turno e sem agenda, do freelance deste local e dia.
+    def _shift_twins(self, db, source, work_on, category='freelance'):
+        """Lançamentos em aberto (agendado ou a receber), sem turno e sem agenda, deste local e dia, do tipo pedido.
 
-        É o mesmo trabalho lançado antes pelo chat ou pelo formulário: o fechamento do turno o reaproveita, como o chat
-        já faz na ordem inversa. O lançamento ligado a uma agenda segue a regra da agenda (a agenda concluída pelo
-        registro do trabalho deixa outro turno no mesmo dia ser outro trabalho). Recebido não entra: sem agenda, não
-        dá para saber se foi pagamento antecipado deste trabalho ou outro trabalho do dia já pago.
+        É o mesmo trabalho lançado antes pelo chat ou pelo formulário: o fechamento do turno (freelance) ou do contador
+        (projeto por hora) o reaproveita, como o chat já faz na ordem inversa. O lançamento ligado a uma agenda segue a
+        regra da agenda (a agenda concluída pelo registro do trabalho deixa outro turno no mesmo dia ser outro trabalho).
+        Recebido não entra: sem agenda, não dá para saber se foi pagamento antecipado deste trabalho ou outro trabalho do
+        dia já pago.
         """
         linked={json.loads(row['payload']).get('entry_id') for row in db.execute('SELECT payload FROM agenda').fetchall()}
         found=[]
         for raw in db.execute('SELECT l.* FROM ledger l JOIN job_dates j ON j.entry_id=l.id WHERE l.shift_id IS NULL AND j.work_on=? ORDER BY l.created_at,l.id',(work_on,)).fetchall():
             if place_key(raw['source'])!=place_key(source) or raw['id'] in linked: continue
             row=self._effective_entry(db,raw)
-            if row['income_category']=='freelance' and row['status'] in ('pending','scheduled'): found.append(raw)
+            if row['income_category']==category and row['status'] in ('pending','scheduled'): found.append(raw)
         return found
+
+    def _shift_twin(self, db, summary, work_on, category):
+        """O lançamento em aberto que o fechamento do contador reaproveita, ou None.
+
+        Com mais de um do mesmo local e dia, vale o de valor igual ao fechamento (o primeiro, se houver vários); sem nenhum
+        igual, a recusa pede para editar ou cancelar o lançamento certo, para o trabalho não contar duas vezes.
+        """
+        from domain import brl
+        twins=self._shift_twins(db,summary['source'],work_on,category)
+        if len(twins)>1:
+            same=[row for row in twins if row['amount_cents']==summary['total_cents']][:1]
+            if not same:
+                raise ValueError(f"Há mais de um lançamento deste local para este dia ({' e '.join(brl(row['amount_cents']) for row in twins)}) e nenhum tem o valor deste fechamento ({brl(summary['total_cents'])}). Para não contar o trabalho duas vezes, edite ou cancele na lista o lançamento que corresponde a este turno antes de encerrar.")
+            twins=same
+        return twins[0] if twins else None
 
     def _reconcile_agenda(self, db):
         """Corrige agendas que ficaram abertas depois de o lançamento ser cancelado ou recebido."""

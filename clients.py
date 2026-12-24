@@ -115,6 +115,15 @@ def record_terms(db, entry_id, place, minutes=None, rate_cents=None):
                (entry_id, place['id'], place['mode'], rate, minutes, datetime.now(TZ).isoformat()))
 
 
+def update_terms(db, entry_id, terms, minutes):
+    """Lançamento novo reaproveitado pelo fechamento do contador: as condições passam a ser as do turno.
+
+    Só atualiza uma linha que já existe. Lançamento anterior à migração não tem condições e continua sem elas.
+    """
+    db.execute('UPDATE entry_terms SET workplace_id=?,mode=?,rate_cents=?,minutes=? WHERE entry_id=?',
+               (terms['id'], terms['mode'], terms['amount_cents'], minutes, entry_id))
+
+
 def place_category(place):
     """Tipo do cadastro; numa base ainda não migrada (leitura pública), todo local é freelance."""
     try:

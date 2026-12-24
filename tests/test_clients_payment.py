@@ -80,6 +80,32 @@ class CounterByClientTest(ClientCase):
         self.assertEqual((state['monthly_pending_cents'], state['pending_cents']), (0, 28000))
         self.assertEqual(json.loads(self.store.export()['tables']['agenda'][0]['payload'])['state'], 'confirmed', 'a agenda não foi tocada')
 
+    def test_project_counter_reuses_the_entry_already_launched_for_the_same_day(self):
+        # Revisão: o encerramento sempre criava outro lançamento, e o mesmo trabalho contava duas vezes na meta geral.
+        project = self.client('Cliente Exemplo', 'project', 'hourly', 8000)
+        self.act(kind='scheduled', income_category='project', workplace_id=project, source='Cliente Exemplo', hours='3:30', date='2026-12-20', work_date=DAY, label='Etapa 1')
+        booked = self.ledger()[0]
+        self.act(kind='start', date=DAY, start_time='08:00', workplace_id=project)
+        closed = self.act(kind='close', date=DAY, end_time='12:00')
+        self.assertIn('O lançamento que já existia para este trabalho foi atualizado; nenhum outro foi criado.', closed)
+        state = self.store.snapshot(DAY)
+        self.assertEqual([(r['id'], r['label'], r['status'], r['amount_cents'], r['due_on'], r['income_category']) for r in state['ledger']],
+                         [(booked['id'], 'Horas de 10/12 — 4h00', 'pending', 32000, '2026-12-20', 'project')])
+        self.assertEqual(state['pending_cents'], 32000, 'o trabalho conta uma vez só na meta geral')
+        self.assertEqual({k: self.terms(booked['id'])[k] for k in ('mode', 'rate_cents', 'minutes')}, {'mode': 'hourly', 'rate_cents': 8000, 'minutes': 240})
+        # Outro dia, dois lançamentos de valores diferentes e nenhum igual ao fechamento: recusa, sem gravar nada.
+        for value in ('100', '150'):
+            self.act(kind='pending', income_category='project', workplace_id=project, source='Cliente Exemplo', amounts=[value], date='2026-12-20', work_date='2026-12-11', label='x')
+        self.act(kind='start', date='2026-12-11', start_time='08:00', workplace_id=project)
+        before = self.financial()
+        with self.assertRaisesRegex(ValueError, 'Há mais de um lançamento deste local para este dia'):
+            self.act(kind='close', date='2026-12-11', end_time='09:00')
+        self.assertEqual(self.financial(), before)
+        # Lançamento de outro tipo não é reaproveitado.
+        with self.store.connection() as db:
+            self.assertEqual(self.store._shift_twins(db, 'Cliente Exemplo', '2026-12-11', 'freelance'), [])
+            self.assertEqual(len(self.store._shift_twins(db, 'Cliente Exemplo', '2026-12-11', 'project')), 2)
+
     def test_project_with_a_fixed_value_is_launched_per_delivery_without_counter(self):
         fixed = self.client('Estudio Fixo', 'project', 'fixed', 50000)
         with self.assertRaisesRegex(ValueError, 'Projeto de valor fixo é lançado por entrega'):

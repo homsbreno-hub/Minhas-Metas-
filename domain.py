@@ -684,13 +684,22 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 terms = {"id": place["id"], "mode": "fixed" if fixed_shift else "hourly", "amount_cents": closed["fixed_cents"] if fixed_shift else closed["rate_cents"]} if place else None
                 if place and clients.place_category(place) == "project":
                     # Projeto por hora: as horas viram um lançamento de projeto (fora da meta mensal de freelance). A agenda é só de freelance.
-                    due = iso_day(a.get('payment_date') or ended.date().isoformat())
-                    entry_id = uuid.uuid4().hex
+                    # O mesmo trabalho lançado antes (agendado ou a receber, mesmo cliente e dia) é reaproveitado, como no freelance.
+                    existing = self._shift_twin(db, summary, started.date().isoformat(), 'project')
+                    due = iso_day(a.get('payment_date') or (existing['due_on'] if existing else None) or ended.date().isoformat())
                     label = f"Horas de {started:%d/%m} — {summary['minutes']//60}h{summary['minutes']%60:02}"
-                    db.execute("INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)", (entry_id, summary["source"], label, summary["total_cents"], "pending", None, due, opened["id"], now, proposal_id))
-                    db.execute('INSERT INTO meta VALUES(?,?)', ('income_category:' + entry_id, 'project'))
-                    clients.record_terms(db, entry_id, terms, summary["minutes"] or None)
-                    result = f"Contador encerrado: {summary['minutes']//60}h{summary['minutes']%60:02} × {brl(closed['rate_cents'])}/h = {brl(summary['total_cents'])} a receber do projeto. Quando o pagamento entrar, marque como recebido."
+                    if existing:
+                        entry_id = existing['id']
+                        self._ledger_change(db, existing, {'amount_cents': summary['total_cents'], 'status': 'pending', 'due_on': due, 'shift_id': opened['id'], 'label': label}, 'close:' + proposal_id)
+                        if terms: clients.update_terms(db, entry_id, terms, summary["minutes"] or None)
+                    else:
+                        entry_id = uuid.uuid4().hex
+                        db.execute("INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)", (entry_id, summary["source"], label, summary["total_cents"], "pending", None, due, opened["id"], now, proposal_id))
+                        db.execute('INSERT INTO meta VALUES(?,?)', ('income_category:' + entry_id, 'project'))
+                        clients.record_terms(db, entry_id, terms, summary["minutes"] or None)
+                    result = f"Contador encerrado: {summary['minutes']//60}h{summary['minutes']%60:02} × {brl(closed['rate_cents'])}/h = {brl(summary['total_cents'])} a receber do projeto."
+                    if existing: result += " O lançamento que já existia para este trabalho foi atualizado; nenhum outro foi criado."
+                    result += " Quando o pagamento entrar, marque como recebido."
                 else:
                     link=db.execute('SELECT agenda_id FROM shift_agenda WHERE shift_id=?',(opened['id'],)).fetchone()
                     agenda_id=link['agenda_id'] if link else None
@@ -718,14 +727,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                     if not existing:
                         # Sem lançamento pela agenda: o mesmo trabalho pode ter sido lançado antes pelo chat ou pelo formulário
                         # (agendado ou a receber). Ele é reaproveitado, como o da agenda, para não contar duas vezes.
-                        twins=self._shift_twins(db,summary['source'],started.date().isoformat())
-                        if len(twins)>1:
-                            # Mais de um lançamento desse local e dia: vale o de valor igual ao fechamento (o primeiro, se houver vários).
-                            same=[row for row in twins if row['amount_cents']==summary['total_cents']][:1]
-                            if not same:
-                                raise ValueError(f"Há mais de um lançamento deste local para este dia ({' e '.join(brl(row['amount_cents']) for row in twins)}) e nenhum tem o valor deste fechamento ({brl(summary['total_cents'])}). Para não contar o trabalho duas vezes, edite ou cancele na lista o lançamento que corresponde a este turno antes de encerrar.")
-                            twins=same
-                        if twins: existing,twin=twins[0],True
+                        existing=self._shift_twin(db,summary,started.date().isoformat(),'freelance')
+                        twin=bool(existing)
                     due=iso_day(a.get('payment_date') or (existing['due_on'] if existing else None) or ended.date().isoformat())
                     label=f"Turno de {started:%d/%m} — {summary['minutes']//60}h{summary['minutes']%60:02}"
                     if existing:
@@ -736,6 +739,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                         entry_id=existing['id'];prepaid=effective['status']=='received'
                         # No recebido, a previsão original fica como estava: a data pedida no fechamento vale para o que ainda vai entrar.
                         self._ledger_change(db,existing,{'amount_cents':summary['total_cents'],'status':'received' if prepaid else 'pending','due_on':existing['due_on'] if prepaid else due,'shift_id':opened['id'],'label':label},'close:'+proposal_id)
+                        # Condições gravadas desse lançamento (só os criados depois da migração têm): passam a ser as do turno.
+                        if terms: clients.update_terms(db,entry_id,terms,summary["minutes"] or None)
                     else:
                         entry_id=uuid.uuid4().hex
                         db.execute("INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)", (entry_id, summary["source"],label, summary["total_cents"], "pending", None,due, opened["id"], now, proposal_id))
