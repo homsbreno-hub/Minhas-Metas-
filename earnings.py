@@ -53,7 +53,10 @@ class WorkMigrationError(clients.ClientMigrationError):
 
 
 def needs_migration(db):
-    return not (clients.table_exists(db, 'entry_details') and clients.table_exists(db, 'client_agreements'))
+    if not (clients.table_exists(db, 'entry_details') and clients.table_exists(db, 'client_agreements')):
+        return True
+    # Base criada por um commit anterior desta versão, antes da coluna ``previous`` (usada pelo desfazer).
+    return 'previous' not in [row[1] for row in db.execute('PRAGMA table_info(entry_details)')]
 
 
 def migrate(store, existed):
@@ -73,6 +76,8 @@ def migrate(store, existed):
                                          subject='a área de trabalhos e ganhos', error=WorkMigrationError) if existed else None
         db.execute(ENTRY_DETAILS)
         db.execute(CLIENT_AGREEMENTS)
+        if 'previous' not in [row[1] for row in db.execute('PRAGMA table_info(entry_details)')]:
+            db.execute('ALTER TABLE entry_details ADD COLUMN previous TEXT')
         db.execute('INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', (SCHEMA_KEY, '1'))
         return backup
 
@@ -292,10 +297,8 @@ def build_report(state, filters=None, generated_at=None):
     ledger, places = state['ledger'], state['workplaces']
     sources = sorted({r['source'] for r in ledger} | {p['name'] for p in places}, key=str.casefold)
     services = sorted({r['service'] for r in ledger if r.get('service')}, key=str.casefold)
-    if source and source not in sources:
-        raise ValueError('Cliente não encontrado. Escolha um da lista.')
-    if service and service != NO_SERVICE and service not in services:
-        raise ValueError('Serviço ou projeto não encontrado. Escolha um da lista.')
+    # Cliente ou serviço que não existe mais (o único lançamento dele foi desfeito, por exemplo) não é erro: a consulta sai
+    # vazia, e a tela volta a "Todos" quando a opção some da lista.
     selected, outside, undated = [], [], []
     for row in ledger:
         if category and row['income_category'] != category or source and row['source'] != source:
@@ -413,12 +416,13 @@ def spreadsheet(report, owner=''):
                                               'Duração (horas)', 'Tempo', 'Dia do trabalho', 'Recebido em', 'Previsão')]]
     for row in report['rows']:
         month = report['filters']['basis'] == 'payment' and row['received_on'] and not row['received_date_exact'] and month_text(row['received_on'])
-        entries.append([short_date(row['date']) or month or 'Sem data', row['source'], row['service'] or UNCLASSIFIED, row['label'],
+        cell = lambda iso: xlsx.Date(iso) if iso else ''
+        entries.append([cell(row['date']) or month or 'Sem data', row['source'], row['service'] or UNCLASSIFIED, row['label'],
                         CATEGORY_LABELS.get(row['income_category'], ''), STATUS_LABELS.get(row['status'], row['status']), xlsx.Money(row['amount_cents']),
                         xlsx.Hours(row['duration_minutes']) if row['duration_minutes'] else None,
                         hours_text(row['duration_minutes']) if row['duration_minutes'] else 'Tempo não informado',
-                        short_date(row['work_on']), (short_date(row['received_on']) if row['received_date_exact'] else month_text(row['received_on'])) if row['status'] == 'received' else '',
-                        short_date(row['due_on']) if row['status'] != 'received' else ''])
+                        cell(row['work_on']), (cell(row['received_on']) if row['received_date_exact'] else month_text(row['received_on'])) if row['status'] == 'received' else '',
+                        cell(row['due_on']) if row['status'] != 'received' else ''])
     return xlsx.workbook([
         ('Resumo', summary, (44, 22, 14), 0),
         ('Por cliente', [head('Cliente ou local')] + [line(item) for item in report['by_client']], widths, 1),

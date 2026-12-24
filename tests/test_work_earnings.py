@@ -245,6 +245,34 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual({p['payment_days'] for p in state['workplaces']}, {None})
         self.assertFalse(clients.table_exists(sqlite3.connect(self.db_path), 'entry_details'), 'a leitura pública não migra')
 
+    def test_details_table_without_the_previous_column_gains_it_and_undo_works(self):
+        # Revisão do PR #53: base aberta por um commit anterior desta branch (entry_details sem "previous") não ganhava a
+        # coluna, e o desfazer quebrava com erro 500.
+        Store(self.folder, copy.deepcopy(CONFIG))
+        db = sqlite3.connect(self.db_path)
+        db.execute('DROP TABLE entry_details')
+        db.execute("CREATE TABLE entry_details(entry_id TEXT PRIMARY KEY REFERENCES ledger(id),service TEXT,minutes INTEGER,request_key TEXT,created_at TEXT NOT NULL)")
+        entry = db.execute("SELECT id FROM ledger WHERE label='Entrega'").fetchone()[0]
+        db.execute("INSERT INTO entry_details VALUES(?,?,?,?,?)", (entry, 'Site', 60, 'antiga', '2026-12-01T10:00:00-03:00'))
+        db.commit()
+        db.close()
+        before = len(self.backups())
+        with patch('domain.today', return_value=DAY):
+            store = Store(self.folder, copy.deepcopy(CONFIG))
+            db = sqlite3.connect(self.db_path)
+            self.assertIn('previous', [row[1] for row in db.execute('PRAGMA table_info(entry_details)')])
+            self.assertEqual(db.execute('SELECT service,minutes FROM entry_details WHERE entry_id=?', (entry,)).fetchone(), ('Site', 60))
+            db.close()
+            self.assertEqual(len(self.backups()), before + 1, 'backup antes de mudar o esquema')
+            pid = store.proposal({'kind': 'payment', 'income_category': 'freelance', 'source': 'Bar Exemplo', 'label': 'Novo', 'amounts': ['50'],
+                                  'date': '2026-12-06', 'work_date': '2026-12-06', 'service': 'Garçom', 'duration': '2'})
+            store.apply(pid)
+            with store.connection() as conn:
+                event = conn.execute('SELECT id FROM action_events WHERE request_key=?', (pid,)).fetchone()['id']
+            self.assertTrue(store.command({'action': 'undo', 'event_id': event, 'request_key': 'desfaz-novo'})['undone'])
+            Store(self.folder, copy.deepcopy(CONFIG))
+            self.assertEqual(len(self.backups()), before + 1, 'com a coluna, nada mais a fazer')
+
     def test_new_database_needs_no_backup(self):
         Store(Path(self.tmp.name) / 'nova', copy.deepcopy(CONFIG))
         self.assertFalse((Path(self.tmp.name) / 'nova' / 'backups').exists())
@@ -347,6 +375,71 @@ class DetailsUndoTest(Base):
         self.assertEqual(row()['service'], None, 'o desfazer da ação que criou a linha ainda a remove')
 
 
+class RealShiftTimeTest(Base):
+    """Revisão do PR #53: a duração estimada no lançamento não pode prevalecer sobre o tempo real do contador."""
+
+    def close_on(self, place, start, end):
+        self.store.apply(self.store.proposal({'kind': 'start', 'workplace_id': place, 'date': '2026-12-18', 'start_time': start}))
+        pid = self.store.proposal({'kind': 'close', 'date': '2026-12-18', 'end_time': end})
+        self.store.apply(pid)
+        return pid
+
+    def entry(self, label=None):
+        rows = self.store.snapshot(DAY)['ledger']
+        return rows[0] if label is None else next(r for r in rows if r['label'] == label)
+
+    def receive(self, row):
+        self.store.command({'entity': 'ledger', 'action': 'receive', 'request_key': 'recebe-' + row['id'], 'id': row['id'],
+                            'revision': row['revision'], 'date': '2026-12-19'})
+
+    def test_freelance_shift_reusing_a_scheduled_entry_uses_the_real_time(self):
+        buffet = self.client('Buffet Exemplo', 'freelance', 'fixed', '300')
+        self.launch(kind='scheduled', income_category='freelance', workplace_id=buffet, source='Buffet Exemplo', label='Evento',
+                    amounts=['300'], date='2026-12-28', work_date='2026-12-18', duration='8')
+        pid = self.close_on(buffet, '19:00', '23:00')
+        row = self.entry()
+        self.assertEqual((row['amount_cents'], row['duration_minutes']), (30000, 240), 'o turno real teve 4h, não as 8h estimadas')
+        # Desfazer o fechamento volta à duração estimada; o fechamento de novo volta ao tempo real.
+        with self.store.connection() as db:
+            event = db.execute('SELECT id FROM action_events WHERE request_key=?', ('close:' + pid,)).fetchone()['id']
+        self.store.command({'action': 'undo', 'event_id': event, 'request_key': 'desfaz-fechamento'})
+        self.assertEqual((self.entry()['status'], self.entry()['duration_minutes']), ('scheduled', 480))
+        with self.store.connection() as db:
+            earnings.record_details(db, row['id'], None, 240, 'refeito')
+        self.receive(self.entry())
+        t = self.report()['totals']
+        # À mão: R$ 300,00 recebidos em 4 horas = R$ 75,00 por hora.
+        self.assertEqual((t['minutes'], t['received_minutes'], t['hourly_cents']), (240, 240, 7500))
+
+    def test_hourly_project_counter_reusing_a_scheduled_entry_uses_the_real_time(self):
+        project = self.client('Cliente Exemplo', 'project', 'hourly', '100')
+        self.launch(kind='scheduled', income_category='project', workplace_id=project, source='Cliente Exemplo', label='Sprint',
+                    amounts=['800'], date='2026-12-28', work_date='2026-12-18', duration='8')
+        self.close_on(project, '09:00', '11:00')
+        row = self.entry()
+        self.assertEqual((row['amount_cents'], row['duration_minutes']), (20000, 120))
+        self.receive(row)
+        t = self.report()['totals']
+        # À mão: 2h × R$ 100,00 = R$ 200,00 recebidos em 2 horas = R$ 100,00 por hora.
+        self.assertEqual((t['minutes'], t['hourly_cents']), (120, 10000))
+
+    def test_prepaid_work_closed_by_the_counter_uses_the_real_time(self):
+        buffet = self.client('Buffet Exemplo', 'freelance', 'fixed', '300')
+        self.store.command({'entity': 'agenda', 'action': 'create', 'request_key': 'ag-pago', 'state': 'confirmed', 'workplace_id': buffet,
+                            'date': '2026-12-18', 'amount': '300', 'payment_date': '2026-12-17'})
+        job = next(j for j in self.store.snapshot(DAY)['schedule'] if j['workplace_id'] == buffet)
+        with self.store.connection() as db:
+            earnings.record_details(db, job['entry_id'], None, 600, 'estimativa')
+        row = self.entry()
+        self.store.command({'entity': 'ledger', 'action': 'receive', 'request_key': 'pago-antes', 'id': row['id'], 'revision': row['revision'], 'date': '2026-12-17'})
+        self.close_on(buffet, '18:00', '23:00')
+        rows = [r for r in self.store.snapshot(DAY)['ledger'] if r['status'] != 'cancelled']
+        self.assertEqual([(r['status'], r['amount_cents'], r['duration_minutes']) for r in rows], [('received', 30000, 300)],
+                         'pago antes: um lançamento só, com as 5h reais')
+        t = self.report()['totals']
+        self.assertEqual((t['minutes'], t['hourly_cents']), (300, 6000))
+
+
 class ReportTest(Scenario):
     def test_totals_and_averages_of_the_current_month(self):
         r = self.report()
@@ -395,8 +488,12 @@ class ReportTest(Scenario):
         self.assertEqual([r['id'] for r in self.report(status='cancelled')['rows']], [self.e_cancelled])
         self.assertEqual(self.report(status='cancelled')['totals']['total_cents'], 0)
         self.assertEqual({r['id'] for r in self.report(status='pending')['rows']}, {self.e_buffet_due, self.e_project})
-        for bad, message in (({'source': 'Ninguém'}, 'Cliente não encontrado'), ({'service': 'Inexistente'}, 'Serviço ou projeto não encontrado'),
-                             ({'period': 'semana'}, 'período válido'), ({'period': 'range', 'from': '2026-12-10', 'to': '2026-12-01'}, 'anterior ou igual'),
+        # Revisão do PR #53: cliente ou serviço que sumiu (lançamento desfeito) é consulta vazia, não erro.
+        for gone in ({'source': 'Ninguém'}, {'service': 'Inexistente'}):
+            with self.subTest(gone=gone):
+                empty = self.report(**gone)
+                self.assertEqual((empty['rows'], empty['totals']['total_cents'], empty['totals']['count']), ([], 0, 0))
+        for bad, message in (({'period': 'semana'}, 'período válido'), ({'period': 'range', 'from': '2026-12-10', 'to': '2026-12-01'}, 'anterior ou igual'),
                              ({'period': 'range', 'from': '', 'to': '2026-12-01'}, 'data inicial'), ({'status': 'pago'}, 'opção válida'),
                              ({'income_category': 'outro'}, 'tipo de renda')):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, message):
@@ -560,9 +657,8 @@ class ImportedAndSalaryTest(Base):
         self.assertIn('/app.js', html)
 
 
-class UndatedManualSumTest(Base):
-    """Decisão do dono (24/12/2026): valores sem data exata entram em "Mês atual", "Mês anterior" e "Período" por padrão,
-    com a opção "Incluir valores sem data exata" para tirá-los; a planilha segue a mesma escolha. Conferido com soma manual."""
+class UndatedData(Base):
+    """Lançamentos importados sem dia exato (dez, nov, out) e lançamentos com data, para conferir somas e planilha."""
 
     def setUp(self):
         super().setUp()
@@ -581,6 +677,12 @@ class UndatedManualSumTest(Base):
         summary = {row[0]: row[1:] for row in book['Resumo'] if row}
         rows = book['Lançamentos'][1:]
         return summary, rows
+
+
+
+class UndatedManualSumTest(UndatedData):
+    """Decisão do dono (24/12/2026): valores sem data exata entram em "Mês atual", "Mês anterior" e "Período" por padrão,
+    com a opção "Incluir valores sem data exata" para tirá-los; a planilha segue a mesma escolha. Conferido com soma manual."""
 
     def test_totals_match_a_manual_sum_on_screen_and_in_the_spreadsheet(self):
         # (filtros, recebido esperado, a receber esperado, sem data exata incluídos, fora do total), somados à mão.
@@ -637,6 +739,41 @@ class XlsxTest(unittest.TestCase):
         self.assertEqual(read_xlsx(first), {'Aba  um dois': [['Título', None, 123.45, 1.5, 7.0, 'Sim']]})
         with self.assertRaisesRegex(ValueError, 'repetido'):
             xlsx.workbook([('A', [], (), 0), ('A', [], (), 0)])
+
+
+class SpreadsheetDatesTest(UndatedData):
+    """Revisão do PR #53: datas da planilha eram texto, e ordenar ou filtrar por data no Excel dava ordem errada."""
+
+    def test_dates_are_excel_serials_with_date_format(self):
+        _, data, report = self.store.earnings_spreadsheet({'period': 'all'}, DAY)
+        sheet = zipfile.ZipFile(io.BytesIO(data)).read('xl/worksheets/sheet4.xml').decode()
+        styles = zipfile.ZipFile(io.BytesIO(data)).read('xl/styles.xml').decode()
+        self.assertIn('formatCode="dd/mm/yyyy"', styles)
+        # 05/12/2026 é o dia 46361 do Excel (contado a partir de 30/12/1899).
+        self.assertEqual(xlsx.Date('2026-12-05').serial, 46361)
+        self.assertIn(f'<c r="A{2 + [r["label"] for r in report["rows"]].index("Dez exato")}" s="{xlsx.STYLE["date"]}"><v>46361</v></c>', sheet)
+        rows = {row[3]: row for row in read_xlsx(data)['Lançamentos'][1:]}
+        self.assertEqual(rows['Dez exato'][0], 46361.0)
+        self.assertEqual(rows['Dez exato'][9], 46361.0, 'dia do trabalho também é data')
+        self.assertEqual(rows['Dez exato'][10], 46361.0, 'recebido em também é data')
+        self.assertEqual(rows['Dez a receber'][11], float(xlsx.Date('2026-12-28').serial), 'previsão também é data')
+        self.assertEqual(rows['Lote dezembro'][10], '12/2026 (sem dia)', 'sem dia exato continua texto')
+
+    @unittest.skipUnless(__import__('importlib').util.find_spec('openpyxl'), 'openpyxl não instalado')
+    def test_excel_reads_the_dates_as_dates(self):
+        import openpyxl
+        from datetime import datetime
+        _, data, _ = self.store.earnings_spreadsheet({'period': 'all'}, DAY)
+        sheet = openpyxl.load_workbook(io.BytesIO(data))['Lançamentos']
+        rows = {row[3].value: row for row in sheet.iter_rows(min_row=2)}
+        cell = rows['Dez exato'][0]
+        self.assertTrue(cell.is_date)
+        self.assertEqual((cell.value, cell.number_format), (datetime(2026, 12, 5), 'dd/mm/yyyy'))
+        self.assertEqual(rows['Nov exato'][9].value, datetime(2026, 11, 10))
+        self.assertEqual(rows['Dez a receber'][11].value, datetime(2026, 12, 28))
+        self.assertFalse(rows['Lote dezembro'][10].is_date)
+        dates = sorted(row[0].value for row in rows.values() if row[0].is_date)
+        self.assertEqual(dates, [datetime(2026, 11, 10), datetime(2026, 12, 5), datetime(2026, 12, 28)])
 
 
 class RouteTest(Scenario):

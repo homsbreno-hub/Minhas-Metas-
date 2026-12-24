@@ -709,6 +709,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
                         entry_id = existing['id']
                         self._ledger_change(db, existing, {'amount_cents': summary['total_cents'], 'status': 'pending', 'due_on': due, 'shift_id': opened['id'], 'label': label}, 'close:' + proposal_id)
                         if terms: clients.update_terms(db, entry_id, terms, summary["minutes"] or None)
+                        # Issue #29: a duração estimada no lançamento dá lugar ao tempo real do contador (o desfazer volta à estimada).
+                        earnings.record_details(db, entry_id, None, summary["minutes"] or None, 'close:' + proposal_id)
                     else:
                         entry_id = uuid.uuid4().hex
                         db.execute("INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)", (entry_id, summary["source"], label, summary["total_cents"], "pending", None, due, opened["id"], now, proposal_id))
@@ -758,6 +760,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
                         self._ledger_change(db,existing,{'amount_cents':summary['total_cents'],'status':'received' if prepaid else 'pending','due_on':existing['due_on'] if prepaid else due,'shift_id':opened['id'],'label':label},'close:'+proposal_id)
                         # Condições gravadas desse lançamento (só os criados depois da migração têm): passam a ser as do turno.
                         if terms: clients.update_terms(db,entry_id,terms,summary["minutes"] or None)
+                        # Issue #29: a duração estimada no lançamento dá lugar ao tempo real do turno (o desfazer volta à estimada).
+                        earnings.record_details(db,entry_id,None,summary["minutes"] or None,'close:'+proposal_id)
                     else:
                         entry_id=uuid.uuid4().hex
                         db.execute("INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)", (entry_id, summary["source"],label, summary["total_cents"], "pending", None,due, opened["id"], now, proposal_id))

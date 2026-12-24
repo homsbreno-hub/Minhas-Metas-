@@ -28,19 +28,28 @@ async function loadEarnings(){
  $('earnings-view').setAttribute('aria-busy','true');text('earnings-caption','Consultando seus trabalhos…');
  try{
   const report=await api('/api/earnings',filters);if(sequence!==earningsSequence)return;
-  earningsReport=report;renderEarnings();earningsExportReady(true);
+  earningsReport=report;if(renderEarnings()!==false)earningsExportReady(true);
  }catch(error){
   if(sequence!==earningsSequence)return;
+  // Nada de números de uma consulta anterior na tela: eles podem incluir um lançamento já desfeito.
+  earningsReport=null;clearEarnings();
   $('earnings-error').hidden=false;text('earnings-error',error.message);
-  text('earnings-caption',earningsReport?'Os números abaixo são da consulta anterior. Ajuste os filtros para tentar de novo.':'Não foi possível carregar a consulta.');
+  text('earnings-caption','Não foi possível carregar a consulta. Ajuste os filtros para tentar de novo.');
  }finally{if(sequence===earningsSequence)$('earnings-view').removeAttribute('aria-busy');}
 }
 // A exportação fica desligada desde o instante da mudança até a tela mostrar o resultado novo.
 function scheduleEarnings(delay=250){earningsExportReady(false);earningsScheduled=true;clearTimeout(earningsTimer);earningsTimer=setTimeout(loadEarnings,delay);}
+// Devolve true quando a opção escolhida sumiu da lista (o único lançamento dela foi desfeito) e o filtro voltou a "Todos".
 function fillEarningsOption(select,items,first){
  const chosen=select.value;select.replaceChildren(...first.map(([value,label])=>{const option=node('option','',label);option.value=value;return option;}));
  for(const name of items){const option=node('option','',name);option.value=name;select.append(option);}
- select.value=[...select.options].some(option=>option.value===chosen)?chosen:'';
+ const kept=[...select.options].some(option=>option.value===chosen);select.value=kept?chosen:'';
+ return !kept;
+}
+function clearEarnings(){
+ for(const id of ['earnings-received','earnings-to-receive','earnings-total'])text(id,'—');
+ for(const id of ['earnings-by-client','earnings-by-service','earnings-rows','earnings-stats','earnings-agreement-list'])$(id).replaceChildren();
+ $('earnings-notes').hidden=true;text('earnings-count','');
 }
 function earningsGroupLine(item){
  const row=node('div','company-result earnings-group'),title=node('div'),values=node('div','company-values');
@@ -100,8 +109,10 @@ function renderAgreements(){
 }
 function renderEarnings(){
  const report=earningsReport,t=report.totals,captionText=MetaPresentation.earningsCaption(report);
- fillEarningsOption($('earnings-source'),report.options.sources,[['','Todos os clientes']]);
- fillEarningsOption($('earnings-service'),report.options.services,[['','Todos os serviços e projetos'],[EARNINGS_NO_SERVICE,'Sem classificação']]);
+ const goneSource=fillEarningsOption($('earnings-source'),report.options.sources,[['','Todos os clientes']]);
+ const goneService=fillEarningsOption($('earnings-service'),report.options.services,[['','Todos os serviços e projetos'],[EARNINGS_NO_SERVICE,'Sem classificação']]);
+ // O cliente ou serviço escolhido sumiu: a tela já mostra a consulta vazia dele e pede logo a de "Todos" (exportação desligada até lá).
+ if(goneSource||goneService){earningsReport=null;clearEarnings();text('earnings-caption','O filtro escolhido não tem mais lançamentos. Mostrando todos…');scheduleEarnings(0);return false;}
  text('earnings-caption',captionText);
  text('earnings-received',cash(t.received_cents));text('earnings-to-receive',cash(t.to_receive_cents));text('earnings-total',cash(t.total_cents));
  const notes=[];

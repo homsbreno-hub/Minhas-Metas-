@@ -125,15 +125,19 @@ function openAgendaEditor(job,complete=false){
  const date=centralField(fields,complete?'Previsão de recebimento':'Data do trabalho','date',complete?state.date:job.date,'central-date');date.required=true;
  // Issue #29: ao registrar os ganhos, a previsão vem do acordo do local (dia do trabalho + prazo habitual) e a pessoa confere.
  // Enquanto a pessoa não muda a data, trocar o local troca a sugestão. Sem prazo no acordo, continua o dia de hoje.
+ // Previsão já combinada para este trabalho (na agenda ou no lançamento agendado ligado) não é trocada sozinha: ela é a
+ // sugestão, e o acordo aparece só como referência (mesma regra da #45).
  const agreement=node('p','muted-note pay-line job-agreement');agreement.id='central-agreement';agreement.hidden=true;agreement.setAttribute('aria-live','polite');
  if(complete)date.closest('label').after(agreement);
  date.addEventListener('input',()=>{date.dataset.userEdited='true';});
  function suggestDue(){
   if(!complete)return;
   const p=state.workplaces.find(r=>r.id===select.value),days=Number.isInteger(p?.payment_days)?p.payment_days:null,notes=String(p?.agreement_notes||'').trim(),parts=[];
-  const suggested=days!==null?MetaPresentation.agreementDueDate(job.date,days):null;
-  if(date.dataset.userEdited!=='true')date.value=suggested||state.date;
-  if(suggested)parts.push(MetaPresentation.agreementLabel(days)+'. Previsão sugerida: '+dateLabel(suggested)+'; confira antes de registrar.');
+  const agreed=job.due_on||state.ledger.find(r=>r.id===job.entry_id)?.due_on||null;
+  const suggested=!agreed&&days!==null?MetaPresentation.agreementDueDate(job.date,days):null;
+  if(date.dataset.userEdited!=='true')date.value=agreed||suggested||state.date;
+  if(agreed&&days!==null)parts.push(MetaPresentation.agreementLabel(days)+' (referência). Este trabalho já tem previsão combinada: '+dateLabel(agreed)+'; confira antes de registrar.');
+  else if(suggested)parts.push(MetaPresentation.agreementLabel(days)+'. Previsão sugerida: '+dateLabel(suggested)+'; confira antes de registrar.');
   if(notes)parts.push('Observações: '+notes);
   agreement.hidden=!parts.length;agreement.textContent=parts.length?'Acordo: '+parts.join(' '):'';
  }

@@ -25,6 +25,9 @@
 .earnings-stat strong{display:block;font-size:var(--text-value-small);margin:6px 0 4px;font-variant-numeric:tabular-nums;letter-spacing:-.5px;overflow-wrap:anywhere}
 .earnings-stat small{display:block;font-size:var(--text-micro);color:var(--color-muted);line-height:1.45}
 .earnings-list .company-result small{line-height:1.45}
+/* Descrição, serviço ou nome longo sem espaço quebra a linha em vez de criar rolagem lateral (revisão do PR #53). */
+.earnings-list .company-result>div:first-child{min-width:0}
+.earnings-list .company-result strong,.earnings-list .company-result small{overflow-wrap:anywhere;word-break:break-word}
 .earnings-row .company-values>b{color:var(--color-text)}
 .earnings-row[data-status="received"] .company-values>b{color:var(--color-received-text)}
 .earnings-row[data-status="confirmed"] .company-values>b{color:var(--color-confirmed-text)}

@@ -204,16 +204,39 @@ async function run(engine,width){
   // 6. Planilha pedida e filtro trocado antes de ela chegar: o botão não volta a valer para os filtros antigos enquanto
   // a consulta nova carrega (revisão da #29). As duas respostas são atrasadas de propósito.
   await page.locator('#earnings-source').selectOption('');await applied(page);
-  const slow=ms=>async route=>{await new Promise(done=>setTimeout(done,ms));await route.continue();};
+  // Uma resposta atrasada pode chegar depois do unroute (o pedido já seguiu): aí não há o que continuar.
+  const slow=ms=>async route=>{await new Promise(done=>setTimeout(done,ms));await route.continue().catch(()=>{});};
   await page.route('**/api/earnings/xlsx',slow(700));await page.route('**/api/earnings',slow(3000));
   const late=page.waitForEvent('download');await page.locator('#earnings-xlsx').click();
   await page.locator('#earnings-status').selectOption('received');
   await late;await page.waitForTimeout(300);
   assert.equal(await page.locator('#earnings-xlsx').isDisabled(),true,'a consulta nova ainda carrega: nada de exportar os filtros antigos');
-  await page.unroute('**/api/earnings/xlsx');await page.unroute('**/api/earnings');
+  await page.unrouteAll({behavior:'wait'});
   await applied(page);
   assert.match(plain(await page.locator('#earnings-caption').innerText()),/ · Recebido · /);
   await page.locator('#earnings-status').selectOption('all');await applied(page);
+
+  // 6b. Revisão do PR #53: desfazer o único lançamento do serviço filtrado não trava a área em erro nem deixa os números dele
+  // na tela; o filtro volta a "Todos os serviços e projetos".
+  const totalBefore=plain(await page.locator('#earnings-total').innerText());
+  const proposed=await post(page,'/api/propose',{kind:'payment',income_category:'project',source:'Projeto Avulso',label:'Lançamento desfeito',amounts:['77'],date:today,work_date:today,service:'Serviço Desfeito'});
+  assert.equal(proposed.status,200,JSON.stringify(proposed.body));
+  const applied6=await post(page,'/api/apply',{id:proposed.body.id});
+  assert.equal(applied6.status,200,JSON.stringify(applied6.body));
+  await page.evaluate(()=>refresh());
+  await until(page,()=>[...document.querySelectorAll('#earnings-service option')].some(o=>o.value==='Serviço Desfeito'));
+  await applied(page);
+  await page.locator('#earnings-service').selectOption('Serviço Desfeito');await applied(page);
+  assert.equal(plain(await page.locator('#earnings-total').innerText()),money(7700));
+  const undone=await post(page,'/api/action',{action:'undo',event_id:applied6.body.event_id,request_key:'desfaz-'+engine+width});
+  assert.equal(undone.status,200,JSON.stringify(undone.body));
+  await page.evaluate(()=>refresh());
+  await until(page,()=>document.querySelector('#earnings-service').value===''&&![...document.querySelectorAll('#earnings-service option')].some(o=>o.value==='Serviço Desfeito'));
+  await applied(page);
+  assert.equal(await page.locator('#earnings-error').isVisible(),false,'sem erro na tela');
+  assert.equal(plain(await page.locator('#earnings-total').innerText()),totalBefore,'nenhum número do lançamento desfeito');
+  assert.match(plain(await page.locator('#earnings-rows').innerText()),/Lançamento desfeito · Sem classificação Cancelado · fora dos totais/,'o desfeito fica na lista só como cancelado, fora dos totais');
+  assert.doesNotMatch(plain(await page.locator('#earnings-caption').innerText()),/Serviço Desfeito/);
 
   // 7. Registrar os ganhos de um trabalho da agenda: a previsão vem do acordo (dia do trabalho + prazo) e a pessoa confere.
   const yesterday=await page.evaluate(day=>MetaPresentation.isoAddDays(day,-1),today);
@@ -243,6 +266,41 @@ async function run(engine,width){
   await until(page,n=>state.ledger.length>n&&!centralBusy&&!document.querySelector('dialog[open]'),before);
   const worked=(await api(page)).ledger.find(row=>row.work_on===yesterday&&row.source==='Buffet Teste');
   assert.deepEqual([worked.status,worked.due_on,worked.amount_cents],['pending',chosen,25000],'a previsão conferida (e editada) é a gravada');
+
+  // 7b. Revisão do PR #53: o trabalho que já tem previsão combinada (agenda com data de pagamento) sugere essa data; o acordo
+  // aparece só como referência e não troca a data sozinho, nem ao trocar o local.
+  const twoDaysAgo=await page.evaluate(day=>MetaPresentation.isoAddDays(day,-2),today),combined=await page.evaluate(day=>MetaPresentation.isoAddDays(day,5),today);
+  const booked=await post(page,'/api/action',{entity:'agenda',action:'create',request_key:'agenda-combinada-'+engine+width,state:'confirmed',workplace_id:id,date:twoDaysAgo,amount:'250',payment_date:combined});
+  assert.equal(booked.status,200,JSON.stringify(booked.body));
+  await page.evaluate(()=>refresh());
+  await until(page,day=>state.schedule.some(job=>job.date===day&&job.state==='confirmed'),twoDaysAgo);
+  await page.evaluate(day=>openAgendaEditor(state.schedule.find(job=>job.date===day&&job.state==='confirmed'),true),twoDaysAgo);
+  assert.equal(await page.locator('#central-date').inputValue(),combined,'a previsão já combinada é a sugerida, não a do acordo');
+  assert.match(plain(await page.locator('#central-agreement').innerText()),/^Acordo: Paga 30 dias depois do trabalho \(referência\)\. Este trabalho já tem previsão combinada: .*; confira antes de registrar\.$/);
+  await page.locator('#central-place').selectOption(ids['Bar Teste']);await page.locator('#central-place').selectOption(id);
+  assert.equal(await page.locator('#central-date').inputValue(),combined,'trocar o local não troca a data combinada');
+  await page.locator('#central-amount').fill('250');
+  const beforeCombined=(await api(page)).ledger.length;
+  await page.locator('#central-submit').click();
+  await until(page,()=>!centralBusy&&!document.querySelector('dialog[open]'));
+  const combinedRow=(await api(page)).ledger.find(row=>row.work_on===twoDaysAgo&&row.source==='Buffet Teste');
+  assert.deepEqual([combinedRow.status,combinedRow.due_on,(await api(page)).ledger.length],['pending',combined,beforeCombined],'grava a data combinada, sem lançamento novo');
+
+  // 7c. Revisão do PR #53: descrição, serviço e nome longos sem espaço não criam rolagem lateral na lista da área nova.
+  const longWord=n=>'Palavrasemespaco'.repeat(Math.ceil(n/16)).slice(0,n);
+  const longOne=await post(page,'/api/propose',{kind:'payment',income_category:'project',source:longWord(90),label:longWord(200),amounts:['10'],date:today,work_date:today,service:longWord(100)});
+  assert.equal(longOne.status,200,JSON.stringify(longOne.body));
+  assert.equal((await post(page,'/api/apply',{id:longOne.body.id})).status,200);
+  await page.evaluate(()=>refresh());
+  await until(page,word=>[...document.querySelectorAll('#earnings-rows .company-result strong')].some(e=>e.textContent===word),longWord(90));
+  await applied(page);
+  for(const size of mobile?[360,390,430]:[width]){
+   await page.setViewportSize({width:size,height:900});await page.waitForTimeout(150);
+   const scroll=await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth);
+   if(scroll>1)throw Error('texto longo criou rolagem lateral em '+size+' px: '+JSON.stringify(await layoutReport(page)));
+   assert.deepEqual(await visibleWidths(page),[],'lista com texto longo cabe em '+size+' px');
+  }
+  await page.setViewportSize({width,height:900});
 
   // 8. Registros fica só com a lista: os totais por empresa saíram de lá.
   await page.locator('.view-nav [data-open-view="records"]').click();
