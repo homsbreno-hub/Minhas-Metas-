@@ -802,9 +802,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 category = income_category(a)
                 # Cliente escolhido na lista (workplace_id) ou digitado: com outra grafia de um cadastro ('bar exemplo' para
                 # 'Bar Exemplo') vale o nome cadastrado, o mesmo da agenda e do turno, para o trabalho não contar duas vezes.
-                place = db.execute('SELECT * FROM workplaces WHERE id=?', (a['workplace_id'],)).fetchone() if a.get('workplace_id') else None
-                if a.get('workplace_id') and not place:
-                    raise ValueError("Cliente não encontrado. Atualize a página.")
+                chosen = self._chosen_place(db, a)
+                place = chosen
                 source = place['name'] if place else str(a.get("source") or "").strip()[:100]
                 if not source:
                     raise ValueError("Informe a origem do pagamento.")
@@ -813,7 +812,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 registering = self._registers_place(db, a)
                 if place and category in clients.CLIENT_CATEGORIES and clients.place_category(place) != category:
                     # Um tipo por nome. Sem cliente escolhido, horas ou cadastro novo, o lançamento segue como sempre, sem condições.
-                    if a.get('workplace_id') or a.get('hours') not in (None, '') or isinstance(a.get('new_workplace'), dict):
+                    if chosen or a.get('hours') not in (None, '') or isinstance(a.get('new_workplace'), dict):
                         kind_label = {'freelance': 'freelance', 'project': 'projeto'}[clients.place_category(place)]
                         raise ValueError(f"“{place['name']}” já está cadastrado como {kind_label}. Cada nome tem um tipo só; escolha o cliente certo ou use outro nome.")
                     place = None
@@ -881,10 +880,29 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
         return result
 
     @staticmethod
+    def _chosen_place(db, payload):
+        """Cliente escolhido na lista (``workplace_id``) de um lançamento, ou None.
+
+        Só vale quando a origem do cartão é o nome desse cadastro (ou está vazia). A origem corrigida no Editar vale mais do
+        que um ``workplace_id`` que sobrou no cartão, e um ``workplace_id`` que não existe com a origem preenchida é ignorado,
+        como antes desta issue: o lançamento segue pela origem. Sem origem, o cliente sumido é recusado.
+        """
+        ident = payload.get('workplace_id')
+        if not ident:
+            return None
+        place = db.execute('SELECT * FROM workplaces WHERE id=?', (ident,)).fetchone() if isinstance(ident, str) else None
+        source = str(payload.get('source') or '').strip()
+        if place and (not source or place_key(source) == place_key(place['name'])):
+            return place
+        if not source:
+            raise ValueError("Cliente não encontrado. Atualize a página.")
+        return None
+
+    @staticmethod
     def _registers_place(db, payload):
         """O cartão vai cadastrar um cliente novo na confirmação: freelance ou projeto, com a forma de pagamento, e ainda sem cadastro com esse nome."""
         place, source = payload.get('new_workplace'), str(payload.get('source') or '').strip()[:100]
-        return isinstance(place, dict) and bool(source) and income_category(payload) in clients.CLIENT_CATEGORIES and not payload.get('workplace_id') \
+        return isinstance(place, dict) and bool(source) and income_category(payload) in clients.CLIENT_CATEGORIES and not Store._chosen_place(db, payload) \
             and not any(place_key(r['name']) == place_key(source) for r in db.execute('SELECT name FROM workplaces').fetchall())  # mesma chave do apply
 
     @staticmethod
@@ -893,7 +911,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
         new = payload.get('new_workplace')
         if isinstance(new, dict) and Store._registers_place(db, payload):
             return money(new['amount']) if new.get('mode') == 'hourly' and new.get('amount') not in (None, '0.00') else None
-        place = db.execute('SELECT * FROM workplaces WHERE id=?', (payload['workplace_id'],)).fetchone() if payload.get('workplace_id') else \
+        place = Store._chosen_place(db, payload) or \
             next((r for r in db.execute('SELECT * FROM workplaces').fetchall() if place_key(r['name']) == place_key(payload.get('source'))), None)
         return place['amount_cents'] if place and place['mode'] == 'hourly' else None
 
@@ -934,6 +952,10 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 if field in changes:
                     if not isinstance(changes[field],str) or not changes[field].strip(): raise ValueError('Preencha a origem e a descrição.')
                     draft[field]=changes[field].strip()[:100 if field=='source' else 250]
+            if 'source' in changes and draft.get('workplace_id') and payload['kind'] in ('payment','pending','scheduled'):
+                # Origem corrigida para outro nome: o cliente que estava no cartão deixa de valer (vale a origem digitada).
+                kept=db.execute('SELECT name FROM workplaces WHERE id=?',(draft['workplace_id'],)).fetchone() if isinstance(draft['workplace_id'],str) else None
+                if not kept or place_key(kept['name'])!=place_key(draft['source']): draft.pop('workplace_id')
             for field in ('date','work_date'):
                 if changes.get(field): draft[field]=iso_day(changes[field])
             if changes.get('workplace_id') and not db.execute('SELECT id FROM workplaces WHERE id=?',(changes['workplace_id'],)).fetchone(): raise ValueError('Selecione uma empresa cadastrada.')

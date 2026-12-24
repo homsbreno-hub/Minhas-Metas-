@@ -327,6 +327,29 @@ class ManualLaunchTest(ClientCase):
         self.assertEqual((entry['income_category'], self.terms(entry['id'])), ('project', None))
         self.assertEqual([p['category'] for p in self.store.snapshot(DAY)['workplaces'] if p['name'] == 'Bar Teste'], ['freelance'])
 
+    def test_source_corrected_on_the_card_wins_over_a_leftover_workplace_id(self):
+        # Revisão: um cartão de pagamento com workplace_id (a IA preenche o campo em todo tipo) ignorava a origem corrigida no
+        # Editar, e um workplace_id inexistente recusava um cartão que a main aceitava.
+        base = {'kind': 'payment', 'income_category': 'freelance', 'amounts': ['150'], 'date': DAY, 'label': 'x'}
+        ident = self.store.proposal({**base, 'source': 'RT166', 'workplace_id': 'rt166'})
+        self.store.edit_proposal(ident, {'source': 'A+ Gastronomia', 'amounts': ['150'], 'label': 'x', 'income_category': 'freelance', 'date': DAY}, 0)
+        self.assertNotIn('workplace_id', self.store.snapshot(DAY)['pending_proposals'][0])
+        self.assertEqual(self.store.apply(ident), 'R$ 150,00 da A+ Gastronomia: recebido registrado.')
+        # Cartão antigo, gravado antes da correção, com origem e workplace_id divergentes: vale a origem.
+        self.assertEqual(self.act(**base, source='A+ Gastronomia', workplace_id='rt166'), 'R$ 150,00 da A+ Gastronomia: recebido registrado.')
+        # workplace_id que não existe, com origem: segue pela origem, como antes.
+        self.assertEqual(self.act(**{**base, 'amounts': ['90']}, source='Bar Novo', workplace_id='bar-novo'), 'R$ 90,00 da Bar Novo: recebido registrado.')
+        # Sem origem, o cliente sumido é recusado.
+        with self.assertRaisesRegex(ValueError, 'Cliente não encontrado'):
+            self.act(**base, workplace_id='bar-novo')
+        self.assertEqual([r['source'] for r in self.ledger()], ['Bar Novo', 'A+ Gastronomia', 'A+ Gastronomia'])
+        with self.store.connection() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM entry_terms et JOIN workplaces w ON w.id=et.workplace_id WHERE w.id='rt166'").fetchone()[0], 0)
+        # A IA só manda o cadastro no início do contador.
+        answer = {key: None for key in ai_agent.PROPERTIES}
+        answer.update(reply='Recebido.', kind='payment', date=DAY, source='A+ Gastronomia', workplace_id='rt166', income_category='freelance', amounts=['150'], ticket_refs=[])
+        self.assertNotIn('workplace_id', ai_agent.validate_answer(answer, self.store.snapshot(DAY), [])[1])
+
     def test_card_edit_recalculates_hours_and_typed_value_drops_them(self):
         project = self.store.add_workplace({'name': 'Cliente Exemplo', 'category': 'project', 'mode': 'hourly', 'amount': '80'})
         ident = self.store.proposal({'kind': 'pending', 'date': DAY, 'income_category': 'project', 'workplace_id': project, 'hours': '1', 'amounts': ['80.00'], 'label': 'x'})

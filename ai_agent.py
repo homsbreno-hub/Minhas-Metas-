@@ -87,6 +87,9 @@ def validate_answer(answer, state, photo_ids):
     if kind == "none":
         return reply[:6000], None
     proposal = {k: v for k, v in answer.items() if v is not None and k != "reply"}
+    if kind != "start":
+        # O cadastro só escolhe o trabalho do contador. Num lançamento vale a origem, que a pessoa pode corrigir no cartão.
+        proposal.pop("workplace_id", None)
     proposal["photo_ids"] = photo_ids
     if kind in ("tickets", "payment", "pending", "scheduled"):
         amounts = answer["amounts"]
