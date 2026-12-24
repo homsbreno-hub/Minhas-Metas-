@@ -5,6 +5,7 @@ A meta inicial vem de ``config.json`` (identificador ``base``). As seguintes fic
 Os períodos nunca se sobrepõem, então cada recebimento conta em uma única meta geral.
 """
 import calendar
+import hashlib
 import json
 import re
 import sqlite3
@@ -21,34 +22,72 @@ AUTOMATIC_BACKUP = re.compile(r'antes-meta-(geral-)?[0-9a-f]{32}\.sqlite3')
 # Cada backup criado pela aplicação fica anotado em ``meta`` sob 'auto_backup:<nome do arquivo>'.
 BACKUP_RECORD = 'auto_backup:'
 BACKUP_TZ = ZoneInfo('America/Sao_Paulo')
+# Nomes que a limpeza já removeu, um por linha, na própria pasta de backups. Fica fora do banco de
+# propósito: restaurar um banco antigo traz de volta as anotações daquele momento, mas não este arquivo.
+BACKUP_REMOVED_LOG = 'backups-removidos.txt'
 
 
 class GeneralGoalError(ValueError):
     """Validação que pode ser apresentada na interface."""
 
 
+def backup_identity(path):
+    """Tamanho e sha256 do arquivo: o que distingue o backup gravado pela aplicação de outro com o mesmo nome."""
+    digest, size = hashlib.sha256(), 0
+    with path.open('rb') as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b''):
+            digest.update(chunk)
+            size += len(chunk)
+    return {'size': size, 'sha256': digest.hexdigest()}
+
+
+def backup_record(value):
+    """Anotação válida (data, ordem de criação e identidade do arquivo) ou ``None``."""
+    try:
+        record = json.loads(value)
+        created = datetime.fromisoformat(record['created'])
+        if isinstance(record['order'], bool) or not isinstance(record['order'], int) or not isinstance(record['size'], int) or not isinstance(record['sha256'], str):
+            return None
+    except (TypeError, ValueError, KeyError):
+        return None
+    created = created.replace(tzinfo=BACKUP_TZ) if created.tzinfo is None else created.astimezone(BACKUP_TZ)
+    return {'created': created, 'order': record['order'], 'size': record['size'], 'sha256': record['sha256']}
+
+
 def register_backup(db, path):
     """Anota que este backup foi criado pela aplicação, na transação da operação que o criou.
 
     O nome do arquivo não prova a origem: uma cópia manual pode ter o nome de um backup automático.
-    Por isso a limpeza só remove o que está anotado aqui. Se a operação for desfeita, a anotação
-    some junto e o arquivo fica protegido como qualquer cópia manual.
+    Por isso a limpeza só remove o que está anotado aqui e ainda confere com o tamanho e o sha256
+    gravados agora. Se a operação for desfeita, a anotação some junto e o arquivo fica protegido
+    como qualquer cópia manual. A ordem de criação é um contador, não a data: o relógio do
+    servidor pode estar errado, e a data serve só para dizer a que mês o backup pertence.
     """
-    db.execute('INSERT INTO meta VALUES(?,?)', (BACKUP_RECORD + path.name, datetime.now(BACKUP_TZ).isoformat()))
+    try:
+        identity = backup_identity(path)
+    except OSError:
+        return  # Sem identidade não há anotação: o arquivo fica, como qualquer outro não anotado.
+    orders = [record['order'] for record in (backup_record(row[0]) for row in db.execute('SELECT value FROM meta WHERE key GLOB ?', (BACKUP_RECORD + '*',)).fetchall()) if record]
+    value = {'created': datetime.now(BACKUP_TZ).isoformat(), 'order': max(orders, default=0) + 1, **identity}
+    db.execute('INSERT INTO meta VALUES(?,?)', (BACKUP_RECORD + path.name, json.dumps(value)))
 
 
 def prune_backups(db, folder, keep):
-    """Limita os backups automáticos de metas: ficam os mais recentes e o último de cada mês.
+    """Limita os backups automáticos de metas: ficam os criados por último e o último de cada mês.
 
     Só considera arquivos anotados por ``register_backup`` que ainda existem em ``folder``; os
     demais (cópias manuais, backups automáticos anteriores à anotação, backup de operação
-    desfeita) nunca são removidos. A ordem e o mês vêm da data anotada, no fuso da aplicação, e
-    não da data de modificação do arquivo. Quem remove o arquivo remove a anotação; anotação de
-    arquivo que não existe mais é descartada. ``keep`` (o backup da operação em curso) nunca é
-    removido. Uma falha aqui não impede a operação.
+    desfeita) nunca são removidos. "Criados por último" segue o contador da anotação; o mês vem
+    da data anotada, no fuso da aplicação, e não da data de modificação do arquivo.
+
+    Antes de apagar, o arquivo precisa ser o mesmo que a aplicação gravou: nome que a limpeza já
+    removeu uma vez (cópia recolocada, com a anotação de volta por uma restauração do banco) ou
+    conteúdo diferente do anotado ficam na pasta, e só a anotação é descartada. Quem remove o
+    arquivo remove a anotação; anotação de arquivo que não existe mais é descartada. ``keep`` (o
+    backup da operação em curso) nunca é removido. Uma falha aqui não impede a operação.
     """
     try:
-        dated = []
+        known = []
         for key, value in db.execute('SELECT key,value FROM meta WHERE key GLOB ?', (BACKUP_RECORD + '*',)).fetchall():
             name = key[len(BACKUP_RECORD):]
             if not AUTOMATIC_BACKUP.fullmatch(name):
@@ -57,26 +96,34 @@ def prune_backups(db, folder, keep):
             if path.is_symlink() or not path.is_file():
                 db.execute('DELETE FROM meta WHERE key=?', (key,))
                 continue
-            try:
-                created = datetime.fromisoformat(value)
-            except (TypeError, ValueError):
-                continue  # Sem data confiável não há como ordenar: o arquivo fica.
-            created = created.replace(tzinfo=BACKUP_TZ) if created.tzinfo is None else created.astimezone(BACKUP_TZ)
-            dated.append((created, name, key, path))
-        dated.sort(key=lambda item: (item[0], item[1]), reverse=True)
-        months = set()
-        for index, (created, name, key, path) in enumerate(dated):
-            month = created.strftime('%Y-%m')
+            record = backup_record(value)
+            if record is None:
+                continue  # Sem data, ordem e identidade confiáveis não há o que decidir: o arquivo fica.
+            known.append((record, name, key, path))
+        known.sort(key=lambda item: (item[0]['order'], item[0]['created'], item[1]), reverse=True)
+        months, removed = set(), None
+        for index, (record, name, key, path) in enumerate(known):
+            month = record['created'].strftime('%Y-%m')
             newest_of_month = month not in months
             months.add(month)
             if index < KEEP_RECENT_BACKUPS or newest_of_month or path == keep:
                 continue
+            log = folder / BACKUP_REMOVED_LOG
+            if removed is None:
+                removed = set(log.read_text(encoding='utf-8').split()) if log.is_file() else set()
             try:
-                path.unlink()
-            except FileNotFoundError:
-                pass
+                same_file = name not in removed and backup_identity(path) == {'size': record['size'], 'sha256': record['sha256']}
             except OSError:
-                continue  # O arquivo ficou: a anotação fica para a próxima tentativa.
+                continue  # Não deu para conferir agora: arquivo e anotação ficam para a próxima tentativa.
+            if same_file:
+                try:
+                    with log.open('a', encoding='utf-8') as handle:  # aberto antes: sem registro do nome, nada é apagado
+                        path.unlink()
+                        handle.write(name + '\n')
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    continue  # O arquivo ficou: a anotação fica para a próxima tentativa.
             db.execute('DELETE FROM meta WHERE key=?', (key,))
     except Exception:
         # A limpeza é acessória: um erro dela (disco, banco, dado inesperado) não desfaz a operação.

@@ -1,10 +1,12 @@
 """Limpeza dos backups automáticos de metas.
 
-Regra: a aplicação anota em ``meta`` ('auto_backup:<arquivo>' -> data de criação em São Paulo)
-cada backup que ela cria, na transação da própria operação. A limpeza só considera arquivos
-anotados que existem na pasta; o que não está anotado nunca é apagado, tenha o nome que tiver.
+Regra: a aplicação anota em ``meta`` ('auto_backup:<arquivo>' -> data de criação em São Paulo,
+ordem de criação, tamanho e sha256) cada backup que ela cria, na transação da própria operação.
+A limpeza só considera arquivos anotados que existem na pasta e ainda conferem com a anotação;
+o que não está anotado nunca é apagado, tenha o nome que tiver.
 """
 import copy
+import hashlib
 import json
 import os
 import sqlite3
@@ -18,7 +20,7 @@ from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from domain import Store
-from general_goals import AUTOMATIC_BACKUP, KEEP_RECENT_BACKUPS, prune_backups
+from general_goals import AUTOMATIC_BACKUP, BACKUP_REMOVED_LOG, KEEP_RECENT_BACKUPS, prune_backups
 
 CONFIG = json.loads((Path(__file__).parents[1] / 'config.example.json').read_text())
 CONFIG.update(owner='Pessoa fictícia', seed=[], schedule=[], monthly_goals={'2026-11': 40000})
@@ -64,14 +66,35 @@ class BackupRetentionCase(unittest.TestCase):
         with closing(sqlite3.connect(self.store.db_path)) as db, db:
             return db.execute(sql, parameters).fetchall()
 
-    def record(self, name, value):
-        self.execute('INSERT INTO meta VALUES(?,?)', (RECORD + name, value))
+    def record(self, name, created, content=b'synthetic', order=None):
+        """Anotação como a aplicação grava. Sem ``order``, vale a da data: backups plantados são
+        anteriores a qualquer operação real do teste e foram criados na ordem das datas."""
+        if isinstance(created, datetime):
+            created = created.isoformat()
+        if order is None:
+            try:
+                order = int(datetime.fromisoformat(created).timestamp()) - 10 ** 11
+            except ValueError:
+                order = -10 ** 11
+        value = {'created': created, 'order': order, 'size': len(content), 'sha256': hashlib.sha256(content).hexdigest()}
+        self.execute('INSERT INTO meta VALUES(?,?)', (RECORD + name, json.dumps(value)))
+
+    def raw_records(self):
+        return {key[len(RECORD):]: json.loads(value) for key, value in self.execute("SELECT key,value FROM meta WHERE key GLOB 'auto_backup:*'")}
 
     def records(self):
-        return {key[len(RECORD):]: value for key, value in self.execute("SELECT key,value FROM meta WHERE key GLOB 'auto_backup:*'")}
+        """Nome do arquivo -> data anotada."""
+        return {name: value['created'] for name, value in self.raw_records().items()}
 
     def files(self):
-        return {path.name for path in self.backups.iterdir()}
+        return {path.name for path in self.backups.iterdir() if path.name != BACKUP_REMOVED_LOG}
+
+    def removed_log(self):
+        log = self.backups / BACKUP_REMOVED_LOG
+        return log.read_text(encoding='utf-8').split() if log.exists() else []
+
+    def registered(self):
+        return {row[0][len(RECORD):] for row in self.execute("SELECT key FROM meta WHERE key GLOB 'auto_backup:*'")}
 
     def plant(self, name, registered=None, modified=None, content=b'synthetic'):
         """Arquivo na pasta de backups; com ``registered``, também a anotação da aplicação."""
@@ -80,7 +103,7 @@ class BackupRetentionCase(unittest.TestCase):
         if modified is not None:
             os.utime(path, (modified, modified))
         if registered is not None:
-            self.record(name, registered.isoformat() if isinstance(registered, datetime) else registered)
+            self.record(name, registered, content)
         return path
 
     def plant_recent(self, count=KEEP_RECENT_BACKUPS, start=1000):
@@ -120,6 +143,25 @@ class RegistrationTest(BackupRetentionCase):
             self.assertEqual(created.utcoffset(), started.utcoffset())
             self.assertLessEqual(started, created)
             self.assertLessEqual(created, datetime.now(SAO_PAULO))
+
+    def test_record_holds_creation_order_and_the_identity_of_the_file(self):
+        names = [self.operate() for _ in range(3)]
+        records = self.raw_records()
+        self.assertEqual([records[name]['order'] for name in names], [1, 2, 3])
+        for name in names:
+            content = (self.backups / name).read_bytes()
+            self.assertEqual((records[name]['size'], records[name]['sha256']), (len(content), hashlib.sha256(content).hexdigest()))
+        self.assertEqual(self.removed_log(), [])
+
+    def test_record_in_the_previous_format_never_removes_a_file(self):
+        old = [self.plant(monthly_name(i)) for i in range(3)]
+        for i, path in enumerate(old):
+            self.execute('INSERT INTO meta VALUES(?,?)', (RECORD + path.name, (sao_paulo(2026, 1, 1, 8) + timedelta(days=i)).isoformat()))
+        created = [self.operate() for _ in range(KEEP_RECENT_BACKUPS + 4)]
+        left = self.files()
+        for path in old:
+            self.assertIn(path.name, left)
+        self.assertEqual(left, {path.name for path in old} | set(created[-KEEP_RECENT_BACKUPS:]))
 
     def test_backup_copy_is_taken_before_its_own_record(self):
         first = self.operate()
@@ -343,10 +385,11 @@ class PruneRulesTest(BackupRetentionCase):
         self.assertEqual(self.files(), expected | {later})
         # Passada a falha, a limpeza seguinte resolve o acumulado.
         last = self.operate()
-        # Ficam os 20 de data anotada mais recente (os plantados, em 2031) e o desta operação,
-        # que é o da operação em curso e o último do mês em que o teste roda.
-        self.assertEqual(self.files(), {path.name for path in planted[-KEEP_RECENT_BACKUPS:]} | {last})
+        # Ficam os 20 criados por último: as três operações reais e os plantados mais novos. A data
+        # anotada dos plantados (2031) é posterior, mas quem decide é a ordem de criação.
+        self.assertEqual(self.files(), {path.name for path in planted[-(KEEP_RECENT_BACKUPS - 3):]} | {current, later, last})
         self.assertEqual(set(self.records()), self.files())
+        self.assertEqual(len(self.removed_log()), 7)
 
     def test_cleanup_error_is_not_hidden_when_the_database_dropped_the_transaction(self):
         class LostTransaction:
@@ -359,6 +402,73 @@ class PruneRulesTest(BackupRetentionCase):
             prune_backups(LostTransaction(), self.backups, None)
         LostTransaction.in_transaction = True
         prune_backups(LostTransaction(), self.backups, None)
+
+
+class ClockAnomalyTest(BackupRetentionCase):
+    """Os 20 mais recentes são os últimos criados, mesmo que o relógio do servidor tenha andado para trás."""
+
+    def operate_at(self, instant, count):
+        with patch('general_goals.datetime', frozen_clock(instant)):
+            return [self.operate() for _ in range(count)]
+
+    def test_clock_set_back_keeps_the_backups_really_created_last(self):
+        old = self.operate_at(sao_paulo(2026, 11, 30, 10), KEEP_RECENT_BACKUPS + 2)
+        new = self.operate_at(sao_paulo(2025, 3, 10, 10), 4)
+        left = self.files()
+        self.assertTrue(set(new) <= left, 'os backups criados por último precisam ficar')
+        self.assertEqual(left, set(old[-(KEEP_RECENT_BACKUPS - 4):]) | set(new))
+        self.assertEqual(self.registered(), left)
+
+    def test_clock_ahead_and_then_corrected_keeps_the_backups_really_created_last(self):
+        old = self.operate_at(sao_paulo(2030, 5, 10, 10), KEEP_RECENT_BACKUPS + 1)
+        new = self.operate_at(sao_paulo(2026, 11, 30, 10), 6)
+        left = self.files()
+        self.assertTrue(set(new) <= left, 'os backups criados por último precisam ficar')
+        # Ficam os 20 criados por último; o último de 05/2030 já está entre eles.
+        self.assertEqual(left, set(old[-(KEEP_RECENT_BACKUPS - 6):]) | set(new))
+        self.assertEqual(self.registered(), left)
+
+    def test_last_backup_of_a_month_is_the_last_one_created_with_that_month(self):
+        first_month = self.operate_at(sao_paulo(2026, 10, 5, 10), 3)
+        second_month = self.operate_at(sao_paulo(2026, 11, 5, 10), KEEP_RECENT_BACKUPS + 2)
+        left = self.files()
+        self.assertEqual(left, {first_month[-1]} | set(second_month[-KEEP_RECENT_BACKUPS:]))
+
+
+class ReplacedFilesTest(BackupRetentionCase):
+    """A anotação vale para o arquivo que a aplicação gravou, não para qualquer arquivo com aquele nome."""
+
+    def test_copy_put_back_with_the_original_name_survives_a_restored_database(self):
+        first = self.operate()
+        kept_outside = (self.backups / first).read_bytes()
+        second = self.operate()  # este backup carrega a anotação do primeiro
+        restore_point = (self.backups / second).read_bytes()
+        for _ in range(KEEP_RECENT_BACKUPS + 2):
+            self.operate()
+        self.assertNotIn(first, self.files())
+        self.assertNotIn(first, self.registered())
+        (self.backups / first).write_bytes(kept_outside)  # o dono recoloca a cópia com o nome original
+        self.operate()
+        self.assertIn(first, self.files())
+        self.store.db_path.write_bytes(restore_point)  # restauração manual do banco
+        self.assertIn(first, self.registered())
+        self.operations = 1
+        for _ in range(KEEP_RECENT_BACKUPS + 5):
+            self.operate()
+        self.assertIn(first, self.files())
+        self.assertEqual((self.backups / first).read_bytes(), kept_outside)
+        self.assertNotIn(first, self.registered())
+        self.assertEqual(self.removed_log().count(first), 1)
+
+    def test_file_whose_content_was_replaced_under_a_registered_name_is_preserved(self):
+        first = self.operate()
+        (self.backups / first).write_bytes(b'outro conteudo com o mesmo nome')
+        for _ in range(KEEP_RECENT_BACKUPS + 3):
+            self.operate()
+        self.assertIn(first, self.files())
+        self.assertEqual((self.backups / first).read_bytes(), b'outro conteudo com o mesmo nome')
+        self.assertNotIn(first, self.registered())
+        self.assertEqual(len(self.registered()), KEEP_RECENT_BACKUPS)
 
 
 if __name__ == '__main__':
