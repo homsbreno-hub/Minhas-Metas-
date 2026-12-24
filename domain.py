@@ -375,7 +375,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 if a.get('agenda_id'):
                     job=db.execute('SELECT payload FROM agenda WHERE id=?',(a['agenda_id'],)).fetchone()
                     job=json.loads(job['payload']) if job else None
-                    if not job or job['state']!='confirmed' or job.get('workplace_id')!=place['id'] or job['date']!=day: raise ValueError('Confira o local e a data do trabalho agendado.')
+                    # Agenda já paga antes do trabalho consta como concluída, mas ainda espera este turno.
+                    if not job or not (job['state']=='confirmed' or self._paid_before_work(db,a['agenda_id'],job)) or job.get('workplace_id')!=place['id'] or job['date']!=day: raise ValueError('Confira o local e a data do trabalho agendado.')
                     db.execute('INSERT INTO shift_agenda VALUES(?,?)',(shift_id,a['agenda_id']))
                 result = f"Turno na {place['name']} iniciado às {started:%H:%M}. A estimativa já começou; o total só entra nas metas como a receber ao encerrar o turno."
             elif kind == "tickets":
@@ -463,11 +464,13 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 summary = self.shift_summary(db, closed)
                 link=db.execute('SELECT agenda_id FROM shift_agenda WHERE shift_id=?',(opened['id'],)).fetchone()
                 agenda_id=link['agenda_id'] if link else None
-                matches=[]
-                for job in db.execute('SELECT * FROM agenda'):
-                    payload=json.loads(job['payload'])
-                    if payload.get('state')=='confirmed' and payload.get('place')==summary['source'] and payload.get('date')==started.date().isoformat() and (not agenda_id or job['id']==agenda_id): matches.append(payload)
-                existing=None
+                jobs=[(job['id'],json.loads(job['payload'])) for job in db.execute('SELECT * FROM agenda').fetchall()]
+                jobs=[(ident,payload) for ident,payload in jobs if payload.get('place')==summary['source'] and payload.get('date')==started.date().isoformat() and (not agenda_id or ident==agenda_id)]
+                # Primeiro a agenda que ainda espera o trabalho; sem ela, a que foi paga antes de o trabalho ser
+                # registrado: o lançamento recebido é reaproveitado em vez de nascer outro a receber.
+                # Em bases antigas, mais de uma agenda pode apontar para o mesmo lançamento recebido: conta como um destino só.
+                matches=[payload for ident,payload in jobs if payload.get('state')=='confirmed'] or list({payload['entry_id']:payload for ident,payload in jobs if self._paid_before_work(db,ident,payload)}.values())
+                existing=None;prepaid=False
                 if len(matches)==1 and matches[0].get('entry_id'):
                     row=db.execute('SELECT * FROM ledger WHERE id=?',(matches[0]['entry_id'],)).fetchone()
                     if row and self._effective_entry(db,row)['status']!='cancelled': existing=row
@@ -475,14 +478,16 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 label=f"Turno de {started:%d/%m} — {summary['minutes']//60}h{summary['minutes']%60:02}"
                 if existing:
                     effective=self._effective_entry(db,existing)
-                    if effective['status']=='received' and existing['amount_cents']!=summary['total_cents']: raise ValueError('O valor recebido antecipadamente difere do fechamento. Confira e edite o recebimento antes de encerrar.')
-                    entry_id=existing['id']
-                    self._ledger_change(db,existing,{'amount_cents':summary['total_cents'],'status':'received' if effective['status']=='received' else 'pending','due_on':due,'shift_id':opened['id'],'label':label},'close:'+proposal_id)
+                    if effective['status']=='received' and existing['amount_cents']!=summary['total_cents']: raise ValueError(f"O valor recebido antecipadamente ({brl(existing['amount_cents'])}) difere do fechamento ({brl(summary['total_cents'])}). Confira e edite o recebimento antes de encerrar.")
+                    entry_id=existing['id'];prepaid=effective['status']=='received'
+                    # No recebido, a previsão original fica como estava: a data pedida no fechamento vale para o que ainda vai entrar.
+                    self._ledger_change(db,existing,{'amount_cents':summary['total_cents'],'status':'received' if prepaid else 'pending','due_on':existing['due_on'] if prepaid else due,'shift_id':opened['id'],'label':label},'close:'+proposal_id)
                 else:
                     entry_id=uuid.uuid4().hex
                     db.execute("INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)", (entry_id, summary["source"],label, summary["total_cents"], "pending", None,due, opened["id"], now, proposal_id))
                 self._link_agenda(db, summary["source"], started.date().isoformat(), entry_id,agenda_id)
-                result = f"Turno encerrado: {brl(summary['hourly_cents'] + summary['fixed_cents'])} pelo trabalho + {brl(summary['commission_cents'])} de comissão = {brl(summary['total_cents'])} a receber. Quando o pagamento entrar, marque como recebido."
+                result = f"Turno encerrado: {brl(summary['hourly_cents'] + summary['fixed_cents'])} pelo trabalho + {brl(summary['commission_cents'])} de comissão = {brl(summary['total_cents'])}"
+                result += ". Esse valor já estava recebido antecipadamente; nenhum lançamento novo foi criado." if prepaid else " a receber. Quando o pagamento entrar, marque como recebido."
             elif kind == "receive":
                 row = db.execute("SELECT * FROM ledger WHERE id=?", (a.get("entry_id"),)).fetchone()
                 if not row:

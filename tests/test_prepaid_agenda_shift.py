@@ -1,0 +1,317 @@
+"""Trabalho agendado pago antes de ser registrado: o turno feito depois reaproveita o lançamento já recebido."""
+import copy
+import hashlib
+import io
+import json
+import tempfile
+import unittest
+from http.cookies import SimpleCookie
+from pathlib import Path
+from unittest.mock import patch
+
+from cloud_app import CloudApplication, SESSION_COOKIE
+from domain import Store
+
+CONFIG = json.loads((Path(__file__).parents[1] / 'config.example.json').read_text())
+CONFIG.update(owner='Pessoa fictícia', seed=[], schedule=[], monthly_goals={'2026-12': 50000})
+BOOKED, PAID, WORK, DUE, ASKED = '2026-12-03', '2026-12-04', '2026-12-05', '2026-12-10', '2026-12-15'
+
+
+class Scenario(unittest.TestCase):
+    """Agenda confirmada de R$ 200 em um local fictício de valor combinado."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.open_store()
+        day = patch('domain.today', return_value=BOOKED)
+        self.clock = day.start()
+        self.addCleanup(day.stop)
+        self.place = self.store.add_workplace({'name': 'Buffet fictício', 'mode': 'fixed', 'amount': '150'})
+        self.job_id = self.book('agendar')
+
+    def restart(self):
+        """Base nova para cada variação do mesmo cenário."""
+        self.tmp.cleanup()
+        self.setUp()
+
+    def open_store(self):
+        self.store = Store(self.tmp.name, copy.deepcopy(CONFIG))
+
+    def book(self, key, amount='200', state='confirmed', day=WORK):
+        known = {job['id'] for job in self.store.snapshot()['schedule']}
+        self.store.command({'entity': 'agenda', 'action': 'create', 'request_key': key, 'state': state, 'workplace_id': self.place,
+                            'date': day, **({'amount': amount, 'payment_date': DUE} if amount else {})})
+        return next(job['id'] for job in self.store.snapshot()['schedule'] if job['id'] not in known)
+
+    def job(self, ident=None):
+        return next(job for job in self.store.snapshot()['schedule'] if job['id'] == (ident or self.job_id))
+
+    def entry(self, ident=None):
+        return next(r for r in self.store.snapshot()['ledger'] if r['id'] == self.job(ident)['entry_id'])
+
+    def pay(self, how='central', day=PAID):
+        """Confirma o recebimento antes de o trabalho ser registrado."""
+        self.clock.return_value = day
+        entry = self.entry()
+        if how == 'central':
+            event = self.store.command({'action': 'receive', 'id': entry['id'], 'revision': entry['revision'], 'date': day, 'request_key': 'receber'})
+        else:
+            self.store.apply(self.store.proposal({'kind': 'receive', 'entry_id': entry['id'], 'date': day}))
+            event = None
+        self.assertEqual((self.job()['state'], self.entry()['status']), ('worked', 'received'))
+        return event
+
+    def start(self, linked, amount='200', time='10:00', agenda=None):
+        self.clock.return_value = WORK
+        payload = {'kind': 'start', 'date': WORK, 'start_time': time, 'workplace_id': self.place, 'fixed_amount': amount}
+        if linked:
+            payload['agenda_id'] = agenda or self.job_id
+        return self.store.apply(self.store.proposal(payload))
+
+    def closing(self, time='15:00'):
+        return self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': time, 'payment_date': ASKED})
+
+    def close(self, time='15:00'):
+        return self.store.apply(self.closing(time))
+
+    def tables(self):
+        return self.store.export()['tables']
+
+    def totals(self):
+        state = self.store.snapshot()
+        return {'geral': (state['received_cents'], state['pending_cents']),
+                'mês': (state['monthly_received_cents'], state['monthly_pending_cents']),
+                'metas gerais': [(g['received_cents'], g['pending_cents']) for g in state['general_goals']],
+                'metas mensais': {c['month']: (c['received_cents'], c['pending_cents']) for c in state['monthly_cycles']}}
+
+    def assert_totals(self, received, pending):
+        self.assertEqual(self.totals(), {'geral': (received, pending), 'mês': (received, pending),
+                                         'metas gerais': [(received, pending)], 'metas mensais': {'2026-12': (received, pending)}})
+
+    def assert_one_received_entry(self, amount=20000, paid_on=PAID):
+        state = self.store.snapshot()
+        self.assertEqual(len(state['ledger']), 1)
+        row = state['ledger'][0]
+        self.assertEqual((row['status'], row['amount_cents'], row['received_on'], row['work_on'], row['due_on']), ('received', amount, paid_on, WORK, DUE))
+        self.assertIsNotNone(row['shift_id'])
+        self.assertEqual((row['shift_detail']['total_cents'], row['shift_detail']['minutes']), (amount, 300))
+        self.assertIsNone(state['active_shift'])
+        self.assertEqual(state['due'], [])
+        job = self.job()
+        self.assertEqual((job['state'], job['entry_id']), ('worked', row['id']))
+        self.assert_totals(amount, 0)
+        report = self.store.report({'from': '2026-12-01', 'to': '2026-12-31'})['totals']
+        self.assertEqual((report['count'], report['received_cents'], report['pending_cents'], report['scheduled_cents']), (1, amount, 0, 0))
+
+
+class ShiftAfterEarlyPaymentTest(Scenario):
+    def check(self, linked, how):
+        self.pay(how)
+        self.assert_totals(20000, 0)
+        self.start(linked)
+        message = self.close()
+        self.assertIn('já estava recebido', message)
+        self.assertNotIn('a receber', message)
+        self.assert_one_received_entry()
+        with self.store.connection() as db:
+            links = [tuple(r) for r in db.execute('SELECT agenda_id FROM shift_agenda')]
+        self.assertEqual(links, [(self.job_id,)] if linked else [])
+        self.open_store()
+        self.assert_one_received_entry()
+
+    def test_a_shift_linked_to_the_paid_job_reuses_the_received_entry(self):
+        self.check(linked=True, how='central')
+
+    def test_b_shift_without_link_reuses_the_received_entry(self):
+        self.check(linked=False, how='central')
+
+    def test_a_payment_confirmed_in_the_chat_then_linked_shift(self):
+        self.check(linked=True, how='chat')
+
+    def test_b_payment_confirmed_in_the_chat_then_shift_without_link(self):
+        self.check(linked=False, how='chat')
+
+    def test_payment_confirmed_while_the_shift_is_open_is_not_counted_again(self):
+        for linked in (True, False):
+            with self.subTest(linked=linked):
+                self.restart()
+                self.start(linked)
+                self.pay(day=WORK)
+                self.close()
+                self.assert_one_received_entry(paid_on=WORK)
+
+    def test_job_concluded_when_the_store_opened_also_waits_for_the_shift(self):
+        entry = self.entry()
+        with self.store.connection() as db:  # base antiga: recebido sem a agenda ter acompanhado
+            db.execute("UPDATE ledger SET status='received', received_on=? WHERE id=?", (PAID, entry['id']))
+        self.open_store()
+        self.assertEqual(self.job()['state'], 'worked')
+        self.start(linked=False)
+        self.close()
+        self.assert_one_received_entry()
+
+    def test_old_base_with_two_jobs_on_the_same_entry_still_counts_once(self):
+        with self.store.connection() as db:
+            payload = db.execute('SELECT payload FROM agenda WHERE id=?', (self.job_id,)).fetchone()[0]
+            db.execute("INSERT INTO agenda VALUES('agenda-duplicada',?,0)", (payload,))
+        self.pay()
+        self.assertEqual([job['state'] for job in self.store.snapshot()['schedule']], ['worked', 'worked'])
+        self.start(linked=False)
+        self.close()
+        self.assert_one_received_entry()
+
+    def test_c_different_amount_is_refused_without_partial_change(self):
+        for linked in (True, False):
+            with self.subTest(linked=linked):
+                self.restart()
+                self.pay()
+                self.start(linked, amount='250')
+                closing = self.closing()
+                before = self.tables()
+                with self.assertRaisesRegex(ValueError, r'recebido antecipadamente \(R\$ 200,00\) difere do fechamento \(R\$ 250,00\)'):
+                    self.store.apply(closing)
+                self.assertEqual(self.tables(), before)
+                state = self.store.snapshot()
+                self.assertEqual((state['active_shift']['status'], state['active_shift']['ended_at']), ('open', None))
+                self.assertEqual([(r['status'], r['amount_cents'], r['shift_id']) for r in state['ledger']], [('received', 20000, None)])
+                self.assertEqual(self.job()['state'], 'worked')
+                self.assert_totals(20000, 0)
+                # O caminho indicado na mensagem: corrigir o recebimento e encerrar de novo.
+                row = state['ledger'][0]
+                self.store.command({'action': 'edit', 'id': row['id'], 'revision': row['revision'], 'amount': '250', 'request_key': 'corrigir-recebido'})
+                self.store.apply(closing)
+                self.assert_one_received_entry(25000)
+
+    def test_shift_goes_first_to_the_job_still_waiting_and_then_to_the_paid_one(self):
+        self.pay()
+        other = self.book('segundo-trabalho', amount='150')
+        self.start(linked=False, amount='150', time='08:00')
+        self.close('12:00')
+        state = self.store.snapshot()
+        rows = {r['id']: (r['status'], r['amount_cents'], bool(r['shift_id'])) for r in state['ledger']}
+        self.assertEqual(rows, {self.job(other)['entry_id']: ('pending', 15000, True), self.job()['entry_id']: ('received', 20000, False)})
+        self.assertEqual(self.job(other)['state'], 'worked')
+        self.assert_totals(20000, 15000)
+        self.start(linked=False, time='13:00')
+        self.close('18:00')
+        state = self.store.snapshot()
+        rows = {r['id']: (r['status'], r['amount_cents'], bool(r['shift_id'])) for r in state['ledger']}
+        self.assertEqual(rows, {self.job(other)['entry_id']: ('pending', 15000, True), self.job()['entry_id']: ('received', 20000, True)})
+        self.assert_totals(20000, 15000)
+
+    def test_job_registered_in_the_central_and_paid_later_is_not_an_early_payment(self):
+        job = self.job()
+        self.clock.return_value = WORK
+        self.store.command({'entity': 'agenda', 'action': 'complete', 'id': job['id'], 'revision': job['revision'], 'amount': '200',
+                            'date': DUE, 'request_key': 'registrar-ganhos'})
+        entry = self.entry()
+        self.assertEqual(entry['status'], 'pending')
+        self.store.command({'action': 'receive', 'id': entry['id'], 'revision': entry['revision'], 'date': WORK, 'request_key': 'receber-depois'})
+        registered = self.entry()
+        before = self.tables()
+        with self.assertRaisesRegex(ValueError, 'Confira o local e a data'):
+            self.start(linked=True, amount='250')
+        self.store.discard(next(p['id'] for p in self.store.snapshot()['pending_proposals']))
+        self.assertEqual({k: v for k, v in self.tables().items() if k != 'proposals'}, {k: v for k, v in before.items() if k != 'proposals'})
+        # Outro turno no mesmo dia não é barrado pela regra do pagamento antecipado nem altera o que já foi recebido.
+        self.start(linked=False, amount='250')
+        self.close()
+        self.assertEqual(self.entry(), registered)
+        self.assertIsNone(registered['shift_id'])
+
+
+class UndoAroundEarlyPaymentTest(Scenario):
+    def undo(self, event, key='desfazer'):
+        return self.store.command({'action': 'undo', 'event_id': event['event_id'], 'request_key': key})
+
+    def test_undoing_the_payment_before_the_close_leaves_one_amount_to_receive(self):
+        event = self.pay()
+        self.start(linked=True)
+        self.undo(event)
+        self.assertEqual((self.job()['state'], self.entry()['status']), ('confirmed', 'scheduled'))
+        message = self.close()
+        self.assertIn('a receber', message)
+        state = self.store.snapshot()
+        self.assertEqual([(r['status'], r['amount_cents'], r['due_on'], bool(r['shift_id'])) for r in state['ledger']], [('pending', 20000, ASKED, True)])
+        self.assertEqual((self.job()['state'], self.job()['entry_id']), ('worked', state['ledger'][0]['id']))
+        self.assert_totals(0, 20000)
+
+    def test_undoing_the_payment_after_the_close_is_refused(self):
+        for linked in (True, False):
+            with self.subTest(linked=linked):
+                self.restart()
+                event = self.pay()
+                self.start(linked)
+                self.close()
+                before = self.tables()
+                with self.assertRaisesRegex(ValueError, 'recebeu outra alteração'):
+                    self.undo(event)
+                self.assertEqual(self.tables(), before)
+                self.assert_one_received_entry()
+
+
+class EarlyPaymentHttpTest(Scenario):
+    def setUp(self):
+        super().setUp()
+        root = Path(self.tmp.name)
+        (root / 'config.json').write_text(json.dumps(CONFIG))
+        password = 'senha-ficticia-apenas-teste'
+        salt = bytes(range(16))
+        (root / 'owner-auth.json').write_text(json.dumps({'salt': salt.hex(), 'iterations': 600000,
+            'password_hash': hashlib.pbkdf2_hmac('sha256', password.encode(), salt, 600000).hex()}))
+        self.app = CloudApplication(root, 'https://example.test')
+        self.store = self.app.server.store
+        self.cookie = ''
+        login = self.http('/entrar', {'password': password})
+        cookie = SimpleCookie()
+        cookie.load(login['headers']['Set-Cookie'])
+        self.cookie = SESSION_COOKIE + '=' + cookie[SESSION_COOKIE].value
+
+    def http(self, path, payload):
+        body = json.dumps(payload).encode()
+        result = {}
+        env = {'PATH_INFO': path, 'REQUEST_METHOD': 'POST', 'HTTP_HOST': 'example.test', 'wsgi.url_scheme': 'https',
+               'HTTP_COOKIE': self.cookie, 'wsgi.input': io.BytesIO(body), 'CONTENT_LENGTH': str(len(body)),
+               'HTTP_ORIGIN': 'https://example.test', 'CONTENT_TYPE': 'application/json', 'HTTP_X_META_REQUEST': '1', 'REMOTE_ADDR': '127.0.0.1'}
+
+        def start(status, headers):
+            result.update(status=int(status.split()[0]), headers=dict(headers))
+        result['body'] = json.loads(b''.join(self.app(env, start)))
+        return result
+
+    def act(self, key, **payload):
+        """Mesmo caminho da tela: prepara o lançamento e confirma."""
+        proposed = self.http('/api/propose', {**payload, 'request_key': key})
+        self.assertEqual(proposed['status'], 200)
+        return self.http('/api/apply', {'id': proposed['body']['id'], 'revision': 0})
+
+    def test_screen_flow_ends_with_one_received_entry_or_a_clear_refusal(self):
+        entry = self.entry()
+        self.clock.return_value = PAID
+        paid = self.http('/api/action', {'action': 'receive', 'id': entry['id'], 'revision': entry['revision'], 'date': PAID, 'request_key': 'receber'})
+        self.assertEqual((paid['status'], paid['body']['state']['schedule'][0]['state']), (200, 'worked'))
+        self.clock.return_value = WORK
+        started = self.act('iniciar', kind='start', date=WORK, start_time='10:00', workplace_id=self.place, fixed_amount='250', agenda_id=self.job_id)
+        self.assertEqual(started['status'], 200)
+        before = self.tables()
+        refused = self.act('encerrar', kind='close', date=WORK, end_time='15:00', payment_date=ASKED)
+        self.assertEqual(refused['status'], 400)
+        self.assertEqual(refused['body']['error'], 'O valor recebido antecipadamente (R$ 200,00) difere do fechamento (R$ 250,00). Confira e edite o recebimento antes de encerrar.')
+        after = self.tables()
+        for table in ('ledger', 'shifts', 'agenda', 'entry_versions', 'action_events', 'shift_agenda', 'shift_settlements', 'job_dates'):
+            self.assertEqual(after[table], before[table], table)
+        row = self.store.snapshot()['ledger'][0]
+        fixed = self.http('/api/action', {'action': 'edit', 'id': row['id'], 'revision': row['revision'], 'amount': '250', 'request_key': 'corrigir'})
+        self.assertEqual(fixed['status'], 200)
+        closed = self.act('encerrar', kind='close', date=WORK, end_time='15:00', payment_date=ASKED)
+        self.assertEqual(closed['status'], 200)
+        self.assertIn('já estava recebido', closed['body']['message'])
+        state = closed['body']['state']
+        self.assertEqual([(r['status'], r['amount_cents']) for r in state['ledger']], [('received', 25000)])
+        self.assertEqual((state['received_cents'], state['pending_cents']), (25000, 0))
+        self.assert_one_received_entry(25000)
+
+
+if __name__ == '__main__':
+    unittest.main()

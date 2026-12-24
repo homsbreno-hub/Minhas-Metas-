@@ -48,6 +48,19 @@ class Operations:
             # Bases antigas podem ter mais de uma agenda no mesmo lançamento: uma chave por agenda.
             self._record_change(db,'agenda',row['id'],payload,after,row['revision']+1,key+':'+row['id'])
 
+    def _paid_before_work(self, db, agenda_id, payload):
+        """Agenda concluída só porque o lançamento foi recebido antes de o trabalho ser registrado.
+
+        Ela ainda é o destino do turno daquele local e dia: o fechamento reaproveita o lançamento já recebido
+        em vez de criar outro a receber. Trabalho registrado pela central ou pelo chat e pago depois não entra
+        aqui: nesse caso quem concluiu a agenda foi o registro do trabalho, não o recebimento.
+        """
+        if payload.get('state')!='worked' or not payload.get('entry_id'): return False
+        entry=db.execute('SELECT * FROM ledger WHERE id=?',(payload['entry_id'],)).fetchone()
+        if not entry or entry['shift_id'] or self._effective_entry(db,entry)['status']!='received': return False
+        events=db.execute("SELECT request_key,after_json FROM action_events WHERE entity='agenda' AND entity_id=? AND undone=0",(agenda_id,)).fetchall()
+        return any(e['request_key'].startswith(('ledger-agenda:','reconcile:')) and e['request_key'].endswith(':'+str(agenda_id)) and json.loads(e['after_json']).get('state')=='worked' for e in events)
+
     def _reconcile_agenda(self, db):
         """Corrige agendas que ficaram abertas depois de o lançamento ser cancelado ou recebido."""
         for row in db.execute('SELECT * FROM agenda').fetchall():
