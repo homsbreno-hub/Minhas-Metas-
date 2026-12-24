@@ -372,19 +372,22 @@ class Handler(BaseHTTPRequestHandler):
             request_key = str(a.get("request_key", ""))[:100]
             if not request_key or not (text or photos) or not isinstance(photos, list) or len(photos) > 5:
                 raise ValueError("Envie uma mensagem ou até cinco fotos.")
-            # A reserva no banco vale para todos os processos e é conferida antes da trava em memória (que vale só neste
-            # processo): o reenvio de uma mensagem que ainda está sendo respondida, aqui ou em outro processo, recebe a
-            # resposta na hora, sem esperar a IA nem segurar o chat dos outros pedidos. Já respondida, é repetição.
-            reserved = store.reserve_chat_request(request_key)
-            if reserved == "done":
-                return self.respond({"ok": True, "repeated": True})
-            if reserved == "busy":
-                return self.respond({"error": CHAT_BUSY}, 409)
-            try:
-                with self.server.chat_lock:
+            # A reserva no banco vale para todos os processos; a trava em memória, só para este. O reenvio de uma mensagem
+            # que ainda está sendo respondida, aqui ou em outro processo, recebe a resposta na hora (409, "tente de novo"),
+            # sem dormir no pedido nem esperar a trava. A consulta antes da trava é só leitura; a reserva é feita dentro dela,
+            # na hora de processar, para não envelhecer enquanto a mensagem espera a vez. Já respondida, é repetição.
+            answers = {"done": ({"ok": True, "repeated": True}, 200), "busy": ({"error": CHAT_BUSY}, 409)}
+            early = store.chat_request_state(request_key)
+            if early in answers:
+                return self.respond(*answers[early])
+            with self.server.chat_lock:
+                reserved = store.reserve_chat_request(request_key)
+                if reserved in answers:
+                    return self.respond(*answers[reserved])
+                try:
                     return self.chat_reply(store, text, photos, request_key)
-            finally:
-                store.release_chat_request(request_key)
+                finally:
+                    store.release_chat_request(request_key)
         if path == "/api/photos":
             data_url = str(a.get("data", ""))
             match = re.fullmatch(r"data:(image/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)", data_url)

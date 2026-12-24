@@ -7,6 +7,7 @@ import io
 import json
 import os
 import sqlite3
+import threading
 import time
 import unittest
 import urllib.error
@@ -135,6 +136,30 @@ class ChatResendWithoutWaitingTest(flow.RouteCase):
         self.assertEqual([m['text'] for m in self.state()['messages'] if m['role'] == 'user'], ['quanto falta?'])
         with self.store.connection() as db:  # a reserva do outro processo continua dele
             self.assertIsNotNone(db.execute("SELECT 1 FROM meta WHERE key='chat_request:em-andamento'").fetchone())
+
+    def test_resend_in_the_same_process_does_not_wait_for_the_lock(self):
+        original, entered, release, results = server.ask_model, threading.Event(), threading.Event(), []
+
+        def slow(*args, **kwargs):
+            entered.set()
+            release.wait(5)  # a primeira resposta segura a trava do chat deste processo
+            return original(*args, **kwargs)
+
+        payload = {'text': 'recebi 150 do Bar Exemplo hoje', 'photo_ids': [], 'request_key': 'mesmo-processo'}
+        with patch('server.ask_model', side_effect=slow):
+            first = threading.Thread(target=lambda: results.append(self.request('/api/chat', payload)))
+            first.start()
+            self.assertTrue(entered.wait(5))
+            started = time.monotonic()
+            busy = self.request('/api/chat', payload)
+            waited = time.monotonic() - started
+            release.set()
+            first.join(5)
+        self.assertLess(waited, 1)
+        self.assertEqual((busy['status'], busy['body']), (409, {'error': server.CHAT_BUSY}))
+        self.assertEqual(results[0]['status'], 200)
+        self.assertEqual(self.request('/api/chat', payload)['body'], {'ok': True, 'repeated': True})
+        self.assertEqual(len(self.state()['pending_proposals']), 1)
 
     def test_resend_after_the_answer_is_a_repetition(self):
         self.assertEqual(self.say('recebi 150 do Bar Exemplo hoje', key='mesma')['status'], 200)
