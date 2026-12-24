@@ -8,6 +8,7 @@ hospedagem real.
 import ast
 import errno
 import importlib
+import io
 import json
 import os
 import re
@@ -405,6 +406,12 @@ class InstallTest(Base):
         self.assertFalse(self.backups.exists())
         receipt = self.install(accept_divergence=True)
         self.assertEqual(receipt['divergencias_aceitas'], ['static/app.js'])
+        # Regressão: a reversão dizia "Código da 3.5.0 restaurado", mas volta o código de antes, com a divergência.
+        result = reverter.revert(Path(receipt['backup']), out=self.lines.append)
+        self.assertIn('static/app.js', result['codigo_restaurado'])
+        self.assertIn('Código de antes da instalação restaurado (não era o do pacote 3.5.0; diferentes: static/app.js)', self.lines[-1])
+        self.assertNotIn('Código da 3.5.0', self.lines[-1])
+        self.assertEqual(self.tree(self.root)['static/app.js'], before['static/app.js'])
 
     def test_350_not_published_yet_stops(self):
         (self.root / 'clients.py').unlink()  # código de antes da 3.5.0
@@ -548,8 +555,8 @@ class InstallTest(Base):
         self.assertFalse(list(self.root.rglob('*.instalar-tmp')))
         # Rodar de novo não sugere --aceitar-divergencia (que guardaria o código misturado como "anterior"): aponta o backup.
         for accept in (False, True):
-            with self.assertRaisesRegex(instalar.InstallError, r'código no ar está misturado: .*static/display-mode\.css.*'
-                                        + re.escape(str(backup))) as again:
+            with self.assertRaisesRegex(instalar.InstallError, r'instalação da 3\.6\.0 interrompida em ' + re.escape(str(backup))
+                                        + r'.*já iguais aos deste pacote: .*static/display-mode\.css.*reverter\.py') as again:
                 self.install(accept_divergence=accept)
             self.assertNotIn('--aceitar-divergencia', str(again.exception))
         self.assertEqual(len(list(self.backups.iterdir())), 1)
@@ -571,10 +578,91 @@ class InstallTest(Base):
             return real_write(path, data)
 
         with patch.object(instalar, 'atomic_write', side_effect=one_failure):
-            with self.assertRaisesRegex(OSError, 'falha simulada'):
+            with self.assertRaisesRegex(instalar.InstallError, r'^OSError: \[Errno \d+\] falha simulada de gravação\. O código anterior foi '
+                                        r'restaurado e conferido arquivo a arquivo\. O site segue na versão anterior\.'):
                 self.install()
         self.assertEqual(self.code_tree(self.root), before)
         self.assertFalse((next(self.backups.iterdir()) / instalar.INSTALL_MARKER).exists())
+
+    def failing_root_writes(self, should_fail):
+        """atomic_write que falha com ENOSPC quando ``should_fail(n)``; n conta só as gravações na raiz da aplicação."""
+        real_write, root, count = instalar.atomic_write, self.root.resolve(), [0]
+
+        def write(path, data):
+            if root in Path(path).resolve().parents:
+                count[0] += 1
+                if should_fail(count[0]):
+                    raise OSError(errno.ENOSPC, 'No space left on device')
+            return real_write(path, data)
+        return patch.object(instalar, 'atomic_write', side_effect=write)
+
+    def assert_mixed_message(self, message, cause):
+        """Mensagem de código misturado: só a causa e o que aconteceu, inteira (sem corte), com o comando de reversão."""
+        backup = next(self.backups.iterdir()).resolve()
+        self.assertTrue(message.startswith(f'A instalação parou ({cause}) e o código anterior NÃO pôde ser restaurado'), message)
+        self.assertNotIn('foi restaurado', message)
+        self.assertTrue(message.endswith(f'reverter.py" "{backup}".') or f'reverter.py" "{backup}". A base real' in message, message)
+        return backup
+
+    def test_startup_failure_with_disk_full_does_not_claim_restored(self):
+        # Regressão: a causa já trazia "O código anterior foi restaurado" e a volta falhava; a mensagem misturava as duas.
+        real_startup, full = instalar.run_startup, []
+
+        def startup(python, code):
+            if Path(code).resolve() == self.root.resolve():
+                full.append(True)
+                return 'sqlite3.OperationalError: database or disk is full'
+            return real_startup(python, code)
+        with patch.object(instalar, 'run_startup', side_effect=startup), self.failing_root_writes(lambda n: bool(full)):
+            with self.assertRaises(instalar.InstallError) as stopped:
+                self.install()
+        self.assert_mixed_message(str(stopped.exception),
+                                  'A aplicação nova não subiu sobre a base real (sqlite3.OperationalError: database or disk is full)')
+
+    def test_written_file_mismatch_with_disk_full_does_not_claim_restored(self):
+        total, corrupted = len(arquivos.FILES), []
+        real_write = instalar.atomic_write
+
+        def corrupt(path, data):
+            if Path(path).name == 'display-mode.js' and not corrupted and self.root.resolve() in Path(path).resolve().parents:
+                corrupted.append(True)
+                data = data + b'#'
+            return real_write(path, data)
+        with patch.object(instalar, 'atomic_write', side_effect=corrupt):
+            with self.failing_root_writes(lambda n: n > total):
+                with self.assertRaises(instalar.InstallError) as stopped:
+                    self.install()
+        self.assert_mixed_message(str(stopped.exception), 'Arquivo gravado não corresponde ao pacote: static/display-mode.js')
+
+    def test_system_error_after_the_final_check_keeps_the_marker(self):
+        # Regressão: disco cheio ao gravar recibo.json caía na mensagem genérica "o código anterior foi restaurado".
+        real_write_text = Path.write_text
+
+        def write_text(path, *args, **kwargs):
+            if path.name == 'recibo.json':
+                raise OSError(errno.ENOSPC, 'No space left on device')
+            return real_write_text(path, *args, **kwargs)
+        with patch.object(Path, 'write_text', write_text):
+            with self.assertRaises(SystemExit) as stopped, patch('sys.stdout', new=io.StringIO()):
+                instalar.main([str(self.archive), '--raiz', str(self.root), '--backups', str(self.backups)])
+        message = str(stopped.exception.code)
+        backup = next(self.backups.iterdir()).resolve()
+        self.assertRegex(message, r'Erro do sistema depois da troca dos arquivos \(OSError: .*No space left on device\)\. O código no ar '
+                                  r'é o da 3\.6\.0, sem a conferência final concluída: NÃO faça Reload\. .*mesmo comando de novo.*reverter\.py')
+        self.assertIn(str(backup), message)
+        self.assertNotIn('restaurado', message)
+        self.assertTrue((backup / instalar.INSTALL_MARKER).is_file())
+        receipt = self.install()  # com espaço, o mesmo comando refaz a conferência final
+        self.assertEqual((receipt['status'], receipt['conferencia_final_retomada']), ('instalado_aguardando_reload', True))
+
+    def test_system_error_before_the_swap_does_not_claim_restored(self):
+        with patch.object(instalar, 'database_backup', side_effect=OSError(errno.ENOSPC, 'No space left on device')):
+            with self.assertRaises(SystemExit) as stopped, patch('sys.stdout', new=io.StringIO()):
+                instalar.main([str(self.archive), '--raiz', str(self.root), '--backups', str(self.backups)])
+        message = str(stopped.exception.code)
+        self.assertIn('Instalação interrompida por erro do sistema (OSError: [Errno 28] No space left on device)', message)
+        self.assertIn('rode o mesmo comando de novo', message)
+        self.assertNotIn('restaurado', message)
 
     def test_atomic_write_leaves_no_temporary_file_behind(self):
         target = self.tmp / 'arquivo.txt'
@@ -625,6 +713,43 @@ class InstallTest(Base):
         reverter.revert(backup, out=self.lines.append)
         self.assertEqual(self.code_tree(self.root), before)
         self.assertFalse((backup / instalar.INSTALL_MARKER).exists())
+
+    def test_system_error_in_the_resumed_check_keeps_the_marker(self):
+        # Regressão: "database is locked" na conferência retomada caía na mensagem genérica de restauração.
+        backup = self.die_in_the_final_check()
+        with patch.object(instalar, 'check_opening', side_effect=sqlite3.OperationalError('database is locked')):
+            with self.assertRaises(SystemExit) as stopped, patch('sys.stdout', new=io.StringIO()):
+                instalar.main([str(self.archive), '--raiz', str(self.root), '--backups', str(self.backups)])
+        message = str(stopped.exception.code)
+        self.assertIn('Erro do sistema depois da troca dos arquivos (OperationalError: database is locked)', message)
+        self.assertIn('NÃO faça Reload', message)
+        self.assertIn(str(backup), message)
+        self.assertNotIn('restaurado', message)
+        self.assertTrue((backup / instalar.INSTALL_MARKER).is_file())
+        self.assertEqual(self.install()['conferencia_final_retomada'], True)
+
+    def test_other_package_after_an_interrupted_install_points_to_its_backup(self):
+        # Regressão: pacote A morto na etapa 8 e depois o pacote B, que muda os mesmos arquivos de outro jeito: o instalador
+        # sugeria --aceitar-divergencia, gravava o código de A como "anterior" e o reverter dizia "Código da 3.5.0 restaurado".
+        before = self.code_tree(self.root)
+        backup = self.die_in_the_final_check()
+
+        def other(folder):
+            for name in MARKS:
+                with (folder / name).open('a') as code:
+                    code.write('\n/* pacote B, outra mudança */\n')
+        archive_b = self.package(other, 'repo-b')[0]
+        for accept in (False, True):
+            with self.assertRaisesRegex(instalar.InstallError, r'instalação da 3\.6\.0 interrompida em ' + re.escape(str(backup))
+                                        + r'.*diferentes da 3\.5\.0 e deste pacote: static/display-mode\.css, static/display-mode\.js'
+                                        + r'.*reverter\.py" "' + re.escape(str(backup))) as stopped:
+                self.install(archive_b, accept_divergence=accept)
+            self.assertNotIn('--aceitar-divergencia', str(stopped.exception))
+        self.assertEqual(len(list(self.backups.iterdir())), 1)
+        reverter.revert(backup, out=self.lines.append)
+        self.assertIn('Código da 3.5.0 restaurado', self.lines[-1])
+        self.assertEqual(self.code_tree(self.root), before)
+        self.assertEqual(self.install(archive_b)['status'], 'instalado_aguardando_reload')
 
     def test_command_line_runs_from_the_extracted_package(self):
         # Como no console: extrai o pacote e roda scripts/instalar.py e scripts/reverter.py.

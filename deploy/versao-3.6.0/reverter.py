@@ -78,13 +78,18 @@ def revert(backup, root=None, force=False, out=print):
         same_schema = schema_summary(root / 'data' / 'metas.sqlite3')['hash'] == (record.get('esquema_antes') or {}).get('hash')
     except Exception:  # leitura só informativa: a reversão do código já terminou
         same_schema = None
+    accepted = sorted(record.get('divergencias_aceitas') or [])
     result = {'status': 'codigo_anterior_restaurado', 'restaurados': len(restore), 'removidos': removed,
-              'alterados_depois_da_instalacao': changed, 'banco': 'não foi alterado', 'esquema_igual_ao_de_antes': same_schema}
+              'alterados_depois_da_instalacao': changed, 'banco': 'não foi alterado', 'esquema_igual_ao_de_antes': same_schema,
+              'codigo_restaurado': f'o da {PREVIOUS}' if not accepted else 'o de antes da instalação, com divergências: ' + ', '.join(accepted)}
     out(json.dumps(result, ensure_ascii=False))
+    # Instalação feita com --aceitar-divergencia: o código de antes não era o do pacote anterior, e é ele que volta.
+    label = (f'Código da {PREVIOUS} restaurado' if not accepted else
+             f'Código de antes da instalação restaurado (não era o do pacote {PREVIOUS}; diferentes: {", ".join(accepted)})')
     if same_schema:
-        out(f'Código da {PREVIOUS} restaurado; o esquema do banco é o mesmo de antes da instalação. Faça Reload na aba Web.')
+        out(f'{label}; o esquema do banco é o mesmo de antes da instalação. Faça Reload na aba Web.')
     else:
-        out(f'Código da {PREVIOUS} restaurado, mas o esquema do banco não confere com o de antes da instalação. '
+        out(f'{label}, mas o esquema do banco não confere com o de antes da instalação. '
             'Não faça Reload antes de falar com o responsável.')
     for name in NEW_FILES:
         if (root / name).exists():

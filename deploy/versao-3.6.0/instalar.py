@@ -260,6 +260,28 @@ def revert_command(backup):
     return f'python3.13 "{Path(__file__).resolve().parent / "reverter.py"}" "{backup}"'
 
 
+class StepFailure(InstallError):
+    """Falha nas etapas 7 e 8, antes da volta do código: a causa fica separada do que vem depois, porque a mensagem final
+    depende de a volta ter dado certo ou não."""
+
+    def __init__(self, cause, advice='', base_note=''):
+        super().__init__(cause)
+        self.cause, self.advice, self.base_note = cause, advice, base_note
+
+
+def after_swap(backup, step):
+    """Roda ``step`` (conferência final, recibo) com o código no ar já na 3.6.0. Erro do sistema vira um aviso que não afirma
+    restauração: o marcador continua na pasta do backup e a próxima execução refaz a conferência."""
+    try:
+        return step()
+    except InstallError:
+        raise
+    except (OSError, sqlite3.Error) as error:
+        raise InstallError(f'Erro do sistema depois da troca dos arquivos ({type(error).__name__}: {error}). O código no ar é o da '
+                           f'{VERSION}, sem a conferência final concluída: NÃO faça Reload. Resolva a causa e rode o mesmo comando de novo '
+                           f'(ele refaz a conferência final) ou volte com {revert_command(backup)}.') from error
+
+
 def finish(backup, root, manifest, payload, package_sha, python, real, state, out, resumed=False):
     """Recibo, permissões, fim do marcador e o resumo no console, depois da conferência na base real."""
     database = root / 'data' / 'metas.sqlite3'
@@ -280,9 +302,10 @@ def finish(backup, root, manifest, payload, package_sha, python, real, state, ou
                'auxiliares_antes': state['auxiliares_antes'], 'auxiliares_no_ensaio': state['auxiliares_no_ensaio'],
                'auxiliares_depois': auxiliary_counts(database)}
     (backup / 'recibo.json').write_text(json.dumps(receipt, indent=2, ensure_ascii=False) + '\n')
-    (backup / INSTALL_MARKER).unlink(missing_ok=True)
     for path in [backup, *backup.rglob('*')]:
         path.chmod(0o700 if path.is_dir() else 0o600)
+    # Por último: até aqui, qualquer falha deixa o marcador e a próxima execução refaz a conferência final.
+    (backup / INSTALL_MARKER).unlink(missing_ok=True)
     out(json.dumps({k: v for k, v in receipt.items() if k != 'financeiro'}, ensure_ascii=False))
     ledger = real['financeiro'].get('ledger', {})
     resumed_line = ('\n - instalação interrompida retomada: os arquivos já estavam trocados; conferência final refeita sobre a base real'
@@ -345,11 +368,20 @@ def install(archive, root=DEFAULT_ROOT, backups=None, accept_divergence=False, p
     attempts = install_backups(backups)
     if all((root / name).is_file() and (root / name).read_bytes() == content for name, content in payload.items()):
         if attempts and (attempts[-1] / INSTALL_MARKER).is_file():
-            return resume(attempts[-1], root, manifest, payload, package_sha, python, out)
+            return after_swap(attempts[-1], lambda: resume(attempts[-1], root, manifest, payload, package_sha, python, out))
         raise InstallError(f'A versão {VERSION} deste pacote já está instalada. Nada foi alterado.')
     previous_commit = manifest['versao_anterior']['commit']
     installed = {name: item['sha256'] for name, item in manifest['arquivos'].items()}
     different, partial = diverged(root, manifest['base_publicada'], installed)
+    if attempts and (attempts[-1] / INSTALL_MARKER).is_file():
+        # A última tentativa não terminou (morta, ou com a volta do código falhando): o código no ar não é o de antes dela.
+        # Instalar por cima gravaria esse código como "anterior"; quem resolve é o reverter.py daquele backup.
+        found = '; '.join(part for part in ((f'já iguais aos deste pacote: {", ".join(partial)}' if partial else ''),
+                                            (f'diferentes da {PREVIOUS} e deste pacote: {", ".join(different)}' if different else '')) if part)
+        raise InstallError(f'Há uma instalação da {VERSION} interrompida em {attempts[-1]} (marcador {INSTALL_MARKER}), e o código no ar '
+                           f'não é o deste pacote' + (f' ({found})' if found else '') + '. Não faça Reload e não force a instalação: '
+                           f'rode {revert_command(attempts[-1])}, que devolve o código de antes daquela tentativa, e depois instale de novo. '
+                           'Nada foi alterado.')
     if partial:
         where = (f'rode {revert_command(attempts[-1])} (backup da tentativa anterior)' if attempts else
                  f'nenhum backup antes-{VERSION}-* foi encontrado em {backups}: avise o responsável')
@@ -375,7 +407,7 @@ def install(archive, root=DEFAULT_ROOT, backups=None, accept_divergence=False, p
     saved = code_backup(root, backup / 'codigo-anterior.zip')
     (backup / 'reversao.json').write_text(json.dumps({
         'versao': VERSION, 'versao_anterior': manifest['versao_anterior'], 'raiz': str(root), 'pacote_sha256': package_sha,
-        'esquema_antes': schema_before,
+        'esquema_antes': schema_before, 'divergencias_aceitas': different,
         'arquivos': {name: {'existia': content is not None, 'sha256_antes': sha256(content) if content is not None else None,
                             'sha256_instalado': manifest['arquivos'][name]['sha256']} for name, content in previous.items()},
     }, indent=2, ensure_ascii=False) + '\n')
@@ -394,30 +426,35 @@ def install(archive, root=DEFAULT_ROOT, backups=None, accept_divergence=False, p
             replaced.append(name)
         for name, content in payload.items():
             if (root / name).read_bytes() != content:
-                raise InstallError('Arquivo gravado não corresponde ao pacote: ' + name + '. O código anterior foi restaurado.')
+                raise StepFailure('Arquivo gravado não corresponde ao pacote: ' + name, 'Extraia e envie o pacote de novo.')
         failure = run_startup(python, root)
         if failure:
-            raise InstallError(f'A aplicação nova não subiu sobre a base real ({failure}). O código anterior foi restaurado e o site '
-                               'segue na versão anterior. Guarde a pasta do backup e avise o responsável.')
+            raise StepFailure(f'A aplicação nova não subiu sobre a base real ({failure})',
+                              'O site segue na versão anterior. Guarde a pasta do backup e avise o responsável.')
         real = check_opening(data, set(state['backups_conhecidos']), before, schema_before, 'base real')
         structural = [p for p in real['problemas'] if not p.startswith('tabelas financeiras mudaram')]
         if structural:
-            raise InstallError('Na base real, a abertura pela versão nova não passou nas conferências: ' + '; '.join(structural)
-                               + f'. O código anterior foi restaurado, mas a base real pode ter mudado: NÃO faça Reload antes de falar '
-                               f'com o responsável. O banco de antes está em {backup / "metas.sqlite3"}.')
+            raise StepFailure('Na base real, a abertura pela versão nova não passou nas conferências: ' + '; '.join(structural),
+                              'NÃO faça Reload antes de falar com o responsável.',
+                              f'A base real pode ter mudado; o banco de antes está em {backup / "metas.sqlite3"}.')
     except BaseException as error:
+        cause = error.cause if isinstance(error, StepFailure) else (str(error) if isinstance(error, InstallError) else
+                                                                    f'{type(error).__name__}: {error}')
+        note = (' ' + error.base_note) if isinstance(error, StepFailure) and error.base_note else ''
         mixed = restore_previous(root, replaced, previous)
         if mixed:
-            cause = str(error)[:200] if isinstance(error, InstallError) else f'{type(error).__name__}: {str(error)[:200]}'
             raise InstallError(f'A instalação parou ({cause}) e o código anterior NÃO pôde ser restaurado: o código no ar está misturado. '
                                f'Ainda na versão {VERSION}: ' + ', '.join(mixed) + '. NÃO faça Reload. Resolva a causa (por exemplo, '
-                               f'libere espaço em disco) e rode {revert_command(backup)}.') from error
+                               f'libere espaço em disco) e rode {revert_command(backup)}.' + note) from error
         try:
             (backup / INSTALL_MARKER).unlink(missing_ok=True)
         except OSError:
             pass
-        raise
-    return finish(backup, root, manifest, payload, package_sha, python, real, state, out)
+        restored = ('O código anterior foi restaurado e conferido arquivo a arquivo.' if replaced else
+                    'Nenhum arquivo do código tinha sido trocado.')
+        advice = error.advice if isinstance(error, StepFailure) else 'O site segue na versão anterior. Resolva a causa e rode o instalador de novo.'
+        raise InstallError(f'{cause}. {restored}{note} {advice}') from error
+    return after_swap(backup, lambda: finish(backup, root, manifest, payload, package_sha, python, real, state, out))
 
 
 def main(argv=None):
@@ -432,9 +469,10 @@ def main(argv=None):
     except InstallError as error:
         raise SystemExit('Instalação interrompida: ' + str(error))
     except (OSError, sqlite3.Error) as error:
-        # Falha do sistema (disco cheio, permissão, banco ocupado). Arquivos já trocados voltaram antes deste ponto.
-        raise SystemExit(f'Instalação interrompida por erro do sistema ({type(error).__name__}: {str(error)[:200]}). '
-                         'Se algum arquivo já tinha sido trocado, o código anterior foi restaurado.')
+        # Falha do sistema (disco cheio, permissão, banco ocupado) antes da troca dos arquivos: da troca em diante, os erros já
+        # chegam como InstallError, com o estado real do código no ar.
+        raise SystemExit(f'Instalação interrompida por erro do sistema ({type(error).__name__}: {error}). Resolva a causa e rode o '
+                         'mesmo comando de novo: antes de qualquer mudança, ele confere o código no ar e diz o que fazer.')
     return 0 if receipt['financeiro_igual'] else 2
 
 
