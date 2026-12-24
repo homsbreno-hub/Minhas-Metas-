@@ -87,8 +87,8 @@ function updateTicketPanel(s){
   host.append(form,node('ol','ticket-items',''),node('small','ticket-note',''));
  }
  const list=host.querySelector('.ticket-items');
- list.replaceChildren(...s.tickets.map(t=>{const time=new Date(t.created_at).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',timeZone:'America/Sao_Paulo'});return node('li','',time+' · '+cash(t.total_cents)+' · comissão '+cash(Math.round(t.total_cents/11)));}));
- host.querySelector('.ticket-note').textContent='Comissão = valor ÷ 11 por comanda. Total do turno: '+cash(s.commission_cents)+' de comissão sobre '+cash(s.sales_cents)+'.';
+ list.replaceChildren(...s.tickets.map(t=>{const time=new Date(t.created_at).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',timeZone:'America/Sao_Paulo'});return node('li','',time+' · '+cash(t.total_cents)+(s.commission_divisor?' · comissão '+cash(Math.round(t.total_cents/s.commission_divisor)):''));}));
+ host.querySelector('.ticket-note').textContent='Comissão = valor '+MetaPresentation.commissionFormula(s.commission_divisor)+' por comanda. Total do turno: '+cash(s.commission_cents)+' de comissão sobre '+cash(s.sales_cents)+'.';
 }
 function renderCompactRecords(rows){
  const root=$('ledger');root.replaceChildren();text('ledger-count',rows.length+' lançamentos');

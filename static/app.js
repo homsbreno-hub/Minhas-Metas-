@@ -32,9 +32,9 @@ function remainingDays(end,start){return MetaPresentation.inclusiveDays(end,star
 async function refresh(){if(centralBusy)return;const epoch=centralEpoch;const next=await api('/api/state');if(centralBusy||epoch!==centralEpoch)return;state=next;render();syncCompanyOptions();if(!activeFilters){setDefaultFilters();activeFilters=readFilters();}await loadReport(activeFilters);if($('global-state-error'))$('global-state-error').hidden=true;}
 function render(){
  const view=MetaPresentation.metrics(state);
- text('greeting','Vamos juntos, '+state.owner+'.');text('today',new Date(state.date+'T12:00:00').toLocaleDateString('pt-BR',{weekday:'long',day:'numeric',month:'long'}));
+ text('greeting','Vamos juntos, '+state.owner+'.');text('brand-owner',state.owner+'!');text('today',new Date(state.date+'T12:00:00').toLocaleDateString('pt-BR',{weekday:'long',day:'numeric',month:'long'}));
  text('goal-start-label',fullDate(state.goal_start));text('goal-end-label',fullDate(state.deadline));text('goal-end-note','Prazo para alcançar '+goalLabel(state.goal_cents));text('year-title',goalLabel(state.goal_cents)+' até '+generalDate(state.deadline));text('year-target','de '+cash(state.goal_cents));text('year-pace-label','Ritmo necessário até '+dateLabel(state.deadline));text('footer-goal',goalLabel(state.goal_cents)+' até '+generalDate(state.deadline));if($('evolution-title'))text('evolution-title','Sua evolução até '+dateLabel(state.deadline));text('goal-start-note',state.goal_start_estimated?'Início de referência · data aproximada':'Meta iniciada em '+dateLabel(state.goal_start)+' · confirmado por você');
- text('goal-countdown',state.goal_days_remaining+' '+(state.goal_days_remaining===1?'dia restante':'dias restantes'));
+ const daysLeft=MetaPresentation.inclusiveDays(state.deadline,state.date);text('goal-countdown',daysLeft+' '+(daysLeft===1?'dia restante':'dias restantes'));
  text('goal-countdown-note',state.date>state.deadline?'Prazo encerrado':state.date===state.deadline?'Hoje é o último dia da meta':'para concluir sua meta até '+dateLabel(state.deadline));
  moneyText('cash',state.received_cents);text('monthly-gap',state.monthly_gap_cents===null?'A definir':cash(state.monthly_gap_cents));moneyText('year-gap',state.gap_cents);
  text('cash-caption','Entradas recebidas desde '+dateLabel(state.goal_start));
