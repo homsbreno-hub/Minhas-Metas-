@@ -124,6 +124,15 @@ def update_terms(db, entry_id, terms, minutes):
                (terms['id'], terms['mode'], terms['amount_cents'], minutes, entry_id))
 
 
+def pay_label(place):
+    """Forma de pagamento como a tela mostra: "Por hora: R$ 80,00/h", "Valor fixo por entrega: R$ 500,00"."""
+    from domain import brl
+    if place['mode'] == 'hourly':
+        return f"Por hora: {brl(place['amount_cents'])}/h"
+    unit = 'entrega' if place_category(place) == 'project' else 'turno'
+    return f"Valor fixo por {unit}: " + (brl(place['amount_cents']) if place['amount_cents'] > 0 else 'varia a cada trabalho')
+
+
 def place_category(place):
     """Tipo do cadastro; numa base ainda não migrada (leitura pública), todo local é freelance."""
     try:

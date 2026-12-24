@@ -816,10 +816,16 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                         kind_label = {'freelance': 'freelance', 'project': 'projeto'}[clients.place_category(place)]
                         raise ValueError(f"“{place['name']}” já está cadastrado como {kind_label}. Cada nome tem um tipo só; escolha o cliente certo ou use outro nome.")
                     place = None
+                new = a.get('new_workplace')
+                if isinstance(new, dict) and not registering and place and category in clients.CLIENT_CATEGORIES:
+                    # "Cliente novo" com o nome de um cadastro do mesmo tipo: a forma de pagamento informada não pode ser trocada
+                    # em silêncio pela do cadastro (a tela mostrou outra conta). Igual à do cadastro, segue com ele.
+                    asked = (new.get('mode'), money(new['amount']) if new.get('amount') not in (None, '0', '0.00') else 0)
+                    if asked != (place['mode'], place['amount_cents']):
+                        raise ValueError(f"“{place['name']}” já está cadastrado ({clients.pay_label(place)}). Escolha-o na lista ou altere a forma de pagamento em Empresas e ajustes. Nada foi gravado.")
                 terms_place = None
                 if category in clients.CLIENT_CATEGORIES:
                     if registering:
-                        new = a['new_workplace']
                         terms_place = {'id': None, 'mode': new['mode'], 'amount_cents': money(new['amount']) if new['amount'] != '0.00' else 0}
                     elif place:
                         terms_place = dict(place)

@@ -350,6 +350,21 @@ class ManualLaunchTest(ClientCase):
         answer.update(reply='Recebido.', kind='payment', date=DAY, source='A+ Gastronomia', workplace_id='rt166', income_category='freelance', amounts=['150'], ticket_refs=[])
         self.assertNotIn('workplace_id', ai_agent.validate_answer(answer, self.store.snapshot(DAY), [])[1])
 
+    def test_new_client_with_a_registered_name_does_not_silently_use_other_terms(self):
+        # Revisão: "+ Cliente novo" com o nome de um cadastro gravava pela forma de pagamento do cadastro (R$ 160,00),
+        # diferente da conta que a tela mostrou (R$ 200,00), sem aviso.
+        self.store.add_workplace({'name': 'Cliente Exemplo', 'category': 'project', 'mode': 'hourly', 'amount': '80'})
+        before = self.financial()
+        for new in ({'mode': 'hourly', 'amount': '100'}, {'mode': 'fixed', 'amount': '80'}):
+            with self.subTest(new=new):
+                with self.assertRaisesRegex(ValueError, r'“Cliente Exemplo” já está cadastrado \(Por hora: R\$ 80,00/h\)\. Escolha-o na lista'):
+                    self.launch(income_category='project', source='cliente exemplo', hours='2', amounts=['200.00'], new_workplace=new)
+        self.assertEqual(self.financial(), before)
+        # A mesma forma de pagamento do cadastro segue com ele, sem cadastrar de novo.
+        _, message, entry = self.launch(income_category='project', source='cliente exemplo', hours='2', amounts=['160.00'], new_workplace={'mode': 'hourly', 'amount': '80'})
+        self.assertEqual((message, entry['source']), ('R$ 160,00 da Cliente Exemplo: a receber registrado.', 'Cliente Exemplo'))
+        self.assertEqual(len([p for p in self.store.snapshot(DAY)['workplaces'] if p['name'] == 'Cliente Exemplo']), 1)
+
     def test_card_edit_recalculates_hours_and_typed_value_drops_them(self):
         project = self.store.add_workplace({'name': 'Cliente Exemplo', 'category': 'project', 'mode': 'hourly', 'amount': '80'})
         ident = self.store.proposal({'kind': 'pending', 'date': DAY, 'income_category': 'project', 'workplace_id': project, 'hours': '1', 'amounts': ['80.00'], 'label': 'x'})

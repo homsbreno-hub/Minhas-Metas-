@@ -40,6 +40,7 @@ const vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
 function fakeElement(tag='div'){
  const n={tag,className:'',textContent:'',value:'',label:'',hidden:false,required:false,disabled:false,children:[],dataset:{},style:{},listeners:{},attributes:{},open:false,
   append(...items){n.children.push(...items);},replaceChildren(...items){n.children=items;},addEventListener(type,fn){n.listeners[type]=fn;},setAttribute(k,v){n.attributes[k]=v;},removeAttribute(){},
+  validationMessage:'',setCustomValidity(text){n.validationMessage=text;},
   closest(){return n.wrapper||(n.wrapper=fakeElement('label'));},showModal(){n.open=true;},close(){n.open=false;},focus(){},select(){},remove(){},after(){},reset(){},
   classList:{add(name){n.className+=' '+name;},remove(){},contains(){return false;}},querySelector(){return null;},querySelectorAll(){return [];},
   get options(){return n.children;}};
@@ -123,6 +124,21 @@ test('tela: lancamento manual escolhe o cliente; por hora envia as horas e a con
  select.value='old:NetEasy';select.listeners.change();
  assert.equal(ui.elements['job-new-client'].hidden,false,'projeto antigo sem cadastro pergunta como paga');
  assert.throws(()=>ui.run('jobPayload()'),/Diga como esse cliente paga/);
+});
+
+test('tela: cliente novo com o nome de um cadastro avisa antes de gravar, em vez de usar outra forma de pagamento',()=>{
+ // Revisão: "+ Cliente novo" com um nome já cadastrado mostrava a conta com o valor digitado, e o servidor gravava com o do cadastro.
+ const ui=screen(clientState());ui.run("openJob('project')");
+ const select=ui.elements['job-client'];select.value='new';select.listeners.change();
+ ui.elements['job-source'].value='cliente exemplo';ui.elements['job-source'].listeners.input();
+ assert.equal(ui.elements['job-client-pay'].hidden,false);
+ assert.equal(ui.elements['job-client-pay'].textContent.replace(/\s/g,' '),'“Cliente Exemplo” já está cadastrado (Por hora: R$ 80,00/h). Escolha-o na lista de clientes.');
+ assert.equal(ui.elements['job-source'].validationMessage,ui.elements['job-client-pay'].textContent,'o formulário não envia');
+ assert.throws(()=>ui.run('jobPayload()'),/já está cadastrado/);
+ ui.elements['job-source'].value='BAR TESTE';ui.elements['job-source'].listeners.input();
+ assert.equal(ui.elements['job-client-pay'].textContent,'“Bar Teste” já está cadastrado como freelance. Cada nome tem um tipo só; use outro nome.');
+ ui.elements['job-source'].value='Cliente Inédito';ui.elements['job-source'].listeners.input();
+ assert.equal(ui.elements['job-source'].validationMessage,'');assert.equal(ui.elements['job-client-pay'].hidden,true);
 });
 
 test('resumo do cartao do passo a passo mostra as horas e o cliente novo de projeto',()=>{

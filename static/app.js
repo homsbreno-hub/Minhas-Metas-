@@ -151,6 +151,8 @@ function fillJobClients(category){
  const fresh=node('option','','+ Cliente novo');fresh.value='new';select.append(fresh);select.value='';
 }
 function jobClient(){const value=$('job-client').value;return value.startsWith('id:')?{place:state.workplaces.find(p=>p.id===value.slice(3))}:value.startsWith('old:')?{legacy:value.slice(4)}:value==='new'?{fresh:true}:{};}
+// "+ Cliente novo" com o nome de um cadastro (sem diferença de maiúsculas e acentos): o cadastro já existe e tem a forma de pagamento dele.
+function freshNameClash(choice){const key=choice.fresh?nameKey($('job-source').value):'';return key?state.workplaces.find(p=>nameKey(p.name)===key)||null:null;}
 function jobMode(choice){return choice.place?choice.place.mode:choice.legacy||choice.fresh?radioValue('job-mode'):'';}
 function jobRate(choice){return choice.place?choice.place.amount_cents:MetaPresentation.moneyCents($('job-rate').value);}
 function updateJobClient(){
@@ -159,7 +161,9 @@ function updateJobClient(){
  const typed=!client||!!choice.fresh;$('job-source-field').hidden=!typed;$('job-source').required=typed;text('job-source-label',client?'Nome do cliente':'Origem');
  $('job-new-client').hidden=!asks;$('job-varies-field').hidden=!asks||mode!=='fixed';$('job-rate-field').hidden=!asks||!mode||(mode==='fixed'&&$('job-varies').checked);$('job-rate').required=!$('job-rate-field').hidden;
  text('job-rate-label',mode==='hourly'?'Valor da hora (R$)':'Valor combinado por '+(category==='project'?'entrega':'turno')+' (R$)');
- const pay=$('job-client-pay');pay.hidden=!client||!(choice.place||choice.legacy);pay.textContent=choice.place?MetaPresentation.clientPayLabel(choice.place):choice.legacy?'Ainda sem forma de pagamento: diga como ele paga e o cadastro é feito junto.':'';
+ const clash=client?freshNameClash(choice):null,clashText=clash?'“'+clash.name+'” já está cadastrado'+(MetaPresentation.clientCategory(clash)===category?' ('+MetaPresentation.clientPayLabel(clash)+'). Escolha-o na lista de clientes.':' como '+(MetaPresentation.clientCategory(clash)==='project'?'projeto':'freelance')+'. Cada nome tem um tipo só; use outro nome.'):'';
+ $('job-source').setCustomValidity(clashText);
+ const pay=$('job-client-pay');pay.hidden=!client||!(choice.place||choice.legacy||clash);pay.textContent=clash?clashText:choice.place?MetaPresentation.clientPayLabel(choice.place):choice.legacy?'Ainda sem forma de pagamento: diga como ele paga e o cadastro é feito junto.':'';
  const hourly=client&&mode==='hourly'&&!jobByValue;
  $('job-value-field').hidden=hourly;$('job-value').required=!hourly;$('job-hours-field').hidden=!hourly;$('job-hours').required=hourly;
  $('job-hours-toggle').hidden=!(client&&mode==='hourly');text('job-hours-toggle',jobByValue?'Informar as horas trabalhadas':'Informar o valor em reais');
@@ -182,7 +186,7 @@ function jobPayload(){
  const choice=jobClient(),mode=jobMode(choice);
  if(!choice.place&&!choice.legacy&&!choice.fresh)throw Error('Escolha o cliente ou toque em “+ Cliente novo”.');
  if(choice.place)Object.assign(payload,{workplace_id:choice.place.id,source:choice.place.name});
- else{if(!mode)throw Error('Diga como esse cliente paga: por hora ou valor fixo.');Object.assign(payload,{source:choice.legacy||$('job-source').value,new_workplace:{mode,amount:mode==='fixed'&&$('job-varies').checked?'0':$('job-rate').value}});}
+ else{if(freshNameClash(choice))throw Error($('job-source').validationMessage);if(!mode)throw Error('Diga como esse cliente paga: por hora ou valor fixo.');Object.assign(payload,{source:choice.legacy||$('job-source').value,new_workplace:{mode,amount:mode==='fixed'&&$('job-varies').checked?'0':$('job-rate').value}});}
  if(mode==='hourly'&&!jobByValue){
   const minutes=MetaPresentation.hoursMinutes($('job-hours').value),rate=jobRate(choice);
   if(minutes===null)throw Error('Confira as horas: use 3:30 ou 3,5, de 1 minuto a 24 horas.');if(!(rate>0))throw Error('Informe o valor da hora.');
@@ -198,6 +202,7 @@ $('job-client').addEventListener('change',()=>{const choice=jobClient();for(cons
  $('job-value').value=choice.place?.mode==='fixed'&&choice.place.amount_cents?(choice.place.amount_cents/100).toFixed(2).replace('.',','):'';updateJobClient();});
 for(const id of ['job-new-client'])$(id).addEventListener('change',updateJobClient);
 for(const id of ['job-hours','job-rate'])$(id).addEventListener('input',previewJobHours);
+$('job-source').addEventListener('input',()=>{if($('job-client').value==='new')updateJobClient();});
 $('job-hours-toggle').addEventListener('click',()=>{jobByValue=!jobByValue;updateJobClient();(jobByValue?$('job-value'):$('job-hours')).focus();});
 $('job-source').addEventListener('change',()=>{const known=MetaPresentation.incomeCategory({source:$('job-source').value});if(known!=='freelance'&&known!==$('job-category').value&&$('job-category').dataset.userEdited!=='true'){const fresh=$('job-client').value==='new';$('job-category').value=known;if($('job-work-date').dataset.userEdited!=='true')$('job-work-date').value='';updateJobCategory();fillJobClients(known);if(fresh&&known!=='salary')$('job-client').value='new';updateJobClient();}});
 $('new-job').addEventListener('click',openJob);$('schedule-job').addEventListener('click',openJob);
