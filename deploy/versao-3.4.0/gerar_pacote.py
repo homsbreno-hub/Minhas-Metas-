@@ -20,6 +20,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from arquivos import FILES, SCRIPTS, VERSION, safe_path, sha256  # noqa: E402
 
 HERE = 'deploy/versao-3.4.0/'
+# Arquivos que só existem a partir da 3.5.0. Um commit com eles não gera o pacote da 3.4.0.
+NEWER = ('clients.py',)
 # Data fixa nas entradas do zip: o conteúdo decide o sha256, não a hora em que o pacote foi gerado.
 ZIP_TIME = (2026, 1, 1, 0, 0, 0)
 
@@ -67,6 +69,10 @@ def build(repo, commit):
     """Devolve (nome do pacote, bytes do zip, manifesto)."""
     sha = git(repo, 'rev-parse', '--verify', commit + '^{commit}').decode().strip()
     when = git(repo, 'show', '-s', '--format=%cI', sha).decode().strip()
+    if any(name in NEWER for name in git(repo, 'ls-tree', '--name-only', sha).decode().splitlines()):
+        # A 3.5.0 (cadastro de clientes) migra o banco: o pacote da 3.4.0 feito com ela falharia no ensaio de toda base não migrada.
+        raise SystemExit('Este commit já traz a versão 3.5.0 (clients.py, migração do cadastro de clientes). Gere a 3.4.0 do commit '
+                         'da main em que ela foi gerada (veja deploy/versao-3.4.0/ROTEIRO.md); para a 3.5.0, use deploy/versao-3.5.0.')
     if not all(safe_path(name) for name in FILES):
         raise SystemExit('A lista do pacote tem um caminho proibido.')
     code = read_commit(repo, sha, list(FILES))

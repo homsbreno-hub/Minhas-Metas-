@@ -1132,6 +1132,22 @@ def _shift_proposal(state, place, time, more=False):
     return _result(reply, {"kind": "start", "date": state["date"], "start_time": time, "workplace_id": place["workplace_id"]}, intent="shift_start")
 
 
+# Palavras que podem acompanhar o nome do cliente na resposta a "Em qual trabalho?" ("no Bar Exemplo", "foi na Delta").
+_SHIFT_PICK_FILLER = frozenset("no na nos nas num numa em o a os as e foi era la ali entrei cheguei comecei trabalho cliente local "
+                               "pro pra para ao do da de isso sim agora hoje".split())
+
+
+def _shift_pick_answer(msg, time):
+    """Cartão de início quando a mensagem é só o nome de um cliente cadastrado (resposta a "Em qual trabalho?"); senão None."""
+    if msg.times or msg.amounts or msg.dates or msg.is_question or not (isinstance(time, str) and re.fullmatch(r"\d{2}:\d{2}", time)):
+        return None
+    place = next((entry for entry in ([s[2] for s in msg.known] + _token_matches(msg.norm, msg.index)) if entry["workplace_id"]), None)
+    # "recebi do bar exemplo" ou "cancela o bar exemplo" citam o cliente mas pedem outra coisa: sobra palavra além do nome.
+    if place and set(_tokens(msg.blank)) <= (_SHIFT_PICK_FILLER | set(_tokens(_norm(place["name"])))):
+        return _shift_proposal(msg.state, place, time)
+    return None
+
+
 def _shift_pick(state, time):
     """Pergunta "Em qual trabalho?" com um botão por cliente; o horário fica guardado para a resposta digitada."""
     places = _counter_places(state)
@@ -1970,12 +1986,7 @@ def _with_draft(d, msg):
         return None
     if d["intent"] == "shift_pick":
         # Resposta a "Em qual trabalho?": só o nome do cliente. Qualquer outra coisa segue o caminho normal, sem o rascunho.
-        if msg.times or not isinstance(d.get("time"), str):
-            return None
-        place = next((entry for entry in ([s[2] for s in msg.known] + _token_matches(msg.norm, msg.index)) if entry["workplace_id"]), None)
-        if place:
-            return _shift_proposal(msg.state, place, d["time"])
-        return None
+        return _shift_pick_answer(msg, d.get("time"))
     if d["intent"] == "cancel_confirm":
         if re.fullmatch(r"(?:sim|s|ss|isso|pode|quero|claro|confirmo|isso mesmo|pode sim)", answer):
             return _cancel_last(msg.state)
@@ -2160,8 +2171,16 @@ def _guided_hourly_rate(d, state):
         return _parse_number(d["rate"]) if d["mode"] == "hourly" and d.get("rate") else None
     if not d.get("registered"):
         return None
-    place = next((p for p in state.get("workplaces") or [] if _key(p.get("name")) == _key(d["source"])), None)
+    place = _guided_place(d, state)
+    # Cliente com comissão (RT166): horas × valor da hora deixariam a comissão de fora. O lançamento manual pede o valor em reais.
+    if place and place.get("commission_divisor"):
+        return None
     return place["amount_cents"] if place and place.get("mode") == "hourly" and (place.get("amount_cents") or 0) > 0 else None
+
+
+def _guided_place(d, state):
+    """Cliente cadastrado com o nome da conversa, ou None."""
+    return next((p for p in state.get("workplaces") or [] if _key(p.get("name")) == _key(d.get("source"))), None) if d.get("source") else None
 
 
 def _guided_step(d):
@@ -2229,6 +2248,9 @@ def _guided_question(d, msg):
             return f"Quantas horas, a {_brl(rate)} por hora? Escreva como 3:30 ou 3,5, ou o valor com R$.", []
         usual = _guided_usual_amount(d, msg.state)
         question = {"received": "Qual o valor recebido?", "pending": "Qual o valor a receber?"}.get(situation, "Qual o valor combinado?")
+        place = _guided_place(d, msg.state) if d.get("registered") and not d.get("mode") else None
+        if place and place.get("commission_divisor"):
+            question = question[:-1] + ", em reais, com a comissão?"
         return question, [_option(_brl(usual))] if usual else []
     if step == "work_date":
         if d["typing"]:
@@ -2531,7 +2553,10 @@ def _guided_detour(d, msg):
     if result:
         # O turno e as comandas seguem o caminho de sempre; o registro continua de onde parou. Na pergunta "Em qual trabalho?",
         # os botões são os dos clientes (cada um já traz o horário), e não os da etapa.
-        return _guided_remind(d, msg, result, keep_options=result["intent"] == "shift_start" and not result["proposal"] and bool(result["options"]))
+        pick = result["intent"] == "shift_start" and not result["proposal"] and bool(result["options"])
+        if pick and isinstance(result.get("draft"), dict):
+            d["shift_time"] = result["draft"].get("time")  # o nome digitado na próxima mensagem vira o cartão de início
+        return _guided_remind(d, msg, result, keep_options=pick)
     if _guided_other_launch(d, msg):
         result = _register(msg)
         if result:
@@ -2588,6 +2613,10 @@ def _guided_finish(d, msg):
 def _guided(d, msg):
     """Uma resposta dentro do passo a passo."""
     d["turns"] += 1
+    shift_time = d.pop("shift_time", None)  # horário de "entrei 18h10" à espera do cliente: vale só para a mensagem seguinte
+    picked = _shift_pick_answer(msg, shift_time) if shift_time else None
+    if picked:
+        return _guided_remind(d, msg, picked, keep_options=not picked["proposal"] and bool(picked["options"]))
     detour = _guided_detour(d, msg)
     if detour:
         return detour

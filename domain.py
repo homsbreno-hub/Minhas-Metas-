@@ -845,6 +845,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                     # Horas × valor da hora do cliente, calculado aqui: o valor digitado não vale para um lançamento por horas.
                     if not terms_place or terms_place['mode'] != 'hourly':
                         raise ValueError("Horas só valem para cliente de freelance ou projeto que paga por hora. Informe o valor.")
+                    if terms_place.get('commission_divisor'):
+                        raise ValueError(f"{terms_place.get('name') or source} paga comissão, que as horas não incluem. Informe o valor recebido em reais. Nada foi gravado.")
                     minutes = hours_minutes(a['hours'])
                     value = shift_amounts(minutes, terms_place['amount_cents'], 0, 0, None)['total_cents']
                     if edited_amounts is not None and (not isinstance(edited_amounts, list) or len(edited_amounts) != 1 or money(edited_amounts[0]) != value):
@@ -930,7 +932,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             return money(new['amount']) if new.get('mode') == 'hourly' and new.get('amount') not in (None, '0.00') else None
         place = Store._chosen_place(db, payload) or \
             next((r for r in db.execute('SELECT * FROM workplaces').fetchall() if place_key(r['name']) == place_key(payload.get('source'))), None)
-        return place['amount_cents'] if place and place['mode'] == 'hourly' else None
+        # Cliente com comissão (RT166): horas × valor da hora deixariam a comissão de fora; o lançamento manual vai em reais.
+        return place['amount_cents'] if place and place['mode'] == 'hourly' and not place['commission_divisor'] else None
 
     def discard(self, ident, announce=True):
         """Descarta um cartão pendente. Devolve True quando havia um cartão pendente com esse id.
@@ -992,6 +995,12 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 except ValueError: same=False
                 if same: draft['amounts']=payload['amounts']
                 else: draft.pop('hours')
+            if draft.get('hours') and changes.get('hours') in (None,'') and any(f in changes and changes[f]!=payload.get(f) for f in ('source','workplace_id','income_category')):
+                # Cliente trocado num cartão por horas: as horas ficam e o valor passa a ser o do novo cliente, como a confirmação
+                # vai gravar. Cliente que não cobra por hora não aceita horas: a pessoa corrige o valor.
+                rate=self._hourly_rate(db,draft)
+                if rate is None: raise ValueError(f"{draft.get('source') or 'Esse cliente'} não cobra por hora. Corrija o valor do cartão junto com a troca. Nada foi alterado.")
+                cents=shift_amounts(hours_minutes(draft['hours']),rate,0,0,None)['total_cents'];draft['amounts']=[f'{cents//100}.{cents%100:02d}']
             if draft.get('guided') and draft['kind'] in ('payment','pending','scheduled'):
                 # A descrição automática ("Freelance a receber") acompanha o tipo de renda corrigido no cartão; a digitada fica como está.
                 draft['label']=chat_rules.relabel_after_edit(payload,draft)

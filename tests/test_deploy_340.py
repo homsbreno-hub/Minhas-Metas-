@@ -1,9 +1,9 @@
 """Pacote e scripts de publicação da versão 3.4.0 (deploy/versao-3.4.0): gerar, instalar, conferir e reverter.
 
 Árvore de hospedagem e base fictícias em pasta temporária; nada de rede e nenhum acesso à hospedagem real.
+O código da 3.4.0 vem do commit da main em que ela é gerada (tests/versao_340.py): a raiz desta branch já é a 3.5.0.
 """
 import ast
-import copy
 import json
 import os
 import re
@@ -25,7 +25,7 @@ import arquivos  # noqa: E402
 import gerar_pacote  # noqa: E402
 import instalar  # noqa: E402
 import reverter  # noqa: E402
-from domain import Store  # noqa: E402
+import versao_340  # noqa: E402
 
 CONFIG = json.loads((REPO / 'config.example.json').read_text())
 CONFIG.update(owner='Pessoa fictícia', seed=[], schedule=[])
@@ -33,10 +33,10 @@ RECORDS = ('deploy/layout-pos-login/manifest.json', 'deploy/texto-meta-20261120/
 NEW_IN_340 = ('chat_rules.py', 'general_goals.py', 'static/landing.js', 'static/entrar.html', 'static/demo/inicio.webp')
 
 
-def make_repo(folder, change=None):
-    """Repositório Git temporário com o código atual, os scripts e os registros da publicação anterior."""
-    names = list(arquivos.FILES) + ['deploy/versao-3.4.0/' + name for name in arquivos.SCRIPTS] + list(RECORDS)
-    for name in names:
+def make_repo(folder, change=None, extra=()):
+    """Repositório Git temporário com o código da 3.4.0, os scripts e os registros da publicação anterior."""
+    versao_340.extract(folder, arquivos.FILES)
+    for name in ['deploy/versao-3.4.0/' + name for name in arquivos.SCRIPTS] + list(RECORDS) + list(extra):
         target = folder / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO / name, target)
@@ -64,31 +64,22 @@ class Base(unittest.TestCase):
     def hosting(self):
         """Árvore como a publicada: código anterior (fictício), configuração, dados e um arquivo fora do pacote."""
         root = self.tmp / 'home' / 'metas'
+        code = versao_340.extract(self.tmp / 'codigo-340', arquivos.FILES)
         for name in arquivos.FILES:
             if name in NEW_IN_340:
                 continue
             target = root / name
             target.parent.mkdir(parents=True, exist_ok=True)
             mark = b'\n# versao anterior ficticia\n' if name.endswith('.py') else b'\n/* versao anterior ficticia */\n'
-            target.write_bytes((REPO / name).read_bytes() + mark)
+            target.write_bytes(code[name] + mark)
         (root / 'setup_cloud.py').write_text('# ferramenta da instalação inicial, fora do pacote\n')
         (root / 'config.json').write_text(json.dumps(CONFIG))
         data = root / 'data'
-        store = Store(data, copy.deepcopy(CONFIG))
+        versao_340.make_base(self.tmp / 'codigo-340', data, CONFIG, older=True)  # base criada pelo código da 3.4.0, como era antes dela
         (data / 'config.json').write_text(json.dumps(CONFIG))
         (data / 'deployment.json').write_text(json.dumps({'origin': 'https://exemplo.test'}))
         salt = bytes(range(16))
         (data / 'owner-auth.json').write_text(json.dumps({'salt': salt.hex(), 'iterations': 600000, 'password_hash': '00' * 32}))
-        place = store.add_workplace({'name': 'Bar Fictício', 'mode': 'fixed', 'amount': '100'})
-        for kind, amount in (('payment', '150'), ('pending', '200'), ('scheduled', '300')):
-            store.apply(store.proposal({'kind': kind, 'source': 'Bar Fictício', 'amounts': [amount], 'date': '2026-12-20',
-                                        'label': 'Fictício', 'income_category': 'freelance'}))
-        store.command({'entity': 'agenda', 'action': 'create', 'request_key': 'agenda-ficticia', 'state': 'confirmed', 'workplace_id': place,
-                       'date': '2026-12-18', 'amount': '120', 'payment_date': '2026-12-19'})
-        with sqlite3.connect(data / 'metas.sqlite3') as db:
-            db.execute('DROP INDEX action_events_entity')  # base anterior à versão 3.4.0
-            # Recebido por fora com a agenda ainda confirmada: a migração reconcilia a agenda (tabela auxiliar).
-            db.execute("UPDATE ledger SET status='received',received_on='2026-12-19' WHERE request_key='agenda-ficticia'")
         return root
 
     def tree(self, root):
@@ -107,10 +98,17 @@ class PackageTest(Base):
         self.assertEqual(set(payload), set(arquivos.FILES))
         for name, content in payload.items():
             self.assertEqual(arquivos.sha256(content), manifest['arquivos'][name]['sha256'])
-            self.assertEqual(content, (REPO / name).read_bytes())
+            self.assertEqual(content, versao_340.read(name))
             self.assertFalse(name.startswith(('data/', 'tests/', '.github/')) or Path(name).name in ('config.json', 'owner-auth.json'))
         self.assertEqual(len(manifest['base_publicada']), 33)  # 33 arquivos conferidos na publicação de 20/11/2026
         self.assertEqual(manifest['base_publicada']['static/experience.js'], '5931d404312d405249852ae524b558f8596e24523e1a4e695c6b796c8fd38564')
+
+    def test_commit_with_the_350_code_is_refused(self):
+        # Revisão: um pacote 3.4.0 gerado de um commit com o cadastro de clientes migraria o banco e falharia no ensaio.
+        repo = make_repo(self.tmp / 'repo-350', extra=['clients.py'])
+        with self.assertRaisesRegex(SystemExit, 'Este commit já traz a versão 3.5.0'):
+            gerar_pacote.build(repo, 'HEAD')
+        self.assertNotIn('clients.py', arquivos.FILES)
 
     def test_list_refuses_paths_outside_the_code(self):
         for name in ('data/metas.sqlite3', 'config.json', 'tests/test_x.py', '.github/workflows/testes.yml', '../wsgi.py', '/etc/passwd',
@@ -119,25 +117,31 @@ class PackageTest(Base):
                 self.assertFalse(arquivos.safe_path(name))
 
     def test_list_covers_every_module_and_file_the_app_loads(self):
-        # Módulos do projeto importados a partir de wsgi.py.
-        local = {p.stem for p in REPO.glob('*.py')}
+        # Módulos do projeto importados a partir de wsgi.py, no código da 3.4.0.
+        code = self.tmp / 'codigo-340'
+        names = [n for n in versao_340.git('ls-tree', '-r', '--name-only', versao_340.COMMIT_340).decode().splitlines()
+                 if (n.endswith('.py') and '/' not in n) or n.startswith('static/')]
+        versao_340.extract(code, names)
+        shutil.copy2(REPO / 'config.example.json', code / 'config.json')
+        local = {p.stem for p in code.glob('*.py')}
         needed, queue = set(), ['wsgi']
         while queue:
             module = queue.pop()
             if module in needed:
                 continue
             needed.add(module)
-            for node in ast.walk(ast.parse((REPO / (module + '.py')).read_text())):
+            for node in ast.walk(ast.parse((code / (module + '.py')).read_text())):
                 names = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module] if isinstance(node, ast.ImportFrom) and node.module else []
                 queue.extend(n.split('.')[0] for n in names if n.split('.')[0] in local)
         self.assertEqual({m + '.py' for m in needed}, set(arquivos.PYTHON_FILES))
         # Arquivos de static/ servidos pelo painel, pela consulta pública e pela landing.
-        import cloud_app
-        import public_server
-        served = set(re.findall(r'"/[^"]+":\s*"([^"]+)"', re.search(r'allowed_files = \{[^}]+\}', (REPO / 'server.py').read_text())[0]))
-        served |= {name for name, kind in cloud_app.PUBLIC_ASSETS.values()} | set(cloud_app.CLOUD_ASSETS.values()) | set(public_server.FILES.values())
-        served |= {'landing.html', 'entrar.html', 'index.html'}
-        existing = {str(p.relative_to(REPO / 'static')) for p in (REPO / 'static').rglob('*') if p.is_file()}
+        listed = subprocess.run([sys.executable, '-I', '-c', 'import json, sys; sys.path.insert(0, "."); import cloud_app, public_server; '
+                                 'print(json.dumps(sorted({n for n, k in cloud_app.PUBLIC_ASSETS.values()} | set(cloud_app.CLOUD_ASSETS.values()) '
+                                 '| set(public_server.FILES.values()))))'], cwd=str(code), capture_output=True, text=True, timeout=120)
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        served = set(re.findall(r'"/[^"]+":\s*"([^"]+)"', re.search(r'allowed_files = \{[^}]+\}', (code / 'server.py').read_text())[0]))
+        served |= set(json.loads(listed.stdout)) | {'landing.html', 'entrar.html', 'index.html'}
+        existing = {str(p.relative_to(code / 'static')) for p in (code / 'static').rglob('*') if p.is_file()}
         self.assertEqual({'static/' + n for n in served & existing}, set(arquivos.STATIC_FILES))
         self.assertEqual(served - existing, {'lion.svg'})  # citado pelo servidor, nunca existiu: responde 404
 

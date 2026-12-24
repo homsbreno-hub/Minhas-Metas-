@@ -164,6 +164,16 @@ async function run(engine,width){
   });
   assert.deepEqual([entry.source,entry.amount_cents,entry.income_category,entry.status],['Cafe Novo',8000,'freelance','received']);
   assert.deepEqual((await api()).workplaces.filter(p=>p.name==='Cafe Novo').map(p=>[p.category,p.mode,p.amount_cents]),[['freelance','hourly',4000]]);
+  // Revisão 3.5.0: RT166 paga por hora e comissão. Horas × valor da hora deixariam a comissão de fora: o valor vai em reais.
+  entry=await launch('quick-receive',async()=>{
+   await page.locator('#job-client').selectOption({label:'RT166'});
+   assert.equal(await page.locator('#job-hours-field').isVisible(),false,'cliente com comissão não lança por horas');
+   assert.equal(await page.locator('#job-hours-toggle').isVisible(),false);
+   assert.equal(await page.locator('#job-value-field').isVisible(),true);
+   assert.match(plain(await page.locator('#job-client-pay').innerText()),/Paga comissão: informe o valor em reais, com a comissão\./);
+   await page.locator('#job-value').fill('520,00');await page.locator('#job-label').fill('Turno com comissão');
+  });
+  assert.deepEqual([entry.source,entry.amount_cents,entry.income_category,entry.status],['RT166',52000,'freelance','received']);
 
   // 4. Alterar a forma de pagamento sem mudar o que já existe.
   state=await api();const before=JSON.stringify(state.ledger);

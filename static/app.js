@@ -155,18 +155,20 @@ function jobClient(){const value=$('job-client').value;return value.startsWith('
 function freshNameClash(choice){const key=choice.fresh?nameKey($('job-source').value):'';return key?state.workplaces.find(p=>nameKey(p.name)===key)||null:null;}
 function jobMode(choice){return choice.place?choice.place.mode:choice.legacy||choice.fresh?radioValue('job-mode'):'';}
 function jobRate(choice){return choice.place?choice.place.amount_cents:MetaPresentation.moneyCents($('job-rate').value);}
+// Cliente com comissão (RT166): horas × valor da hora deixariam a comissão de fora. O lançamento manual vai em reais.
+function jobCommission(choice){return !!(choice.place&&choice.place.commission_divisor);}
 function updateJobClient(){
- const category=$('job-category').value,client=category!=='salary',choice=client?jobClient():{},mode=client?jobMode(choice):'',asks=client&&!!(choice.fresh||choice.legacy);
+ const category=$('job-category').value,client=category!=='salary',choice=client?jobClient():{},mode=client?jobMode(choice):'',asks=client&&!!(choice.fresh||choice.legacy),commission=jobCommission(choice);
  $('job-client-field').hidden=!client;$('job-client').required=client;
  const typed=!client||!!choice.fresh;$('job-source-field').hidden=!typed;$('job-source').required=typed;text('job-source-label',client?'Nome do cliente':'Origem');
  $('job-new-client').hidden=!asks;$('job-varies-field').hidden=!asks||mode!=='fixed';$('job-rate-field').hidden=!asks||!mode||(mode==='fixed'&&$('job-varies').checked);$('job-rate').required=!$('job-rate-field').hidden;
  text('job-rate-label',mode==='hourly'?'Valor da hora (R$)':'Valor combinado por '+(category==='project'?'entrega':'turno')+' (R$)');
  const clash=client?freshNameClash(choice):null,clashText=clash?'“'+clash.name+'” já está cadastrado'+(MetaPresentation.clientCategory(clash)===category?' ('+MetaPresentation.clientPayLabel(clash)+'). Escolha-o na lista de clientes.':' como '+(MetaPresentation.clientCategory(clash)==='project'?'projeto':'freelance')+'. Cada nome tem um tipo só; use outro nome.'):'';
  $('job-source').setCustomValidity(clashText);
- const pay=$('job-client-pay');pay.hidden=!client||!(choice.place||choice.legacy||clash);pay.textContent=clash?clashText:choice.place?MetaPresentation.clientPayLabel(choice.place):choice.legacy?'Ainda sem forma de pagamento: diga como ele paga e o cadastro é feito junto.':'';
- const hourly=client&&mode==='hourly'&&!jobByValue;
+ const pay=$('job-client-pay');pay.hidden=!client||!(choice.place||choice.legacy||clash);pay.textContent=clash?clashText:choice.place?MetaPresentation.clientPayLabel(choice.place)+(commission?'. Paga comissão: informe o valor em reais, com a comissão.':''):choice.legacy?'Ainda sem forma de pagamento: diga como ele paga e o cadastro é feito junto.':'';
+ const hourly=client&&mode==='hourly'&&!jobByValue&&!commission;
  $('job-value-field').hidden=hourly;$('job-value').required=!hourly;$('job-hours-field').hidden=!hourly;$('job-hours').required=hourly;
- $('job-hours-toggle').hidden=!(client&&mode==='hourly');text('job-hours-toggle',jobByValue?'Informar as horas trabalhadas':'Informar o valor em reais');
+ $('job-hours-toggle').hidden=!(client&&mode==='hourly'&&!commission);text('job-hours-toggle',jobByValue?'Informar as horas trabalhadas':'Informar o valor em reais');
  const delivery=category==='project'&&mode!=='hourly';text('job-label-text',delivery?'Entrega':'Descrição');$('job-label').placeholder=delivery?'Ex.: etapa 1 do site':category==='project'?'Ex.: horas de suporte':category==='salary'?'Ex.: salário de dezembro':'Ex.: evento de sábado';
  previewJobHours();
 }
@@ -187,7 +189,7 @@ function jobPayload(){
  if(!choice.place&&!choice.legacy&&!choice.fresh)throw Error('Escolha o cliente ou toque em “+ Cliente novo”.');
  if(choice.place)Object.assign(payload,{workplace_id:choice.place.id,source:choice.place.name});
  else{if(freshNameClash(choice))throw Error($('job-source').validationMessage);if(!mode)throw Error('Diga como esse cliente paga: por hora ou valor fixo.');Object.assign(payload,{source:choice.legacy||$('job-source').value,new_workplace:{mode,amount:mode==='fixed'&&$('job-varies').checked?'0':$('job-rate').value}});}
- if(mode==='hourly'&&!jobByValue){
+ if(mode==='hourly'&&!jobByValue&&!jobCommission(choice)){
   const minutes=MetaPresentation.hoursMinutes($('job-hours').value),rate=jobRate(choice);
   if(minutes===null)throw Error('Confira as horas: use 3:30 ou 3,5, de 1 minuto a 24 horas.');if(!(rate>0))throw Error('Informe o valor da hora.');
   // O servidor refaz a conta com as horas; o valor segue só para o cartão mostrar o mesmo total.
