@@ -13,12 +13,20 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from calculations import calendar_progress, goal_totals, shift_amounts, commission_divisor, income_category, INCOME_CATEGORIES
+import chat_rules
 
 TZ = ZoneInfo("America/Sao_Paulo")
+OPENING_VISIBLE = timedelta(hours=10)  # por quanto tempo a conversa de abertura do dia aparece no chat
+DRAFT_IDLE = timedelta(minutes=30)  # rascunho da conversa (lançamento incompleto, passo a passo) parado há mais tempo deixa de valer
 
 
 def today():
     return datetime.now(TZ).date().isoformat()
+
+
+def now():
+    """Agora, no fuso de São Paulo. Separado para os testes fixarem o horário da abertura do dia."""
+    return datetime.now(TZ)
 
 
 def money(value):
@@ -197,9 +205,16 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 row["status"] = version.get("status_override") or row["status"]
                 row["received_date_exact"] = bool(version["exact_date"]) if version.get("exact_date") is not None else not (seed.get("status") == "received")
             messages = [dict(r) for r in db.execute("SELECT * FROM messages ORDER BY id DESC LIMIT 50")][::-1]
+            # Abertura do dia: aparece por 10 horas e depois deixa de ser exibida. As demais mensagens e os lançamentos não mudam.
+            opening = {int(r["key"].split(":", 1)[1]) for r in db.execute("SELECT key FROM meta WHERE key LIKE 'opening_message:%'") if r["key"].split(":", 1)[1].isdigit()}
+            expired = now() - OPENING_VISIBLE
+            messages = [m for m in messages if m["id"] not in opening or datetime.fromisoformat(m["created_at"]) > expired]
+            saved_options = db.execute("SELECT value FROM meta WHERE key='chat_options'").fetchone()
             for msg in messages:
                 msg["photo_ids"] = json.loads(msg["photo_ids"])
                 msg["proposal"] = None
+                if msg["id"] in opening:
+                    msg["opening"] = True
                 if msg["proposal_id"]:
                     p = db.execute("SELECT * FROM proposals WHERE id=?", (msg["proposal_id"],)).fetchone()
                     if p:
@@ -219,9 +234,16 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
         due = [r for r in ledger if r["status"] in ("pending","scheduled") and r["due_on"] and r["due_on"] <= day]
         for row in due:
             row["checked_today"] = row["id"] in checked_today
+        # Botões de resposta rápida: só valem enquanto a mensagem que os trouxe for a última da conversa.
+        try:
+            saved_options = json.loads(saved_options["value"]) if saved_options else None
+        except ValueError:
+            saved_options = None
+        current = isinstance(saved_options, dict) and messages and saved_options.get("message_id") == messages[-1]["id"]
+        chat_options = saved_options["options"] if current and isinstance(saved_options.get("options"), list) else []
         return {"date": day, "month": month, "month_end": month_end, "due": due,
                 "workplaces": workplaces, "schedule": schedule, "pending_proposals":pending_proposals,
-                "owner": self.config["owner"],
+                "owner": self.config["owner"], "chat_options": chat_options,
                 **period, **totals, **cycles, **general, "monthly_target_cents": target,
                 "ledger": ledger, "active_shift": active, "messages": messages, "monthly_goals":monthly_goals}
 
@@ -312,28 +334,111 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 "sources": sources, "totals": totals(selected), "undated": totals(unknown), "companies": companies, "rows": selected}
 
     def message(self, role, text, photo_ids=None, proposal_id=None, request_key=None):
+        """Grava uma mensagem da conversa. Devolve o id dela, ou None quando a chave já existia e nada foi gravado."""
         with self.connection() as db:
-            db.execute("INSERT OR IGNORE INTO messages(role,text,photo_ids,proposal_id,created_at,request_key) VALUES(?,?,?,?,?,?)",
-                       (role, text, json.dumps(photo_ids or []), proposal_id, datetime.now(TZ).isoformat(), request_key))
+            done = db.execute("INSERT OR IGNORE INTO messages(role,text,photo_ids,proposal_id,created_at,request_key) VALUES(?,?,?,?,?,?)",
+                              (role, text, json.dumps(photo_ids or []), proposal_id, now().isoformat(), request_key))
+            return done.lastrowid if done.rowcount else None
+
+    @staticmethod
+    def _clean_options(options):
+        return [{"label": str(o["label"])[:60], "value": str(o["value"])[:200]} for o in options or []
+                if isinstance(o, dict) and o.get("label") and o.get("value")][:8]
+
+    def set_chat_options(self, message_id, options):
+        """Guarda os botões de resposta rápida da última mensagem do assistente, ou apaga os anteriores quando não há botões."""
+        clean = self._clean_options(options)
+        with self.connection() as db:
+            if not clean or not message_id:
+                db.execute("DELETE FROM meta WHERE key='chat_options'")
+            else:
+                db.execute("INSERT INTO meta(key,value) VALUES('chat_options',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                           (json.dumps({"message_id": message_id, "options": clean}, ensure_ascii=False),))
+
+    def mark_opening_messages(self, message_ids):
+        """Marca mensagens como parte da abertura do dia: elas deixam de ser exibidas depois de 10 horas."""
+        with self.connection() as db:
+            for ident in message_ids:
+                if ident:
+                    db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,'1')", (f"opening_message:{int(ident)}",))
+
+    @staticmethod
+    def _day_opened(db, day):
+        row = db.execute("SELECT value FROM meta WHERE key='day_opening'").fetchone()
+        try:
+            saved = json.loads(row["value"]) if row else None
+        except ValueError:
+            saved = None
+        return isinstance(saved, dict) and saved.get("date") == day
+
+    def open_day(self, compose):
+        """Primeiro acesso do dia desta conta, pela data de São Paulo: grava a conversa de abertura uma única vez.
+
+        ``compose(retrato, hora)`` devolve ``{"greeting", "reply", "options"}``. Quem chega depois no mesmo dia (outro aparelho,
+        outra aba) recebe ``first: False`` e nada é gravado de novo.
+        """
+        day, moment = today(), now()
+        with self.connection() as db:
+            if self._day_opened(db, day):
+                return {"first": False}
+        opening = compose(self.snapshot(day), moment.hour)
+        options = self._clean_options(opening.get("options"))
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if self._day_opened(db, day):
+                return {"first": False}
+            key = "day-open:" + day
+            db.execute("INSERT OR IGNORE INTO messages(role,text,photo_ids,proposal_id,created_at,request_key) VALUES('assistant',?,'[]',NULL,?,?)",
+                       (str(opening["reply"])[:400], moment.isoformat(), key))
+            ident = db.execute("SELECT id FROM messages WHERE request_key=?", (key,)).fetchone()["id"]
+            db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,'1')", (f"opening_message:{ident}",))
+            for name, value in (("day_opening", {"date": day, "at": moment.isoformat(), "message_id": ident}), ("chat_options", {"message_id": ident, "options": options})):
+                db.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (name, json.dumps(value, ensure_ascii=False)))
+        return {"first": True, "greeting": str(opening.get("greeting") or ""), "text": str(opening["reply"])[:400], "options": options}
+
+    @staticmethod
+    def _draft_is_stale(db):
+        """O rascunho guardado está parado há mais de DRAFT_IDLE (pelo horário da última gravação). Sem horário gravado, ele vale."""
+        at = db.execute("SELECT value FROM meta WHERE key='chat_draft_at'").fetchone()
+        try:
+            return bool(at) and now() - datetime.fromisoformat(at["value"]) > DRAFT_IDLE
+        except (ValueError, TypeError):
+            return False
 
     def chat_draft(self):
-        """Rascunho da conversa do chat por regras (o que a pessoa já disse de um lançamento incompleto)."""
+        """Rascunho da conversa do chat por regras (o que a pessoa já disse de um lançamento incompleto).
+
+        Um rascunho parado há mais de 30 minutos não é devolvido: quem volta ao chat horas depois começa do zero,
+        em vez de ter a mensagem nova tratada como resposta de uma pergunta antiga.
+        """
         with self.connection() as db:
             row = db.execute("SELECT value FROM meta WHERE key='chat_draft'").fetchone()
+            stale = bool(row) and self._draft_is_stale(db)
         try:
-            draft = json.loads(row["value"]) if row else None
+            draft = json.loads(row["value"]) if row and not stale else None
         except ValueError:
             return None
         return draft if isinstance(draft, dict) else None
+
+    def drop_stale_chat_draft(self):
+        """Apaga o rascunho que expirou por tempo. Devolve True quando havia um, para o chat avisar uma única vez."""
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT value FROM meta WHERE key='chat_draft'").fetchone()
+            if not row or not self._draft_is_stale(db):
+                return False
+            db.execute("DELETE FROM meta WHERE key IN ('chat_draft','chat_draft_at')")
+        return True
 
     def set_chat_draft(self, draft):
         """Guarda ou apaga o rascunho. Ele não entra no snapshot nem nas metas: é só memória da conversa."""
         raw = json.dumps(draft, ensure_ascii=False) if isinstance(draft, dict) else None
         with self.connection() as db:
             if raw is None or len(raw) > 2000:
-                db.execute("DELETE FROM meta WHERE key='chat_draft'")
+                db.execute("DELETE FROM meta WHERE key IN ('chat_draft','chat_draft_at')")
             else:
-                db.execute("INSERT INTO meta(key,value) VALUES('chat_draft',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (raw,))
+                for key, value in (("chat_draft", raw), ("chat_draft_at", now().isoformat())):
+                    db.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
 
     def proposal(self, payload):
         if 'income_category' in payload and payload['income_category'] not in INCOME_CATEGORIES:
@@ -350,6 +455,20 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             payload={k:payload.get(k) for k in ('kind','entry_id','entry_revision','source','amount_cents','entry_date')}
             if not isinstance(payload['entry_id'],str) or not payload['entry_id'] or type(payload['entry_revision']) is not int:
                 raise ValueError("Tipo de lançamento não reconhecido.")
+        if 'guided' in payload:
+            # Lançamento montado no passo a passo do chat: o cartão mostra só os três botões e o resumo fica na mensagem.
+            guided=payload['guided'] is True
+            payload={k:v for k,v in payload.items() if k!='guided'}
+            if guided: payload['guided']=True
+        if 'new_workplace' in payload:
+            # Empresa nova de freelance: o local só é cadastrado junto com o lançamento, na confirmação.
+            place=payload['new_workplace']
+            if payload['kind'] not in ('payment','pending','scheduled') or not isinstance(place,dict) or place.get('mode') not in ('hourly','fixed'):
+                raise ValueError('Confira como esse local paga: por hora ou valor fixo.')
+            raw=str(place.get('amount') or '0').strip()
+            cents=0 if raw in ('0','0.00','0,00') else money(raw)
+            if place['mode']=='hourly' and not cents: raise ValueError('Informe o valor por hora desse local.')
+            payload={**payload,'new_workplace':{'mode':place['mode'],'amount':f'{cents//100}.{cents%100:02d}'}}
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
             existing=db.execute('SELECT id,payload FROM proposals WHERE id=?',(ident,)).fetchone()
@@ -529,6 +648,9 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                     if values:
                         if not isinstance(values,list) or len(values)!=1: raise ValueError('Informe um único valor recebido.')
                         changes['amount_cents']=money(values[0])
+                    if a.get('notes'):
+                        # Descrição digitada no passo a passo para um valor que já estava lançado: fica como observação, sem trocar a descrição antiga.
+                        changes['_notes']=self._validate_notes(((row['_notes']+'\n') if row['_notes'] else '')+str(a['notes']).strip())
                     self._ledger_change(db, original, changes, proposal_id)
                     self._sync_agenda(db, row["id"], "worked", "ledger-agenda:" + proposal_id)
                     db.execute("INSERT INTO payment_checks VALUES(?,?,?,1)", (uuid.uuid4().hex, row["id"], day))
@@ -577,13 +699,38 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                         # A agenda desse dia já tem um lançamento ativo: a recusa desfaz tudo, e o mesmo trabalho não conta duas vezes.
                         raise ValueError("Este trabalho já está agendado nesta data. Confirme o trabalho pela agenda ou marque o recebimento do lançamento que já existe. Nada foi duplicado.")
                 result = f"{brl(value)} da {source}: {dict(received='recebido', pending='a receber', scheduled='agendado')[status]} registrado."
+                if self._registers_place(db, a):
+                    # Empresa nova informada no passo a passo: o cadastro do local acontece aqui, junto com o lançamento confirmado.
+                    place, place_id = a['new_workplace'], uuid.uuid4().hex
+                    db.execute("INSERT INTO workplaces VALUES(?,?,?,?,NULL)", (place_id, source, place['mode'], money(place['amount']) if place['amount'] != '0.00' else 0))
+                    # O local nasceu com este lançamento: se a confirmação for desfeita, ele sai junto (ver Operations._undo).
+                    db.execute("INSERT INTO meta(key,value) VALUES(?,?)", ('created_workplace:' + entry_id, place_id))
+                    result = result[:-1] + f", e {source} entrou no cadastro de locais."
             db.execute("UPDATE proposals SET status='applied' WHERE id=?", (proposal_id,))
         self.message("assistant", result)
         return result
 
-    def discard(self, ident):
+    @staticmethod
+    def _registers_place(db, payload):
+        """O cartão vai cadastrar um local novo na confirmação: freelance, com os dados do local, e ainda sem cadastro com esse nome."""
+        place, source = payload.get('new_workplace'), str(payload.get('source') or '').strip()[:100]
+        return isinstance(place, dict) and bool(source) and income_category(payload) == 'freelance' \
+            and not any(r['name'].strip().casefold() == source.casefold() for r in db.execute('SELECT name FROM workplaces').fetchall())
+
+    def discard(self, ident, announce=True):
+        """Descarta um cartão pendente. Devolve True quando havia um cartão pendente com esse id.
+
+        ``announce=False`` é para quem já vai dizer na conversa o que foi feito (descarte pedido por mensagem).
+        """
         with self.connection() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute("SELECT payload FROM proposals WHERE id=? AND status='pending'", (ident,)).fetchone()
             db.execute("UPDATE proposals SET status='discarded' WHERE id=? AND status='pending'", (ident,))
+            if announce and row and json.loads(row['payload']).get('guided'):
+                # No passo a passo, o chat diz em uma frase o que foi feito com o cartão.
+                db.execute("INSERT OR IGNORE INTO messages(role,text,photo_ids,proposal_id,created_at,request_key) VALUES('assistant',?,'[]',NULL,?,?)",
+                           ('Registro descartado. Nada foi gravado.', now().isoformat(), 'discard:' + ident))
+            return bool(row)
 
     def edit_proposal(self,ident,changes,expected_revision=None):
         allowed={'amounts','source','label','date','work_date','workplace_id','start_time','end_time','fixed_amount','expected_end','income_category'}
@@ -613,7 +760,16 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             for field in ('start_time','end_time','expected_end'):
                 if changes.get(field): local_time(draft.get('date') or today(),changes[field])
             if changes.get('fixed_amount'): money(changes['fixed_amount'])
+            if draft.get('guided') and draft['kind'] in ('payment','pending','scheduled'):
+                # A descrição automática ("Freelance a receber") acompanha o tipo de renda corrigido no cartão; a digitada fica como está.
+                draft['label']=chat_rules.relabel_after_edit(payload,draft)
             db.execute('UPDATE proposals SET payload=? WHERE id=?',(json.dumps(draft),ident))
+            if draft.get('guided'):
+                # O resumo de uma linha é a própria mensagem do cartão: ele acompanha a edição e só fala em "local novo"
+                # quando a confirmação vai mesmo cadastrar um (origem ainda sem cadastro e tipo freelance).
+                entry=db.execute('SELECT * FROM ledger WHERE id=?',(draft.get('entry_id'),)).fetchone() if draft.get('entry_id') else None
+                shown=draft if self._registers_place(db,draft) else {k:v for k,v in draft.items() if k!='new_workplace'}
+                db.execute('UPDATE messages SET text=? WHERE proposal_id=?',(chat_rules.proposal_summary(shown,today(),dict(entry) if entry else None),ident))
             db.execute('INSERT INTO proposal_versions VALUES(?,?) ON CONFLICT(proposal_id) DO UPDATE SET revision=excluded.revision',(ident,revision+1))
         return {'id':ident,'revision':revision+1}
 

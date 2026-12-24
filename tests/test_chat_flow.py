@@ -10,12 +10,14 @@ import os
 import tempfile
 import unittest
 import urllib.error
+from datetime import datetime, timedelta, timezone
 from http.cookies import SimpleCookie
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import chat_rules
+import domain
 import server
 from cloud_app import CloudAgent, CloudApplication, SESSION_COOKIE
 from domain import Store
@@ -98,10 +100,59 @@ class CancelEntryProposalTest(StoreCase):
         self.store.apply(ident)
         self.assertEqual(self.store.snapshot()['schedule'][0]['state'], 'cancelled')
         self.assertEqual(self.entry(row['id'])['status'], 'cancelled')
-        self.assertIsNotNone(self.event_of('ledger-agenda:' + ident))
+        # Mesma chave da central: um evento por agenda ligada ao lançamento ('ledger-agenda:<chave>:<id da agenda>').
+        self.assertIsNotNone(self.event_of('ledger-agenda:' + ident + ':' + job['id']))
+        self.assertIsNone(self.event_of('ledger-agenda:' + ident))
         self.store.command({'action': 'undo', 'event_id': self.event_of(ident)['id'], 'request_key': 'desfazer-agenda'})
         self.assertEqual(self.store.snapshot()['schedule'][0]['state'], 'confirmed')
         self.assertEqual(self.entry(row['id'])['status'], 'scheduled')
+
+    def test_chat_cancellation_matches_the_central_one_for_every_linked_job_and_for_the_undo(self):
+        """Base antiga com duas agendas no mesmo lançamento: o cartão do chat deixa tudo como o cancelamento da central deixa."""
+        def scenario(cancel):
+            folder = tempfile.TemporaryDirectory()
+            self.addCleanup(folder.cleanup)
+            store = Store(folder.name, copy.deepcopy(CONFIG))
+            store.command({'entity': 'agenda', 'action': 'create', 'request_key': 'trabalho-ficticio', 'state': 'confirmed',
+                           'workplace_id': 'aplus', 'date': '2026-12-26', 'amount': '200', 'payment_date': '2026-12-31'})
+            job = store.snapshot()['schedule'][0]
+            with store.connection() as db:
+                payload = db.execute('SELECT payload FROM agenda WHERE id=?', (job['id'],)).fetchone()[0]
+                db.execute("INSERT INTO agenda VALUES('agenda-duplicada',?,0)", (payload,))
+            row = next(r for r in store.snapshot()['ledger'] if r['id'] == job['entry_id'])
+            key = cancel(store, row)
+            with store.connection() as db:
+                event = db.execute('SELECT * FROM action_events WHERE request_key=?', (key,)).fetchone()
+                synced = sorted(r['request_key'] for r in db.execute("SELECT request_key FROM action_events WHERE request_key LIKE 'ledger-agenda:%'"))
+            self.assertEqual(synced, sorted('ledger-agenda:' + key + ':' + ident for ident in (job['id'], 'agenda-duplicada')))
+
+            def picture():
+                state = store.snapshot()
+                entry = next(r for r in state['ledger'] if r['id'] == row['id'])
+                return (sorted((j['id'] == 'agenda-duplicada', j['state'], j['revision']) for j in state['schedule']),
+                        entry['status'], entry['revision'], state['pending_cents'])
+            cancelled = picture()
+            store.command({'action': 'undo', 'event_id': event['id'], 'request_key': 'desfazer'})
+            with store.connection() as db:
+                left = db.execute("SELECT COUNT(*) FROM action_events WHERE request_key LIKE 'ledger-agenda:%' AND undone=0").fetchone()[0]
+            return cancelled, picture(), synced, left
+
+        def by_chat(store, row):
+            ident = store.proposal({'kind': 'cancel_entry', 'entry_id': row['id'], 'entry_revision': row['revision'], 'source': row['source'],
+                                    'amount_cents': row['amount_cents'], 'entry_date': row['due_on']})
+            store.apply(ident)
+            return ident
+
+        def by_central(store, row):
+            store.command({'entity': 'ledger', 'action': 'cancel', 'id': row['id'], 'revision': row['revision'], 'request_key': 'cancelar-na-central'})
+            return 'cancelar-na-central'
+
+        chat, central = scenario(by_chat), scenario(by_central)
+        self.assertEqual(chat[0], ([(False, 'cancelled', 1), (True, 'cancelled', 1)], 'cancelled', 1, 0))
+        self.assertEqual(chat[1], ([(False, 'confirmed', 2), (True, 'confirmed', 2)], 'scheduled', 2, 20000))
+        self.assertEqual((chat[0], chat[1], chat[3]), (central[0], central[1], central[3]))
+        self.assertEqual(len(chat[2]), 2)
+        self.assertEqual(chat[3], 0)
 
     def test_refusals_change_nothing(self):
         row = self.add('pending', 'Bar Exemplo', '250', '2026-12-30', work='2026-12-20')
@@ -192,6 +243,33 @@ class ChatDraftStorageTest(StoreCase):
             self.store.set_chat_draft(draft)
             self.store.set_chat_draft(junk)
             self.assertIsNone(self.store.chat_draft())
+
+    def test_draft_left_idle_for_more_than_thirty_minutes_is_no_longer_returned(self):
+        start = datetime(2026, 12, 23, 9, 0, tzinfo=domain.TZ)
+        draft = {'v': 1, 'intent': 'guided', 'step': 'amount'}
+        with patch('domain.now', return_value=start):
+            self.store.set_chat_draft(draft)
+        for minutes, expected in ((0, draft), (29, draft), (31, None), (600, None)):
+            with self.subTest(minutes=minutes), patch('domain.now', return_value=start + timedelta(minutes=minutes)):
+                self.assertEqual(self.store.chat_draft(), expected)
+        with patch('domain.now', return_value=start + timedelta(minutes=29)):
+            self.assertIs(self.store.drop_stale_chat_draft(), False)  # ainda vale: nada é apagado
+        with patch('domain.now', return_value=start + timedelta(minutes=31)):
+            self.assertIs(self.store.drop_stale_chat_draft(), True)
+            self.assertIs(self.store.drop_stale_chat_draft(), False)  # o aviso sai uma única vez
+            self.assertIsNone(self.store.chat_draft())
+            self.store.set_chat_draft(draft)  # gravar de novo renova o prazo
+            self.assertEqual(self.store.chat_draft(), draft)
+        # Rascunho gravado antes de existir o horário (ou com o horário estragado) continua valendo.
+        with self.store.connection() as db:
+            db.execute("DELETE FROM meta WHERE key='chat_draft_at'")
+        self.assertEqual(self.store.chat_draft(), draft)
+        with self.store.connection() as db:
+            db.execute("INSERT INTO meta VALUES('chat_draft_at','ontem')")
+        self.assertEqual((self.store.chat_draft(), self.store.drop_stale_chat_draft()), (draft, False))
+        self.store.set_chat_draft(None)
+        with self.store.connection() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM meta WHERE key LIKE 'chat_draft%'").fetchone()[0], 0)
 
     def test_corrupted_value_is_ignored_and_draft_stays_out_of_the_snapshot(self):
         with self.store.connection() as db:
@@ -626,24 +704,26 @@ class ReviewRouteTest(RouteCase):
         state = self.confirm(card)['body']['state']
         self.assertEqual((state['received_cents'], state['monthly_received_cents']), (260000, 0))  # salário não entra na meta do mês
 
-    def test_cancel_latest_points_to_the_last_action_not_to_the_last_created_entry(self):
-        old = self.store.apply(self.store.proposal({'kind': 'pending', 'source': 'Bar Exemplo', 'amounts': ['250'], 'date': '2027-01-05',
-                                                    'work_date': '2026-12-20', 'label': 'Registro fictício', 'income_category': 'freelance'}))
+    def test_cancel_latest_lists_by_order_of_creation_and_the_person_picks(self):
+        self.store.apply(self.store.proposal({'kind': 'pending', 'source': 'Bar Exemplo', 'amounts': ['250'], 'date': '2027-01-05',
+                                              'work_date': '2026-12-20', 'label': 'Registro fictício', 'income_category': 'freelance'}))
         self.store.apply(self.store.proposal({'kind': 'scheduled', 'source': 'Empresa Fictícia', 'amounts': ['300'], 'date': '2027-01-10',
                                               'label': 'Registro fictício', 'income_category': 'project'}))
-        self.assertTrue(old)
         self.say('recebi 250 do bar exemplo hoje')
         self.assertEqual(self.last_card()['kind'], 'receive')
         self.assertEqual(self.confirm()['status'], 200)
         rows = {r['source']: r for r in self.state()['ledger']}
-        self.say('cancela o último lançamento')
-        self.assertIsNone(self.last_card())  # a última ação (o recebimento) e o último criado são lançamentos diferentes: o chat pergunta
-        reply = self.last_reply()
-        self.assertIn('Sua última ação foi em um lançamento antigo, e o último criado é outro:', reply)
-        self.assertLess(reply.index('1) 23/12 · Bar Exemplo · R$ 250,00 · recebido'), reply.index('2) 10/01 · Empresa Fictícia · R$ 300,00 · agendado'))
-        self.say('1')
+        asked = self.say('cancela o último lançamento')
+        self.assertIsNone(self.last_card())  # a última ação (o recebimento) foi no lançamento mais antigo: a lista segue a ordem de criação e a pessoa escolhe
+        self.assertEqual(self.last_reply(), 'Os 2 últimos lançamentos:\n1) 10/01 · Empresa Fictícia · R$ 300,00 · agendado\n2) 23/12 · Bar Exemplo · R$ 250,00 · recebido\n'
+                                            'Qual deles? Responda com o número.')
+        self.assertEqual(asked['body']['options'], [{'label': '1) 10/01 · Empresa Fictícia · R$ 300,00', 'value': '1'},
+                                                    {'label': '2) 23/12 · Bar Exemplo · R$ 250,00', 'value': '2'}])
+        self.assertEqual(self.state()['chat_options'], asked['body']['options'])
+        self.say('2')
         card = self.last_card()
         self.assertEqual((card['kind'], card['entry_id'], card['entry_revision']), ('cancel_entry', rows['Bar Exemplo']['id'], 1))
+        self.assertEqual(self.state()['chat_options'], [])
         state = self.confirm(card)['body']['state']
         self.assertEqual({r['source']: r['status'] for r in state['ledger']}, {'Bar Exemplo': 'cancelled', 'Empresa Fictícia': 'scheduled'})
 
@@ -714,6 +794,617 @@ class ReviewRouteTest(RouteCase):
         self.say('152,00\n98,50\n210')
         self.assertIsNone(self.last_card())
         self.assertIn('Registre a chegada primeiro', self.last_reply())
+
+
+def clock(stamp):
+    """Fixa a data e a hora de São Paulo usadas pela abertura do dia e pelas mensagens ("2026-12-23T08:30")."""
+    moment = datetime.fromisoformat(stamp).replace(tzinfo=domain.TZ)
+    return patch.multiple('domain', now=lambda: moment, today=lambda: moment.date().isoformat())
+
+
+OPENING_BUTTONS = [{'label': 'Fazer um registro', 'value': 'fazer um registro'}, {'label': 'Só vim conferir', 'value': 'só vim conferir'},
+                   {'label': 'Quanto falta?', 'value': 'quanto falta?'}]
+NEW_PLACE_STEPS = ['fazer um registro', 'Freelance', 'Outra empresa', 'Cantina Fictícia', 'Por hora', '25', 'Trabalho feito, vão me pagar', '250', 'Ontem',
+                   'Outra data', '05/01', 'Sem descrição']
+
+
+class GuidedStoreTest(StoreCase):
+    """O que o cartão do passo a passo grava: só na confirmação, e o cadastro do local vai junto com o lançamento."""
+
+    def guided(self, **extra):
+        return {'kind': 'pending', 'source': 'Cantina Fictícia', 'amounts': ['250.00'], 'income_category': 'freelance', 'date': '2027-01-05',
+                'work_date': '2026-12-22', 'label': 'Freelance a receber', 'guided': True, 'new_workplace': {'mode': 'hourly', 'amount': '25.00'}, **extra}
+
+    def places(self):
+        return {p['name']: (p['mode'], p['amount_cents']) for p in self.store.snapshot()['workplaces']}
+
+    def test_new_place_is_registered_with_the_entry_and_never_before(self):
+        before, places = self.tables(), self.places()
+        ident = self.store.proposal(self.guided())
+        self.assertEqual((self.tables(), self.places()), (before, places))
+        message = self.store.apply(ident)
+        self.assertEqual(message, 'R$ 250,00 da Cantina Fictícia: a receber registrado, e Cantina Fictícia entrou no cadastro de locais.')
+        self.assertEqual(self.places(), {**places, 'Cantina Fictícia': ('hourly', 2500)})
+        row = self.store.snapshot()['ledger'][0]
+        self.assertEqual((row['source'], row['amount_cents'], row['status'], row['due_on'], row['work_on'], row['income_category'], row['label']),
+                         ('Cantina Fictícia', 25000, 'pending', '2027-01-05', '2026-12-22', 'freelance', 'Freelance a receber'))
+        self.assertEqual(self.store.apply(ident), 'Esse lançamento já foi registrado. Nenhum valor foi duplicado.')
+        self.assertEqual(len(self.places()), len(places) + 1)
+
+    def test_place_that_already_exists_or_another_income_type_registers_nothing(self):
+        places = self.places()
+        self.assertEqual(self.store.apply(self.store.proposal(self.guided(source='bar exemplo'))), 'R$ 250,00 da bar exemplo: a receber registrado.')
+        self.assertEqual(self.places(), places)
+        ident = self.store.proposal(self.guided(source='Firma Fictícia', work_date=None))
+        self.store.edit_proposal(ident, {'income_category': 'project'}, 0)  # corrigido no cartão antes de confirmar
+        self.store.apply(ident, expected_revision=1)
+        self.assertEqual(self.places(), places)
+        fixed = self.store.proposal(self.guided(source='Salão Fictício', new_workplace={'mode': 'fixed', 'amount': '0'}))
+        self.store.apply(fixed)
+        self.assertEqual(self.places()['Salão Fictício'], ('fixed', 0))
+
+    def test_invalid_place_data_is_refused_before_anything_is_written(self):
+        before = self.store.export()['tables']
+        for bad in ({'mode': 'mensal', 'amount': '10'}, {'mode': 'hourly', 'amount': '0'}, {'mode': 'hourly'}, {'mode': 'fixed', 'amount': 'abc'}, 'texto', None):
+            with self.subTest(place=bad), self.assertRaises(ValueError):
+                self.store.proposal(self.guided(new_workplace=bad))
+        with self.assertRaisesRegex(ValueError, 'Confira como esse local paga'):
+            self.store.proposal({'kind': 'receive', 'entry_id': 'x', 'date': TODAY, 'new_workplace': {'mode': 'fixed', 'amount': '10'}})
+        self.assertEqual(self.store.export()['tables'], before)
+
+    def test_discarding_a_guided_card_says_so_once_and_other_cards_stay_silent(self):
+        ident = self.store.proposal(self.guided())
+        self.store.message('assistant', 'Resumo fictício', proposal_id=ident)
+        before = self.tables()
+        self.store.discard(ident)
+        self.store.discard(ident)
+        texts = [m['text'] for m in self.store.snapshot()['messages']]
+        self.assertEqual(texts, ['Resumo fictício', 'Registro descartado. Nada foi gravado.'])
+        self.assertEqual((self.tables(), 'Cantina Fictícia' in self.places()), (before, False))
+        with self.assertRaisesRegex(ValueError, 'descartado'):
+            self.store.apply(ident)
+        plain = self.store.proposal({'kind': 'payment', 'source': 'Bar Exemplo', 'amounts': ['10'], 'date': TODAY, 'label': 'x', 'income_category': 'freelance'})
+        self.store.discard(plain)
+        self.assertEqual(len(self.store.snapshot()['messages']), 2)
+
+
+class GuidedRouteTest(RouteCase):
+    """Passo a passo pela rota /api/chat: botões em cada resposta, rascunho no servidor e nenhuma gravação antes do cartão."""
+
+    def walk(self, steps):
+        for text in steps:
+            response = self.say(text)
+            self.assertEqual(response['status'], 200, text)
+        return response
+
+    def financial(self):
+        tables = self.store.export()['tables']
+        return {name: tables[name] for name in FINANCIAL_TABLES + ('workplaces',)}
+
+    def test_every_step_returns_buttons_and_nothing_is_written_until_the_card_is_confirmed(self):
+        before = self.financial()
+        first = self.say(NEW_PLACE_STEPS[0])
+        self.assertEqual(first['body'], {'ok': True, 'mode': 'rules', 'options': [{'label': label, 'value': label} for label in ('Salário', 'Projeto', 'Freelance')]})
+        self.assertEqual(self.state()['chat_options'], first['body']['options'])
+        expected = {'Freelance': 'Outra empresa', 'Outra empresa': None, 'Cantina Fictícia': 'Por hora', 'Por hora': None, '25': 'Já recebi',
+                    'Trabalho feito, vão me pagar': None, '250': 'Hoje', 'Ontem': 'Hoje', 'Outra data': None, '05/01': 'Sem descrição'}
+        for text in NEW_PLACE_STEPS[1:-1]:
+            with self.subTest(step=text):
+                response = self.say(text)
+                state = self.state()
+                options = response['body'].get('options', [])
+                self.assertEqual(state['chat_options'], options)  # os botões valem para a última mensagem do assistente
+                self.assertEqual(expected[text] in [o['label'] for o in options], expected[text] is not None)
+                self.assertEqual((state['pending_proposals'], state['ledger']), ([], []))
+                self.assertEqual(self.store.chat_draft()['intent'], 'guided')
+                self.assertNotIn('chat_draft', state)
+        self.assertEqual(self.financial(), before)
+        done = self.say(NEW_PLACE_STEPS[-1])
+        self.assertEqual(done['body'], {'ok': True, 'mode': 'rules'})
+        state, card = self.state(), self.last_card()
+        self.assertEqual(self.last_reply(), 'Resumo: Freelance a receber · Cantina Fictícia · R$ 250,00 · trabalho em 22/12 · pagamento previsto para 05/01/2027 · '
+                                            'local novo: R$ 25,00 por hora.')
+        self.assertEqual({k: card.get(k) for k in ('kind', 'source', 'amounts', 'date', 'work_date', 'income_category', 'label', 'guided', 'new_workplace', 'status')},
+                         {'kind': 'pending', 'source': 'Cantina Fictícia', 'amounts': ['250.00'], 'date': '2027-01-05', 'work_date': '2026-12-22',
+                          'income_category': 'freelance', 'label': 'Freelance a receber', 'guided': True, 'new_workplace': {'mode': 'hourly', 'amount': '25.00'},
+                          'status': 'pending'})
+        self.assertEqual((state['chat_options'], self.store.chat_draft()), ([], None))
+        self.assertEqual(self.financial(), before)  # o cartão sozinho não grava lançamento nem cadastro
+        applied = self.confirm(card)
+        self.assertEqual(applied['status'], 200)
+        sentence = 'R$ 250,00 da Cantina Fictícia: a receber registrado, e Cantina Fictícia entrou no cadastro de locais.'
+        self.assertEqual((applied['body']['message'], self.last_reply()), (sentence, sentence))
+        self.assertTrue(applied['body']['event_id'] and applied['body']['undo_until'])
+        state = applied['body']['state']
+        self.assertEqual([(r['source'], r['amount_cents'], r['status'], r['due_on'], r['work_on'], r['income_category']) for r in state['ledger']],
+                         [('Cantina Fictícia', 25000, 'pending', '2027-01-05', '2026-12-22', 'freelance')])
+        self.assertEqual([(p['mode'], p['amount_cents']) for p in state['workplaces'] if p['name'] == 'Cantina Fictícia'], [('hourly', 2500)])
+        # Da próxima vez a empresa já é conhecida: vira botão e não é perguntado de novo como ela paga.
+        self.walk(['fazer um registro', 'Freelance'])
+        self.assertIn('Cantina Fictícia', [o['label'] for o in self.state()['chat_options']])
+        self.say('Cantina Fictícia')
+        self.assertEqual(self.last_reply(), 'Qual a situação desse valor?')
+
+    def test_undo_button_discards_the_card_and_the_chat_says_what_was_done(self):
+        before = self.financial()
+        self.walk(NEW_PLACE_STEPS)
+        card = self.last_card()
+        self.assertEqual(self.request('/api/discard', {'id': card['id']})['status'], 200)
+        self.assertEqual(self.last_reply(), 'Registro descartado. Nada foi gravado.')
+        messages = len(self.state()['messages'])
+        self.assertEqual(self.request('/api/discard', {'id': card['id']})['status'], 200)
+        self.assertEqual(len(self.state()['messages']), messages)
+        self.assertEqual(self.financial(), before)
+        self.assertEqual(self.confirm(card)['status'], 400)
+        self.assertEqual(self.financial(), before)
+
+    def test_edit_button_keeps_the_summary_line_in_step_with_the_card(self):
+        self.walk(['fazer um registro', 'Freelance', 'Bar Exemplo', 'Já recebi', '180', 'Ontem', 'Sem descrição'])
+        card = self.last_card()
+        self.assertEqual(self.last_reply(), 'Resumo: Freelance recebido · Bar Exemplo · R$ 180,00 · em 22/12.')
+        edited = self.request('/api/proposal-edit', {'id': card['id'], 'revision': 0, 'changes': {'amounts': ['300'], 'label': 'turno da noite', 'date': '2026-12-21'}})
+        self.assertEqual((edited['status'], edited['body']['revision']), (200, 1))
+        message = self.state()['messages'][-1]
+        self.assertEqual((message['text'], message['proposal']['id'], message['proposal']['revision']),
+                         ('Resumo: Freelance recebido · Bar Exemplo · R$ 300,00 · em 21/12 · “turno da noite”.', card['id'], 1))
+        self.assertEqual(self.state()['ledger'], [])
+        state = self.request('/api/apply', {'id': card['id'], 'revision': 1})['body']['state']
+        self.assertEqual([(r['amount_cents'], r['received_on'], r['label']) for r in state['ledger']], [(30000, '2026-12-21', 'turno da noite')])
+        self.assertEqual(self.last_reply(), 'R$ 300,00 da Bar Exemplo: recebido registrado.')
+        # Cartões do texto livre continuam com a mensagem original.
+        self.say('recebi 90 do bar exemplo hoje')
+        plain, text = self.last_card(), self.last_reply()
+        self.assertNotIn('guided', plain)
+        self.request('/api/proposal-edit', {'id': plain['id'], 'revision': 0, 'changes': {'amounts': ['95']}})
+        self.assertEqual(self.state()['messages'][-1]['text'], text)
+
+    def test_repeated_request_key_does_not_advance_the_flow(self):
+        self.walk(['fazer um registro'])
+        self.say('Freelance', key='mesma-chave')
+        draft, messages = self.store.chat_draft(), len(self.state()['messages'])
+        repeated = self.say('Bar Exemplo', key='mesma-chave')
+        self.assertEqual(repeated['body'], {'ok': True, 'repeated': True})
+        self.assertEqual((self.store.chat_draft(), len(self.state()['messages'])), (draft, messages))
+        self.assertEqual(draft['step'], 'source')
+
+    def test_cancel_word_ends_the_flow_and_free_text_keeps_working(self):
+        before = self.financial()
+        self.walk(['fazer um registro', 'Freelance', 'Bar Exemplo'])
+        ended = self.say('cancelar')
+        self.assertEqual(ended['body'], {'ok': True, 'mode': 'rules'})
+        self.assertEqual((self.last_reply(), self.store.chat_draft(), self.state()['chat_options']), ('Tudo bem. Nada foi lançado.', None, []))
+        self.assertEqual(self.financial(), before)
+        self.say('recebi 180 do bar exemplo ontem')
+        card = self.last_card()
+        self.assertEqual((card['kind'], card['amounts'], 'guided' in card), ('payment', ['180.00'], False))
+
+    def test_salary_from_a_new_company_adds_no_workplace_and_future_receipt_is_refused(self):
+        places = [p['name'] for p in self.state()['workplaces']]
+        self.walk(['lançar', 'Salário', 'Firma Fictícia', 'Já recebi', '2.500', 'amanhã'])
+        self.assertEqual(self.last_reply(), 'Recebimento não pode ter data futura (24/12). Em que dia o dinheiro entrou?')
+        self.assertEqual([o['label'] for o in self.state()['chat_options']], ['Hoje', 'Ontem', 'Outra data'])
+        self.walk(['Hoje', 'salário de dezembro'])
+        card = self.last_card()
+        self.assertNotIn('new_workplace', card)
+        state = self.confirm(card)['body']['state']
+        self.assertEqual([(r['source'], r['income_category'], r['received_on'], r['label']) for r in state['ledger']],
+                         [('Firma Fictícia', 'salary', TODAY, 'salário de dezembro')])
+        self.assertEqual(([p['name'] for p in state['workplaces']], state['monthly_received_cents'], state['received_cents']), (places, 0, 250000))
+        self.walk(['lançar', 'Salário'])
+        self.assertEqual([o['label'] for o in self.state()['chat_options']], ['Firma Fictícia', 'Outra empresa'])
+
+    def test_cancelling_the_latest_shows_the_last_three_as_buttons_then_the_usual_card(self):
+        # Quatro lançamentos, do mais antigo para o mais novo: recebido, a receber, agendado e recebido.
+        for kind, source, amount, day, category in (('payment', 'Bar Exemplo', '100', '2026-12-20', 'freelance'), ('pending', 'Empresa Fictícia', '200', '2026-12-30', 'project'),
+                                                    ('scheduled', 'Bar Exemplo', '300', '2026-12-29', 'freelance'), ('payment', 'Outra Fictícia', '400', '2026-12-22', 'freelance')):
+            self.store.apply(self.store.proposal({'kind': kind, 'source': source, 'amounts': [amount], 'date': day, 'label': 'Registro fictício', 'income_category': category,
+                                                  **({'work_date': '2026-12-28'} if kind == 'scheduled' else {})}))
+        ids = {r['amount_cents']: r['id'] for r in self.state()['ledger']}
+        asked = self.say('cancelar o último lançamento')
+        self.assertEqual(self.last_reply(), 'Os 3 últimos lançamentos:\n1) 22/12 · Outra Fictícia · R$ 400,00 · recebido\n2) 29/12 · Bar Exemplo · R$ 300,00 · agendado\n'
+                                            '3) 30/12 · Empresa Fictícia · R$ 200,00 · a receber\nQual deles? Responda com o número.')
+        self.assertEqual(asked['body']['options'], [{'label': '1) 22/12 · Outra Fictícia · R$ 400,00', 'value': '1'}, {'label': '2) 29/12 · Bar Exemplo · R$ 300,00', 'value': '2'},
+                                                    {'label': '3) 30/12 · Empresa Fictícia · R$ 200,00', 'value': '3'}])
+        self.assertEqual(self.state()['chat_options'], asked['body']['options'])
+        self.assertEqual((self.last_card(), self.state()['pending_proposals']), (None, []))
+        company = self.say('cancela o último lançamento do bar exemplo')  # com a empresa: só os dela
+        self.assertEqual([o['label'] for o in company['body']['options']], ['1) 29/12 · Bar Exemplo · R$ 300,00', '2) 20/12 · Bar Exemplo · R$ 100,00'])
+        self.say('cancelar o último lançamento')
+        picked = self.say('2')
+        self.assertEqual(picked['body'], {'ok': True, 'mode': 'rules'})
+        card = self.last_card()
+        self.assertEqual((card['kind'], card['entry_id'], card['status']), ('cancel_entry', ids[30000], 'pending'))
+        self.assertIn('Para cancelar, confirme no cartão', self.last_reply())
+        self.assertTrue(all(r['status'] != 'cancelled' for r in self.state()['ledger']))  # escolher não cancela: falta confirmar no cartão
+        cancelled = self.confirm(card)
+        self.assertEqual({r['amount_cents']: r['status'] for r in cancelled['body']['state']['ledger']},
+                         {10000: 'received', 20000: 'pending', 30000: 'cancelled', 40000: 'received'})
+        self.assertTrue(cancelled['body']['event_id'] and cancelled['body']['undo_until'])
+        undone = self.request('/api/action', {'action': 'undo', 'event_id': cancelled['body']['event_id'], 'request_key': 'desfazer-escolhido'})
+        self.assertEqual({r['amount_cents']: r['status'] for r in undone['body']['state']['ledger']}[30000], 'scheduled')
+        # Recebido e a receber também passam pelo mesmo cartão.
+        for choice, amount in (('1', 40000), ('3', 20000)):
+            with self.subTest(choice=choice):
+                self.say('cancelar o último lançamento')
+                self.say(choice)
+                card = self.last_card()
+                self.assertEqual((card['kind'], card['entry_id']), ('cancel_entry', ids[amount]))
+                self.request('/api/discard', {'id': card['id']})
+        self.assertTrue(all(r['status'] != 'cancelled' for r in self.state()['ledger']))
+
+
+class GuidedReviewRouteTest(RouteCase):
+    """Correções da revisão, pela rota: texto livre com o passo a passo aberto, cartão descartado por mensagem, edição e desfazer."""
+
+    RECEIVED = ['fazer um registro', 'Freelance', 'Bar Exemplo', 'Já recebi', '180', 'Ontem', 'Sem descrição']
+
+    def walk(self, steps):
+        for text in steps:
+            response = self.say(text)
+            self.assertEqual(response['status'], 200, text)
+        return response
+
+    def financial(self):
+        tables = self.store.export()['tables']
+        return {name: tables[name] for name in FINANCIAL_TABLES + ('workplaces',)}
+
+    def places(self):
+        return {p['name']: (p['mode'], p['amount_cents']) for p in self.state()['workplaces']}
+
+    def edit(self, card, revision, **changes):
+        return self.request('/api/proposal-edit', {'id': card['id'], 'revision': revision, 'changes': changes})
+
+    def test_free_text_shift_and_restart_work_with_an_abandoned_step_by_step(self):
+        before = self.financial()
+        self.walk(self.RECEIVED[:4])  # parou na pergunta do valor
+        self.say('recebi 90 do Bar Exemplo ontem')
+        card = self.last_card()
+        self.assertEqual((card['kind'], card['source'], card['amounts'], card['date'], 'guided' in card), ('payment', 'Bar Exemplo', ['90.00'], '2026-12-22', False))
+        self.assertEqual(self.last_reply(), 'Deixei de lado o registro anterior, que estava incompleto.\nConfira esse novo recebimento antes de atualizar as metas.')
+        self.assertEqual((self.store.chat_draft(), self.state()['chat_options']), (None, []))
+        self.request('/api/discard', {'id': card['id']})
+        self.walk(self.RECEIVED[:6])  # parou na pergunta da descrição
+        self.say('entrei 18h10')
+        shift = self.last_card()
+        self.assertEqual((shift['kind'], shift['start_time'], 'label' in shift), ('start', '18:10', False))
+        self.assertEqual(self.last_reply(), 'Confira o horário de início remunerado do turno.\nSeu registro continua. Quer acrescentar uma descrição?')
+        self.assertEqual((self.store.chat_draft()['step'], [o['label'] for o in self.state()['chat_options']]), ('label', ['Sem descrição']))
+        again = self.say('fazer um registro')  # o atalho fixo do painel recomeça, em vez de virar a descrição
+        self.assertEqual((self.last_reply(), self.last_card()), ('Recomecei o registro do início. Qual o tipo de renda?', None))
+        self.assertEqual(([o['label'] for o in again['body']['options']], self.store.chat_draft()['step']), (['Salário', 'Projeto', 'Freelance'], 'category'))
+        self.assertEqual(self.financial(), before)
+
+    def test_step_by_step_left_idle_expires_and_the_next_message_is_read_from_scratch(self):
+        start = datetime(2026, 12, 23, 9, 0, tzinfo=domain.TZ)
+        before = self.financial()
+        with patch('domain.now', return_value=start):
+            self.walk(self.RECEIVED[:4])  # parou na pergunta do valor
+        with patch('domain.now', return_value=start + timedelta(minutes=20)):
+            self.say('quanto falta?')  # dentro do prazo: a pergunta é respondida e o registro continua
+            self.assertTrue(self.last_reply().endswith('\nSeu registro continua. Qual o valor recebido?'))
+            self.assertEqual(self.store.chat_draft()['step'], 'amount')
+        # Horas depois, com um turno em andamento, um total de comanda não é mais engolido como "valor recebido".
+        shift = {'id': 'turno-ficticio', 'workplace_id': 'local-ficticio', 'source': 'Bar Exemplo', 'commission_divisor': 33}
+        real = self.store.snapshot
+        with patch('domain.now', return_value=start + timedelta(hours=9)), patch.object(self.store, 'snapshot', side_effect=lambda *a: {**real(*a), 'active_shift': shift}):
+            self.say('152,00')
+            card = self.last_card()
+            self.assertEqual((card['kind'], card['amounts']), ('tickets', ['152.00']))
+            self.assertTrue(self.last_reply().startswith('Deixei de lado o registro incompleto que estava parado há mais de 30 minutos.\nSeparei os valores das comandas fechadas.'))
+            self.assertIsNone(self.store.chat_draft())
+            self.request('/api/discard', {'id': card['id']})
+            self.say('quanto falta?')
+            self.assertNotIn('Deixei de lado', self.last_reply())  # o aviso sai uma única vez
+        # O botão de uma etapa antiga, tocado depois do prazo, recebe o aviso e a ajuda, em vez de uma resposta sem contexto.
+        with patch('domain.now', return_value=start + timedelta(hours=10)):
+            self.walk(self.RECEIVED[:5])
+        with patch('domain.now', return_value=start + timedelta(hours=11)):
+            self.say('Hoje')
+            reply = self.last_reply()
+            self.assertTrue(reply.startswith('Deixei de lado o registro incompleto que estava parado há mais de 30 minutos.\nAinda não sei responder isso.'))
+            self.assertLessEqual(len(reply), 400)
+            self.assertEqual((self.last_card(), self.store.chat_draft()), (None, None))
+        self.assertEqual(self.financial(), before)
+
+    def test_ticket_totals_in_lines_pass_ahead_of_an_open_step_during_a_shift(self):
+        shift = {'id': 'turno-ficticio', 'workplace_id': 'local-ficticio', 'source': 'Bar Exemplo', 'commission_divisor': 33}
+        self.walk(self.RECEIVED[:4])
+        real = self.store.snapshot
+        with patch.object(self.store, 'snapshot', side_effect=lambda *a: {**real(*a), 'active_shift': shift}):
+            self.say('152,00\n88,50')
+        card = self.last_card()
+        self.assertEqual((card['kind'], card['amounts']), ('tickets', ['152.00', '88.50']))
+        self.assertTrue(self.last_reply().endswith('\nSeu registro continua. Qual o valor recebido?'))
+        self.assertEqual(self.store.chat_draft()['step'], 'amount')
+        self.request('/api/discard', {'id': card['id']})
+        self.say('152,00')  # um valor só, logo depois da pergunta, continua sendo a resposta dela
+        self.assertEqual((self.store.chat_draft()['amount'], self.store.chat_draft()['step']), ('152.00', 'date'))
+
+    def test_typed_cancel_discards_the_waiting_card_and_typed_confirm_never_writes(self):
+        before = self.financial()
+        self.walk(self.RECEIVED)
+        card = self.last_card()
+        self.assertEqual(self.say('confirmar')['body'], {'ok': True, 'mode': 'rules'})
+        self.assertEqual(self.last_reply(), 'Para gravar, toque em “Confirmar lançamento” no cartão. Por mensagem eu não confirmo, para nada entrar sem você conferir.')
+        state = self.state()
+        self.assertEqual((state['ledger'], [p['id'] for p in state['pending_proposals']]), ([], [card['id']]))
+        self.say('editar')
+        self.assertIn('toque em “Editar” no cartão', self.last_reply())
+        self.assertEqual(self.say('cancelar')['body'], {'ok': True, 'mode': 'rules'})
+        state = self.state()
+        self.assertEqual(self.last_reply(), 'Descartei o registro de R$ 180,00 de Bar Exemplo que esperava confirmação. Nada foi gravado.')
+        self.assertEqual((state['pending_proposals'], self.store.chat_draft()), ([], None))
+        self.assertEqual([m['proposal']['status'] for m in state['messages'] if m['proposal']], ['discarded'])
+        self.assertNotIn('Registro descartado. Nada foi gravado.', [m['text'] for m in state['messages']])  # uma frase só diz o que foi feito
+        self.assertEqual(self.confirm(card)['status'], 400)
+        self.assertEqual(self.financial(), before)
+        # Sem cartão esperando, "cancelar" volta a perguntar pelo último lançamento, e nada é descartado.
+        self.say('cancelar')
+        self.assertEqual(self.last_reply(), 'Quer cancelar o último lançamento? Responda “sim” e eu mostro os mais recentes para você escolher.')
+        self.say('não')
+        self.walk(self.RECEIVED)
+        second = self.last_card()
+        self.say('deixa pra lá')
+        self.assertEqual([p['id'] for p in self.state()['pending_proposals']], [])
+        self.assertEqual(self.confirm(second)['status'], 400)
+        self.assertEqual(self.financial(), before)
+
+    def test_discard_reports_whether_there_was_a_waiting_card_and_the_chat_says_when_there_was_not(self):
+        self.walk(self.RECEIVED)
+        card = self.last_card()
+        messages = len(self.state()['messages'])
+        self.assertIs(self.store.discard(card['id'], announce=False), True)
+        self.assertEqual(len(self.state()['messages']), messages)
+        self.assertIs(self.store.discard(card['id']), False)
+        self.assertIs(self.store.discard('inexistente'), False)
+        # O cartão foi confirmado em outra aba entre a leitura da conversa e o descarte pedido por mensagem.
+        self.walk(self.RECEIVED)
+        fresh = self.last_card()
+        real = self.store.discard
+
+        def confirmed_elsewhere(ident, announce=True):
+            self.store.apply(ident)
+            return real(ident, announce)
+        with patch.object(self.store, 'discard', side_effect=confirmed_elsewhere):
+            self.say('cancelar')
+        state = self.state()
+        self.assertEqual(self.last_reply(), 'Esse registro já tinha sido confirmado ou descartado. Nada mudou.')
+        self.assertEqual([(r['amount_cents'], r['status']) for r in state['ledger']], [(18000, 'received')])
+        self.assertEqual(next(m['proposal']['status'] for m in state['messages'] if m['proposal'] and m['proposal']['id'] == fresh['id']), 'applied')
+
+    def test_undoing_the_confirmation_also_removes_the_place_registered_with_it(self):
+        places = self.places()
+        self.walk(NEW_PLACE_STEPS)
+        applied = self.confirm()
+        self.assertEqual(self.places(), {**places, 'Cantina Fictícia': ('hourly', 2500)})
+        undone = self.request('/api/action', {'action': 'undo', 'event_id': applied['body']['event_id'], 'request_key': 'desfazer-local-novo'})
+        self.assertEqual((undone['status'], undone['body']['undone'], undone['body']['removed_workplace']), (200, True, 'Cantina Fictícia'))
+        self.assertEqual(([r['status'] for r in undone['body']['state']['ledger']], self.places()), (['cancelled'], places))
+        # Da próxima vez a empresa volta a ser nova: não é botão e o chat pergunta de novo como ela paga.
+        self.walk(['fazer um registro', 'Freelance'])
+        self.assertNotIn('Cantina Fictícia', [o['label'] for o in self.state()['chat_options']])
+        self.walk(['Outra empresa', 'Cantina Fictícia'])
+        self.assertEqual(self.last_reply(), '“Cantina Fictícia” é nova: cadastro o local junto com o lançamento, depois que você confirmar. Paga por hora ou valor fixo por trabalho?')
+        self.walk(['Valor fixo por trabalho', '200', 'Já recebi', '200', 'Hoje', 'Sem descrição'])
+        again = self.confirm()
+        self.assertEqual(self.places()['Cantina Fictícia'], ('fixed', 20000))
+        # Local que já está em uso por outro lançamento ativo fica no cadastro quando o primeiro lançamento é desfeito.
+        self.store.apply(self.store.proposal({'kind': 'payment', 'source': 'Cantina Fictícia', 'amounts': ['50'], 'date': TODAY, 'label': 'Outro registro fictício',
+                                              'income_category': 'freelance'}))
+        kept = self.request('/api/action', {'action': 'undo', 'event_id': again['body']['event_id'], 'request_key': 'desfazer-local-em-uso'})
+        self.assertEqual((kept['status'], 'removed_workplace' in kept['body'], 'Cantina Fictícia' in self.places()), (200, False, True))
+
+    def test_undoing_an_entry_never_removes_a_place_that_was_not_created_with_it(self):
+        places = self.places()
+        self.walk(self.RECEIVED)  # Bar Exemplo já estava no cadastro
+        applied = self.confirm()
+        undone = self.request('/api/action', {'action': 'undo', 'event_id': applied['body']['event_id'], 'request_key': 'desfazer-local-antigo'})
+        self.assertEqual((undone['status'], 'removed_workplace' in undone['body'], self.places()), (200, False, places))
+        # Cancelar pelo cartão (e desfazer o cancelamento) também não mexe no cadastro criado junto com o lançamento.
+        self.walk(NEW_PLACE_STEPS)
+        self.confirm()
+        row = self.state()['ledger'][0]
+        cancel = self.store.proposal({'kind': 'cancel_entry', 'entry_id': row['id'], 'entry_revision': row['revision'], 'source': row['source'],
+                                      'amount_cents': row['amount_cents'], 'entry_date': row['due_on']})
+        cancelled = self.request('/api/apply', {'id': cancel, 'revision': 0})
+        self.assertIn('Cantina Fictícia', self.places())
+        back = self.request('/api/action', {'action': 'undo', 'event_id': cancelled['body']['event_id'], 'request_key': 'desfazer-cancelamento-local'})
+        self.assertEqual((back['status'], 'removed_workplace' in back['body'], 'Cantina Fictícia' in self.places()), (200, False, True))
+
+    def test_edited_guided_card_keeps_the_summary_equal_to_what_will_be_written(self):
+        places = self.places()
+        self.walk(NEW_PLACE_STEPS)
+        card = self.last_card()
+        self.assertTrue(self.last_reply().endswith(' · local novo: R$ 25,00 por hora.'))
+        self.assertEqual(self.edit(card, 0, source='bar exemplo', label=card['label'])['status'], 200)  # origem que já tem cadastro
+        self.assertEqual(self.last_reply(), 'Resumo: Freelance a receber · bar exemplo · R$ 250,00 · trabalho em 22/12 · pagamento previsto para 05/01/2027.')
+        self.assertEqual(self.edit(card, 1, source='Cantina Fictícia Dois', label=card['label'])['status'], 200)  # de volta a um nome novo
+        self.assertEqual(self.last_reply(), 'Resumo: Freelance a receber · Cantina Fictícia Dois · R$ 250,00 · trabalho em 22/12 · pagamento previsto para 05/01/2027 · '
+                                            'local novo: R$ 25,00 por hora.')
+        self.assertEqual(self.edit(card, 2, income_category='project', label=card['label'])['status'], 200)  # o tipo deixa de ser freelance
+        self.assertEqual(self.last_reply(), 'Resumo: Projeto a receber · Cantina Fictícia Dois · R$ 250,00 · trabalho em 22/12 · pagamento previsto para 05/01/2027.')
+        self.assertEqual(self.last_card()['label'], 'Projeto a receber')
+        state = self.request('/api/apply', {'id': card['id'], 'revision': 3})['body']['state']
+        self.assertEqual([(r['source'], r['income_category'], r['label']) for r in state['ledger']], [('Cantina Fictícia Dois', 'project', 'Projeto a receber')])
+        self.assertEqual((self.places(), self.last_reply()), (places, 'R$ 250,00 da Cantina Fictícia Dois: a receber registrado.'))
+        # A descrição digitada pela pessoa não é trocada quando o tipo muda.
+        self.walk(self.RECEIVED[:-1] + ['turno da noite'])
+        typed = self.last_card()
+        self.edit(typed, 0, income_category='salary', label=typed['label'])
+        self.assertEqual((self.last_card()['label'], self.last_reply()), ('turno da noite', 'Resumo: Salário recebido · Bar Exemplo · R$ 180,00 · em 22/12 · “turno da noite”.'))
+
+    def test_description_typed_for_an_expected_value_is_saved_as_a_note_and_undone_with_it(self):
+        self.store.apply(self.store.proposal({'kind': 'pending', 'source': 'Bar Exemplo', 'amounts': ['250'], 'date': '2026-12-28', 'work_date': '2026-12-20',
+                                              'label': 'Turno fictício antigo', 'income_category': 'freelance'}))
+        entry = self.state()['ledger'][0]
+        self.walk(['fazer um registro', 'Freelance', 'Bar Exemplo', 'Já recebi', '250', 'Hoje', 'pix do gerente'])
+        card = self.last_card()
+        self.assertEqual((card['kind'], card['entry_id'], card['notes'], card['guided']), ('receive', entry['id'], 'pix do gerente', True))
+        self.assertEqual(self.last_reply(), 'Resumo: recebimento de R$ 250,00 de Bar Exemplo em 23/12, quitando o valor que já estava a receber. Observação: “pix do gerente”.')
+        self.assertEqual(self.state()['ledger'][0]['notes'], '')
+        applied = self.confirm(card)
+        row = applied['body']['state']['ledger'][0]
+        self.assertEqual((row['status'], row['received_on'], row['label'], row['notes']), ('received', TODAY, 'Turno fictício antigo', 'pix do gerente'))
+        undone = self.request('/api/action', {'action': 'undo', 'event_id': applied['body']['event_id'], 'request_key': 'desfazer-observacao'})
+        row = undone['body']['state']['ledger'][0]
+        self.assertEqual((row['status'], row['label'], row['notes']), ('pending', 'Turno fictício antigo', ''))
+        # Uma observação que já existia é mantida; a nova entra em outra linha.
+        self.request('/api/action', {'action': 'notes', 'id': row['id'], 'revision': row['revision'], 'notes': 'combinado por mensagem', 'request_key': 'nota-antiga'})
+        self.walk(['fazer um registro', 'Freelance', 'Bar Exemplo', 'Já recebi', '250', 'Hoje', 'pago em dinheiro'])
+        self.assertEqual(self.confirm()['body']['state']['ledger'][0]['notes'], 'combinado por mensagem\npago em dinheiro')
+
+    def test_future_work_chosen_for_today_is_written_as_scheduled(self):
+        self.walk(['fazer um registro', 'Freelance', 'Bar Exemplo', 'Trabalho futuro combinado', '300', 'hoje', 'No dia do trabalho', 'Sem descrição'])
+        self.assertEqual(self.last_reply(), 'Resumo: Freelance agendado · Bar Exemplo · R$ 300,00 · trabalho em 23/12 · pagamento previsto para 23/12.')
+        state = self.confirm()['body']['state']
+        self.assertEqual([(r['status'], r['work_on'], r['due_on'], r['label']) for r in state['ledger']], [('scheduled', TODAY, TODAY, 'Freelance agendado')])
+        self.assertEqual(self.last_reply(), 'R$ 300,00 da Bar Exemplo: agendado registrado.')
+
+    def test_another_company_with_a_similar_name_is_registered_as_new_only_when_the_person_says_so(self):
+        places = self.places()
+        self.walk(['fazer um registro', 'Freelance', 'Outra empresa', 'Bar Exemplo Centro'])
+        self.assertEqual(self.last_reply(), 'Já existe “Bar Exemplo” no seu histórico. É ela ou uma empresa nova chamada “Bar Exemplo Centro”?')
+        self.assertEqual([o['label'] for o in self.state()['chat_options']], ['Bar Exemplo', 'Empresa nova'])
+        self.walk(['Empresa nova', 'Valor fixo por trabalho', 'Varia a cada trabalho', 'Já recebi', '120', 'Hoje', 'Sem descrição'])
+        self.assertEqual(self.last_reply(), 'Resumo: Freelance recebido · Bar Exemplo Centro · R$ 120,00 · em 23/12 · local novo: valor a combinar.')
+        self.assertEqual(self.places(), places)
+        self.confirm()
+        self.assertEqual(self.places(), {**places, 'Bar Exemplo Centro': ('fixed', 0)})
+        self.assertEqual([r['source'] for r in self.state()['ledger']], ['Bar Exemplo Centro'])
+
+
+class DayOpeningRouteTest(RouteCase):
+    """Abertura do dia: uma vez por data (fuso de São Paulo) e por conta, com saudação pelo horário e sumiço depois de 10 horas."""
+
+    def open_day(self, cookie=None):
+        return self.request('/api/day-open', {}, cookie=cookie)
+
+    def test_first_access_of_the_day_happens_once_per_account_even_from_a_second_device(self):
+        before = {name: self.store.export()['tables'][name] for name in FINANCIAL_TABLES}
+        with clock('2026-12-23T08:30'):
+            first = self.open_day()
+            self.assertEqual(first['status'], 200)
+            body = first['body']
+            self.assertEqual((body['ok'], body['first'], body['greeting'], body['options']), (True, True, 'Bom dia, Pessoa fictícia!', OPENING_BUTTONS))
+            self.assertEqual(body['text'].split('\n')[0], 'Bom dia, Pessoa fictícia!')
+            self.assertEqual(body['text'].split('\n')[-1], 'Vamos fazer algum registro hoje ou veio só conferir?')
+            self.assertIn('R$ 3.000,00', body['text'])  # incentivo com os números reais da conta (meta do mês)
+            state = self.state()
+            self.assertEqual([(m['role'], m['text'], m.get('opening')) for m in state['messages']], [('assistant', body['text'], True)])
+            self.assertEqual(state['chat_options'], OPENING_BUTTONS)
+            # Segundo aparelho: outra sessão da mesma conta, no mesmo dia.
+            login = self.request('/entrar', {'password': self.password}, cookie='')
+            other = SimpleCookie()
+            other.load(login['headers']['Set-Cookie'])
+            second = self.open_day(SESSION_COOKIE + '=' + other[SESSION_COOKIE].value)
+            self.assertEqual(second['body'], {'ok': True, 'first': False})
+            self.assertEqual(self.open_day()['body'], {'ok': True, 'first': False})
+            self.assertEqual(len(self.state()['messages']), 1)
+        with clock('2026-12-23T23:59'):
+            self.assertEqual(self.open_day()['body'], {'ok': True, 'first': False})
+        with self.store.connection() as db:
+            saved = json.loads(db.execute("SELECT value FROM meta WHERE key='day_opening'").fetchone()['value'])
+        self.assertEqual((saved['date'], saved['at']), ('2026-12-23', '2026-12-23T08:30:00-03:00'))
+        with clock('2026-12-24T00:05'):  # virou o dia em São Paulo: nova abertura
+            tomorrow = self.open_day()['body']
+            self.assertEqual((tomorrow['first'], tomorrow['greeting']), (True, 'Bom dia, Pessoa fictícia!'))
+            self.assertEqual(self.open_day()['body'], {'ok': True, 'first': False})
+        self.assertEqual({name: self.store.export()['tables'][name] for name in FINANCIAL_TABLES}, before)
+        self.assertEqual(len([m for m in self.store.export()['tables']['messages'] if str(m['request_key']).startswith('day-open:')]), 2)
+
+    def test_each_account_has_its_own_first_access(self):
+        with clock('2026-12-23T19:00'):
+            self.assertTrue(self.open_day()['body']['first'])
+            folder = tempfile.TemporaryDirectory()
+            self.addCleanup(folder.cleanup)
+            other = Store(folder.name, {**copy.deepcopy(CONFIG), 'owner': 'Outra conta'})
+            opened = other.open_day(chat_rules.day_opening)
+            self.assertEqual((opened['first'], opened['greeting']), (True, 'Boa noite, Outra conta!'))
+            self.assertEqual(other.open_day(chat_rules.day_opening), {'first': False})
+            self.assertEqual(self.open_day()['body'], {'ok': True, 'first': False})
+
+    def test_visitor_cannot_open_the_day(self):
+        with clock('2026-12-23T08:30'):
+            self.assertEqual(self.open_day(cookie='')['status'], 401)
+            self.assertEqual(self.state()['messages'], [])
+            self.assertTrue(self.open_day()['body']['first'])  # a visita não consumiu a abertura da conta
+
+    def test_the_three_buttons_register_browse_and_how_much_is_left(self):
+        with clock('2026-12-23T14:00'):
+            self.assertEqual(self.open_day()['body']['greeting'], 'Boa tarde, Pessoa fictícia!')
+            gap = self.say('quanto falta?')
+            self.assertEqual(gap['body'], {'ok': True, 'mode': 'rules'})  # responde e mantém o chat aberto
+            self.assertIn('Meta de dezembro (só freelances): R$ 3.000,00.', self.last_reply())
+            self.assertIn('Meta geral: faltam', self.last_reply())
+            browse = self.say('só vim conferir')
+            self.assertEqual(browse['body'], {'ok': True, 'mode': 'rules', 'close': True})  # agradece em uma frase e fecha
+            self.assertEqual(self.last_reply(), 'Obrigado por conferir, Pessoa fictícia; quando quiser registrar algo, é só abrir o chat.')
+            register = self.say('fazer um registro')
+            self.assertEqual([o['label'] for o in register['body']['options']], ['Salário', 'Projeto', 'Freelance'])
+            self.assertEqual(self.store.chat_draft()['step'], 'category')
+        self.assertEqual((self.state()['ledger'], self.state()['pending_proposals']), ([], []))
+
+    def test_opening_messages_show_for_ten_hours_and_the_rest_of_the_history_stays(self):
+        with clock('2026-12-23T08:00'):
+            self.open_day()
+            self.say('recebi 180 do bar exemplo ontem')
+            self.confirm()
+            self.say('só vim conferir')
+            self.say('quanto falta?')
+            full = [m['text'] for m in self.state()['messages']]
+            self.assertEqual(len(full), 8)
+            self.assertEqual([bool(m.get('opening')) for m in self.state()['messages']], [True, False, False, False, True, True, False, False])
+        with clock('2026-12-23T17:59'):
+            self.assertEqual([m['text'] for m in self.state()['messages']], full)
+        for stamp in ('2026-12-23T18:00', '2026-12-25T09:00'):
+            with self.subTest(at=stamp), clock(stamp):
+                state = self.state()
+                self.assertEqual([m['text'] for m in state['messages']], [full[1], full[2], full[3], full[6], full[7]])
+                self.assertEqual((full[1], full[6]), ('recebi 180 do bar exemplo ontem', 'quanto falta?'))  # lançamento e pergunta normal continuam
+                self.assertEqual([(r['source'], r['amount_cents'], r['status']) for r in state['ledger']], [('Bar Exemplo', 18000, 'received')])
+                self.assertEqual(state['messages'][1]['proposal']['status'], 'applied')
+        self.assertEqual(len(self.store.export()['tables']['messages']), 8)  # nada é apagado do banco: só deixa de ser exibido
+
+    def test_opening_buttons_stop_being_offered_when_the_opening_is_no_longer_the_last_message(self):
+        with clock('2026-12-23T08:00'):
+            self.open_day()
+            self.assertEqual(self.state()['chat_options'], OPENING_BUTTONS)
+        with clock('2026-12-23T18:30'):
+            self.assertEqual((self.state()['messages'], self.state()['chat_options']), ([], []))  # a abertura expirou e os botões foram com ela
+        with clock('2026-12-23T08:10'):
+            self.say('oi')
+            self.assertEqual([o['label'] for o in self.state()['chat_options']], ['Fazer um registro', 'Quanto falta?'])
+            self.say('obrigado')
+            self.assertEqual(self.state()['chat_options'], [])
+
+
+class DayOpeningClockTest(StoreCase):
+    def test_greeting_follows_the_three_bands_of_the_sao_paulo_clock(self):
+        self.assertEqual(domain.now().tzinfo, domain.TZ)
+        table = (('2026-12-01T00:00', 'Bom dia'), ('2026-12-02T11:59', 'Bom dia'), ('2026-12-03T12:00', 'Boa tarde'), ('2026-12-04T17:59', 'Boa tarde'),
+                 ('2026-12-05T18:00', 'Boa noite'), ('2026-12-06T23:59', 'Boa noite'))
+        for stamp, greeting in table:
+            with self.subTest(at=stamp), clock(stamp):
+                opened = self.store.open_day(chat_rules.day_opening)
+                self.assertEqual((opened['first'], opened['greeting']), (True, greeting + ', Pessoa fictícia!'))
+                self.assertEqual(self.store.snapshot()['messages'][-1]['text'], opened['text'])
+                self.assertEqual(self.store.open_day(chat_rules.day_opening), {'first': False})
+
+    def test_the_hour_comes_from_sao_paulo_not_from_the_server_clock(self):
+        late_utc = datetime(2026, 12, 24, 1, 30, tzinfo=timezone.utc)  # 22h30 do dia 23 em São Paulo
+        with patch.multiple('domain', now=lambda: late_utc.astimezone(domain.TZ), today=lambda: late_utc.astimezone(domain.TZ).date().isoformat()):
+            opened = self.store.open_day(chat_rules.day_opening)
+        self.assertEqual(opened['greeting'], 'Boa noite, Pessoa fictícia!')
+        with self.store.connection() as db:
+            self.assertEqual(json.loads(db.execute("SELECT value FROM meta WHERE key='day_opening'").fetchone()['value'])['date'], '2026-12-23')
+
+    def test_corrupted_control_value_does_not_block_the_day(self):
+        with self.store.connection() as db:
+            db.execute("INSERT INTO meta VALUES('day_opening','{quebrado')")
+            db.execute("INSERT INTO meta VALUES('chat_options','[1,2')")
+        self.assertEqual(self.store.snapshot()['chat_options'], [])
+        with clock('2026-12-23T09:00'):
+            self.assertTrue(self.store.open_day(chat_rules.day_opening)['first'])
 
 
 class RulesAgainstRealSnapshotTest(StoreCase):

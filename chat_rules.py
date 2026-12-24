@@ -15,6 +15,9 @@ from decimal import Decimal, InvalidOperation
 REPLY_LIMIT = 400
 DRAFT_VERSION = 1
 MAX_TURNS = 8
+GUIDED_MAX_TURNS = 40  # o passo a passo tem mais etapas do que um lançamento escrito de uma vez
+PICK_LIMIT = 3  # "cancelar o último": a pessoa escolhe entre os três últimos lançamentos
+MAX_OPTIONS = 8
 MAX_TEXT = 600  # mensagens maiores não são um lançamento escrito à mão: ficam para a ajuda (ou para a IA, se houver)
 PROPOSAL_KINDS = ("payment", "pending", "scheduled", "receive", "start", "close", "tickets", "cancel_entry")
 _FALLBACK = "Não entendi. Para lançar, escreva a empresa, o valor e a data, por exemplo “recebi 180 de uma empresa ontem”. Nada foi gravado."
@@ -98,8 +101,11 @@ _NEGATED_RECEIPT = re.compile(r"\b(?:nao|nem|nunca)\s+(?:me\s+)?(?:recebi|pagara
 # Verbos em que a data dita é a do pagamento ("vou receber amanhã", "cai dia 05").
 _PAY_DEFAULT = re.compile(r"\bvou receber\b|\b(?:cai|caem)\b|\b(?:vai|vao) cair\b")
 # Fatos que não aconteceram: nunca viram lançamento.
+# A negação precisa estar colada ao fato ("não foi pago", "não vou trabalhar"): "não foi fácil" e "nunca atrasam" são só comentário.
 _UNREAL = re.compile(r"\bquase\b|\bsonhei\b|\b(?:deveria|devia|deveriam|deviam|queria|gostaria de|era pra|era para|podia|poderia)\s+(?:ter|terem|me)\b"
-                     r"|\bnao\s+(?:foi|foram|veio|vieram|chegou|vou|vai|vamos|vao)\b|\bnunca\b|\bnem\s+(?:recebi|me|fui|fiz|trabalhei|caiu|entrou)\b")
+                     r"|\bnao\s+(?:foi|foram)\s+(?:pag|depositad|transferid|recebid|quitad|feit)\w*|\bnao\s+(?:veio|vieram|chegou|chegaram)\b"
+                     r"|\bnao\s+(?:vou|vai|vamos|vao)\s+(?:(?:mais|me|nem)\s+)*(?:trabalhar|receber|pagar|rolar|ter|fazer|acontecer|cair|entrar|depositar|transferir)\b"
+                     r"|\bnunca\s+(?:(?:mais|me)\s+)*(?:fui|fiz|trabalhei|vou|vai|vao|pagam|paga)\b|\bnem\s+(?:recebi|me|fui|fiz|trabalhei|caiu|entrou)\b")
 # Pedido de confirmação no fim da frase ("..., pode lançar?"): não transforma o lançamento em pergunta.
 _PLEASE_LAUNCH = re.compile(r"[,;.]?\s*(?:(?:pode|podes|consegue|da pra|da para|tem como)\s+)?(?:lancar|lanca|registrar|registra|anotar|anota|agendar|marcar)(?:\s+(?:isso|ai|pra mim|para mim|por favor))*\s*\?+\s*$")
 _IMPERATIVE_LAUNCH = re.compile(r"\b(?:lanca|lancar|lance|registra|registrar|registre|anota|anotar|anote|bota|coloca|adiciona)\b")
@@ -190,8 +196,22 @@ def _clip(text, limit=REPLY_LIMIT):
     return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
 
 
-def _result(reply, proposal=None, draft=None, understood=True, intent="unknown"):
-    return {"reply": reply, "proposal": proposal, "draft": draft, "understood": understood, "intent": intent}
+def _result(reply, proposal=None, draft=None, understood=True, intent="unknown", options=None, close=False, discard=None):
+    """``options`` são os botões de resposta rápida ({"label", "value"}); ``close`` pede para o painel do chat fechar.
+
+    ``discard`` é o id de um cartão do passo a passo, ainda não confirmado, que a pessoa pediu por escrito para descartar.
+    """
+    return {"reply": reply, "proposal": proposal, "draft": draft, "understood": understood, "intent": intent,
+            "options": [dict(option) for option in options or []], "close": bool(close), "discard": discard}
+
+
+def _option(label, value=None):
+    """Botão de resposta rápida: o valor é enviado como se a pessoa tivesse digitado."""
+    return {"label": _clip(label, 60), "value": str(label if value is None else value)[:200]}
+
+
+def _options(*labels):
+    return [_option(label) for label in labels]
 
 
 def _blank(text, spans, fill=" "):
@@ -279,14 +299,19 @@ def _scan_dates(norm, context=None):
     take(r"\b(proxim[ao]\s+)?(" + _WEEKDAY_ALT + r")(?:[- ]feira)?\b(\s+que vem|\s+passad[ao]|\s+proxim[ao])?(?!\s+(?:parcela|vez|parte|metade|via|quinzena|semana))",
          lambda m: {"type": "weekday", "weekday": WEEKDAYS[m[2]], "force": "future" if m[1] or (m[3] and "passad" not in m[3]) else "past" if m[3] else None})
     found.sort(key=lambda t: t["start"])
+    _mark_dates(found, context)
+    return found, times
+
+
+def _mark_dates(tokens, context):
+    """Diz a que cada data está colada, olhando o texto antes dela (com os nomes de empresas trocados por "#")."""
     previous = 0
-    for token in found:
+    for token in tokens:
         window = context[max(previous, token["start"] - 25):token["start"]]
         # mark: "pay" (verbo de pagamento perto), "prep" ("para/até <data>"), "work" (colada a uma palavra de trabalho) ou None.
         token["mark"] = "pay" if _PAY_MARK.search(window) else "prep" if _PAY_PREP.search(window) else "work" if _WORK_MARK.search(context[:token["start"]][-45:]) else None
         token["role"] = "pay" if token["mark"] in ("pay", "prep") else "work"
         previous = token["end"]
-    return found, times
 
 
 def _resolve(token, ref, direction):
@@ -563,8 +588,8 @@ def _find_source(norm, original, index, stops, prefer="from", whole=False, amoun
             return {"ambiguous": [e["name"] for e in by_token]}
         absorbed = _name_number(norm, chosen[2], stops, amounts)
         if absorbed:
-            return {"name": _display(original, chosen[1], absorbed[1]), "known": False, "absorbed": absorbed}
-        return {"name": _display(original, chosen[1], chosen[2]), "known": False}
+            return {"name": _display(original, chosen[1], absorbed[1]), "known": False, "absorbed": absorbed, "span": (chosen[1], absorbed[1])}
+        return {"name": _display(original, chosen[1], chosen[2]), "known": False, "span": (chosen[1], chosen[2])}
     if len(by_token) == 1:
         return {"name": by_token[0]["name"], "known": True}
     if len(by_token) > 1:
@@ -601,7 +626,8 @@ class _Message:
         self.known = _known_spans(self.norm, self.index)
         spans = [(s, e) for s, e, _ in self.known]
         self.blank = _blank(self.norm, spans)
-        self.dates, self.times = _scan_dates(self.blank, _blank(self.norm, spans, "#"))
+        self.context = _blank(self.norm, spans, "#")
+        self.dates, self.times = _scan_dates(self.blank, self.context)
         date_spans = self.times + [(t["start"], t["end"]) for t in self.dates]
         self.masked, self.thirteenth = _mask_non_money(self.blank, date_spans)
         self.amounts = _amounts(self.blank, self.masked)
@@ -644,7 +670,7 @@ def _help(state):
 
 def _unknown(state):
     """Resposta para o que as regras não entendem: diz isso e mostra o que dá para fazer."""
-    return _result(_fit(["Ainda não sei responder isso."] + _help(state).split("\n")), understood=False, intent="unknown")
+    return _result(_fit(["Ainda não sei responder isso."] + _help(state).split("\n")), understood=False, intent="unknown", options=_START_OPTIONS)
 
 
 def _month_days_left(state):
@@ -1145,34 +1171,42 @@ def _generic_sources(msg):
 
 
 def _cancel_latest(state, source_key=None):
-    """Lançamentos ativos, do mais recente para o mais antigo pela última ação.
+    """Lançamentos ativos em ordem de criação, do mais novo para o mais antigo: é a ordem em que o retrato já vem.
 
-    ``changed_at`` vem do retrato (última ação registrada na linha); sem ele vale a ordem do retrato, que é a de criação.
+    Sem empresa citada, os importados (que a pessoa não lançou) ficam de fora.
     """
     rows = [r for r in state.get("ledger") or [] if r.get("status") != "cancelled"]
-    rows.sort(key=lambda r: str(r.get("changed_at") or ""), reverse=True)
     if source_key:
         return [r for r in rows if _key(r.get("source")) == source_key]
     return [r for r in rows if not str(r.get("request_key") or "").startswith("seed:")]
 
 
-def _cancel_pick(rows, state, lead):
-    """Lista numerada para a pessoa escolher qual lançamento cancelar."""
-    options = rows[:5]
-    lines = [lead] + [f"{i}) {_entry_line(r)}" for i, r in enumerate(options, 1)] + ["Qual deles? Responda com o número."]
-    draft = {"v": DRAFT_VERSION, "intent": "cancel_pick", "candidates": [r["id"] for r in options], "day": state["date"], "turns": 0, "misses": 0}
-    return _result(_fit(lines), draft=draft, intent="cancel_pick")
+def _cancel_pick(rows, state, lead, limit=5):
+    """Lista numerada, com um botão por lançamento, para a pessoa escolher qual cancelar. O cartão vem depois da escolha."""
+    shown = rows[:limit]
+    lines = [lead] + [f"{i}) {_entry_line(r)}" for i, r in enumerate(shown, 1)] + ["Qual deles? Responda com o número."]
+    draft = {"v": DRAFT_VERSION, "intent": "cancel_pick", "candidates": [r["id"] for r in shown], "day": state["date"], "turns": 0, "misses": 0}
+    buttons = []
+    for i, r in enumerate(shown, 1):
+        # O valor é o que distingue dois lançamentos da mesma empresa: quando o rótulo não cabe, é o nome que encurta.
+        head, tail = f"{i}) {_dm(r.get('received_on') or r.get('due_on'))} · ", f" · {_brl(r['amount_cents'])}"
+        buttons.append(_option(head + _clip(r["source"], max(8, 60 - len(head) - len(tail))) + tail, str(i)))
+    return _result(_fit(lines), draft=draft, intent="cancel_pick", options=buttons)
+
+
+def _cancel_recent(rows, state, whose=""):
+    """"Cancelar o último": com um só lançamento vai direto ao cartão; com mais, a pessoa escolhe entre os três últimos criados."""
+    if len(rows) == 1:
+        return _cancel_proposal(rows[0], state)
+    return _cancel_pick(rows, state, f"Os {min(PICK_LIMIT, len(rows))} últimos lançamentos{whose}:", PICK_LIMIT)
 
 
 def _cancel_last(state):
-    """"Cancela o último": a última ação da pessoa. Se ela não for o último lançamento criado, pergunta qual dos dois."""
+    """"Cancela o último", sem mais nada: os últimos lançamentos que a pessoa criou, para ela escolher."""
     rows = _cancel_latest(state)
     if not rows:
         return _result("Não encontrei lançamentos para cancelar.", intent="cancel")
-    created = next((r for r in state.get("ledger") or [] if r.get("status") != "cancelled" and not str(r.get("request_key") or "").startswith("seed:")), rows[0])
-    if created["id"] != rows[0]["id"]:
-        return _cancel_pick([rows[0], created], state, "Sua última ação foi em um lançamento antigo, e o último criado é outro:")
-    return _cancel_proposal(rows[0], state)
+    return _cancel_recent(rows, state)
 
 
 def _cancel(msg):
@@ -1239,16 +1273,22 @@ def _cancel(msg):
         return _result("Não encontrei um lançamento com esses dados. Nada foi alterado." if filtered else "Não encontrei lançamentos para cancelar.", intent="cancel")
     # "penúltimo", "primeiro" e "os 2 últimos" não são o último: o chat lista e a pessoa escolhe um.
     position = re.search(r"\b(?:ante)?penultim[oa]s?\b|\bprimeir[oa]s?\b|\b(?:\d+|dois|duas|tres)\s+ultim[oa]s\b|\bultim[oa]s\s+(?:\d+|dois|duas|tres)\b|\bultim[oa]s lancamentos\b", text)
-    if position:
+    # "da semana passada", "do mês passado": o período não aponta um dia; o chat também lista em vez de supor o último.
+    vague = not days and not month and any(token["type"] == "vague" for token in msg.dates)
+    if position or vague:
         if len(rows) == 1:
             return _cancel_proposal(rows[0], state)
-        return _cancel_pick(rows, state, "Cancelo um lançamento por vez. Os mais recentes:")
+        return _cancel_pick(rows, state, "Cancelo um lançamento por vez. Os mais recentes:" if position else "Preciso do dia exato para achar esse lançamento. Os mais recentes:")
     if not filtered:
         return _cancel_last(state)
-    wants_latest = bool(re.search(r"\bultim[oa]\b|\bacabei de\b|\berrado\b", text)) or not (amount or days or month)
-    if wants_latest or len(rows) == 1:
+    if len(rows) == 1:
         return _cancel_proposal(rows[0], state)
-    return _cancel_pick(rows, state, "Encontrei mais de um lançamento:")
+    if amount or days or month:
+        # Valor, dia ou mês ditos e ainda assim mais de um lançamento: a pessoa escolhe qual é.
+        return _cancel_pick(rows, state, "Encontrei mais de um lançamento:")
+    if source:
+        return _cancel_recent(rows, state, f" de {source['name']}")
+    return _cancel_pick(rows, state, f"Os {min(PICK_LIMIT, len(rows))} mais recentes com esses dados:", PICK_LIMIT)
 
 
 # ---------------------------------------------------------------- lançamento: rascunho, perguntas e proposta
@@ -1267,8 +1307,13 @@ def _valid_draft(draft, state):
     """Rascunho ainda utilizável: mesma versão, mesmo dia e poucas trocas de mensagem."""
     if not isinstance(draft, dict) or draft.get("v") != DRAFT_VERSION or draft.get("day") != state["date"]:
         return None
-    if not isinstance(draft.get("turns"), int) or draft["turns"] > MAX_TURNS:
+    guided = draft.get("intent") == "guided"
+    if not isinstance(draft.get("turns"), int) or draft["turns"] > (GUIDED_MAX_TURNS if guided else MAX_TURNS):
         return None
+    if guided:
+        if draft.get("step") not in _GUIDED_STEPS or not isinstance(draft.get("misses"), int):
+            return None
+        return {**_guided_new(state), **_copy_draft(draft)}
     return _copy_draft(draft)
 
 
@@ -1354,22 +1399,27 @@ def _apply_dates(d, msg, weak=False, filling=False):
 
 def _apply_message(d, msg, weak=False, filling=False):
     """Preenche o rascunho com tudo o que a mensagem trouxer. Devolve True se algo foi aproveitado."""
-    used = _apply_dates(d, msg, weak, filling)
     asked, answer = (d.get("asked") if filling else None), msg.plain.strip(" .!")
+    short_answer = asked == "source" and len(msg.plain) <= 60 and len(msg.plain.split()) <= 6
+    whole = short_answer and not re.search(r"\d", msg.plain) and not _launch_intent(msg)[0]
+    found = msg.source("place" if d["intent"] in ("pending", "scheduled") else "from", whole=whole)
+    # Nome de empresa nova ("Restaurante Extra", "Bar do Freela"): as palavras do nome não dizem o tipo de renda nem a que a data se refere.
+    name_span = found.get("span") if found else None
+    blank = _blank(msg.blank, [name_span]) if name_span else msg.blank
+    if name_span:
+        _mark_dates(msg.dates, _blank(msg.context, [name_span], "#"))
+    used = _apply_dates(d, msg, weak, filling)
     bare = re.fullmatch(r"(?:dia\s+)?(\d{1,2})(?:[.\-](\d{1,2}))?", answer)
     if asked in ("date", "work_date") and bare and not msg.dates and 1 <= int(bare[1]) <= 31:
         # Resposta à pergunta da data: "30", "30." e "20.12" são dias, não valores.
         fake = _Message(f"{bare[1]}/{bare[2]}" if bare[2] else "dia " + bare[1], msg.state)
         return _apply_dates(d, fake, weak, filling)
-    short_answer = asked == "source" and len(msg.plain) <= 60 and len(msg.plain.split()) <= 6
     if short_answer and d.get("amount") and not msg.dates and not msg.known and not _token_matches(msg.norm, msg.index) \
             and re.fullmatch(r"[a-z][a-z0-9+&' -]*\s\d{1,4}", answer) and answer.split()[0] not in _NOT_SOURCE | _NOT_A_NAME:
         # "Studio 54" como resposta a "De qual empresa?": o número faz parte do nome e o valor já anotado fica como está.
         d["source"], d["source_known"], d["candidates"] = _display(msg.text, 0, len(msg.text)), False, []
         d.pop("source_guess", None)
         return True
-    whole = short_answer and not re.search(r"\d", msg.plain) and not _launch_intent(msg)[0]
-    found = msg.source("place" if d["intent"] in ("pending", "scheduled") else "from", whole=whole)
     absorbed = found.get("absorbed") if found else None
     amounts = [a for a in msg.amounts if (a[1], a[2]) != absorbed]
     if msg.unit and not absorbed:
@@ -1386,11 +1436,11 @@ def _apply_message(d, msg, weak=False, filling=False):
     elif found:
         d["source"], d["source_known"], d["candidates"], used = found["name"], found["known"], [], True
         d.pop("source_guess", None)
-    category = "salary" if msg.thirteenth else _strong_category(msg.blank)
+    category = "salary" if msg.thirteenth else _strong_category(blank)
     if category:
         d["category"], used = category, True
-    elif not d.get("weak_category") and _weak_category(msg.blank):
-        d["weak_category"] = _weak_category(msg.blank)
+    elif not d.get("weak_category") and _weak_category(blank):
+        d["weak_category"] = _weak_category(blank)
     return used
 
 
@@ -1485,6 +1535,17 @@ def _question(d, field, index=(), ref=None):
             else "Quando pagam? Se não souber, responda “não sei”.")
 
 
+def _question_options(field):
+    """Botões das perguntas que têm respostas fechadas. As demais (empresa, valor, data) a pessoa digita."""
+    if field == "category":
+        return _options("Salário", "Projeto", "Freelance")
+    if field == "intent":
+        return [_option("Já recebi", "já recebi"), _option("Vou receber depois", "vou receber depois"), _option("É um trabalho agendado", "trabalho agendado")]
+    if field == "done":
+        return [_option("Já foi feito", "já foi feito"), _option("Ainda vai acontecer", "ainda vai acontecer")]
+    return []
+
+
 def _recap(d, ref=None):
     """O que o chat já guardou do lançamento, para a pessoa ver que foi lembrado."""
     parts = [d["source"]] if d.get("source") else []
@@ -1565,8 +1626,8 @@ def _evaluate(d, msg):
         d["date"], d["work_date"] = d["work_date"], None  # salário e projeto não têm dia de trabalho: a data dita é a do pagamento
     if d["intent"] == "pending" and d.get("work_date") and d["work_date"] > ref:
         d["intent"] = "scheduled"
-    elif d["intent"] == "scheduled" and d.get("work_date") and d["work_date"] <= ref:
-        d["intent"] = "pending"
+    elif d["intent"] == "scheduled" and d.get("work_date") and d["work_date"] <= ref and not (d.get("chosen") and d["work_date"] == ref):
+        d["intent"] = "pending"  # no passo a passo, "trabalho futuro" de hoje continua agendado: a pessoa escolheu a situação
     intent = d["intent"]
     if d.get("pay_same_day") and d.get("work_date") and not d.get("date"):
         d["date"] = d["work_date"]
@@ -1582,7 +1643,7 @@ def _evaluate(d, msg):
     if missing:
         d["missing"], d["asked"] = missing, missing[0]
         recap = "" if (missing[0] == "date" and intent == "received") or missing[0] == "category" else _recap(d, ref)
-        return _result(_clip(recap + _question(d, missing[0], msg.index, ref)), draft=d, intent="register_incomplete")
+        return _result(_clip(recap + _question(d, missing[0], msg.index, ref)), draft=d, intent="register_incomplete", options=_question_options(missing[0]))
     notes = []
     if d.get("source_guess"):
         notes.append(f"Usei {d['source']}, a única origem com {CATEGORY_LABELS[category]} no seu histórico. Se for outra, toque em Editar.")
@@ -1609,6 +1670,11 @@ def _evaluate(d, msg):
         proposal = {"kind": "payment", **base, "date": day, "label": "Recebimento informado no chat"}
         if d.get("work_date") and d["work_date"] <= day:
             proposal["work_date"] = d["work_date"]
+        other_job = next((r for r in _rows(state, ("pending", "scheduled")) if _key(r.get("source")) == _key(d["source"]) and r["amount_cents"] == cents), None)
+        if other_job:
+            # Mesmo valor em aberto, mas de outro dia de trabalho: pode ser outro serviço ou o dia dito errado. A pessoa decide.
+            notes.append(f"Atenção: há {_brl(cents)} a receber de {other_job['source']} com trabalho em {_day(other_job.get('work_on'), ref)}. "
+                         f"Se for esse, descarte este cartão e escreva “recebi {_brl(cents)} de {other_job['source']}”.")
         if any(_key(r.get("source")) == _key(d["source"]) and r["amount_cents"] == cents and r.get("received_on") == day for r in _rows(state, ("received",))):
             notes.append(f"Atenção: já existe um recebimento igual em {_day(day, ref)}. Confirme só se for outro pagamento.")
         return _propose("Confira esse novo recebimento antes de atualizar as metas.", notes, proposal, d, msg, "register_received")
@@ -1620,6 +1686,8 @@ def _evaluate(d, msg):
             + (["pagamento em " + _day(twin["due_on"], ref)] if twin.get("due_on") else [])
         return _result(_clip(f"Esse trabalho já está {where}: {' · '.join(details)}. Não criei outro, para não contar em dobro. Quando o dinheiro entrar, escreva "
                              f"“recebi {_brl(twin['amount_cents'])} de {twin['source']}”. Para mudar valor ou data, edite o lançamento na lista."), intent="register_duplicate")
+    if d.get("work_date") and d.get("date") and d["date"] < d["work_date"]:
+        notes.append(f"Atenção: o pagamento ({_day(d['date'], ref)}) ficou antes do dia do trabalho ({_day(d['work_date'], ref)}). Se estiver trocado, toque em Editar.")
     if intent == "pending":
         if d.get("no_forecast"):
             notes.append("Sem previsão: deixei para hoje, assim aparece em Esperando você.")
@@ -1784,7 +1852,8 @@ def _fill_draft(d, msg):
     d["misses"] += 1
     if d["misses"] >= 2:
         return _result("Não consegui completar esse lançamento e descartei o rascunho. Nada foi gravado. Escreva de novo com empresa, valor e data.", intent="draft_cleared")
-    return _result(_clip(f"Não entendi. {_question(d, d.get('asked') or 'source', msg.index, msg.state['date'])} Para desistir, escreva “deixa pra lá”."), draft=d, intent="register_incomplete")
+    return _result(_clip(f"Não entendi. {_question(d, d.get('asked') or 'source', msg.index, msg.state['date'])} Para desistir, escreva “deixa pra lá”."), draft=d,
+                   intent="register_incomplete", options=_question_options(d.get("asked")))
 
 
 def _with_draft(d, msg):
@@ -1823,6 +1892,574 @@ def _with_draft(d, msg):
     return _strong_intent(d, msg) or _fill_draft(d, msg)
 
 
+# ---------------------------------------------------------------- lançamento guiado, passo a passo
+
+_GUIDED_STEPS = ("category", "source", "mode", "rate", "situation", "amount", "work_date", "date", "label")
+_START_OPTIONS = [_option("Fazer um registro", "fazer um registro"), _option("Quanto falta?", "quanto falta?")]
+# "fazer um registro", "lançar", "quero lançar um trabalho": pedido para começar, sem nenhum dado do lançamento.
+_GUIDED_START = re.compile(r"(?:(?:eu )?(?:quero|queria|gostaria de|preciso|vou|vamos|bora|pode|posso) )?(?:"
+                           r"(?:fazer|faz|criar|cria|incluir|inclui|adicionar|adiciona)(?: (?:um|uma|o|algum|outro|outra|mais um|mais uma|novo|nova))* (?:registro|lancamento)"
+                           r"|(?:lancar|lanca|registrar|registra|anotar|anota)(?: (?:um|uma|o|a|algum|outro|outra|mais um|mais uma|novo|nova|meu|minha))*"
+                           r"(?: (?:registro|lancamento|trabalho|recebimento|freela|freelance|salario|projeto|valor|pagamento|ganho|extra))?"
+                           r"|nov[oa] (?:registro|lancamento))(?: (?:agora|hoje|hj|ai|aqui|por favor|pf))*")
+_OTHER_COMPANY = re.compile(r"(?:e |eh )?(?:uma? )?(?:outr[ao]|nov[ao])(?: (?:empresa|local|lugar|cliente|origem))?")
+_OTHER_DATE = re.compile(r"(?:em |e |foi |foi em )?outr[ao](?: (?:data|dia))?")
+_NO_LABEL = re.compile(r"(?:sem(?: descricao| nada)?|nao(?: precisa| quero| sei| tem)?|pular|pula|nenhuma?|nada|tanto faz|em branco)")
+_NO_FORECAST = re.compile(r"(?:ainda )?(?:nao sei|sem previsao|nao lembro)")
+_SAME_DAY = re.compile(r"(?:no |n[ao] )?(?:mesmo )?dia do trabalho|no dia|no mesmo dia|na hora|no ato")
+# Palavras que, sozinhas ou no começo, mostram que a resposta não é o nome de uma empresa.
+_NOT_COMPANY = _NOT_A_NAME | frozenset("hoje ontem amanha anteontem agora sim nao ok oi ola obrigado obrigada nada ninguem talvez depois sei hm hmm hum ah eh opa kk kkk kkkk rs".split())
+# Desistência dita sozinha ("deixa pra lá", "esquece"): nas etapas de texto livre, só a mensagem inteira encerra o passo a passo.
+_GIVE_UP_ONLY = re.compile(r"(?:ah |entao |ok |nao,? |melhor |quero |vou )?(?:deixa (?:pra|para) la|deixa quieto|esquece(?: isso)?|desisto|desistir|nao precisa|cancela isso)")
+# Resposta à dúvida "é a empresa que já existe ou uma nova?".
+_NEW_COMPANY = re.compile(r"(?:e |eh )?(?:uma? )?(?:(?:empresa|local|outra) )?nov[ao](?: empresa| local)?|(?:e |eh )?(?:uma? )?outr[ao](?: empresa| local)?|nao(?: e)?(?: ela| essa)?")
+_SAME_COMPANY = re.compile(r"(?:sim,? )?(?:e |eh )?(?:ela|essa|a mesma|mesma|isso|sim|ja existe|a que ja existe)(?: mesmo| mesma)?")
+# Rótulos dos botões e respostas fechadas do passo a passo: nunca viram o nome de uma empresa.
+_RESERVED_ANSWERS = frozenset("""salario|projeto|freelance|freela|ja recebi|trabalho feito, vao me pagar|trabalho feito|trabalho futuro combinado|trabalho futuro|por hora
+|valor fixo por trabalho|valor fixo|varia a cada trabalho|hoje|ontem|amanha|sem descricao|outra data|outra empresa|empresa nova|no dia do trabalho|confirmar lancamento
+|confirmar|editar|desfazer|descartar|sim|nao|quanto falta|so vim conferir|fazer um registro|lancar|ultimos lancamentos|cancelar ultimo|a receber""".replace("\n", "").split("|"))
+# Com o cartão do passo a passo esperando a escolha: o que a pessoa escreve em vez de tocar em um dos três botões.
+_CARD_DISCARD = re.compile(r"(?:quero |queria |pode |vou |melhor )?(?:desfazer|desfaz|desfaca|descartar|descarta|descarte|apagar|apaga|apague)"
+                           r"(?: (?:isso|esse|esse registro|o registro|esse lancamento|o lancamento|o cartao|esse cartao|tudo))?")
+_CARD_CONFIRM = re.compile(r"(?:sim,? )?(?:(?:pode |quero |vou )?(?:confirmar|confirma|confirmo|confirmado|gravar|grava|salvar|salva)|pode (?:registrar|lancar))(?: (?:o )?(?:lancamento|registro)| isso| sim)?"
+                           r"|sim|ok|isso|isso mesmo|certo|ta certo|esta certo|tudo certo|correto|confere|pode")
+_CARD_EDIT = re.compile(r"(?:quero |queria |preciso |pode |vou |da pra |como (?:eu )?)?(?:editar|edita|edito|corrigir|corrige|corrijo|alterar|altera|altero|mudar|muda|mudo|trocar|troca|troco|ajustar|ajusta)\b")
+CARD_LOOKBACK = 6  # quantas mensagens depois do cartão do passo a passo "cancelar", "confirmar" e "editar" ainda se referem a ele
+# "só vim conferir", "só olhando": a pessoa não quer registrar nada agora.
+_BROWSE = re.compile(r"(?:eu )?(?:(?:vim|quero|queria|vou|to|tou|estou) )?(?:so|apenas) (?:(?:vim|quero|queria|vou|to|tou|estou) )?"
+                     r"(?:conferir|conferindo|olhar|olhando|dar uma olhada|espiar|ver|vendo)(?: (?:os numeros|as metas|a meta|tudo|mesmo))?"
+                     r"|(?:eu )?(?:vim )?(?:conferir|conferindo|dar uma olhada)(?: (?:os numeros|as metas|a meta|tudo))?")
+
+
+def _guided_new(state, category=None):
+    """Rascunho do passo a passo: guarda só campos estruturados e a etapa em que a conversa está."""
+    return {"v": DRAFT_VERSION, "intent": "guided", "step": "category", "day": state["date"], "turns": 0, "misses": 0, "category": category,
+            "source": None, "known": False, "mode": None, "rate": None, "situation": None, "amount": None, "work_date": None, "date": None,
+            "typing": False}
+
+
+def _situation_label(kind, category):
+    if kind == "payment":
+        return "recebido"
+    if kind == "pending":
+        return "a receber"
+    return "agendado" if category == "freelance" else "programado"
+
+
+def _auto_label(kind, category):
+    """Descrição automática de um lançamento do passo a passo ("Freelance a receber")."""
+    return f"{CATEGORY_LABELS.get(category, 'freelance').capitalize()} {_situation_label(kind, category)}"
+
+
+def relabel_after_edit(before, after):
+    """Descrição de um cartão do passo a passo depois de editado: a automática acompanha o novo tipo de renda; a digitada fica."""
+    def category(proposal):
+        return proposal.get("income_category") if proposal.get("income_category") in CATEGORY_LABELS else "freelance"
+    label = " ".join(str(after.get("label") or "").split())
+    automatic = {_auto_label(before.get("kind"), category(before)), _auto_label(after.get("kind"), category(before))}
+    return _auto_label(after.get("kind"), category(after)) if label in automatic else after.get("label")
+
+
+def _cents_of(value):
+    """Valor escrito em uma proposta ("180.00", "180,50", "R$ 1.250,50") em centavos, ou None."""
+    return _parse_number(re.sub(r"r\$|\s", "", str(value).lower()))
+
+
+def proposal_summary(proposal, ref, row=None):
+    """Resumo de uma linha de um lançamento montado no passo a passo.
+
+    ``ref`` é a data de hoje (o ano só aparece quando é outro) e ``row`` é o lançamento em aberto que um recebimento quita.
+    """
+    kind, amounts, day = proposal.get("kind"), proposal.get("amounts") or [], proposal.get("date")
+    cents = _cents_of(amounts[0]) if amounts else None
+    if kind == "receive":
+        cents = cents or (row or {}).get("amount_cents")
+        value = f" de {_brl(cents)}" if cents else ""
+        who = f" de {row['source']}" if row and row.get("source") else ""
+        note = " ".join(str(proposal.get("notes") or "").split())
+        note = f" Observação: “{_clip(note, 120)}”." if note else ""
+        return _clip(f"Resumo: recebimento{value}{who} em {_day(day, ref)}, quitando o valor que já estava a receber.{note}")
+    category = proposal.get("income_category") if proposal.get("income_category") in CATEGORY_LABELS else "freelance"
+    parts = [_auto_label(kind, category), str(proposal.get("source") or "").strip() or "empresa a conferir", _brl(cents) if cents else "valor a conferir"]
+    if kind == "payment":
+        parts.append("em " + _day(day, ref))
+    else:
+        if proposal.get("work_date"):
+            parts.append("trabalho em " + _day(proposal["work_date"], ref))
+        parts.append("pagamento previsto para " + _day(day, ref))
+    place = proposal.get("new_workplace")
+    if isinstance(place, dict):
+        rate = _cents_of(place.get("amount"))
+        parts.append("local novo: " + (f"{_brl(rate)} por hora" if place.get("mode") == "hourly" and rate else f"valor fixo de {_brl(rate)}" if rate else "valor a combinar"))
+    label = " ".join(str(proposal.get("label") or "").split())
+    if label and label != _auto_label(kind, category):
+        parts.append(f"“{label}”")
+    return _clip("Resumo: " + " · ".join(parts) + ".")
+
+
+def _guided_companies(category, state, index):
+    """Empresas conhecidas daquele tipo de renda: histórico ativo (mais recente primeiro) e, em freelance, os locais cadastrados."""
+    names, seen = [], set()
+
+    def add(name):
+        key = _key(name)
+        if key and key not in seen and key not in _PLACEHOLDER_PLACES:
+            seen.add(key)
+            names.append(str(name).strip())
+
+    for row in state.get("ledger") or []:
+        if row.get("status") != "cancelled" and row.get("income_category") == category:
+            add(row.get("source"))
+    if category == "freelance":
+        for place in state.get("workplaces") or []:
+            entry = _entry_for(place.get("name"), index)
+            if not entry or entry["category"] in (None, "freelance"):
+                add(place.get("name"))
+    return names
+
+
+def _guided_usual_amount(d, state):
+    """Valor fixo combinado com o local (cadastro ou resposta desta conversa), para virar um botão na pergunta do valor."""
+    if d["category"] != "freelance":
+        return None
+    if d.get("mode") == "fixed" and d.get("rate") and _parse_number(d["rate"]):
+        return _parse_number(d["rate"])
+    place = next((p for p in state.get("workplaces") or [] if _key(p.get("name")) == _key(d["source"])), None)
+    return place["amount_cents"] if place and place.get("mode") == "fixed" and (place.get("amount_cents") or 0) > 0 else None
+
+
+def _guided_step(d):
+    """Próxima etapa, pela ordem do passo a passo, conforme o que já foi respondido."""
+    if not d["category"]:
+        return "category"
+    if not d["source"]:
+        return "source"
+    if d["category"] == "freelance" and not d["known"]:
+        if not d["mode"]:
+            return "mode"
+        if d["rate"] is None:
+            return "rate"
+    if not d["situation"]:
+        return "situation"
+    if not d["amount"]:
+        return "amount"
+    if d["category"] == "freelance" and d["situation"] in ("pending", "scheduled") and not d["work_date"]:
+        return "work_date"
+    return "label" if d["date"] else "date"
+
+
+def _guided_question(d, msg):
+    """Pergunta da etapa atual e os botões de resposta: (texto, opções)."""
+    step, situation = d["step"], d["situation"]
+    if step == "category":
+        return "Qual o tipo de renda?", _options("Salário", "Projeto", "Freelance")
+    if step == "source":
+        names = _guided_companies(d["category"], msg.state, msg.index)
+        maybe = d.get("maybe")
+        if maybe:
+            return (f"Já existe “{maybe['known']}” no seu histórico. É ela ou uma empresa nova chamada “{maybe['typed']}”?",
+                    [_option(maybe["known"]), _option("Empresa nova", "empresa nova")])
+        if d["typing"]:
+            return "Qual o nome da empresa?", []
+        if not names:
+            d["typing"] = True
+            return f"Ainda não há empresa de {CATEGORY_LABELS[d['category']]} no seu histórico. Qual o nome da empresa?", []
+        return ("De qual empresa? Toque em uma ou em “Outra empresa” para digitar o nome.",
+                [_option(name) for name in names[:MAX_OPTIONS - 2]] + [_option("Outra empresa")])
+    if step == "mode":
+        return "Paga por hora ou valor fixo por trabalho?", _options("Por hora", "Valor fixo por trabalho")
+    if step == "rate":
+        if d["mode"] == "hourly":
+            return "Qual o valor por hora?", []
+        return "Qual o valor fixo por trabalho?", _options("Varia a cada trabalho")
+    if step == "situation":
+        return "Qual a situação desse valor?", _options("Já recebi", "Trabalho feito, vão me pagar", "Trabalho futuro combinado")
+    if step == "amount":
+        usual = _guided_usual_amount(d, msg.state)
+        question = {"received": "Qual o valor recebido?", "pending": "Qual o valor a receber?"}.get(situation, "Qual o valor combinado?")
+        return question, [_option(_brl(usual))] if usual else []
+    if step == "work_date":
+        if d["typing"]:
+            return "Qual o dia do trabalho? Escreva como 28/12.", []
+        if situation == "pending":
+            return "Em que dia foi o trabalho?", _options("Hoje", "Ontem", "Outra data")
+        return "Qual o dia do trabalho?", _options("Amanhã", "Outra data")
+    if step == "date":
+        if d["typing"]:
+            return "Qual a data? Escreva como 28/12.", []
+        if situation == "received":
+            return "Em que dia o dinheiro entrou?", _options("Hoje", "Ontem", "Outra data")
+        if situation == "scheduled" and d["work_date"]:
+            return "Qual a previsão de pagamento?", _options("No dia do trabalho", "Outra data")
+        return "Qual a previsão de pagamento?", _options("Hoje", "Amanhã", "Outra data")
+    return "Quer acrescentar uma descrição? Escreva ou toque em “Sem descrição”.", _options("Sem descrição")
+
+
+def _guided_ask(d, msg, lead="", tail=""):
+    """Avança para a etapa seguinte e pergunta; depois da descrição, fecha com o resumo e o cartão."""
+    step = _guided_step(d)
+    if step != d["step"]:
+        d["step"], d["typing"] = step, False
+    if step == "label" and d.get("label") is not None:
+        return _guided_finish(d, msg)
+    question, options = _guided_question(d, msg)
+    return _result(_clip(" ".join(part for part in (lead, question) if part) + tail), draft=d, intent="guided", options=options)
+
+
+def _guided_amount(msg):
+    """Valor respondido em uma etapa de valor: centavos, um aviso (a pergunta é repetida) ou None."""
+    if msg.amounts:
+        value, several = _choose_amount(msg.amounts)
+        return value if value else f"Vi mais de um valor ({' e '.join(_brl(v) for v in several[:3])})."
+    bare = re.fullmatch(r"(?:r\$\s*)?" + _NUM + r"\s*(?:reais|real)?(?:\s*(?:/|por|a)\s*(?:h|hora))?", msg.plain.strip(" .!"))
+    return _parse_number(bare[1]) if bare else None
+
+
+def _guided_known(entry):
+    """Empresa que o passo a passo trata como conhecida: tem lançamento ativo ou cadastro de local.
+
+    Só com lançamentos cancelados (por exemplo, um registro desfeito) ou só na agenda, ela volta a ser nova: o chat avisa e,
+    em freelance, pergunta de novo como ela paga.
+    """
+    return bool(entry and (entry["has_rows"] or entry["workplace_id"]))
+
+
+def _guided_set_source(d, name, known):
+    d["source"], d["known"], d["typing"] = name, bool(known), False
+    d.pop("maybe", None)
+    if known:
+        return True
+    if d["category"] == "freelance":
+        return f"“{name}” é nova: cadastro o local junto com o lançamento, depois que você confirmar."
+    return f"“{name}” é nova: ela fica registrada junto com o lançamento, depois que você confirmar."
+
+
+def _guided_date(d, msg, field):
+    """Data respondida em uma etapa de data: True, um aviso (a pergunta é repetida) ou None."""
+    answer, ref, situation = msg.plain.strip(" .!"), msg.ref, d["situation"]
+    past = situation == "received" or (field == "work_date" and situation == "pending")
+    if not d["typing"] and _OTHER_DATE.fullmatch(answer):
+        d["typing"] = True
+        return True
+    if field == "date" and d["work_date"] and _SAME_DAY.fullmatch(answer):
+        day = date.fromisoformat(d["work_date"])
+    elif field == "date" and situation == "pending" and _NO_FORECAST.fullmatch(answer):
+        day = ref  # sem previsão: fica para hoje e aparece em Esperando você
+    else:
+        tokens = [t for t in msg.dates if t["type"] != "sameday"]
+        bare = re.fullmatch(r"(?:dia\s+)?(\d{1,2})(?:[.\-](\d{1,2}))?", answer)
+        if not tokens and bare and 1 <= int(bare[1]) <= 31:
+            tokens = _Message(f"{bare[1]}/{bare[2]}" if bare[2] else "dia " + bare[1], msg.state).dates
+        if not tokens:
+            return None
+        if tokens[0]["type"] == "vague":
+            return "Preciso do dia exato, como 28/12."
+        day = _resolve(tokens[0], ref, "past" if past else "future")
+        if not day:
+            return f"Não reconheci a data {tokens[0]['text']}. Escreva como 20/12."
+    iso, today, shown = day.isoformat(), ref.isoformat(), _day(day.isoformat(), ref)
+    if situation == "received" and iso > today:
+        return f"Recebimento não pode ter data futura ({shown})."
+    if field == "work_date" and situation == "pending" and iso > today:
+        return f"Trabalho já feito não pode ter data futura ({shown})."
+    if field == "work_date" and situation == "scheduled" and iso < today:
+        return f"Trabalho futuro precisa ser de hoje em diante ({shown})."
+    if field == "date" and situation == "scheduled" and iso < today:
+        return f"A previsão de pagamento precisa ser de hoje em diante ({shown})."
+    d[field], d["typing"] = iso, False
+    return True
+
+
+def _guided_answer(d, msg):
+    """Resposta esperada na etapa atual (botão ou texto equivalente): True, um aviso para repetir a pergunta ou None."""
+    step, answer = d["step"], msg.plain.strip(" .!")
+    if msg.is_question:
+        return None  # uma pergunta ("o que tenho a receber?") nunca é a resposta da etapa
+    if step == "category":
+        kind = re.fullmatch(r"(?:e |eh |foi |um |uma )?(salario|projeto|freela|freelance)", answer)
+        category = {"salario": "salary", "projeto": "project"}.get(kind[1], "freelance") if kind else \
+            _strong_category(msg.blank) if len(msg.plain.split()) <= 4 else None
+        if not category:
+            return None
+        d["category"] = category
+        return True
+    if step == "source":
+        exact, maybe = _entry_for(msg.text.strip(" .!?"), msg.index), d.get("maybe")
+        if maybe and not exact and _NEW_COMPANY.fullmatch(answer):
+            return _guided_set_source(d, maybe["typed"], False)
+        same = _entry_for(maybe["known"], msg.index) if maybe and not exact and _SAME_COMPANY.fullmatch(answer) else None
+        if same:
+            return _guided_set_source(d, same["name"], _guided_known(same))
+        other = not maybe and _OTHER_COMPANY.fullmatch(answer)
+        if other and not d["typing"]:
+            # O botão "Outra empresa" sempre abre a digitação, mesmo que exista uma empresa com esse nome.
+            d["typing"] = True
+            return True
+        if exact:
+            return _guided_set_source(d, exact["name"], _guided_known(exact))
+        if other:
+            return "Certo, é outra empresa."
+        return None
+    if step == "mode":
+        if re.search(r"\bhoras?\b", answer):
+            d["mode"] = "hourly"
+        elif re.search(r"\bfix[oa]\b|\bpor trabalho\b|\bpor turno\b|\bpor evento\b|\bdiaria\b|\bfechado\b", answer):
+            d["mode"] = "fixed"
+        else:
+            return None
+        return True
+    if step == "rate":
+        if d["mode"] == "fixed" and re.fullmatch(r"(?:varia|depende|a combinar|combino|nao sei|sem valor)(?: .*)?", answer):
+            d["rate"] = "0.00"
+            return True
+        value = _guided_amount(msg)
+        if isinstance(value, int):
+            d["rate"] = _money_str(value)
+            return True
+        return value
+    if step == "situation":
+        if re.search(r"\b(?:nao|nem)\s+(?:me\s+)?(?:recebi|pagaram)\b", answer):
+            d["situation"] = "pending"
+        elif re.search(r"\bfutur[oa]\b|\bcombinad[oa]\b|\bagend\w+|\bvou (?:fazer|trabalhar)\b|\bainda vou\b|\bvai acontecer\b", answer):
+            d["situation"] = "scheduled"
+        elif re.search(r"\b(?:recebi|recebido|pagaram|pagou|caiu|entrou)\b", answer) and not re.search(r"\bvao (?:me )?pagar\b|\ba receber\b|\bvou receber\b|\bme devem\b", answer):
+            d["situation"] = "received"  # "já fiz e já recebi": o recebimento afirmado vence o "feito"
+        elif re.search(r"\bfeito\b|\bvao (?:me )?pagar\b|\ba receber\b|\bfiz\b|\btrabalhei\b|\bvou receber\b|\bme devem\b", answer):
+            d["situation"] = "pending"
+        else:
+            return None
+        # "já recebi 200 ontem": o valor e o dia ditos junto com a situação já ficam anotados, em vez de serem perguntados de novo.
+        value = _guided_amount(msg) if msg.amounts else None
+        if isinstance(value, int):
+            d["amount"] = _money_str(value)
+        if d["situation"] == "received" and any(t["type"] not in ("vague", "sameday") for t in msg.dates):
+            probe = dict(d)
+            if _guided_date(probe, msg, "date") is True and probe["date"]:
+                d["date"] = probe["date"]
+        return True
+    if step == "amount":
+        value = _guided_amount(msg)
+        if isinstance(value, int):
+            d["amount"] = _money_str(value)
+            return True
+        return value
+    if step in ("work_date", "date"):
+        return _guided_date(d, msg, step)
+    if _NO_LABEL.fullmatch(answer):
+        d["label"] = ""
+        return True
+    return None
+
+
+def _guided_reserved(answer):
+    """Rótulo de botão ou resposta fechada de alguma etapa ("Sem descrição", "Outra data", "Já recebi"): não é nome de empresa."""
+    plain = answer.strip(" .!?")
+    return plain in _RESERVED_ANSWERS or any(pattern.fullmatch(plain) for pattern in (_OTHER_COMPANY, _OTHER_DATE, _NO_LABEL, _NO_FORECAST, _SAME_DAY, _GUIDED_START, _BROWSE))
+
+
+def _guided_free_text(d, msg):
+    """Etapas de texto livre: o nome de uma empresa e a descrição. Só chega aqui o que não é botão, consulta nem ajuda."""
+    if d["step"] == "source":
+        d.pop("maybe", None)  # um nome novo digitado vale mais do que a dúvida anterior
+        if _guided_reserved(msg.plain):
+            return None
+        raw, words = " ".join(msg.text.split()).strip(" .!?"), msg.plain.split()
+        generic = len(words) == 1 and words[0] in _GENERIC | _COMMON  # "bar", "projeto": sozinha, a palavra não é o nome de uma empresa
+        plausible = bool(raw) and len(raw) <= 60 and len(words) <= 6 and any(c.isalpha() for c in raw) and not msg.is_question and not msg.dates \
+            and words[0] not in _NOT_COMPANY and not generic
+        found = msg.source(whole=not _launch_intent(msg)[0])
+        if found and found.get("ambiguous"):
+            d["typing"] = False
+            return _clip(f"Tenho mais de uma parecida: {' ou '.join(found['ambiguous'][:4])}.", 160)
+        if found and found["known"]:
+            # O texto só contém ou lembra uma empresa conhecida ("Bar Exemplo Centro"): pode ser outra. Depois de "Outra empresa",
+            # qualquer nome que não seja exatamente o dela abre a dúvida; antes, só quando há palavras a mais.
+            entry = _entry_for(found["name"], msg.index)
+            extra = set(_tokens(_key(raw))) - (entry["tokens"] if entry else set()) - _CONNECTORS - {"eh", "foi", "era", "acho", "que"}
+            if plausible and (d["typing"] or extra):
+                d["maybe"], d["typing"] = {"known": found["name"], "typed": _display(raw, 0, len(raw))}, False
+                return True
+            return _guided_set_source(d, found["name"], _guided_known(entry))
+        if found:
+            # Aqui a pessoa está respondendo "qual o nome?": um número no fim ("Studio 54") faz parte do nome, não é um valor.
+            start, end = found["span"]
+            number = re.fullmatch(r"\s+\d{1,4}\s*[.!]*\s*", msg.norm[end:])
+            return _guided_set_source(d, _display(msg.text, start, len(msg.norm.rstrip(" .!")) if number else end), False)
+        if plausible:
+            return _guided_set_source(d, _display(raw, 0, len(raw)), False)
+        return None
+    if d["step"] == "label":
+        label = " ".join("".join(ch for ch in msg.text if ch.isprintable() or ch.isspace()).split())[:200].strip()
+        if not label:
+            return None
+        d["label"] = label
+        return True
+    return None
+
+
+def _guided_remind(d, msg, result):
+    """Acrescenta à resposta de um pedido feito no meio do passo a passo o lembrete da etapa em aberto, com os botões dela."""
+    question, options = _guided_question(d, msg)
+    reminder = "Seu registro continua. " + (question.split("?")[0] + "?" if "?" in question else question)
+    lines, room = result["reply"].split("\n"), REPLY_LIMIT - len(reminder) - 1
+    while len(lines) > 1 and len("\n".join(lines)) > room:
+        lines.pop()  # a resposta perde as últimas linhas inteiras, nunca o lembrete
+    return {**result, "reply": _clip("\n".join(lines), room) + "\n" + reminder, "draft": d, "options": options}
+
+
+def _guided_other_launch(d, msg):
+    """A mensagem é outro lançamento escrito por extenso ("recebi 180 de <empresa> ontem"), e não a resposta da etapa."""
+    intent, weak = _launch_intent(msg)
+    if not intent or weak or msg.is_question or _direct_like(msg) or _not_a_launch(msg):
+        return False
+    found = msg.source()
+    named = bool(found and found.get("name"))
+    if msg.amounts and named:
+        return True  # completo: valor e empresa
+    if named and d["source"] and d["step"] != "source" and _key(found["name"]) != _key(d["source"]):
+        return True  # de outra empresa
+    dated = any(t["type"] not in ("vague", "sameday") for t in msg.dates)
+    clear = {"scheduled": _SCHEDULE_VERB, "pending": _PENDING_VERB, "received": _RECEIVED_VERB}[intent].search(msg.blank)
+    if not clear or bool(msg.amounts) + named + dated < 2:
+        return False
+    # Verbo claro com dois dados: antes da pergunta da situação nada se perde; depois dela, só quando a situação dita é outra.
+    return d["step"] in ("category", "source", "mode", "rate") or bool(d["situation"] and intent != d["situation"])
+
+
+def _guided_detour(d, msg):
+    """Pedido claro de outra coisa no meio do passo a passo: recomeçar, turno, comandas ou um lançamento escrito por extenso.
+
+    Passa na frente da resposta da etapa, inclusive nas de texto livre (nome da empresa e descrição).
+    """
+    restart = _guided_start(msg, d)
+    if restart:
+        return restart
+    shift = bool(re.search(r"\b(?:entrei|comecei|cheguei|sai|encerrei|turno)\b", msg.blank)) and (d["step"] != "label" or bool(msg.times))
+    result = _shift(msg) if shift else None
+    # Comandas: com a palavra escrita ou, com turno em andamento, vários totais em linhas (nenhuma etapa espera isso).
+    if not result and ("comanda" in msg.norm or (msg.state.get("active_shift") and "\n" in msg.text.strip())):
+        result = _tickets(msg)
+    if result:
+        return _guided_remind(d, msg, result)  # o turno e as comandas seguem o caminho de sempre; o registro continua de onde parou
+    if _guided_other_launch(d, msg):
+        result = _register(msg)
+        if result:
+            result["reply"] = _fit(["Deixei de lado o registro anterior, que estava incompleto.", _clip(result["reply"], REPLY_LIMIT - 70)])
+            return result
+    return None
+
+
+def _guided_aside(d, msg):
+    """Pedido claro no meio do passo a passo (consulta, ajuda, cancelamento): responde e lembra a etapa em aberto."""
+    if d["step"] == "label" and not (msg.is_question or _HELP.search(msg.plain)):
+        # Na descrição, o texto é a descrição. Só passam na frente os pedidos inequívocos: cancelar um lançamento (o pedido cita
+        # o lançamento, e não só "o trabalho") e ver os últimos.
+        explicit = _CANCEL_ASKED.search(msg.blank) and re.search(r"\b(?:lancamentos?|registros?|recebimentos?|agendamentos?|(?:pen)?ultim[oa]s?)\b", msg.blank)
+        result = _cancel(msg) if explicit else None
+        recent = None if result else _queries(msg)
+        result = result or (recent if recent and recent["intent"] == "q_recent" else None)
+    else:
+        result = _example_or_simulation(msg) or _help_request(msg) or _cancel(msg) or _queries(msg) \
+            or (_result(_incentive(msg.state), intent="incentive") if _INCENTIVE.search(msg.blank) and not msg.amounts else None) or _small_talk(msg)
+    if not result:
+        return None
+    if result["draft"]:
+        # Uma lista para escolher o cancelamento ocupa o lugar do registro: o chat avisa que ele ficou de lado.
+        notice = "Deixei de lado o registro em andamento."
+        return {**result, "reply": notice + "\n" + result["reply"]} if len(result["reply"]) + len(notice) + 1 <= REPLY_LIMIT else result
+    return _guided_remind(d, msg, result)
+
+
+def _guided_finish(d, msg):
+    """Fim do passo a passo: as mesmas conferências do texto livre (duplicidade, pagamento já previsto) e o cartão com o resumo."""
+    base = _new_draft(d["situation"], msg.state)
+    base.update(source=d["source"], source_known=d["known"], amount=d["amount"], date=d["date"], work_date=d["work_date"], category=d["category"], chosen=True)
+    result = _evaluate(base, msg)
+    proposal = result["proposal"]
+    if not proposal:
+        return result
+    proposal["guided"] = True
+    if proposal["kind"] != "receive":
+        proposal["label"] = d.get("label") or _auto_label(proposal["kind"], proposal["income_category"])
+        if d["category"] == "freelance" and not d["known"] and d["mode"]:
+            proposal["new_workplace"] = {"mode": d["mode"], "amount": d["rate"] or "0.00"}
+    elif d.get("label"):
+        # Quitação de um valor que já estava lançado: a descrição dele não muda; o que a pessoa escreveu fica como observação.
+        proposal["notes"] = d["label"]
+    row = next((r for r in msg.state.get("ledger") or [] if r.get("id") == proposal.get("entry_id")), None)
+    notes = [note for note in result["reply"].split("\n")[1:] if not note.startswith("Confira o ano")]  # o resumo já mostra o ano
+    return _result(_fit([proposal_summary(proposal, msg.state["date"], row)] + notes), proposal, intent="guided_done")
+
+
+def _guided(d, msg):
+    """Uma resposta dentro do passo a passo."""
+    d["turns"] += 1
+    detour = _guided_detour(d, msg)
+    if detour:
+        return detour
+    outcome = _guided_answer(d, msg)
+    if outcome is None:
+        aside = _guided_aside(d, msg)
+        if aside:
+            return aside
+        outcome = _guided_free_text(d, msg)
+    if outcome is None:
+        d["misses"] += 1
+        if d["misses"] >= 3:
+            return _result("Não consegui continuar esse registro e parei por aqui. Nada foi gravado. Para recomeçar, toque em “Fazer um registro”.",
+                           intent="draft_cleared", options=_START_OPTIONS[:1])
+        return _guided_ask(d, msg, "Não entendi.", " Para sair, escreva “cancelar”.")
+    d["misses"] = 0
+    return _guided_ask(d, msg, outcome if isinstance(outcome, str) else "")
+
+
+def _guided_start(msg, d=None):
+    """Começo do passo a passo: "fazer um registro", "lançar", "quero lançar um trabalho" (sem valor, empresa nem data).
+
+    Com um passo a passo já aberto, o mesmo pedido recomeça do início, em qualquer etapa.
+    """
+    if msg.amounts or msg.known or any(t["type"] != "rel" or t["delta"] for t in msg.dates) or not _GUIDED_START.fullmatch(msg.plain.strip(" .!")):
+        return None
+    lead = ""
+    if d and d.get("intent") == "guided":
+        lead = "Recomecei o registro do início." if d.get("category") else ""
+    elif d and d.get("intent") in (None, "received", "pending", "scheduled"):
+        lead = "Deixei de lado o lançamento anterior, que estava incompleto."
+    return _guided_ask(_guided_new(msg.state, _strong_category(msg.blank)), msg, lead)
+
+
+# ---------------------------------------------------------------- abertura do dia
+
+def day_greeting(hour):
+    """Saudação pelo horário de São Paulo: 00h–12h bom dia, 12h–18h boa tarde, 18h–00h boa noite."""
+    return "Bom dia" if hour < 12 else "Boa tarde" if hour < 18 else "Boa noite"
+
+
+def _owner(state):
+    return " ".join(str(state.get("owner") or "").split())[:40]
+
+
+def day_opening(state, hour):
+    """Primeira conversa do dia: saudação, incentivo com os números reais e a pergunta do dia. A hora vem de fora: aqui não há relógio."""
+    try:
+        name = _owner(state)
+        greeting = day_greeting(int(hour)) + (f", {name}!" if name else "!")
+        reply = _fit([greeting, _incentive_line(state), "Vamos fazer algum registro hoje ou veio só conferir?"])
+    except Exception:  # retrato estranho não impede a saudação
+        greeting = day_greeting(hour if isinstance(hour, int) else 12) + "!"
+        reply = greeting + "\nVamos fazer algum registro hoje ou veio só conferir?"
+    options = [_option("Fazer um registro", "fazer um registro"), _option("Só vim conferir", "só vim conferir"), _option("Quanto falta?", "quanto falta?")]
+    return {"greeting": greeting, "reply": reply, "options": options}
+
+
+def _browse(msg, draft):
+    """"Só vim conferir": o chat agradece em uma frase e pede para fechar o painel. Nada muda."""
+    if not _BROWSE.fullmatch(msg.plain.strip(" .!")):
+        return None
+    name = _owner(msg.state)
+    return _result(f"Obrigado por conferir{', ' + name if name else ''}; quando quiser registrar algo, é só abrir o chat.", draft=draft, intent="day_browse", close=True)
+
+
 # ---------------------------------------------------------------- passos sem rascunho
 
 def _example_or_simulation(msg):
@@ -1837,13 +2474,13 @@ def _example_or_simulation(msg):
 
 
 def _help_request(msg):
-    return _result(_help(msg.state), intent="help") if _HELP.search(msg.plain) else None
+    return _result(_help(msg.state), intent="help", options=_START_OPTIONS) if _HELP.search(msg.plain) else None
 
 
 def _small_talk(msg):
     words = len(msg.plain.split())
     if words <= 5 and _GREETING.match(msg.plain):
-        return _result("Olá! Posso lançar um trabalho, cancelar o último lançamento ou dizer quanto falta. É só escrever.", intent="greeting")
+        return _result("Olá! Posso lançar um trabalho, cancelar o último lançamento ou dizer quanto falta. É só escrever.", intent="greeting", options=_START_OPTIONS)
     if words <= 5 and _THANKS.search(msg.plain):
         return _result("Por nada!", intent="thanks")
     return None
@@ -1910,21 +2547,69 @@ def _without_draft(msg):
     return _unknown(msg.state)
 
 
+def _open_guided_card(state):
+    """Cartão do passo a passo que ainda espera a escolha, quando ele é o último cartão da conversa e continua recente."""
+    messages = [m for m in state.get("messages") or [] if isinstance(m, dict)]
+    for age, message in enumerate(reversed(messages)):
+        card = message.get("proposal")
+        if isinstance(card, dict):
+            waiting = card.get("guided") is True and card.get("status") == "pending" and isinstance(card.get("id"), str) and card["id"]
+            return card if waiting and age <= CARD_LOOKBACK else None
+    return None
+
+
+def _guided_card_words(card, msg, gives_up):
+    """A pessoa escreveu em vez de tocar em um dos três botões do cartão. Descartar pode ser por escrito; gravar, só no cartão."""
+    answer, state = msg.plain.strip(" .!"), msg.state
+    if gives_up or _CARD_DISCARD.fullmatch(answer):
+        row = next((r for r in state.get("ledger") or [] if r.get("id") == card.get("entry_id")), None) if card.get("entry_id") else None
+        cents = _cents_of((card.get("amounts") or [None])[0]) if card.get("amounts") else (row or {}).get("amount_cents")
+        source = str(card.get("source") or (row or {}).get("source") or "").strip()
+        what = " de ".join(part for part in (_brl(cents) if cents else "", _clip(source, 60)) if part)
+        return _result(f"Descartei o registro{' de ' + what if what else ''} que esperava confirmação. Nada foi gravado.", intent="guided_discard", discard=card["id"])
+    if _CARD_CONFIRM.fullmatch(answer):
+        return _result("Para gravar, toque em “Confirmar lançamento” no cartão. Por mensagem eu não confirmo, para nada entrar sem você conferir.", intent="guided_card")
+    if _CARD_EDIT.match(answer) and len(answer.split()) <= 8 and not _launch_intent(msg)[0]:
+        return _result("Para mudar algum dado, toque em “Editar” no cartão; depois confira e toque em “Confirmar lançamento”.", intent="guided_card")
+    return None
+
+
 def _interpret(text, state, draft):
     d = _valid_draft(draft, state)
     if len(text) > MAX_TEXT:
         return {**_unknown(state), "draft": d}
     msg = _Message(text, state)
     if not msg.plain.strip(" ."):
-        return _result(_help(state), draft=d, understood=False, intent="help")
+        return _result(_help(state), draft=d, understood=False, intent="help", options=_START_OPTIONS)
+    answer = msg.plain.strip(" .!")
+    guided = d if d and d["intent"] == "guided" else None
+    if guided and guided["step"] == "label" and _NO_LABEL.fullmatch(answer):
+        return _guided(guided, msg)  # "não precisa" na pergunta da descrição é "sem descrição", não uma desistência
     alone = bool(_CANCEL_ALONE.fullmatch(msg.plain))
-    if _GIVE_UP.search(msg.plain) or alone:
+    # Nas etapas de texto livre do passo a passo (nome da empresa e descrição), "não precisa de nota" é texto: só a desistência dita sozinha encerra.
+    free_text = bool(guided) and (guided["step"] == "label" or (guided["step"] == "source" and guided["typing"]))
+    gives_up = bool(_GIVE_UP_ONLY.fullmatch(answer)) if free_text else bool(_GIVE_UP.search(msg.plain))
+    if not d:
+        card = _open_guided_card(state)
+        handled = _guided_card_words(card, msg, gives_up or alone) if card else None
+        if handled:
+            return handled
+    if gives_up or alone:
         if d and d["intent"] not in ("cancel_confirm",):
             return _result("Tudo bem. Nada foi lançado.", intent="draft_cleared")
         if alone:
             confirm = {"v": DRAFT_VERSION, "intent": "cancel_confirm", "day": state["date"], "turns": 0, "misses": 0}
-            return _result("Quer cancelar o último lançamento? Responda “sim” e eu mostro o cartão.", draft=confirm, intent="cancel_confirm")
+            return _result("Quer cancelar o último lançamento? Responda “sim” e eu mostro os mais recentes para você escolher.", draft=confirm,
+                           intent="cancel_confirm", options=[_option("Sim", "sim"), _option("Não", "não")])
         return _result("Tudo bem. Nada foi lançado.", intent="no_launch")
+    browse = _browse(msg, d)
+    if browse:
+        return browse
+    if guided:
+        return _guided(guided, msg)
+    start = _guided_start(msg, d)
+    if start:
+        return start
     if d:
         result = _with_draft(d, msg)
         if result:
@@ -1935,7 +2620,9 @@ def _interpret(text, state, draft):
 def interpret(text, state, draft=None):
     """Interpreta uma mensagem do chat.
 
-    Devolve ``{"reply", "proposal", "draft", "understood", "intent"}``. A função é pura:
+    Devolve ``{"reply", "proposal", "draft", "understood", "intent", "options", "close", "discard"}``: ``options`` são os botões de
+    resposta rápida (``{"label", "value"}``), ``close`` pede para o painel do chat fechar e ``discard`` é o id do cartão do passo a
+    passo, ainda não confirmado, que a pessoa pediu por escrito para descartar (quem descarta é o servidor). A função é pura:
     não lê relógio, banco nem rede, não altera ``state`` nem ``draft`` e nunca grava nada.
     """
     try:
@@ -1945,4 +2632,7 @@ def interpret(text, state, draft=None):
     result["reply"] = _clip(result["reply"]) or _FALLBACK
     if result["proposal"] and result["proposal"].get("kind") not in PROPOSAL_KINDS:
         result["proposal"] = None
+    result["options"] = [o for o in result.get("options") or [] if isinstance(o, dict) and o.get("label") and o.get("value")][:MAX_OPTIONS]
+    result["close"] = bool(result.get("close"))
+    result["discard"] = result.get("discard") if isinstance(result.get("discard"), str) and result.get("discard") else None
     return result

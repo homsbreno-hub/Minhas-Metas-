@@ -118,13 +118,14 @@ CASES = [
     (42, 'entrou a segunda parcela do projeto da agencia sigma 750,00 ontem', 'register_received', payment('750.00', 'Agencia Sigma', '2026-12-22', 'project'), None),
     (43, 'agendar parcela de 900 do projeto Agencia Sigma pra 28/12', 'register_scheduled', scheduled('900.00', 'Agencia Sigma', '2026-12-28', None, 'project'), None),
     # F. Cancelamento
-    (44, 'cancela o ultimo lancamento', 'cancel', cancel('e-bar-180'), None),
-    (45, 'gostaria de cancelar a última ação lançada no trabalho Bar Exemplo', 'cancel', cancel('e-bar-180'), None),
-    (46, 'gostaria de cancelar a ultima acao lancada, no trabalho evento alfa', 'cancel', cancel('e-alfa-280'), None),
-    (47, 'lancei errado, desfaz o ultimo', 'cancel', cancel('e-bar-180'), None),
+    # "o último", com ou sem empresa: o chat lista os três últimos lançamentos criados e a pessoa escolhe (com um só, vai direto ao cartão).
+    (44, 'cancela o ultimo lancamento', 'cancel_pick', None, None),
+    (45, 'gostaria de cancelar a última ação lançada no trabalho Bar Exemplo', 'cancel_pick', None, None),
+    (46, 'gostaria de cancelar a ultima acao lancada, no trabalho evento alfa', 'cancel_pick', None, None),
+    (47, 'lancei errado, desfaz o ultimo', 'cancel_pick', None, None),
     (48, 'apaga o lançamento do buffet gama de ontem', 'cancel', cancel('e-gama-90'), None),
     (49, 'cancelar ultimo lançamento da Empresa Beta', 'cancel', cancel('e-beta-2500'), None),
-    (50, 'quero cancelar o que acabei de lançar', 'cancel', cancel('e-bar-180'), None),
+    (50, 'quero cancelar o que acabei de lançar', 'cancel_pick', None, None),
     (51, 'cancela o freela de sexta no evento alfa', 'cancel', cancel('e-alfa-280'), None),
     (52, 'cancela o ultimo lançamento da Padaria Zeta', 'cancel', None, None),
     (53, 'cancela', 'cancel_confirm', None, None),
@@ -171,7 +172,7 @@ CASES = [
     (90, 'recebi 200', 'register_incomplete', None, ['source']),
     (91, 'fiz um freela ontem', 'register_incomplete', None, ['source', 'amount', 'date']),
     (92, 'trabalhei no evento alfa', 'register_incomplete', None, ['amount', 'work_date', 'date']),
-    (93, 'quero lançar um trabalho', 'register_incomplete', None, ['source', 'amount', 'intent']),
+    (93, 'quero lançar um trabalho', 'guided', None, None),
     (94, 'vou trabalhar no bar exemplo', 'register_incomplete', None, ['amount', 'work_date']),
     (95, 'recebi 300 de um lugar novo ontem', 'register_incomplete', None, ['source']),
     # K. Respostas curtas: sem rascunho aberto não viram lançamento
@@ -283,7 +284,7 @@ class PhraseTableTest(unittest.TestCase):
                         else:
                             self.assertEqual(result['proposal'].get(key), value, key)
                 if missing is None:
-                    if intent != 'cancel_confirm':
+                    if intent not in ('cancel_confirm', 'cancel_pick', 'guided'):
                         self.assertIsNone(result['draft'])
                 else:
                     self.assertEqual(result['draft']['missing'], missing)
@@ -579,31 +580,77 @@ class DraftTest(unittest.TestCase):
         self.assertLess(len(repr(draft)), 600)
 
     def test_free_launch_asks_company_value_and_situation(self):
-        first = run('quero lançar um trabalho')
-        self.assertEqual(first['reply'], 'De qual empresa?')
+        # Com algum dado na frase, o lançamento continua pelo texto livre ("quero lançar", sem nada, abre o passo a passo).
+        first = run('quero lançar um trabalho de 200')
+        self.assertEqual(first['reply'], 'Anotei: R$ 200,00. De qual empresa?')
+        self.assertEqual(first['options'], [])
         second = interpret('Bar Exemplo', make_state(), first['draft'])
-        self.assertIn('Qual o valor?', second['reply'])
-        third = interpret('200', make_state(), second['draft'])
-        self.assertIn('Você já recebeu, vai receber depois ou é um trabalho agendado?', third['reply'])
-        done = interpret('ja recebi', make_state(), third['draft'])
+        self.assertIn('Você já recebeu, vai receber depois ou é um trabalho agendado?', second['reply'])
+        self.assertEqual([o['label'] for o in second['options']], ['Já recebi', 'Vou receber depois', 'É um trabalho agendado'])
+        done = interpret('ja recebi', make_state(), second['draft'])
         self.assertEqual((done['proposal']['kind'], done['proposal']['amounts'], done['proposal']['source']), ('payment', ['200.00'], 'Bar Exemplo'))
+        self.assertNotIn('guided', done['proposal'])
+        # Cada botão vale como a resposta digitada: recebido fecha o cartão; os outros dois seguem para a pergunta da data.
+        received, later, planned = (interpret(option['value'], make_state(), second['draft']) for option in second['options'])
+        self.assertEqual(received['proposal']['kind'], 'payment')
+        self.assertEqual((later['proposal'], later['draft']['intent']), (None, 'pending'))
+        self.assertEqual((planned['proposal'], planned['draft']['intent']), (None, 'scheduled'))
+
+    def test_income_type_question_comes_with_buttons(self):
+        asked = run('recebi 400 da Casa de Shows Omega ontem')
+        self.assertEqual(asked['options'], [{'label': label, 'value': label} for label in ('Salário', 'Projeto', 'Freelance')])
+        for option, category in zip(asked['options'], ('salary', 'project', 'freelance')):
+            with self.subTest(button=option['label']):
+                self.assertEqual(interpret(option['value'], make_state(), asked['draft'])['proposal']['income_category'], category)
 
 
 class CancelTest(unittest.TestCase):
     def test_card_identifies_the_entry_and_never_carries_editable_values(self):
-        result = run('cancela o ultimo lancamento')
+        result = talk('cancela o ultimo lancamento', '1')
         self.assertEqual(result['proposal'], {'kind': 'cancel_entry', 'entry_id': 'e-bar-180', 'entry_revision': 0, 'source': 'Bar Exemplo',
                                               'amount_cents': 18000, 'entry_date': '2026-12-18'})
         self.assertIn('Bar Exemplo · R$ 180,00 · recebido em 18/12', result['reply'])
         self.assertIn('ao cancelar, ele sai das metas', result['reply'])
-        planned = run('cancelar ultimo lançamento do evento alfa')
+        planned = talk('cancelar ultimo lançamento do evento alfa', '1')
         self.assertIn('previsto para 28/12', planned['reply'])
         self.assertNotIn('sai das metas', planned['reply'])
+
+    def test_latest_shows_the_three_last_created_entries_as_buttons_and_the_card_comes_after_the_choice(self):
+        listed = run('cancelar o último lançamento')
+        self.assertEqual((listed['intent'], listed['proposal'], listed['understood']), ('cancel_pick', None, True))
+        self.assertEqual(listed['reply'], 'Os 3 últimos lançamentos:\n1) 18/12 · Bar Exemplo · R$ 180,00 · recebido\n2) 05/01 · Bar Exemplo · R$ 250,00 · a receber\n'
+                                          '3) 28/12 · Evento Alfa · R$ 280,00 · agendado\nQual deles? Responda com o número.')
+        self.assertEqual(listed['options'], [{'label': '1) 18/12 · Bar Exemplo · R$ 180,00', 'value': '1'}, {'label': '2) 05/01 · Bar Exemplo · R$ 250,00', 'value': '2'},
+                                             {'label': '3) 28/12 · Evento Alfa · R$ 280,00', 'value': '3'}])
+        self.assertEqual(listed['draft']['candidates'], ['e-bar-180', 'e-bar-250', 'e-alfa-280'])
+        # Recebido, a receber e agendado: qualquer situação pode ser cancelada, sempre pelo cartão de confirmação.
+        for option, entry, moment in zip(listed['options'], ('e-bar-180', 'e-bar-250', 'e-alfa-280'), ('recebido em 18/12', 'previsto para 05/01', 'previsto para 28/12')):
+            with self.subTest(button=option['label']):
+                picked = interpret(option['value'], make_state(), listed['draft'])
+                self.assertEqual((picked['intent'], picked['proposal']['kind'], picked['proposal']['entry_id'], picked['draft']), ('cancel', 'cancel_entry', entry, None))
+                self.assertIn(moment, picked['reply'])
+                self.assertIn('Para cancelar, confirme no cartão.', picked['reply'])
+                self.assertEqual(picked['options'], [])
+        self.assertIsNone(interpret('4', make_state(), listed['draft'])['proposal'])
+
+    def test_latest_of_a_company_lists_only_that_company_and_a_single_entry_goes_straight_to_the_card(self):
+        listed = run('cancela o último lançamento do Evento Alfa')
+        self.assertEqual(listed['draft']['candidates'], ['e-alfa-280', 'e-alfa-300', 'e-seed'])
+        self.assertTrue(listed['reply'].startswith('Os 3 últimos lançamentos de Evento Alfa:'))
+        self.assertEqual([o['value'] for o in listed['options']], ['1', '2', '3'])
+        two = run('cancela o último lançamento do bar exemplo')
+        self.assertTrue(two['reply'].startswith('Os 2 últimos lançamentos de Bar Exemplo:'))
+        self.assertEqual(len(two['options']), 2)
+        single = run('cancelar ultimo lançamento da Empresa Beta')
+        self.assertEqual((single['intent'], single['proposal']['entry_id'], single['draft'], single['options']), ('cancel', 'e-beta-2500', None, []))
 
     def test_user_wording_from_the_issue(self):
         for text in ('gostaria de cancelar a última açao lançada, no trabalho Bar Exemplo', 'Gostaria de cancelar a última ação lançada no trabalho bar exemplo.'):
             with self.subTest(text=text):
-                self.assertEqual(run(text)['proposal']['entry_id'], 'e-bar-180')
+                listed = run(text)
+                self.assertEqual((listed['intent'], listed['proposal']), ('cancel_pick', None))
+                self.assertEqual(listed['draft']['candidates'], ['e-bar-180', 'e-bar-250'])
+                self.assertEqual(interpret('1', make_state(), listed['draft'])['proposal']['entry_id'], 'e-bar-180')
 
     def test_company_named_in_the_request_but_absent_from_the_records_cancels_nothing(self):
         for text in ('gostaria de cancelar a última açao lançada, no trabalho Padaria Zeta....', 'cancela o lançamento da Padaria Zeta',
@@ -615,7 +662,7 @@ class CancelTest(unittest.TestCase):
 
     def test_short_requests(self):
         self.assertEqual(run('cancela o de 180')['proposal']['entry_id'], 'e-bar-180')
-        self.assertEqual(run('desfazer último lançamento')['proposal']['entry_id'], 'e-bar-180')
+        self.assertEqual(run('desfazer último lançamento')['draft']['candidates'], ['e-bar-180', 'e-bar-250', 'e-alfa-280'])
         self.assertEqual(run('quero cancelar')['intent'], 'cancel_confirm')
         self.assertIn('Cancelo um lançamento por vez', run('apaga tudo')['reply'])
 
@@ -623,8 +670,12 @@ class CancelTest(unittest.TestCase):
         state = make_state()
         state['ledger'] = [row('e-imp', 'Evento Alfa', 70000, 'received', received_on='2026-12-01', key='seed:1'),
                            row('e-x', 'Buffet Gama', 5000, 'cancelled', received_on='2026-12-21')] + state['ledger']
-        self.assertEqual(run('cancela o ultimo lancamento', state)['proposal']['entry_id'], 'e-bar-180')
-        self.assertEqual(run('cancela o ultimo lancamento do evento alfa', state)['proposal']['entry_id'], 'e-imp')
+        self.assertEqual(run('cancela o ultimo lancamento', state)['draft']['candidates'], ['e-bar-180', 'e-bar-250', 'e-alfa-280'])
+        # Com a empresa citada, o importado dela também pode ser escolhido.
+        self.assertEqual(run('cancela o ultimo lancamento do evento alfa', state)['draft']['candidates'], ['e-imp', 'e-alfa-280', 'e-alfa-300'])
+        only = make_state()
+        only['ledger'] = [r for r in only['ledger'] if r['id'] in ('e-gama-90', 'e-gama-cancel', 'e-seed')]
+        self.assertEqual(run('cancela o ultimo lancamento', only)['proposal']['entry_id'], 'e-gama-90')  # só um lançamento ativo: direto ao cartão
         empty = make_state()
         empty['ledger'] = []
         self.assertEqual(run('cancela o ultimo lancamento', empty)['reply'], 'Não encontrei lançamentos para cancelar.')
@@ -659,14 +710,16 @@ class CancelTest(unittest.TestCase):
         asked = run('cancela')
         self.assertIn('Quer cancelar o último lançamento?', asked['reply'])
         self.assertIsNone(asked['proposal'])
-        self.assertEqual(interpret('sim', make_state(), asked['draft'])['proposal']['entry_id'], 'e-bar-180')
+        self.assertEqual([o['value'] for o in asked['options']], ['sim', 'não'])
+        listed = interpret('sim', make_state(), asked['draft'])
+        self.assertEqual((listed['intent'], listed['proposal'], listed['draft']['candidates']), ('cancel_pick', None, ['e-bar-180', 'e-bar-250', 'e-alfa-280']))
         kept = interpret('não', make_state(), asked['draft'])
         self.assertEqual((kept['proposal'], kept['draft']), (None, None))
 
     def test_open_cancel_card_is_not_duplicated(self):
         state = make_state()
         state['pending_proposals'] = [{'id': 'p1', 'kind': 'cancel_entry', 'entry_id': 'e-bar-180', 'entry_revision': 0, 'status': 'pending'}]
-        result = run('cancela o ultimo lancamento', state)
+        result = talk('cancela o ultimo lancamento', '1', state=state)
         self.assertIsNone(result['proposal'])
         self.assertIn('Já existe um cartão de cancelamento aberto', result['reply'])
 
@@ -677,7 +730,7 @@ class CancelTest(unittest.TestCase):
 
     def test_cancel_keeps_an_open_launch_draft(self):
         draft = run('recebi do bar exemplo ontem')['draft']
-        result = interpret('cancela o ultimo lancamento', make_state(), draft)
+        result = interpret('cancela o ultimo lancamento da empresa beta', make_state(), draft)
         self.assertEqual(result['proposal']['kind'], 'cancel_entry')
         self.assertEqual(result['draft']['asked'], 'amount')
 
@@ -841,6 +894,648 @@ class ShiftAndTicketsTest(unittest.TestCase):
                 self.assertIn('sem comissão por comanda', fixed['reply'])
 
 
+START = 'fazer um registro'
+INCOME_BUTTONS = ['Salário', 'Projeto', 'Freelance']
+SITUATION_BUTTONS = ['Já recebi', 'Trabalho feito, vão me pagar', 'Trabalho futuro combinado']
+# Uma conversa do passo a passo parada em cada etapa (o rascunho devolvido é o da etapa indicada).
+GUIDED_PATHS = {
+    'category': (START,),
+    'source': (START, 'Freelance'),
+    'source_name': (START, 'Freelance', 'Outra empresa'),
+    'mode': (START, 'Freelance', 'Outra empresa', 'Cantina Fictícia'),
+    'rate': (START, 'Freelance', 'Outra empresa', 'Cantina Fictícia', 'Por hora'),
+    'situation': (START, 'Freelance', 'Restaurante Delta'),
+    'amount': (START, 'Freelance', 'Restaurante Delta', 'Trabalho feito, vão me pagar'),
+    'work_date': (START, 'Freelance', 'Restaurante Delta', 'Trabalho feito, vão me pagar', '250'),
+    'work_date_typed': (START, 'Freelance', 'Restaurante Delta', 'Trabalho feito, vão me pagar', '250', 'Outra data'),
+    'date': (START, 'Freelance', 'Restaurante Delta', 'Trabalho feito, vão me pagar', '250', 'Ontem'),
+    'label': (START, 'Freelance', 'Restaurante Delta', 'Trabalho feito, vão me pagar', '250', 'Ontem', 'Amanhã'),
+}
+
+
+def labels(result):
+    return [option['label'] for option in result['options']]
+
+
+class GuidedFlowTest(unittest.TestCase):
+    """Lançamento guiado: uma pergunta por vez, com botões e também aceitando digitação. Nada é gravado aqui."""
+
+    def test_it_starts_from_the_shortcut_and_from_plain_requests_without_data(self):
+        for text in (START, 'Fazer um registro', 'Lançar', 'lançar', 'quero lançar', 'quero lançar um trabalho', 'quero fazer um registro hoje',
+                     'novo lançamento', 'registrar', 'pode lançar', 'bora registrar um recebimento.'):
+            with self.subTest(text=text):
+                first = run(text)
+                self.assertEqual((first['intent'], first['proposal'], first['understood']), ('guided', None, True))
+                self.assertEqual(first['reply'], 'Qual o tipo de renda?')
+                self.assertEqual(first['options'], [{'label': label, 'value': label} for label in INCOME_BUTTONS])
+                self.assertEqual((first['draft']['intent'], first['draft']['step'], first['draft']['day']), ('guided', 'category', TODAY))
+        # Com valor, empresa ou data na frase, vale o texto livre de sempre.
+        for text in ('lançar 200', 'lança 180 do bar exemplo ontem', 'quero lançar um trabalho no bar exemplo', 'registrar ontem'):
+            with self.subTest(text=text):
+                self.assertNotEqual(run(text)['intent'], 'guided')
+        self.assertEqual(run('como eu lanço um freela?')['intent'], 'help')
+        # O tipo de renda dito no pedido já responde a primeira pergunta.
+        typed = run('quero lançar um freela')
+        self.assertEqual((typed['draft']['category'], typed['draft']['step']), ('freelance', 'source'))
+        replaced = talk('recebi 180 ontem', START)
+        self.assertEqual(replaced['reply'], 'Deixei de lado o lançamento anterior, que estava incompleto. Qual o tipo de renda?')
+        self.assertEqual(replaced['draft']['intent'], 'guided')
+
+    def test_step_1_income_type_by_button_or_typing(self):
+        for answer, category in (('Salário', 'salary'), ('Projeto', 'project'), ('Freelance', 'freelance'), ('freela', 'freelance'), ('é projeto', 'project'),
+                                 ('SALARIO', 'salary'), ('um extra', 'freelance')):
+            with self.subTest(answer=answer):
+                result = talk(START, answer)
+                self.assertEqual((result['draft']['category'], result['draft']['step']), (category, 'source'))
+        lost = talk(START, 'banana')
+        self.assertEqual(lost['reply'], 'Não entendi. Qual o tipo de renda? Para sair, escreva “cancelar”.')
+        self.assertEqual((labels(lost), lost['draft']['step'], lost['draft']['misses']), (INCOME_BUTTONS, 'category', 1))
+
+    def test_step_2_company_buttons_come_from_the_registry_and_the_history_of_that_income_type(self):
+        table = (('Freelance', ['Bar Exemplo', 'Evento Alfa', 'Buffet Gama', 'Restaurante Delta']), ('Salário', ['Empresa Beta']), ('Projeto', ['Agencia Sigma']))
+        for answer, names in table:
+            with self.subTest(answer=answer):
+                asked = talk(START, answer)
+                self.assertEqual(asked['reply'], 'De qual empresa? Toque em uma ou em “Outra empresa” para digitar o nome.')
+                self.assertEqual(asked['options'], [{'label': name, 'value': name} for name in names + ['Outra empresa']])
+                picked = interpret(names[0], make_state(), asked['draft'])
+                self.assertEqual((picked['draft']['source'], picked['draft']['known'], picked['draft']['step']), (names[0], True, 'situation'))
+                self.assertEqual((picked['reply'], labels(picked)), ('Qual a situação desse valor?', SITUATION_BUTTONS))
+        # As empresas são as da própria conta: outro cadastro e outro histórico dão outros botões; cancelado não conta.
+        other = make_state()
+        other['workplaces'] = [{'id': 'w1', 'name': 'Quiosque Fictício', 'mode': 'hourly', 'amount_cents': 2000, 'commission_divisor': None}]
+        other['ledger'] = [row('x1', 'Firma Kappa', 100000, 'received', 'salary', received_on='2026-12-01'),
+                           row('x2', 'Oficina Lambda', 5000, 'cancelled', received_on='2026-12-02')]
+        other['schedule'] = []
+        self.assertEqual(labels(talk(START, 'Freelance', state=other)), ['Quiosque Fictício', 'Outra empresa'])
+        self.assertEqual(labels(talk(START, 'Salário', state=other)), ['Firma Kappa', 'Outra empresa'])
+        empty = talk(START, 'Projeto', state=other)
+        self.assertEqual((empty['reply'], empty['options']), ('Ainda não há empresa de projeto no seu histórico. Qual o nome da empresa?', []))
+        self.assertEqual(interpret('Estúdio Fictício', other, empty['draft'])['draft']['source'], 'Estúdio Fictício')
+        many = make_state()
+        many['workplaces'] = [{'id': f'w{i}', 'name': f'Local Fictício {i}', 'mode': 'fixed', 'amount_cents': 0, 'commission_divisor': None} for i in range(12)]
+        crowded = talk(START, 'Freelance', state=many)
+        self.assertEqual((len(crowded['options']), crowded['options'][-1]['label']), (7, 'Outra empresa'))
+
+    def test_step_2_typed_names_known_companies_and_questions(self):
+        for answer in ('evento alfa', 'alfa', 'Evento Alfa.'):
+            with self.subTest(answer=answer):
+                known = talk(START, 'Freelance', answer)
+                self.assertEqual((known['draft']['source'], known['draft']['known'], known['draft']['step']), ('Evento Alfa', True, 'situation'))
+        asked = talk(*GUIDED_PATHS['source_name'])
+        self.assertEqual((asked['reply'], asked['options'], asked['draft']['step']), ('Qual o nome da empresa?', [], 'source'))
+        for answer in ('hoje', 'Bar', '250', 'sim'):
+            with self.subTest(answer=answer):
+                refused = interpret(answer, make_state(), asked['draft'])
+                self.assertIsNone(refused['draft']['source'])
+                self.assertEqual(refused['reply'], 'Não entendi. Qual o nome da empresa? Para sair, escreva “cancelar”.')
+        numbered = interpret('Studio 54', make_state(), asked['draft'])
+        self.assertEqual((numbered['draft']['source'], numbered['draft']['known']), ('Studio 54', False))
+
+    def test_step_2_new_company_is_announced_and_freelance_asks_how_it_pays(self):
+        new = talk(*GUIDED_PATHS['mode'])
+        self.assertEqual(new['reply'], '“Cantina Fictícia” é nova: cadastro o local junto com o lançamento, depois que você confirmar. '
+                                       'Paga por hora ou valor fixo por trabalho?')
+        self.assertEqual((labels(new), new['draft']['step'], new['draft']['known'], new['proposal']), (['Por hora', 'Valor fixo por trabalho'], 'mode', False, None))
+        hourly = interpret('Por hora', make_state(), new['draft'])
+        self.assertEqual((hourly['reply'], hourly['options'], hourly['draft']['mode']), ('Qual o valor por hora?', [], 'hourly'))
+        for answer, rate in (('25', '25.00'), ('R$ 22,50', '22.50'), ('22/h', '22.00'), ('30 por hora', '30.00')):
+            with self.subTest(answer=answer):
+                rated = interpret(answer, make_state(), hourly['draft'])
+                self.assertEqual((rated['draft']['rate'], rated['draft']['step'], labels(rated)), (rate, 'situation', SITUATION_BUTTONS))
+        self.assertEqual(interpret('varia', make_state(), hourly['draft'])['draft']['rate'], None)  # por hora precisa de um valor
+        fixed = interpret('Valor fixo por trabalho', make_state(), new['draft'])
+        self.assertEqual((fixed['reply'], labels(fixed), fixed['draft']['mode']), ('Qual o valor fixo por trabalho?', ['Varia a cada trabalho'], 'fixed'))
+        self.assertEqual(interpret('Varia a cada trabalho', make_state(), fixed['draft'])['draft']['rate'], '0.00')
+        self.assertEqual(interpret('200', make_state(), fixed['draft'])['draft']['rate'], '200.00')
+        self.assertEqual(interpret('talvez', make_state(), new['draft'])['draft']['mode'], None)
+        # Salário e projeto: a empresa nova é avisada, mas não há cadastro de local nem pergunta de pagamento por hora.
+        salary = talk(START, 'Salário', 'Outra empresa', 'Firma Fictícia')
+        self.assertEqual(salary['reply'], '“Firma Fictícia” é nova: ela fica registrada junto com o lançamento, depois que você confirmar. Qual a situação desse valor?')
+        self.assertEqual((salary['draft']['step'], salary['draft']['mode']), ('situation', None))
+        done = talk(START, 'Salário', 'Outra empresa', 'Firma Fictícia', 'Já recebi', '2.500', 'Hoje', 'Sem descrição')
+        self.assertNotIn('new_workplace', done['proposal'])
+        # Empresa já conhecida, mesmo digitada em "Outra empresa", não é tratada como nova.
+        known = talk(START, 'Freelance', 'Outra empresa', 'bar exemplo')
+        self.assertEqual((known['draft']['known'], known['draft']['step']), (True, 'situation'))
+
+    def test_step_3_situation_decides_which_dates_are_asked(self):
+        expected = {
+            ('Freelance', 'Restaurante Delta', 0): ('received', 'Qual o valor recebido?', [('date', 'Em que dia o dinheiro entrou?', ['Hoje', 'Ontem', 'Outra data'])]),
+            ('Freelance', 'Restaurante Delta', 1): ('pending', 'Qual o valor a receber?', [('work_date', 'Em que dia foi o trabalho?', ['Hoje', 'Ontem', 'Outra data']),
+                                                                                        ('date', 'Qual a previsão de pagamento?', ['Hoje', 'Amanhã', 'Outra data'])]),
+            ('Freelance', 'Restaurante Delta', 2): ('scheduled', 'Qual o valor combinado?', [('work_date', 'Qual o dia do trabalho?', ['Amanhã', 'Outra data']),
+                                                                                          ('date', 'Qual a previsão de pagamento?', ['No dia do trabalho', 'Outra data'])]),
+            ('Salário', 'Empresa Beta', 1): ('pending', 'Qual o valor a receber?', [('date', 'Qual a previsão de pagamento?', ['Hoje', 'Amanhã', 'Outra data'])]),
+            ('Projeto', 'Agencia Sigma', 2): ('scheduled', 'Qual o valor combinado?', [('date', 'Qual a previsão de pagamento?', ['Hoje', 'Amanhã', 'Outra data'])]),
+        }
+        for (income, company, button), (situation, amount_question, dates) in expected.items():
+            with self.subTest(income=income, button=SITUATION_BUTTONS[button]):
+                result = talk(START, income, company, SITUATION_BUTTONS[button])
+                self.assertEqual((result['draft']['situation'], result['reply'], result['draft']['step']), (situation, amount_question, 'amount'))
+                state, draft = make_state(), interpret('300', make_state(), result['draft'])
+                for step, question, buttons in dates:
+                    self.assertEqual((draft['draft']['step'], draft['reply'], labels(draft)), (step, question, buttons))
+                    draft = interpret(buttons[0], state, draft['draft'])
+                self.assertEqual(draft['draft']['step'], 'label')
+        for answer, situation in (('já recebi', 'received'), ('ja me pagaram', 'received'), ('ainda não recebi', 'pending'), ('vão me pagar', 'pending'),
+                                  ('trabalho feito', 'pending'), ('é futuro', 'scheduled'), ('agendado', 'scheduled'), ('vou trabalhar', 'scheduled')):
+            with self.subTest(answer=answer):
+                self.assertEqual(talk(*GUIDED_PATHS['situation'], answer)['draft']['situation'], situation)
+        self.assertEqual(talk(*GUIDED_PATHS['situation'], 'depende')['draft']['situation'], None)
+
+    def test_step_4_amount_in_reais_is_not_confused_with_dates_or_hours(self):
+        for answer, amount in (('180', '180.00'), ('R$ 180', '180.00'), ('180 reais', '180.00'), ('1.250,50', '1250.50'), ('1250.50', '1250.50'), ('2 mil', '2000.00'),
+                               ('foram 320', '320.00')):
+            with self.subTest(answer=answer):
+                result = talk(*GUIDED_PATHS['amount'], answer)
+                self.assertEqual((result['draft']['amount'], result['draft']['step']), (amount, 'work_date'))
+        for answer in ('dia 20', '20/12', '18h10', 'não sei', '0', 'comanda 152'):
+            with self.subTest(answer=answer):
+                result = talk(*GUIDED_PATHS['amount'], answer)
+                self.assertEqual((result['draft']['amount'], result['draft']['step']), (None, 'amount'))
+                self.assertIn('Qual o valor a receber?', result['reply'])
+        two = talk(*GUIDED_PATHS['amount'], '100 e 20 de gorjeta')
+        self.assertEqual((two['reply'], two['draft']['amount']), ('Vi mais de um valor (R$ 100,00 e R$ 20,00). Qual o valor a receber?', None))
+        # Local de valor fixo: o valor combinado vira um botão (do cadastro ou da resposta desta conversa).
+        fixed = make_state()
+        fixed['workplaces'][0]['amount_cents'] = 15000
+        usual = talk(START, 'Freelance', 'Bar Exemplo', 'Já recebi', state=fixed)
+        self.assertEqual(usual['options'], [{'label': 'R$ 150,00', 'value': 'R$ 150,00'}])
+        self.assertEqual(interpret(usual['options'][0]['value'], fixed, usual['draft'])['draft']['amount'], '150.00')
+        self.assertEqual(talk(START, 'Freelance', 'Bar Exemplo', 'Já recebi')['options'], [])
+        told = talk(START, 'Freelance', 'Outra empresa', 'Cantina Fictícia', 'Valor fixo por trabalho', '220', 'Já recebi')
+        self.assertEqual(labels(told), ['R$ 220,00'])
+
+    def test_step_5_date_shortcuts_other_date_and_limits(self):
+        asked = talk(START, 'Freelance', 'Restaurante Delta', 'Já recebi', '180')
+        for answer, day in (('Hoje', TODAY), ('Ontem', '2026-12-22'), ('18/12', '2026-12-18'), ('dia 20', '2026-12-20'), ('segunda', '2026-12-21'), ('20', '2026-12-20')):
+            with self.subTest(answer=answer):
+                result = interpret(answer, make_state(), asked['draft'])
+                self.assertEqual((result['draft']['date'], result['draft']['step']), (day, 'label'))
+        other = interpret('Outra data', make_state(), asked['draft'])
+        self.assertEqual((other['reply'], other['options'], other['draft']['step'], other['draft']['date']), ('Qual a data? Escreva como 28/12.', [], 'date', None))
+        self.assertEqual(interpret('15/12', make_state(), other['draft'])['draft']['date'], '2026-12-15')
+        # Recebimento não pode ter data futura: a pergunta volta, com os atalhos.
+        for answer, shown in (('amanhã', '24/12'), ('30/12', '30/12'), ('05/01/2027', '05/01/2027')):
+            with self.subTest(answer=answer):
+                future = interpret(answer, make_state(), asked['draft'])
+                self.assertEqual(future['reply'], f'Recebimento não pode ter data futura ({shown}). Em que dia o dinheiro entrou?')
+                self.assertEqual((future['draft']['date'], future['draft']['step'], labels(future)), (None, 'date', ['Hoje', 'Ontem', 'Outra data']))
+        self.assertEqual(interpret('semana passada', make_state(), asked['draft'])['reply'], 'Preciso do dia exato, como 28/12. Em que dia o dinheiro entrou?')
+        self.assertEqual(interpret('31/02', make_state(), asked['draft'])['reply'], 'Não reconheci a data 31/02. Escreva como 20/12. Em que dia o dinheiro entrou?')
+        self.assertEqual(interpret('talvez', make_state(), asked['draft'])['draft']['misses'], 1)
+        # Trabalho feito e ainda não pago: duas perguntas, o dia do trabalho (nunca futuro) e a previsão de pagamento.
+        work = talk(*GUIDED_PATHS['work_date'])
+        self.assertEqual(interpret('amanhã', make_state(), work['draft'])['reply'], 'Trabalho já feito não pode ter data futura (24/12). Em que dia foi o trabalho?')
+        typed = talk(*GUIDED_PATHS['work_date_typed'])
+        self.assertEqual((typed['reply'], typed['options']), ('Qual o dia do trabalho? Escreva como 28/12.', []))
+        forecast = interpret('20/12', make_state(), typed['draft'])
+        self.assertEqual((forecast['draft']['work_date'], forecast['draft']['step'], forecast['reply']), ('2026-12-20', 'date', 'Qual a previsão de pagamento?'))
+        for answer, day in (('Hoje', TODAY), ('Amanhã', '2026-12-24'), ('dia 5', '2027-01-05'), ('05/01', '2027-01-05'), ('não sei', TODAY), ('10/12', '2026-12-10')):
+            with self.subTest(answer=answer):
+                self.assertEqual(interpret(answer, make_state(), forecast['draft'])['draft']['date'], day)
+        # Trabalho futuro: o dia do trabalho é de hoje em diante e a previsão pode ser o próprio dia do trabalho.
+        future = talk(START, 'Freelance', 'Restaurante Delta', 'Trabalho futuro combinado', '300')
+        self.assertEqual(interpret('ontem', make_state(), future['draft'])['reply'], 'Trabalho futuro precisa ser de hoje em diante (22/12). Qual o dia do trabalho?')
+        booked = interpret('sábado', make_state(), future['draft'])
+        self.assertEqual((booked['draft']['work_date'], labels(booked)), ('2026-12-26', ['No dia do trabalho', 'Outra data']))
+        self.assertEqual(interpret('No dia do trabalho', make_state(), booked['draft'])['draft']['date'], '2026-12-26')
+        self.assertEqual(interpret('30/12', make_state(), booked['draft'])['draft']['date'], '2026-12-30')
+        late = interpret('10/12/2026', make_state(), booked['draft'])
+        self.assertEqual(late['reply'], 'A previsão de pagamento precisa ser de hoje em diante (10/12). Qual a previsão de pagamento?')
+
+    def test_step_6_description_is_always_asked_and_can_be_skipped(self):
+        asked = talk(*GUIDED_PATHS['label'])
+        self.assertEqual((asked['reply'], labels(asked), asked['proposal']), ('Quer acrescentar uma descrição? Escreva ou toque em “Sem descrição”.', ['Sem descrição'], None))
+        for answer in ('Sem descrição', 'sem', 'não', 'não precisa', 'pular', 'nada'):
+            with self.subTest(answer=answer):
+                done = interpret(answer, make_state(), asked['draft'])
+                self.assertEqual((done['intent'], done['proposal']['label'], done['draft']), ('guided_done', 'Freelance a receber', None))
+                self.assertNotIn('“', done['reply'])
+        written = interpret('  Evento de   sábado, turno da noite ', make_state(), asked['draft'])
+        self.assertEqual(written['proposal']['label'], 'Evento de sábado, turno da noite')
+        self.assertTrue(written['reply'].endswith(' · “Evento de sábado, turno da noite”.'))
+        self.assertLessEqual(len(interpret('x' * 500, make_state(), asked['draft'])['proposal']['label']), 200)
+        auto = {('Salário', 'Empresa Beta', 0): 'Salário recebido', ('Projeto', 'Agencia Sigma', 1): 'Projeto a receber', ('Salário', 'Empresa Beta', 2): 'Salário programado',
+                ('Freelance', 'Restaurante Delta', 0): 'Freelance recebido'}
+        for (income, company, button), label in auto.items():
+            with self.subTest(label=label):
+                done = talk(START, income, company, SITUATION_BUTTONS[button], '300', 'Hoje', 'Sem descrição')
+                self.assertEqual(done['proposal']['label'], label)
+
+    def test_the_end_is_one_summary_line_and_a_guided_proposal_for_the_card(self):
+        table = [
+            ((START, 'Freelance', 'Restaurante Delta', 'Já recebi', '180', 'Ontem', 'Sem descrição'),
+             {'kind': 'payment', 'source': 'Restaurante Delta', 'amounts': ['180.00'], 'income_category': 'freelance', 'date': '2026-12-22', 'label': 'Freelance recebido',
+              'guided': True}, 'Resumo: Freelance recebido · Restaurante Delta · R$ 180,00 · em 22/12.'),
+            ((START, 'Freelance', 'Restaurante Delta', 'Trabalho feito, vão me pagar', '250', 'Outra data', '20/12', 'Outra data', '05/01', 'Sem descrição'),
+             {'kind': 'pending', 'source': 'Restaurante Delta', 'amounts': ['250.00'], 'income_category': 'freelance', 'date': '2027-01-05', 'work_date': '2026-12-20',
+              'label': 'Freelance a receber', 'guided': True},
+             'Resumo: Freelance a receber · Restaurante Delta · R$ 250,00 · trabalho em 20/12 · pagamento previsto para 05/01/2027.'),
+            ((START, 'Freelance', 'Restaurante Delta', 'Trabalho futuro combinado', '300', 'Amanhã', 'No dia do trabalho', 'reveillon'),
+             {'kind': 'scheduled', 'source': 'Restaurante Delta', 'amounts': ['300.00'], 'income_category': 'freelance', 'date': '2026-12-24', 'work_date': '2026-12-24',
+              'label': 'reveillon', 'guided': True},
+             'Resumo: Freelance agendado · Restaurante Delta · R$ 300,00 · trabalho em 24/12 · pagamento previsto para 24/12 · “reveillon”.'),
+            ((START, 'Salário', 'Empresa Beta', 'Trabalho futuro combinado', '2.800,00', 'Outra data', '05/01', 'Sem descrição'),
+             {'kind': 'scheduled', 'source': 'Empresa Beta', 'amounts': ['2800.00'], 'income_category': 'salary', 'date': '2027-01-05', 'label': 'Salário programado',
+              'guided': True}, 'Resumo: Salário programado · Empresa Beta · R$ 2.800,00 · pagamento previsto para 05/01/2027.'),
+            ((START, 'Freelance', 'Outra empresa', 'Cantina Fictícia', 'Por hora', '25', 'Trabalho feito, vão me pagar', '250', 'Ontem', 'Amanhã', 'Sem descrição'),
+             {'kind': 'pending', 'source': 'Cantina Fictícia', 'amounts': ['250.00'], 'income_category': 'freelance', 'date': '2026-12-24', 'work_date': '2026-12-22',
+              'label': 'Freelance a receber', 'guided': True, 'new_workplace': {'mode': 'hourly', 'amount': '25.00'}},
+             'Resumo: Freelance a receber · Cantina Fictícia · R$ 250,00 · trabalho em 22/12 · pagamento previsto para 24/12 · local novo: R$ 25,00 por hora.'),
+        ]
+        for path, proposal, summary in table:
+            with self.subTest(summary=summary):
+                done = talk(*path)
+                self.assertEqual((done['intent'], done['draft'], done['options'], done['close']), ('guided_done', None, [], False))
+                self.assertEqual(done['proposal'], proposal)
+                self.assertEqual(done['reply'], summary)
+                self.assertNotIn('\n', done['reply'])
+                self.assertEqual(chat_rules.proposal_summary(done['proposal'], TODAY), summary)
+        # Antes da última resposta nenhuma etapa devolve proposta.
+        for name, path in GUIDED_PATHS.items():
+            with self.subTest(step=name):
+                self.assertIsNone(talk(*path)['proposal'])
+
+    def test_received_value_that_was_already_expected_settles_that_entry_and_duplicates_are_refused(self):
+        settled = talk(START, 'Freelance', 'Bar Exemplo', 'Já recebi', '250', 'Hoje', 'Sem descrição')
+        self.assertEqual(settled['proposal'], {'kind': 'receive', 'entry_id': 'e-bar-250', 'date': TODAY, 'guided': True})
+        self.assertEqual(settled['reply'], 'Resumo: recebimento de R$ 250,00 de Bar Exemplo em 23/12, quitando o valor que já estava a receber.')
+        twin = talk(START, 'Freelance', 'Evento Alfa', 'Trabalho futuro combinado', '280', '25/12', 'No dia do trabalho', 'Sem descrição')
+        self.assertEqual((twin['proposal'], twin['draft']), (None, None))
+        self.assertIn('Esse trabalho já está agendado', twin['reply'])
+        repeated = talk(START, 'Freelance', 'Bar Exemplo', 'Já recebi', '180', '18/12', 'Sem descrição')
+        self.assertEqual(repeated['reply'], 'Resumo: Freelance recebido · Bar Exemplo · R$ 180,00 · em 18/12.\n'
+                                            'Atenção: já existe um recebimento igual em 18/12. Confirme só se for outro pagamento.')
+        state = make_state()
+        state['pending_proposals'] = [{'id': 'p1', 'kind': 'payment', 'source': 'Restaurante Delta', 'amounts': ['180.00'], 'date': '2026-12-22', 'status': 'pending'}]
+        again = talk(START, 'Freelance', 'Restaurante Delta', 'Já recebi', '180', 'Ontem', 'Sem descrição', state=state)
+        self.assertEqual(again['proposal'], None)
+        self.assertIn('Já existe um cartão aberto', again['reply'])
+
+    def test_cancel_words_end_the_flow_at_any_step_without_a_proposal(self):
+        for name, path in GUIDED_PATHS.items():
+            for word in ('cancelar', 'Cancelar', 'deixa pra lá', 'esquece', 'desisto'):
+                with self.subTest(step=name, word=word):
+                    result = talk(*path, word)
+                    self.assertEqual((result['intent'], result['draft'], result['proposal'], result['options']), ('draft_cleared', None, None, []))
+                    self.assertEqual(result['reply'], 'Tudo bem. Nada foi lançado.')
+
+    def test_questions_in_the_middle_are_answered_and_the_step_is_kept(self):
+        for name in ('category', 'source', 'source_name', 'mode', 'rate', 'situation', 'amount', 'work_date', 'date'):
+            before = talk(*GUIDED_PATHS[name])
+            for text, intent in (('quanto falta?', 'q_month_gap'), ('ajuda', 'help'), ('o que tenho a receber?', 'q_receivable'), ('como to indo?', 'incentive')):
+                with self.subTest(step=name, text=text):
+                    result = interpret(text, make_state(), before['draft'])
+                    self.assertEqual((result['intent'], result['proposal'], result['options']), (intent, None, before['options']))
+                    self.assertEqual({k: v for k, v in result['draft'].items() if k != 'turns'}, {k: v for k, v in before['draft'].items() if k != 'turns'})
+                    self.assertIn('\nSeu registro continua. ', result['reply'])
+                    self.assertLessEqual(len(result['reply']), 400)
+        asked = talk(*GUIDED_PATHS['source_name'])
+        self.assertTrue(interpret('quanto falta?', make_state(), asked['draft'])['reply'].endswith('\nSeu registro continua. Qual o nome da empresa?'))
+        # Na descrição, o texto é a descrição; só uma pergunta ou um pedido de ajuda é respondido à parte.
+        label = talk(*GUIDED_PATHS['label'])
+        self.assertEqual(interpret('freela que rendeu', make_state(), label['draft'])['proposal']['label'], 'freela que rendeu')
+        self.assertEqual(interpret('quanto falta?', make_state(), label['draft'])['draft']['step'], 'label')
+        # Um cancelamento pedido no meio mostra o cartão e mantém o registro em andamento.
+        card = interpret('cancela o lançamento de 180 do bar exemplo', make_state(), talk(*GUIDED_PATHS['situation'])['draft'])
+        self.assertEqual((card['proposal']['kind'], card['proposal']['entry_id'], card['draft']['step']), ('cancel_entry', 'e-bar-180', 'situation'))
+
+    def test_three_useless_answers_end_the_flow_and_a_good_answer_resets_the_count(self):
+        result = talk(START, 'banana', 'sei lá')
+        self.assertEqual(result['draft']['misses'], 2)
+        self.assertEqual(interpret('Freelance', make_state(), result['draft'])['draft']['misses'], 0)
+        ended = interpret('hmm', make_state(), result['draft'])
+        self.assertEqual((ended['intent'], ended['draft'], ended['proposal'], labels(ended)), ('draft_cleared', None, None, ['Fazer um registro']))
+        self.assertIn('Nada foi gravado.', ended['reply'])
+
+    def test_flow_state_lives_in_the_conversation_draft_and_expires(self):
+        draft = talk(*GUIDED_PATHS['date'])['draft']
+        self.assertEqual({k: draft[k] for k in ('v', 'intent', 'step', 'day', 'category', 'source', 'known', 'situation', 'amount', 'work_date', 'date')},
+                         {'v': 1, 'intent': 'guided', 'step': 'date', 'day': TODAY, 'category': 'freelance', 'source': 'Restaurante Delta', 'known': True,
+                          'situation': 'pending', 'amount': '250.00', 'work_date': '2026-12-22', 'date': None})
+        self.assertLess(len(repr(draft)), 600)
+        self.assertEqual(interpret('Amanhã', make_state(), {**draft, 'turns': 30})['draft']['step'], 'label')  # o passo a passo tem mais etapas que o texto livre
+        for stale in ({**draft, 'day': '2026-12-22'}, {**draft, 'v': 99}, {**draft, 'turns': 41}, {**draft, 'step': 'outra'}, {**draft, 'misses': 'x'}):
+            with self.subTest(draft={k: stale[k] for k in ('day', 'v', 'turns', 'step', 'misses')}):
+                result = interpret('Amanhã', make_state(), stale)
+                self.assertEqual((result['proposal'], result['draft'], result['intent']), (None, None, 'unknown'))
+        tomorrow = make_state()
+        tomorrow['date'] = '2026-12-24'
+        self.assertIsNone(interpret('Amanhã', tomorrow, draft)['draft'])
+        secret = talk(START, 'Freelance', 'Outra empresa', 'Cantina Fictícia', 'Por hora', '25', 'feito', '250', 'ontem', 'amanhã')['draft']
+        self.assertNotIn('label', secret)
+
+    def test_summary_follows_an_edited_proposal(self):
+        base = {'kind': 'pending', 'source': 'Bar Exemplo', 'amounts': ['250,50'], 'income_category': 'freelance', 'date': '2027-01-05', 'work_date': '2026-12-20',
+                'label': 'Freelance a receber', 'guided': True}
+        self.assertEqual(chat_rules.proposal_summary(base, TODAY), 'Resumo: Freelance a receber · Bar Exemplo · R$ 250,50 · trabalho em 20/12 · pagamento previsto para 05/01/2027.')
+        edited = {**base, 'amounts': ['R$ 1.300,00'], 'income_category': 'project', 'label': 'parcela final', 'work_date': None, 'date': '2026-12-30'}
+        self.assertEqual(chat_rules.proposal_summary(edited, TODAY), 'Resumo: Projeto a receber · Bar Exemplo · R$ 1.300,00 · pagamento previsto para 30/12 · “parcela final”.')
+        place = {**base, 'new_workplace': {'mode': 'fixed', 'amount': '0.00'}}
+        self.assertTrue(chat_rules.proposal_summary(place, TODAY).endswith(' · local novo: valor a combinar.'))
+        self.assertTrue(chat_rules.proposal_summary({**place, 'new_workplace': {'mode': 'fixed', 'amount': '200.00'}}, TODAY).endswith(' · local novo: valor fixo de R$ 200,00.'))
+        receive = {'kind': 'receive', 'entry_id': 'e1', 'date': '2026-12-22', 'amounts': ['180.00'], 'guided': True}
+        self.assertEqual(chat_rules.proposal_summary(receive, TODAY, {'source': 'Bar Exemplo', 'amount_cents': 20000}),
+                         'Resumo: recebimento de R$ 180,00 de Bar Exemplo em 22/12, quitando o valor que já estava a receber.')
+        self.assertLessEqual(len(chat_rules.proposal_summary({**base, 'label': 'x' * 600, 'source': 'y' * 100}, TODAY)), 400)
+
+
+class GuidedReviewTest(unittest.TestCase):
+    """Correções da revisão do passo a passo: o texto livre continua funcionando com um registro aberto e nenhum dado é trocado em silêncio."""
+
+    STEPS = {**GUIDED_PATHS, 'received_amount': (START, 'Freelance', 'Bar Exemplo', 'Já recebi'), 'received_date': (START, 'Freelance', 'Bar Exemplo', 'Já recebi', '100'),
+             'received_label': (START, 'Freelance', 'Bar Exemplo', 'Já recebi', '100', 'Ontem')}
+
+    def card_state(self, proposal, later=()):
+        """Retrato em que o resumo do passo a passo, com o cartão ainda pendente, é a última resposta do chat."""
+        state = make_state()
+        card = {**proposal, 'id': 'cartao-ficticio', 'status': 'pending', 'revision': 0}
+        state['pending_proposals'] = [card]
+        state['messages'] = [{'id': 1, 'role': 'user', 'text': 'Sem descrição', 'photo_ids': [], 'proposal': None},
+                             {'id': 2, 'role': 'assistant', 'text': 'Resumo fictício.', 'photo_ids': [], 'proposal': card}]
+        state['messages'] += [{'id': 3 + i, 'role': role, 'text': text, 'photo_ids': [], 'proposal': None} for i, (role, text) in enumerate(later)]
+        return state
+
+    def test_a_full_launch_written_out_leaves_the_step_by_step_and_says_so(self):
+        for name, path in self.STEPS.items():
+            with self.subTest(step=name):
+                result = interpret('recebi 180 do Evento Alfa ontem', make_state(), talk(*path)['draft'])
+                self.assertEqual((result['intent'], result['draft']), ('register_received', None))
+                self.assertEqual(result['proposal'], {'kind': 'payment', 'source': 'Evento Alfa', 'amounts': ['180.00'], 'income_category': 'freelance', 'date': '2026-12-22',
+                                                      'label': 'Recebimento informado no chat'})
+                self.assertEqual(result['reply'], 'Deixei de lado o registro anterior, que estava incompleto.\nConfira esse novo recebimento antes de atualizar as metas.')
+        # Outra empresa, ou outra situação dita com verbo claro e dois dados, também é outro lançamento.
+        other = interpret('agendar 300 do Buffet Gama para 10/01', make_state(), talk(*self.STEPS['received_date'])['draft'])
+        self.assertEqual((other['proposal']['kind'], other['proposal']['source'], other['proposal']['amounts']), ('scheduled', 'Buffet Gama', ['300.00']))
+        flipped = interpret('recebi 200 ontem', make_state(), talk(*GUIDED_PATHS['amount'])['draft'])  # a etapa era de um valor a receber
+        self.assertEqual((flipped['intent'], flipped['draft']['intent'], flipped['draft']['amount'], flipped['draft']['date']), ('register_incomplete', 'received', '200.00', '2026-12-22'))
+        self.assertTrue(flipped['reply'].startswith('Deixei de lado o registro anterior, que estava incompleto.\n'))
+        early = interpret('trabalhei no Buffet Gama ontem', make_state(), talk(*GUIDED_PATHS['source'])['draft'])
+        self.assertEqual((early['draft']['intent'], early['draft']['source'], early['draft']['work_date']), ('pending', 'Buffet Gama', '2026-12-22'))
+
+    def test_answers_of_the_step_are_still_answers(self):
+        amount = interpret('recebi 180', make_state(), talk(*self.STEPS['received_amount'])['draft'])
+        self.assertEqual((amount['draft']['amount'], amount['draft']['step'], amount['draft']['source']), ('180.00', 'date', 'Bar Exemplo'))
+        for text in ('turno da noite', 'recebi 50 a mais de gorjeta', 'saí mais cedo', 'comandas da noite', 'evento cancelado, pagaram a diária',
+                     'apagar as luzes no fim do trabalho'):
+            with self.subTest(description=text):
+                done = interpret(text, make_state(), talk(*self.STEPS['received_label'])['draft'])
+                self.assertEqual((done['intent'], done['proposal']['label'], done['proposal']['source']), ('guided_done', text, 'Bar Exemplo'))
+        # Na pergunta da situação, o valor e o dia ditos junto ficam anotados em vez de serem ignorados.
+        told = talk(*GUIDED_PATHS['situation'], 'já recebi 200 ontem')
+        self.assertEqual((told['draft']['situation'], told['draft']['amount'], told['draft']['date'], told['draft']['step']), ('received', '200.00', '2026-12-22', 'label'))
+        future = talk(*GUIDED_PATHS['situation'], 'recebi 200 amanhã')  # recebimento não pode ser futuro: a data é perguntada
+        self.assertEqual((future['draft']['amount'], future['draft']['date'], future['draft']['step']), ('200.00', None, 'date'))
+        worked = talk(*GUIDED_PATHS['situation'], 'trabalhei ontem, pagam dia 05/01')
+        self.assertEqual((worked['draft']['situation'], worked['draft']['step'], worked['draft']['source']), ('pending', 'amount', 'Restaurante Delta'))
+
+    def test_shift_and_tickets_keep_working_with_a_step_open_and_the_record_continues(self):
+        for name, path in self.STEPS.items():
+            before = talk(*path)
+            with self.subTest(step=name):
+                started = interpret('entrei 18h10', make_state(), before['draft'])
+                self.assertEqual((started['intent'], started['proposal']), ('shift_start', {'kind': 'start', 'date': TODAY, 'start_time': '18:10'}))
+                self.assertEqual({k: v for k, v in started['draft'].items() if k != 'turns'}, {k: v for k, v in before['draft'].items() if k != 'turns'})
+                self.assertTrue(started['reply'].startswith('Confira o horário de início remunerado do turno.\nSeu registro continua. '))
+                self.assertEqual(started['options'], before['options'])
+                closed = interpret('saí 02h30', make_state(), before['draft'])
+                self.assertEqual((closed['proposal'], closed['draft']['step']), ({'kind': 'close', 'date': TODAY, 'end_time': '02:30'}, before['draft']['step']))
+                tickets = interpret('comanda 12 de 80,00', with_shift(make_state()), before['draft'])
+                self.assertEqual((tickets['proposal']['kind'], tickets['proposal']['amounts'], tickets['draft']['step']), ('tickets', ['80.00'], before['draft']['step']))
+                self.assertIn('\nSeu registro continua. ', tickets['reply'])
+                self.assertLessEqual(len(tickets['reply']), 400)
+
+    def test_the_fixed_shortcuts_never_become_a_company_name_or_a_description(self):
+        for name, path in self.STEPS.items():
+            before = talk(*path)
+            with self.subTest(step=name):
+                again = interpret('fazer um registro', make_state(), before['draft'])
+                self.assertEqual((again['intent'], again['proposal'], again['draft']['step'], again['draft']['source'], again['draft']['category']), ('guided', None, 'category', None, None))
+                self.assertEqual(again['reply'], ('' if name == 'category' else 'Recomecei o registro do início. ') + 'Qual o tipo de renda?')
+                recent = interpret('últimos lançamentos', make_state(), before['draft'])
+                self.assertEqual((recent['intent'], recent['proposal'], recent['draft']['step']), ('q_recent', None, before['draft']['step']))
+                self.assertIn('\nSeu registro continua. ', recent['reply'])
+                picked = interpret('cancela o último lançamento', make_state(), before['draft'])
+                self.assertEqual((picked['intent'], picked['proposal'], picked['draft']['intent']), ('cancel_pick', None, 'cancel_pick'))
+                self.assertTrue(picked['reply'].startswith('Deixei de lado o registro em andamento.\nOs 3 últimos lançamentos:\n'))
+                self.assertEqual(len(picked['options']), 3)
+        # Um cancelamento que aponta um só lançamento mostra o cartão e mantém o registro, também na descrição.
+        card = interpret('cancela o lançamento de 180 do bar exemplo', make_state(), talk(*self.STEPS['received_label'])['draft'])
+        self.assertEqual((card['proposal']['kind'], card['proposal']['entry_id'], card['draft']['step']), ('cancel_entry', 'e-bar-180', 'label'))
+        typed = interpret('quero lançar um freela', make_state(), talk(*GUIDED_PATHS['label'])['draft'])
+        self.assertEqual((typed['draft']['category'], typed['draft']['step'], typed['draft']['source']), ('freelance', 'source', None))
+
+    def test_another_company_with_a_name_like_a_known_one_is_asked_never_swapped(self):
+        for typed in ('Bar Exemplo Centro', 'Exemplo Eventos', 'Exemplo'):
+            with self.subTest(typed=typed):
+                asked = talk(START, 'Freelance', 'Outra empresa', typed)
+                self.assertEqual(asked['reply'], f'Já existe “Bar Exemplo” no seu histórico. É ela ou uma empresa nova chamada “{typed}”?')
+                self.assertEqual(asked['options'], [{'label': 'Bar Exemplo', 'value': 'Bar Exemplo'}, {'label': 'Empresa nova', 'value': 'empresa nova'}])
+                self.assertEqual((asked['draft']['step'], asked['draft']['source'], asked['draft']['maybe']), ('source', None, {'known': 'Bar Exemplo', 'typed': typed}))
+                for answer in ('Empresa nova', 'empresa nova', 'nova', 'é nova', 'não'):
+                    new = interpret(answer, make_state(), asked['draft'])
+                    self.assertEqual((new['draft']['source'], new['draft']['known'], new['draft']['step'], 'maybe' in new['draft']), (typed, False, 'mode', False))
+                    self.assertTrue(new['reply'].startswith(f'“{typed}” é nova: cadastro o local junto com o lançamento'))
+                for answer in ('Bar Exemplo', 'é ela', 'sim'):
+                    same = interpret(answer, make_state(), asked['draft'])
+                    self.assertEqual((same['draft']['source'], same['draft']['known'], same['draft']['step'], 'maybe' in same['draft']), ('Bar Exemplo', True, 'situation', False))
+                kept = interpret('quanto falta?', make_state(), asked['draft'])  # uma pergunta no meio não desfaz a dúvida
+                self.assertTrue(kept['reply'].endswith(f'\nSeu registro continua. Já existe “Bar Exemplo” no seu histórico. É ela ou uma empresa nova chamada “{typed}”?'))
+                self.assertEqual(kept['options'], asked['options'])
+                other = interpret('Padaria Zeta', make_state(), asked['draft'])
+                self.assertEqual((other['draft']['source'], other['draft']['known'], 'maybe' in other['draft']), ('Padaria Zeta', False, False))
+        # O nome exato, mesmo depois de "Outra empresa", continua sendo a empresa conhecida.
+        exact = talk(START, 'Freelance', 'Outra empresa', 'bar exemplo')
+        self.assertEqual((exact['draft']['source'], exact['draft']['known']), ('Bar Exemplo', True))
+        # Sem "Outra empresa": o apelido continua valendo, mas palavras a mais abrem a mesma dúvida.
+        for typed in ('alfa', 'evento alfa', 'foi no evento alfa'):
+            with self.subTest(nickname=typed):
+                self.assertEqual(talk(START, 'Freelance', typed)['draft']['source'], 'Evento Alfa')
+        longer = talk(START, 'Freelance', 'Evento Alfa Filial')
+        self.assertEqual((longer['draft']['source'], longer['draft']['maybe']), (None, {'known': 'Evento Alfa', 'typed': 'Evento Alfa Filial'}))
+        done = talk(START, 'Freelance', 'Outra empresa', 'Bar Exemplo Centro', 'Empresa nova', 'Por hora', '25', 'Já recebi', '100', 'Hoje', 'Sem descrição')
+        self.assertEqual((done['proposal']['source'], done['proposal']['new_workplace']), ('Bar Exemplo Centro', {'mode': 'hourly', 'amount': '25.00'}))
+
+    def test_button_labels_are_never_taken_as_a_company_name(self):
+        reserved = ('Sem descrição', 'Outra data', 'Valor fixo por trabalho', 'Por hora', 'Trabalho futuro combinado', 'Trabalho feito, vão me pagar', 'Hoje', 'Amanhã',
+                    'No dia do trabalho', 'Varia a cada trabalho', 'Confirmar lançamento', 'Editar', 'Desfazer', 'Freelance', 'Salário')
+        for path in (GUIDED_PATHS['source'], GUIDED_PATHS['source_name']):
+            asked = talk(*path)
+            for text in reserved:
+                with self.subTest(typing=asked['draft']['typing'], text=text):
+                    refused = interpret(text, make_state(), asked['draft'])
+                    self.assertEqual((refused['draft']['source'], refused['draft']['step'], refused['proposal']), (None, 'source', None))
+                    self.assertTrue(refused['reply'].startswith('Não entendi. '))
+        # "Outra empresa" digitado quando o chat já pede o nome (sem botões) não cria a empresa "Outra Empresa".
+        empty = make_state()
+        empty['ledger'] = [r for r in empty['ledger'] if r['income_category'] != 'salary']
+        asked = talk(START, 'Salário', state=empty)
+        self.assertEqual((asked['options'], asked['draft']['typing']), ([], True))
+        again = interpret('outra empresa', empty, asked['draft'])
+        self.assertEqual((again['reply'], again['draft']['source'], again['draft']['misses']), ('Certo, é outra empresa. Qual o nome da empresa?', None, 0))
+        # Se uma empresa com esse nome já existir no cadastro, o botão "Outra empresa" continua abrindo a digitação.
+        odd = make_state()
+        odd['workplaces'].append({'id': 'w-outra', 'name': 'Outra Empresa', 'mode': 'fixed', 'amount_cents': 0, 'commission_divisor': None})
+        buttons = talk(START, 'Freelance', state=odd)
+        self.assertEqual(labels(buttons)[-2:], ['Outra Empresa', 'Outra empresa'])  # a empresa cadastrada e o botão de digitar outra
+        typing = interpret('Outra empresa', odd, buttons['draft'])
+        self.assertEqual((typing['reply'], typing['draft']['source'], typing['draft']['typing']), ('Qual o nome da empresa?', None, True))
+        chosen = interpret('Outra empresa', odd, typing['draft'])  # digitado de novo, é o nome exato da que já existe
+        self.assertEqual((chosen['draft']['source'], chosen['draft']['known']), ('Outra Empresa', True))
+
+    def test_typed_words_about_the_waiting_card_discard_it_or_point_to_its_buttons(self):
+        done = talk(START, 'Freelance', 'Restaurante Delta', 'Já recebi', '100', 'Ontem', 'Sem descrição')
+        state = self.card_state(done['proposal'])
+        for text in ('cancelar', 'Cancelar', 'deixa pra lá', 'esquece', 'desfazer', 'descartar', 'pode cancelar'):
+            with self.subTest(text=text):
+                result = interpret(text, state, None)
+                self.assertEqual((result['intent'], result['discard'], result['proposal'], result['draft'], result['options']), ('guided_discard', 'cartao-ficticio', None, None, []))
+                self.assertEqual(result['reply'], 'Descartei o registro de R$ 100,00 de Restaurante Delta que esperava confirmação. Nada foi gravado.')
+        for text in ('confirmar', 'confirma', 'sim', 'ok', 'pode confirmar', 'pode lançar', 'confirmar lançamento'):
+            with self.subTest(text=text):
+                result = interpret(text, state, None)
+                self.assertEqual((result['intent'], result['discard'], result['proposal'], result['draft']), ('guided_card', None, None, None))
+                self.assertIn('toque em “Confirmar lançamento” no cartão', result['reply'])
+        for text in ('editar', 'quero editar', 'mudar o valor para 200', 'corrigir a data'):
+            with self.subTest(text=text):
+                result = interpret(text, state, None)
+                self.assertEqual((result['intent'], result['discard'], result['proposal']), ('guided_card', None, None))
+                self.assertIn('toque em “Editar” no cartão', result['reply'])
+        # O resto continua como sempre, e nada disso vale quando não há cartão do passo a passo esperando.
+        self.assertEqual(interpret('quanto falta?', state, None)['intent'], 'q_month_gap')
+        self.assertEqual(interpret('fazer um registro', state, None)['intent'], 'guided')
+        self.assertEqual(interpret('recebi 180 do bar exemplo ontem', state, None)['proposal']['kind'], 'payment')
+        self.assertEqual(interpret('cancela o último lançamento', state, None)['intent'], 'cancel_pick')
+        after_question = self.card_state(done['proposal'], later=[('user', 'quanto falta?'), ('assistant', 'Faltam R$ 2.150,00.')])
+        self.assertEqual(interpret('cancelar', after_question, None)['discard'], 'cartao-ficticio')
+        old = self.card_state(done['proposal'], later=[('user', 'oi'), ('assistant', 'Olá!')] * 4)  # cartão antigo: "cancelar" volta a ser sobre lançamentos
+        self.assertEqual((interpret('cancelar', old, None)['intent'], interpret('cancelar', old, None)['discard']), ('cancel_confirm', None))
+        for card in ({**done['proposal'], 'id': 'x', 'status': 'applied'}, {**done['proposal'], 'id': 'x', 'status': 'discarded'},
+                     {k: v for k, v in done['proposal'].items() if k != 'guided'}):
+            with self.subTest(card=card.get('status')):
+                other = self.card_state(card)
+                other['messages'][-1]['proposal'] = {**card, 'status': card.get('status', 'pending'), 'id': 'x'}
+                self.assertEqual((interpret('cancelar', other, None)['intent'], interpret('cancelar', other, None)['discard']), ('cancel_confirm', None))
+                self.assertEqual(interpret('confirmar', other, None)['intent'], 'unknown')
+        self.assertEqual((run('cancelar')['intent'], run('deixa pra lá')['intent'], run('desfazer')['discard']), ('cancel_confirm', 'no_launch', None))
+        # Com um rascunho aberto, "cancelar" encerra o rascunho e não toca no cartão.
+        draft = talk(START, 'Freelance')['draft']
+        self.assertEqual((interpret('cancelar', state, draft)['intent'], interpret('cancelar', state, draft)['discard']), ('draft_cleared', None))
+        settled = talk(START, 'Freelance', 'Bar Exemplo', 'Já recebi', '250', 'Hoje', 'Sem descrição')  # cartão que quita um valor a receber
+        self.assertEqual(interpret('cancelar', self.card_state(settled['proposal']), None)['reply'],
+                         'Descartei o registro de R$ 250,00 de Bar Exemplo que esperava confirmação. Nada foi gravado.')
+
+    def test_description_typed_for_a_value_that_was_already_expected_is_kept_as_a_note(self):
+        settled = talk(START, 'Freelance', 'Bar Exemplo', 'Já recebi', '250', 'Hoje', 'pix do gerente')
+        self.assertEqual(settled['proposal'], {'kind': 'receive', 'entry_id': 'e-bar-250', 'date': TODAY, 'guided': True, 'notes': 'pix do gerente'})
+        self.assertEqual(settled['reply'], 'Resumo: recebimento de R$ 250,00 de Bar Exemplo em 23/12, quitando o valor que já estava a receber. Observação: “pix do gerente”.')
+        self.assertEqual(chat_rules.proposal_summary(settled['proposal'], TODAY, {'source': 'Bar Exemplo', 'amount_cents': 25000}), settled['reply'])
+        plain = talk(START, 'Freelance', 'Bar Exemplo', 'Já recebi', '250', 'Hoje', 'Sem descrição')
+        self.assertNotIn('notes', plain['proposal'])
+        self.assertLessEqual(len(chat_rules.proposal_summary({**settled['proposal'], 'notes': 'x' * 3000}, TODAY, {'source': 'y' * 100, 'amount_cents': 1})), 400)
+
+    def test_a_description_is_only_a_give_up_when_it_is_the_whole_message(self):
+        asked = talk(*self.STEPS['received_label'])
+        for text in ('cliente disse que não precisa de nota', 'evento do esquece tudo bar', 'o gerente falou deixa pra lá a taxa'):
+            with self.subTest(text=text):
+                done = interpret(text, make_state(), asked['draft'])
+                self.assertEqual((done['intent'], done['proposal']['label']), ('guided_done', text))
+        for text in ('esquece', 'deixa pra lá', 'desisto', 'cancelar', 'ah deixa pra lá', 'Esquece isso.'):
+            with self.subTest(text=text):
+                ended = interpret(text, make_state(), asked['draft'])
+                self.assertEqual((ended['intent'], ended['draft'], ended['proposal'], ended['reply']), ('draft_cleared', None, None, 'Tudo bem. Nada foi lançado.'))
+        name = talk(*GUIDED_PATHS['source_name'])
+        self.assertEqual(interpret('Bar Esquece Tudo', make_state(), name['draft'])['draft']['source'], 'Bar Esquece Tudo')
+        self.assertEqual(interpret('esquece', make_state(), name['draft'])['intent'], 'draft_cleared')
+        # Fora das etapas de texto livre, a desistência no meio da frase continua encerrando.
+        self.assertEqual(interpret('ah, esquece isso por enquanto', make_state(), talk(*GUIDED_PATHS['situation'])['draft'])['intent'], 'draft_cleared')
+
+    def test_the_situation_said_wins_over_the_order_of_the_words_and_future_work_today_stays_scheduled(self):
+        for answer, situation in (('já fiz e já recebi', 'received'), ('trabalho feito, já me pagaram', 'received'), ('fiz ontem e caiu hoje', 'received'),
+                                  ('fiz, vão me pagar', 'pending'), ('fiz mas ainda não recebi', 'pending'), ('feito, vou receber dia 5', 'pending'),
+                                  ('recebi uma parte, o resto vão me pagar', 'pending')):
+            with self.subTest(answer=answer):
+                self.assertEqual(talk(*GUIDED_PATHS['situation'], answer)['draft']['situation'], situation)
+        today = talk(START, 'Freelance', 'Restaurante Delta', 'Trabalho futuro combinado', '100', 'hoje', 'No dia do trabalho', 'Sem descrição')
+        self.assertEqual(today['proposal'], {'kind': 'scheduled', 'source': 'Restaurante Delta', 'amounts': ['100.00'], 'income_category': 'freelance', 'date': TODAY,
+                                             'work_date': TODAY, 'label': 'Freelance agendado', 'guided': True})
+        self.assertEqual(today['reply'], 'Resumo: Freelance agendado · Restaurante Delta · R$ 100,00 · trabalho em 23/12 · pagamento previsto para 23/12.')
+        # No texto livre nada muda: trabalho de hoje dito como agendado continua virando "a receber".
+        self.assertEqual(run('agendar 300 do Restaurante Delta para hoje')['draft']['intent'], 'pending')
+
+    def test_cancel_buttons_shorten_the_company_name_and_never_the_value(self):
+        state = make_state()
+        long_name = 'Restaurante Sabor da Serra Eventos e Gastronomia Regional Ltda'
+        state['ledger'] = [row('l1', long_name, 125000, 'received', received_on='2026-12-22'), row('l2', long_name, 99000, 'received', received_on='2026-12-21')]
+        picked = run('cancela o último lançamento', state)
+        self.assertEqual([option['value'] for option in picked['options']], ['1', '2'])
+        for option, value in zip(picked['options'], ('R$ 1.250,00', 'R$ 990,00')):
+            self.assertTrue(option['label'].endswith(' · ' + value), option['label'])
+            self.assertLessEqual(len(option['label']), 60)
+            self.assertIn('Restaurante Sabor', option['label'])
+
+
+class DayOpeningTest(unittest.TestCase):
+    """Abertura do dia: saudação pelo horário, incentivo com números reais e três botões. A hora vem de fora, sem relógio."""
+
+    def test_three_time_bands_of_the_greeting(self):
+        for hour in range(24):
+            expected = 'Bom dia' if hour < 12 else 'Boa tarde' if hour < 18 else 'Boa noite'
+            with self.subTest(hour=hour):
+                self.assertEqual(chat_rules.day_greeting(hour), expected)
+                self.assertEqual(chat_rules.day_opening(make_state(), hour)['greeting'], expected + ', Pessoa fictícia!')
+        self.assertEqual([chat_rules.day_greeting(hour) for hour in (0, 11, 12, 17, 18, 23)],
+                         ['Bom dia', 'Bom dia', 'Boa tarde', 'Boa tarde', 'Boa noite', 'Boa noite'])
+
+    def test_opening_has_the_owner_real_numbers_the_question_and_three_buttons(self):
+        state = make_state()
+        before = copy.deepcopy(state)
+        opening = chat_rules.day_opening(state, 9)
+        self.assertEqual(state, before)
+        self.assertEqual(opening, chat_rules.day_opening(make_state(), 9))  # sem sorteio: mesmos dados, mesma frase
+        self.assertEqual(opening['reply'], 'Bom dia, Pessoa fictícia!\nVocê já garantiu 28% da meta: R$ 850,00 de R$ 3.000,00. Faltam R$ 2.150,00 em 9 dias.\n'
+                                           'Vamos fazer algum registro hoje ou veio só conferir?')
+        self.assertEqual(opening['reply'].split('\n')[1], chat_rules._incentive_line(make_state()))
+        self.assertEqual(opening['options'], [{'label': 'Fazer um registro', 'value': 'fazer um registro'}, {'label': 'Só vim conferir', 'value': 'só vim conferir'},
+                                              {'label': 'Quanto falta?', 'value': 'quanto falta?'}])
+        self.assertLessEqual(len(opening['reply']), 400)
+        richer = make_state()
+        richer.update(monthly_received_cents=250000, monthly_pending_cents=0)
+        self.assertIn('\nEstá perto: 83% da meta. Faltam só R$ 500,00.\n', chat_rules.day_opening(richer, 15)['reply'])
+        self.assertTrue(chat_rules.day_opening(richer, 15)['reply'].startswith('Boa tarde, Pessoa fictícia!\n'))
+        anonymous = make_state()
+        anonymous['owner'] = ''
+        self.assertEqual(chat_rules.day_opening(anonymous, 20)['greeting'], 'Boa noite!')
+        for broken in ({}, None, {'owner': 'Pessoa fictícia'}):
+            with self.subTest(state=broken):
+                fallback = chat_rules.day_opening(broken, 9)
+                self.assertTrue(fallback['greeting'].startswith('Bom dia'))
+                self.assertEqual(len(fallback['options']), 3)
+
+    def test_each_button_of_the_opening_does_what_it_says(self):
+        register, browse, gap = (run(option['value']) for option in chat_rules.day_opening(make_state(), 9)['options'])
+        self.assertEqual((register['intent'], register['draft']['step'], register['close']), ('guided', 'category', False))
+        self.assertEqual((browse['intent'], browse['close'], browse['proposal'], browse['draft'], browse['options']), ('day_browse', True, None, None, []))
+        self.assertEqual(browse['reply'], 'Obrigado por conferir, Pessoa fictícia; quando quiser registrar algo, é só abrir o chat.')
+        self.assertEqual((gap['intent'], gap['close']), ('q_month_gap', False))
+        self.assertIn('Meta de dezembro (só freelances): R$ 3.000,00.', gap['reply'])
+        self.assertIn('Meta geral: faltam R$ 24.730,00 contando o programado', gap['reply'])
+
+    def test_browsing_is_recognized_in_other_words_and_keeps_an_open_draft(self):
+        for text in ('Só vim conferir', 'so vim conferir', 'só conferir', 'vim só conferir', 'só olhando', 'só dar uma olhada', 'vim conferir', 'só vim ver os números'):
+            with self.subTest(text=text):
+                self.assertEqual((run(text)['intent'], run(text)['close']), ('day_browse', True))
+        for text in ('conferir o lançamento do bar exemplo', 'quero ver quanto falta', 'só 180'):
+            with self.subTest(text=text):
+                self.assertFalse(run(text)['close'])
+        draft = run('recebi 180 ontem')['draft']
+        kept = interpret('só vim conferir', make_state(), draft)
+        self.assertEqual((kept['close'], kept['draft']), (True, draft))
+        self.assertEqual(run('oi')['options'], [{'label': 'Fazer um registro', 'value': 'fazer um registro'}, {'label': 'Quanto falta?', 'value': 'quanto falta?'}])
+
+
 class ContractTest(unittest.TestCase):
     def everything(self):
         texts = [case[1] for case in CASES] + FALSE_POSITIVES + REVIEW_PHRASES + ['', '   ', '…', 'quanto falta?', 'recebi 250 do bar exemplo hoje', 'a' * 5000,
@@ -849,7 +1544,12 @@ class ContractTest(unittest.TestCase):
                   run('recebi 180 do bar exemplo amanha')['draft'], run('quero lançar um trabalho')['draft'], run('cancela')['draft'],
                   run('fechei um projeto de 4 mil com a Empresa Beta, pagam dia 15/01')['draft'], run('fiz um extra de 150 no buffet gama sabado, ainda nao recebi')['draft'],
                   run('agendar 300 da Padaria Zeta para 10/01')['draft'], run('trabalhei sabado e domingo no bar exemplo, 150 cada, pagam sexta')['draft'],
-                  run('lança 180 do bar exemplo ontem')['draft'], run('cancela o penultimo lançamento')['draft']]
+                  run('lança 180 do bar exemplo ontem')['draft'], run('cancela o penultimo lançamento')['draft'], run('cancela o ultimo lancamento')['draft']]
+        drafts += [talk(*path)['draft'] for path in GUIDED_PATHS.values()]
+        drafts += [talk(START, 'Freelance', 'Outra empresa', 'Bar Exemplo Centro')['draft'], talk(START, 'Freelance', 'Bar Exemplo', 'Já recebi', '100', 'Ontem')['draft']]
+        texts += ['fazer um registro', 'só vim conferir', 'Outra empresa', 'Outra data', 'Sem descrição', 'Por hora', 'Valor fixo por trabalho', 'Varia a cada trabalho',
+                  'No dia do trabalho', 'Hoje', 'Amanhã', 'Cantina Fictícia', '1', '3', 'Empresa nova', 'Bar Exemplo Centro', 'cancelar', 'confirmar', 'editar', 'desfazer',
+                  'entrei 18h10', 'comanda 12 de 80,00', 'cancela o último lançamento', 'últimos lançamentos'] + SITUATION_BUTTONS + INCOME_BUTTONS
         for text in texts:
             for draft in drafts:
                 for state in (make_state(), with_shift(make_state())):
@@ -862,7 +1562,14 @@ class ContractTest(unittest.TestCase):
                 result = chat_rules._interpret(text, state, draft)  # sem a rede de segurança: nenhuma exceção pode acontecer
                 self.assertEqual(result, interpret(text, state, draft))
                 self.assertEqual((state, draft), (before_state, before_draft))
-                self.assertEqual(set(result), {'reply', 'proposal', 'draft', 'understood', 'intent'})
+                self.assertEqual(set(result), {'reply', 'proposal', 'draft', 'understood', 'intent', 'options', 'close', 'discard'})
+                self.assertIsNone(result['discard'])  # sem cartão do passo a passo esperando, nada é descartado por mensagem
+                self.assertLessEqual(len(result['options']), 8)
+                for option in result['options']:
+                    self.assertEqual(set(option), {'label', 'value'})
+                    self.assertTrue(option['label'].strip() and option['value'].strip())
+                    self.assertLessEqual(len(option['label']), 60)
+                self.assertIs(result['close'], result['intent'] == 'day_browse')
                 self.assertTrue(result['reply'].strip())
                 self.assertLessEqual(len(result['reply']), 400)
                 self.assertFalse(re.search(r'^\s*[-*]\s', result['reply'], re.M))
@@ -1093,6 +1800,9 @@ class ReviewIntentTest(unittest.TestCase):
         self.assertIn('Esse trabalho estava lançado com R$ 250,00; o recebimento fica com R$ 230,00.', partial['reply'])
         other = run('recebi 250 do bar exemplo hoje, do freela do dia 21', state)
         self.assertEqual((other['proposal']['kind'], other['proposal']['work_date']), ('payment', '2026-12-21'))
+        # ...mas o chat avisa do a-receber de mesmo valor, para a pessoa não duplicar sem perceber.
+        self.assertIn('Atenção: há R$ 250,00 a receber de Bar Exemplo com trabalho em 20/12. Se for esse, descarte este cartão', other['reply'])
+        self.assertNotIn('Atenção: há', run('recebi 190 do bar exemplo hoje, do freela do dia 21', state)['reply'])
 
     def test_things_that_did_not_happen_never_become_a_launch(self):
         for text in ('nunca recebi 180 do bar exemplo', 'nem recebi os 180 do bar exemplo', 'o pix de 90 do buffet gama ainda nao foi pago', 'o pix de 90 do buffet gama nao veio',
@@ -1109,6 +1819,24 @@ class ReviewIntentTest(unittest.TestCase):
         # No meio de um rascunho, a negação não preenche nada.
         held = talk('recebi do bar exemplo ontem', 'nunca recebi 180 do bar exemplo')
         self.assertEqual((held['proposal'], held['draft']['amount'], held['draft']['asked']), (None, None, 'amount'))
+
+    def test_a_negative_comment_does_not_block_a_real_launch(self):
+        for text, kind in (('fiz um freela de 250 no bar exemplo ontem, nao foi facil, pagam sexta', 'pending'),
+                           ('trabalhei ontem no bar exemplo, 200, nao vai dar pra pagar hoje, pagam sexta', 'pending'),
+                           ('recebi 180 do bar exemplo ontem, nao vou mentir', 'payment'), ('recebi 180 do bar exemplo ontem, nunca atrasam', 'payment')):
+            with self.subTest(text=text):
+                self.assertEqual(run(text)['proposal']['kind'], kind)
+        for text in ('o bar exemplo nao vai me pagar os 180', 'o bar exemplo nunca me pagou os 180', 'nunca trabalhei no bar exemplo',
+                     'nao vou mais trabalhar no evento alfa sexta', 'o deposito de 90 do buffet gama nao foi feito'):
+            with self.subTest(text=text):
+                result = run(text)
+                self.assertEqual((result['proposal'], result['draft']), (None, None), result['reply'])
+
+    def test_payment_before_the_work_day_is_flagged_on_the_card(self):
+        swapped = talk('fiz um freela de 250 no bar exemplo ontem', 'nao foi ontem, foi anteontem')
+        self.assertEqual((swapped['proposal']['date'], swapped['proposal']['work_date']), ('2026-12-21', '2026-12-22'))
+        self.assertIn('Atenção: o pagamento (21/12) ficou antes do dia do trabalho (22/12). Se estiver trocado, toque em Editar.', swapped['reply'])
+        self.assertNotIn('ficou antes do dia do trabalho', run('trabalhei hj no bar exemplo, 160, pagam amanha')['reply'])
 
     def test_more_ways_of_writing_a_launch(self):
         received = ['o bar exemplo pagou 180 ontem', 'o bar exemplo depositou 180 ontem', 'o bar exemplo transferiu 180 ontem', 'recebi 180 do bar exemplo ontem, pode lançar?',
@@ -1211,6 +1939,18 @@ class ReviewDraftTest(unittest.TestCase):
         done = talk('recebi 300 ontem', 'Casa Nova', 'freelance')
         self.assertEqual((done['proposal']['source'], done['proposal']['amounts']), ('Casa Nova', ['300.00']))
         self.assertEqual(run('recebi 180 do buffet ontem')['draft']['missing'], ['source'])  # uma palavra genérica sozinha não é nome
+
+    def test_words_inside_a_new_company_name_do_not_decide_type_or_dates(self):
+        named = run('recebi 300 do Restaurante Extra ontem')  # "Extra" é nome, não tipo de renda nem dia de trabalho
+        self.assertIsNone(named['proposal'])
+        self.assertEqual((named['draft']['source'], named['draft']['category'], named['draft']['date'], named['draft']['work_date'], named['draft']['asked']),
+                         ('Restaurante Extra', None, '2026-12-22', None, 'category'))
+        answered = talk('recebi 300 ontem', 'Restaurante Extra')
+        self.assertEqual((answered['proposal'], answered['draft']['source'], answered['draft']['asked']), (None, 'Restaurante Extra', 'category'))
+        self.assertEqual(run('recebi 300 do Bar do Freela ontem')['draft']['asked'], 'category')
+        said = run('fiz um extra de 200 no Restaurante Extra ontem, pagam sexta')  # o tipo dito fora do nome continua valendo
+        self.assertEqual((said['proposal']['kind'], said['proposal']['income_category'], said['proposal']['work_date'], said['proposal']['date']),
+                         ('pending', 'freelance', '2026-12-22', '2026-12-25'))
 
     def test_already_paid_answer_turns_the_draft_into_a_receipt(self):
         for answer in ('ja recebi', 'ja pagaram', 'ja caiu', 'recebi'):
@@ -1316,10 +2056,11 @@ class ReviewCancelTest(unittest.TestCase):
                 self.assertEqual(result['reply'], 'Não encontrei lançamentos de “Padoca Azul”. Nada foi alterado.')
 
     def test_generic_word_points_to_the_only_company_with_that_word(self):
-        for text, entry in (('cancela o último lançamento do evento', 'e-alfa-280'), ('cancela o ultimo lançamento do buffet', 'e-gama-90'),
+        for text, entry in (('cancela o ultimo lançamento do buffet', 'e-gama-90'),
                             ('cancela o último lançamento do restaurante', 'e-delta-220'), ('cancela o ultimo lançamento da agencia', 'e-sigma-1200')):
             with self.subTest(text=text):
                 self.assertEqual(run(text)['proposal']['entry_id'], entry)
+        self.assertEqual(run('cancela o último lançamento do evento')['draft']['candidates'], ['e-alfa-280', 'e-alfa-300', 'e-seed'])
         two = make_state()
         two['ledger'].append(row('e-bar-central', 'Bar Central', 1000, 'received', received_on='2026-12-01'))
         asked = run('cancela o ultimo lançamento do bar', two)
@@ -1338,8 +2079,18 @@ class ReviewCancelTest(unittest.TestCase):
                 self.assertIn('Cancelo um lançamento por vez', listed['reply'])
                 self.assertEqual(interpret('2', make_state(), listed['draft'])['proposal']['entry_id'], 'e-bar-250')
 
+    def test_vague_period_lists_the_entries_instead_of_picking_the_latest(self):
+        listed = run('cancela o lançamento da semana passada')
+        self.assertEqual((listed['intent'], listed['proposal']), ('cancel_pick', None))
+        self.assertIn('Preciso do dia exato para achar esse lançamento.', listed['reply'])
+        self.assertEqual(interpret('4', make_state(), listed['draft'])['proposal']['entry_id'], 'e-gama-90')
+        one_company = run('cancela o lançamento do mes passado do evento alfa')
+        self.assertEqual(one_company['draft']['candidates'], ['e-alfa-280', 'e-alfa-300', 'e-seed'])
+        self.assertEqual(run('cancela o lançamento da semana passada do restaurante delta')['proposal']['entry_id'], 'e-delta-220')  # só há um: vai direto
+        self.assertEqual(run('cancela o lançamento de ontem')['proposal']['entry_id'], 'e-gama-90')  # dia exato continua filtrando
+
     def test_mentioning_a_cancellation_is_not_asking_for_one(self):
-        self.assertEqual(run('quero que o ultimo lançamento seja cancelado')['proposal']['entry_id'], 'e-bar-180')
+        self.assertEqual(run('quero que o ultimo lançamento seja cancelado')['draft']['candidates'][0], 'e-bar-180')
         for text in ('nao quero cancelar o ultimo lançamento', 'nao cancela o ultimo lançamento', 'posso cancelar um lançamento?', 'o bar exemplo cancelou comigo',
                      'o evento alfa foi cancelado'):
             with self.subTest(text=text):
@@ -1348,42 +2099,33 @@ class ReviewCancelTest(unittest.TestCase):
         self.assertEqual(run('nao quero cancelar o ultimo lançamento')['reply'], 'Certo, nada foi cancelado.')
         self.assertIn('Escreva “cancela o último lançamento”', run('posso cancelar um lançamento?')['reply'])
         self.assertIn('Nada foi alterado', run('o bar exemplo cancelou comigo')['reply'])
-        self.assertEqual(run('posso cancelar o ultimo lançamento?')['proposal']['entry_id'], 'e-bar-180')  # pedido educado continua sendo pedido
+        self.assertEqual(run('posso cancelar o ultimo lançamento?')['intent'], 'cancel_pick')  # pedido educado continua sendo pedido
 
-    def test_latest_means_the_last_action_and_asks_when_it_is_not_the_last_created(self):
+    def test_latest_follows_the_order_of_creation_even_after_a_later_action_on_an_older_entry(self):
         state = make_state()
         for entry in state['ledger']:
             entry['changed_at'] = entry['created_at']
-        plain = run('cancela o ultimo lancamento', state)
-        self.assertEqual(plain['proposal']['entry_id'], 'e-bar-180')
-        self.assertNotIn('alterado depois', plain['reply'])
-        # O a-receber antigo foi confirmado como recebido agora: a última ação é nele, não no último lançamento criado.
+        # O a-receber antigo foi confirmado como recebido agora: a lista continua na ordem de criação, e a pessoa escolhe.
         state['ledger'][1].update(status='received', received_on=TODAY, revision=1, changed_at='2026-12-23T09:00:00-03:00')
         asked = run('cancela o ultimo lancamento', state)
         self.assertEqual((asked['intent'], asked['proposal']), ('cancel_pick', None))
-        self.assertEqual(asked['draft']['candidates'], ['e-bar-250', 'e-bar-180'])
-        self.assertIn('Sua última ação foi em um lançamento antigo, e o último criado é outro:', asked['reply'])
-        picked = interpret('1', state, asked['draft'])
+        self.assertEqual(asked['draft']['candidates'], ['e-bar-180', 'e-bar-250', 'e-alfa-280'])
+        picked = interpret('2', state, asked['draft'])
         self.assertEqual(picked['proposal']['entry_id'], 'e-bar-250')
         self.assertIn('cancelar tira o lançamento inteiro, não só a última alteração', picked['reply'])
+        self.assertLessEqual(len(picked['reply']), 400)
         confirm = run('cancela', state)
         self.assertEqual(interpret('sim', state, confirm['draft'])['intent'], 'cancel_pick')
-        # Quando a última ação foi no último criado, o cartão avisa que o cancelamento tira o lançamento inteiro.
-        state['ledger'][0].update(revision=1, changed_at='2026-12-23T10:00:00-03:00')
-        whole = run('cancela o ultimo lancamento', state)
-        self.assertEqual(whole['proposal']['entry_id'], 'e-bar-180')
-        self.assertIn('cancelar tira o lançamento inteiro, não só a última alteração', whole['reply'])
-        self.assertLessEqual(len(whole['reply']), 400)
 
     def test_stale_cancel_card_gets_a_fresh_one(self):
         state = make_state()
         state['ledger'][0]['revision'] = 1
         state['pending_proposals'] = [{'id': 'p1', 'kind': 'cancel_entry', 'entry_id': 'e-bar-180', 'entry_revision': 0, 'status': 'pending'}]
-        result = run('cancela o ultimo lançamento do bar exemplo', state)
+        result = talk('cancela o ultimo lançamento do bar exemplo', '1', state=state)
         self.assertEqual((result['proposal']['entry_id'], result['proposal']['entry_revision']), ('e-bar-180', 1))
         self.assertIn('O cartão antigo desse lançamento ficou desatualizado: descarte-o.', result['reply'])
         state['pending_proposals'][0]['entry_revision'] = 1
-        self.assertIn('Já existe um cartão de cancelamento aberto', run('cancela o ultimo lançamento do bar exemplo', state)['reply'])
+        self.assertIn('Já existe um cartão de cancelamento aberto', talk('cancela o ultimo lançamento do bar exemplo', '1', state=state)['reply'])
 
 
 class ReviewQueryTest(unittest.TestCase):

@@ -102,12 +102,34 @@ def offline(text, state, photo_ids):
 
 
 AI_FAILED_NOTE = "A IA não respondeu agora; respondi só com as regras."
+STALE_DRAFT_NOTE = "Deixei de lado o registro incompleto que estava parado há mais de 30 minutos."
+
+
+class ChatAnswer(tuple):
+    """(resposta, proposta, modo, rascunho novo), como sempre, mais os extras da resposta por regras.
+
+    ``options`` são os botões de resposta rápida, ``close`` pede para o painel fechar, ``intent`` é a intenção reconhecida
+    e ``discard`` é o id do cartão do passo a passo que a pessoa pediu por mensagem para descartar.
+    """
+    options = ()
+    close = False
+    intent = None
+    discard = None
+
+    @classmethod
+    def of(cls, reply, proposal, mode, draft, rules=None):
+        answer = cls((reply, proposal, mode, draft))
+        if rules:
+            answer.options, answer.close, answer.intent = list(rules.get("options") or []), bool(rules.get("close")), rules.get("intent")
+            answer.discard = rules.get("discard")
+        return answer
 
 
 def ask_model(text, state, photo_ids, store, agent=None, draft=None):
     """Regras primeiro. A IA só é consultada quando as regras não entendem a mensagem (ou há fotos) e existe IA configurada.
 
-    Devolve (resposta, proposta, modo, rascunho novo). Nada é gravado aqui.
+    Devolve (resposta, proposta, modo, rascunho novo). Quando a resposta é das regras, a tupla é um ``ChatAnswer`` e traz
+    também os botões de resposta rápida. Nada é gravado aqui.
     """
     paths = photo_paths(store, photo_ids)
     key, model = os.environ.get("OPENAI_API_KEY"), os.environ.get("OPENAI_MODEL")
@@ -116,7 +138,7 @@ def ask_model(text, state, photo_ids, store, agent=None, draft=None):
     if not photo_ids:
         rules = chat_rules.interpret(text, state, draft)
         if rules["understood"] or not ai:
-            return rules["reply"], rules["proposal"], "rules", rules["draft"]
+            return ChatAnswer.of(rules["reply"], rules["proposal"], "rules", rules["draft"], rules)
     elif not ai:
         return (*offline(text, state, photo_ids), "rules", draft)
     if rules is None:
@@ -130,7 +152,7 @@ def ask_model(text, state, photo_ids, store, agent=None, draft=None):
         if agent is not None:
             agent.failed = True
         reply = chat_rules._clip(AI_FAILED_NOTE + "\n" + rules["reply"])
-        return reply, rules["proposal"], "rules", rules["draft"]
+        return ChatAnswer.of(reply, rules["proposal"], "rules", rules["draft"], rules)
 
 
 def consult_ai(ai, text, state, photo_ids, paths, store, agent, key, model):
@@ -289,6 +311,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/discard":
             store.discard(a["id"])
             return self.respond({"ok": True})
+        if path == "/api/day-open":
+            # Abertura do dia: só o primeiro acesso da conta em cada data (fuso de São Paulo) recebe a saudação.
+            with self.server.chat_lock:
+                return self.respond({"ok": True, **store.open_day(chat_rules.day_opening)})
         if path == "/api/chat":
             text = str(a.get("text", "")).strip()[:5000]
             photos = a.get("photo_ids", [])
@@ -301,14 +327,37 @@ class Handler(BaseHTTPRequestHandler):
                         return self.respond({"ok": True, "repeated": True})
                 before = store.snapshot()
                 draft = store.chat_draft()
-                reply, proposal, mode, new_draft = ask_model(text, before, photos, store, self.server.agent, draft)
+                # Rascunho parado há mais de 30 minutos: a mensagem é lida do zero e o chat avisa, uma vez, que o registro antigo ficou de lado.
+                expired = draft is None and store.drop_stale_chat_draft()
+                answer = ask_model(text, before, photos, store, self.server.agent, draft)
+                reply, proposal, mode, new_draft = answer
+                if expired:
+                    lines = reply.split("\n")
+                    while len(lines) > 1 and len(STALE_DRAFT_NOTE) + 1 + len("\n".join(lines)) > chat_rules.REPLY_LIMIT:
+                        lines.pop()  # a resposta perde as últimas linhas inteiras para o aviso caber
+                    if len(STALE_DRAFT_NOTE) + 1 + len("\n".join(lines)) <= chat_rules.REPLY_LIMIT:
+                        reply = STALE_DRAFT_NOTE + "\n" + "\n".join(lines)
+                options = store._clean_options(getattr(answer, "options", None))
                 # A proposta vem antes das mensagens: se for recusada, nada é gravado e o rascunho antigo continua.
                 proposal_id = store.proposal(proposal) if proposal else None
-                store.message("user", text or "Fotos das comandas", photos, request_key=request_key)
-                store.message("assistant", reply, proposal_id=proposal_id)
+                asked = store.message("user", text or "Fotos das comandas", photos, request_key=request_key)
+                discard = getattr(answer, "discard", None)
+                if discard and not store.discard(discard, announce=False):
+                    # "cancelar" escrito com o cartão do passo a passo aberto descarta esse cartão; se ele já não esperava nada, o chat diz.
+                    reply = "Esse registro já tinha sido confirmado ou descartado. Nada mudou."
+                answered = store.message("assistant", reply, proposal_id=proposal_id)
+                # Os botões de resposta valem para esta resposta; sem botões, os da resposta anterior deixam de existir.
+                store.set_chat_options(answered, options)
+                if getattr(answer, "intent", None) == "day_browse":
+                    store.mark_opening_messages([asked, answered])  # "só vim conferir" faz parte da abertura do dia: some com ela
                 if new_draft != draft:
                     store.set_chat_draft(new_draft)
-                return self.respond({"ok": True, "mode": mode})
+                body = {"ok": True, "mode": mode}
+                if options:
+                    body["options"] = options
+                if getattr(answer, "close", False):
+                    body["close"] = True
+                return self.respond(body)
         if path == "/api/photos":
             data_url = str(a.get("data", ""))
             match = re.fullmatch(r"data:(image/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)", data_url)

@@ -1,7 +1,7 @@
 function initializeAssistant(){
  const panel=$('assistant-panel'),shortcuts=node('div','assistant-shortcuts');shortcuts.id='assistant-shortcuts';
  // Atalhos: fill só preenche o campo, send envia na hora e photos abre a escolha de fotos. Nenhum envia nada ao abrir o painel.
- const shortcutList=[{label:'Lançar recebimento',mode:'fill',text:'Recebi R$ … de … em …'},{label:'Quanto falta?',mode:'send',text:'quanto falta?'},{label:'A receber',mode:'send',text:'o que tenho a receber?'},{label:'Últimos lançamentos',mode:'send',text:'últimos lançamentos'},{label:'Cancelar último',mode:'send',text:'cancela o último lançamento'},{label:'Enviar comandas',mode:'photos',text:'Confira os totais finais destas comandas e prepare os valores para eu confirmar.'}];
+ const shortcutList=[{label:'Fazer um registro',mode:'send',text:'fazer um registro'},{label:'Lançar recebimento',mode:'fill',text:'Recebi R$ … de … em …'},{label:'Quanto falta?',mode:'send',text:'quanto falta?'},{label:'A receber',mode:'send',text:'o que tenho a receber?'},{label:'Últimos lançamentos',mode:'send',text:'últimos lançamentos'},{label:'Cancelar último',mode:'send',text:'cancela o último lançamento'},{label:'Enviar comandas',mode:'photos',text:'Confira os totais finais destas comandas e prepare os valores para eu confirmar.'}];
  for(const item of shortcutList){const button=centralButton(item.label,()=>{const input=$('message-input');input.value=item.text;if(item.mode==='photos'){$('photo-input').click();return;}input.focus();if(item.mode==='send')$('chat-form').requestSubmit();});shortcuts.append(button);}
  panel.querySelector('.chat-composer').before(shortcuts);
  const fab=centralButton('IA sob consulta',()=>toggleAssistant(true));fab.id='assistant-fab';fab.setAttribute('aria-label','Abrir IA sob consulta');const image=node('img');image.src='/lion-real.png';image.alt='';image.width=28;image.height=28;fab.prepend(image);document.body.append(fab);
@@ -18,21 +18,38 @@ const incomeTypes=[['salary','Salário'],['project','Projeto'],['freelance','Fre
 function miniNumber(label,value,status='estimated'){const card=node('div','mini-number status-'+status);card.append(node('span','',label),node('strong','',value));return card;}
 function renderStructuredMessages(){
  const root=$('messages'),nearBottom=root.scrollHeight-root.scrollTop-root.clientHeight<120;root.replaceChildren();
- if(!state.messages.length){const welcome=node('div','message assistant');welcome.append(node('span','message-title','Seu próximo passo'),node('p','','Escreva um recebimento ou trabalho com valor e data, por exemplo “recebi 180 de uma empresa ontem”. Eu monto o lançamento e você confirma.'));root.append(welcome);}
+ if(!state.messages.length){const welcome=node('div','message assistant');welcome.append(node('span','message-title','Seu próximo passo'),node('p','','Escreva um recebimento ou trabalho com valor e data, por exemplo “recebi 180 de uma empresa ontem”. Eu monto o lançamento e você confirma. Se preferir, toque em “Fazer um registro” e eu pergunto um passo de cada vez.'));root.append(welcome);}
  const lastAssistant=[...state.messages].reverse().find(m=>m.role==='assistant');
  for(const m of state.messages){const card=node('article','message '+m.role);card.append(node('span','message-title',m.role==='user'?'Você':'Assistente'));
   const raw=m.role==='assistant'?m.text.replace(/[🔴🟥🚨❌]/gu,'').replace(/^\s*[-*]\s+/gm,'').trim():m.text;
   if(m.role==='assistant'&&m.id===lastAssistant?.id){const numbers=node('div','assistant-numbers');numbers.setAttribute('aria-label','Visão atual dos registros');numbers.append(miniNumber('No bolso',cash(state.received_cents),'received'),miniNumber('A receber',cash(state.pending_cents),'confirmed'),miniNumber('Próximo passo · mês',state.monthly_gap_cents===null?'A definir':cash(state.monthly_gap_cents)));card.append(node('small','muted-note','Visão atual dos registros'),numbers);}
   if(raw.length>420&&m.role==='assistant'){const detail=node('details','message-details');detail.append(node('summary','',raw.slice(0,170).replace(/\s+\S*$/,'')+'… · ler análise'),node('p','',raw));card.append(detail);}else card.append(node('p','',raw));
   if(m.created_at)card.append(node('small','message-date',new Date(m.created_at).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',timeZone:'America/Sao_Paulo'})));
-  for(const id of m.photo_ids){const image=node('img');image.src='/api/photos/'+encodeURIComponent(id);image.alt='Foto anexada à conversa';image.loading='lazy';card.append(image);}if(m.proposal)card.append(renderStructuredProposal(m.proposal));root.append(card);
+  for(const id of m.photo_ids){const image=node('img');image.src='/api/photos/'+encodeURIComponent(id);image.alt='Foto anexada à conversa';image.loading='lazy';card.append(image);}if(m.proposal)card.append(renderStructuredProposal(m.proposal,true));
+  if(m.id===lastAssistant?.id){const replies=MetaPresentation.quickReplies(state);if(replies.length)card.append(renderQuickReplies(replies));}
+  root.append(card);
  }
  if(nearBottom||busy)root.scrollTop=root.scrollHeight;
 }
-function renderStructuredProposal(p){
+// Botões de resposta rápida, abaixo da última mensagem do assistente: tocar envia o valor como se a pessoa tivesse digitado.
+// Rótulos e valores vêm do servidor e entram só por textContent.
+function renderQuickReplies(options){const box=node('div','quick-replies');box.setAttribute('role','group');box.setAttribute('aria-label','Respostas rápidas');for(const option of options)box.append(centralButton(option.label,()=>sendChat(option.value)));return box;}
+// Celular, primeiro acesso do dia: pré-mensagem pequena perto do botão do chat. Some sozinha; tocar nela (ou no botão) abre a conversa.
+let openingTeaserTimer;
+function hideOpeningTeaser(){clearTimeout(openingTeaserTimer);const bubble=$('opening-teaser');if(bubble)bubble.remove();}
+function showOpeningTeaser(greeting,ms){
+ hideOpeningTeaser();const anchor=$('open-assistant');if(!anchor||!greeting)return;
+ const bubble=node('button','opening-teaser',greeting);bubble.type='button';bubble.id='opening-teaser';bubble.setAttribute('aria-label',greeting+' Abrir a conversa de hoje.');
+ bubble.addEventListener('click',()=>{hideOpeningTeaser();toggleAssistant(true);});
+ const rect=anchor.getBoundingClientRect();bubble.style.top=(rect.bottom+window.scrollY+8)+'px';bubble.style.left=Math.max(8,rect.left+window.scrollX)+'px';
+ document.body.append(bubble);openingTeaserTimer=setTimeout(hideOpeningTeaser,ms);
+}
+// inChat: o cartão está dentro da mensagem do chat que o trouxe. Fora dela (lista "Esperando você") ele mostra os próprios dados.
+function renderStructuredProposal(p,inChat=false){
  const root=node('div','proposal structured-proposal');root.dataset.proposalId=p.id;
  if(p.kind==='cancel_entry')return renderCancelProposal(root,p);
  if(p.status!=='pending'){const row=state.ledger.find(r=>r.request_key===p.id||r.id===p.entry_id);root.append(statusBadge(row?.status==='cancelled'?{key:'estimated',label:'Desfeito / cancelado no histórico',icon:'−'}:{key:p.status==='applied'&&row?.status==='received'?'received':p.status==='applied'&&['pending','scheduled'].includes(row?.status)?'confirmed':'estimated',label:p.status==='applied'?(row?.status==='received'?'Recebimento registrado':['pending','scheduled'].includes(row?.status)?'Registrado a receber':'Registrado no histórico'):'Descartado',icon:p.status==='applied'?'✓':'−'}));return root;}
+ if(p.guided)return renderGuidedProposal(root,p,inChat);
  const row=p.entry_id?state.ledger.find(r=>r.id===p.entry_id):null,titles={receive:'Recebimento a confirmar',payment:'Novo recebimento',pending:'Trabalho a receber',scheduled:'Valor programado',tickets:'Comandas do turno',start:'Iniciar turno',close:'Encerrar turno',not_received:'Pagamento ainda não entrou'};
  root.append(node('strong','',titles[p.kind]||'Confira a proposta'),node('small','muted-note','Sugestão · só entra depois da confirmação'));
  const values=node('div','proposal-values'),amounts=p.amounts?.length?p.amounts:row?[(row.amount_cents/100).toFixed(2)]:[];
@@ -43,6 +60,15 @@ function renderStructuredProposal(p){
  if(['payment','pending','scheduled'].includes(p.kind))root.append(node('small','proposal-category','Tipo de renda: '+MetaPresentation.categoryLabel(p)));
  const detail=node('div','proposal-dates');if(p.work_date)detail.append(node('span','','Trabalho '+cardDate(p.work_date)));if(p.date)detail.append(node('span','',(p.kind==='pending'||p.kind==='scheduled'?'Pagamento previsto ':'Data ')+cardDate(p.date)));if(p.start_time||p.end_time)detail.append(node('span','',p.start_time||p.end_time));if(p.fixed_amount)detail.append(node('span','','Valor fechado: '+cash(centralMoney(p.fixed_amount))));root.append(detail);
  const actions=node('div','proposal-actions');actions.append(centralButton('Confirmar',()=>applyCentralProposal(p),true),centralButton('Editar',()=>editProposalInline(root,p,amounts)),centralButton('Descartar',async()=>{try{await api('/api/discard',{id:p.id});await refresh();}catch(error){toast(error.message,true);}}));root.append(actions);return root;
+}
+// Cartão do passo a passo: no chat, o resumo de uma linha é a própria mensagem e aqui ficam só os três botões, sem limite de tempo.
+// Fora do chat (lista "Esperando você") a mensagem não está à vista: o cartão traz o resumo, para ninguém confirmar sem ver os dados.
+function renderGuidedProposal(root,p,inChat){
+ const row=p.entry_id?state.ledger.find(r=>r.id===p.entry_id):null,amounts=p.amounts?.length?p.amounts:row?[(row.amount_cents/100).toFixed(2)]:[];
+ if(!inChat)root.append(node('strong','','Registro do passo a passo'),node('p','guided-summary',MetaPresentation.guidedSummary(p,state)));
+ const actions=node('div','proposal-actions');
+ actions.append(centralButton('Confirmar lançamento',()=>applyCentralProposal(p),true),centralButton('Editar',()=>editProposalInline(root,p,amounts)),centralButton('Desfazer',async()=>{try{await api('/api/discard',{id:p.id});await refresh();}catch(error){toast(error.message,true);}}));
+ root.append(actions);return root;
 }
 // Cartão de cancelamento pedido pelo chat: mostra o lançamento atual e só cancela na confirmação. Não tem edição.
 function renderCancelProposal(root,p){

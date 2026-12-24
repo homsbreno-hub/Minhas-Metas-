@@ -128,7 +128,42 @@ async function imageData(file){if(file.size>20000000)throw Error('Essa foto é m
 $('photo-input').addEventListener('change',async e=>{const files=[...e.target.files];if(files.length+attached.length>5){toast('Envie até cinco fotos por mensagem.',true);return;}const send=$('send-chat');send.disabled=true;try{for(const file of files){const result=await api('/api/photos',{data:await imageData(file)});if(result.duplicate){toast(result.message);continue;}attached.push({id:result.id,name:file.name});}renderAttachments();}catch(err){toast(err.message,true);}finally{send.disabled=false;e.target.value='';}});
 function renderAttachments(){const list=$('attachment-list');list.replaceChildren();for(const image of attached){const chip=node('button','attachment-chip',image.name+' ×');chip.type='button';chip.setAttribute('aria-label','Remover anexo '+image.name);chip.addEventListener('click',()=>{attached=attached.filter(a=>a.id!==image.id);renderAttachments();});list.append(chip);}}
 // Reenvio do mesmo conteúdo depois de uma falha reutiliza a chave: o servidor reconhece e não cria outro cartão.
+// A chave só é reaproveitada enquanto a conversa não avança: depois de uma falha o painel é atualizado e, se a resposta anterior
+// já está lá, o mesmo texto (o botão "Hoje" de duas etapas seguidas) é uma resposta nova, com chave nova.
 let chatRetry=null;
-$('chat-form').addEventListener('submit',async e=>{e.preventDefault();if(busy)return;const input=$('message-input'),value=input.value.trim();if(!value&&!attached.length)return;busy=true;$('send-chat').disabled=true;text('sending','Analisando…');const sig=value+'|'+attached.map(a=>a.id).join(',');if(chatRetry?.sig!==sig)chatRetry={sig,key:crypto.randomUUID()};try{await api('/api/chat',{text:value,photo_ids:attached.map(a=>a.id),request_key:chatRetry.key});chatRetry=null;input.value='';attached=[];renderAttachments();await refresh();$('messages').scrollTop=$('messages').scrollHeight;}catch(err){toast(err.message,true);await refresh().catch(()=>{});}finally{busy=false;$('send-chat').disabled=false;text('sending','');}});
-refresh().catch(e=>{showSyncError(e.message);toast('Não consegui carregar o painel. '+e.message,true);$('due-list').replaceChildren(node('p','muted-note','Não foi possível carregar suas confirmações.'),centralButton('Tentar carregar novamente',()=>refresh().catch(error=>toast(error.message,true))));text('due-count','Conexão indisponível');});
-setInterval(()=>{if(!busy&&!centralBusy&&!filterDirty&&!document.querySelector('dialog[open]'))refresh().catch(()=>{});},60000);
+const chatMark=()=>MetaPresentation.chatSignature('',[],state?.messages);
+// Envia uma mensagem ao chat: o texto digitado (com as fotos anexadas) ou o valor de um botão de resposta rápida.
+async function sendChat(value,photos=[],sent=()=>{}){
+ if(busy||(!value&&!photos.length))return;busy=true;clearTimeout(assistantCloseTimer);$('send-chat').disabled=true;text('sending','Analisando…');
+ const sig=MetaPresentation.chatSignature(value,photos.map(a=>a.id),state?.messages);if(chatRetry?.sig!==sig)chatRetry={sig,key:crypto.randomUUID()};
+ try{const result=await api('/api/chat',{text:value,photo_ids:photos.map(a=>a.id),request_key:chatRetry.key});chatRetry=null;sent();await refresh();$('messages').scrollTop=$('messages').scrollHeight;
+  // "Só vim conferir": a pessoa lê o agradecimento e o painel fecha sozinho, a não ser que ela faça outra coisa no chat antes
+  // (novo envio, abrir ou fechar o painel cancelam o temporizador; se a conversa mudou, ele também não fecha).
+  if(result.close){const mark=chatMark();assistantCloseTimer=setTimeout(()=>{if(assistantOpen&&!busy&&chatMark()===mark)toggleAssistant(false);},1800);}
+ }catch(err){toast(err.message,true);await refresh().catch(()=>{});}finally{busy=false;$('send-chat').disabled=false;text('sending','');}
+}
+$('chat-form').addEventListener('submit',e=>{e.preventDefault();const input=$('message-input');sendChat(input.value.trim(),attached,()=>{input.value='';attached=[];renderAttachments();});});
+// Abertura do dia: o servidor diz se este é o primeiro acesso da conta hoje. No computador o chat abre com a conversa;
+// no celular ele fica fechado e aparece só a pré-mensagem perto do botão do chat.
+// O pedido é feito uma vez por data do painel (o controle de "uma vez por conta" é do servidor): a aba que fica aberta de um dia
+// para o outro pede de novo quando a data muda. Se o pedido falhar, a próxima atualização tenta outra vez.
+let dayOpeningDate=null,dayOpeningBusy=false;
+async function openDay(){
+ if(dayOpeningBusy||!MetaPresentation.dayOpeningDue(dayOpeningDate,state)||document.body.classList.contains('public-access')||typeof toggleAssistant!=='function')return;dayOpeningBusy=true;const day=state.date;
+ try{
+  const opening=await api('/api/day-open',{});dayOpeningDate=day;
+  // O estado do painel é lido depois da resposta: se a pessoa abriu o chat enquanto esperava, ele não é fechado na cara dela.
+  const chat=!assistantOpen?'closed':assistantRestored?'restored':'user',plan=MetaPresentation.dayOpeningPlan(opening,document.documentElement.dataset.displayMode,chat);if(!plan.show)return;
+  await refresh();
+  if(plan.openChat){
+   if(assistantOpen)$('messages').scrollTop=$('messages').scrollHeight;
+   else{const active=document.activeElement;toggleAssistant(true,false);if(active&&active!==document.body&&active.matches?.('input,textarea,select')&&!$('assistant-panel').contains(active))active.focus({preventScroll:true});}  // quem estava digitando em outro campo continua nele
+  }else{if(assistantOpen)toggleAssistant(false,false);if(typeof showOpeningTeaser==='function')showOpeningTeaser(plan.teaser,plan.teaserMs);}
+ }catch{}finally{dayOpeningBusy=false;}
+}
+refresh().then(openDay).catch(e=>{showSyncError(e.message);toast('Não consegui carregar o painel. '+e.message,true);$('due-list').replaceChildren(node('p','muted-note','Não foi possível carregar suas confirmações.'),centralButton('Tentar carregar novamente',()=>refresh().catch(error=>toast(error.message,true))));text('due-count','Conexão indisponível');});
+const panelIdle=()=>!!state&&!busy&&!centralBusy&&!filterDirty&&!document.querySelector('dialog[open]');
+setInterval(()=>{if(panelIdle())refresh().then(openDay).catch(()=>{});},60000);
+// Aba que voltou do segundo plano (celular) ou do histórico: atualiza na hora e, se o dia virou, pede a abertura do novo dia.
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&panelIdle())refresh().then(openDay).catch(()=>{});});
+window.addEventListener('pageshow',event=>{if(event.persisted&&panelIdle())refresh().then(openDay).catch(()=>{});});

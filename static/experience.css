@@ -92,3 +92,5 @@ html{scroll-padding-top:84px}button,a,input,select,textarea,summary{touch-action
 .monthly-plan summary{cursor:pointer;font-weight:600;line-height:1.5}
 .monthly-plan-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px 12px;margin-top:10px}
 .monthly-plan-row{margin:0;text-transform:capitalize}
+.quick-replies{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;white-space:normal}.quick-replies .button{min-height:44px;max-width:100%;font-size:11px;padding:8px 12px;text-align:left;white-space:normal;overflow-wrap:anywhere}.guided-summary{margin:6px 0 10px;white-space:normal;overflow-wrap:anywhere}
+.opening-teaser{display:none}

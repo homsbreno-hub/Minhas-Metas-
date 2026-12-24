@@ -256,7 +256,9 @@ class Operations:
                     db.execute('UPDATE agenda SET payload=?,revision=revision+1 WHERE id=?',(linked['before_json'],linked['entity_id']))
                     db.execute('UPDATE action_events SET undone=1 WHERE id=?',(linked['id'],))
             result=self._ledger_change(db,row,before if before is not None else {'status':'cancelled'},a['request_key'])
+            removed=self._remove_created_workplace(db,row['id']) if before is None else None
         else:
+            removed=None
             row=db.execute('SELECT * FROM agenda WHERE id=?',(event['entity_id'],)).fetchone()
             if row['revision']!=event['revision']: raise ActionValidationError('A agenda recebeu outra alteração. Confira antes de editar.')
             after=json.loads(event['after_json'])
@@ -275,7 +277,28 @@ class Operations:
             db.execute('UPDATE agenda SET payload=?,revision=revision+1 WHERE id=?',(json.dumps(restored),row['id']))
             result=self._record_change(db,'agenda',row['id'],after,restored,row['revision']+1,a['request_key'])
         db.execute('UPDATE action_events SET undone=1 WHERE id IN (?,?)',(event['id'],result['event_id']))
-        return {'undone':True}
+        return {'undone':True,**({'removed_workplace':removed} if removed else {})}
+
+    def _remove_created_workplace(self, db, entry_id):
+        """Desfazer um lançamento do passo a passo também tira o local cadastrado junto com ele, se nada mais o usa.
+
+        Devolve o nome do local removido, ou None quando não havia local criado por esse lançamento ou ele já está em uso
+        (outro lançamento ativo, turno ou agenda): nesse caso o cadastro fica.
+        """
+        key='created_workplace:'+entry_id
+        mark=db.execute('SELECT value FROM meta WHERE key=?',(key,)).fetchone()
+        if not mark: return None
+        db.execute('DELETE FROM meta WHERE key=?',(key,))
+        place=db.execute('SELECT * FROM workplaces WHERE id=?',(mark['value'],)).fetchone()
+        if not place: return None
+        if db.execute('SELECT 1 FROM shifts WHERE workplace_id=? LIMIT 1',(place['id'],)).fetchone(): return None
+        for job in db.execute('SELECT payload FROM agenda').fetchall():
+            payload=json.loads(job['payload'])
+            if payload.get('workplace_id')==place['id'] or payload.get('place')==place['name']: return None
+        for other in db.execute('SELECT * FROM ledger WHERE source=? AND id!=?',(place['name'],entry_id)).fetchall():
+            if self._effective_entry(db,other)['status']!='cancelled': return None
+        db.execute('DELETE FROM workplaces WHERE id=?',(place['id'],))
+        return place['name']
 
     def _create_agenda(self,db,a,key):
         from domain import iso_day,money,local_time,TZ
