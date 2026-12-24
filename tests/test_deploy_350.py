@@ -2,7 +2,9 @@
 de clientes e reverter.
 
 A hospedagem fictícia é o código da 3.4.0 (do commit da main em que ela é gerada, tests/versao_340.py) com uma base criada
-por esse mesmo código. Pasta temporária, dados fictícios, nada de rede e nenhum acesso à hospedagem real.
+por esse mesmo código. O código da 3.5.0 vem do commit dela (tests/versao_350.py): a raiz desta branch já tem a área de
+trabalhos e ganhos (issue #29), que é publicação posterior. Pasta temporária, dados fictícios, nada de rede e nenhum acesso
+à hospedagem real.
 """
 import ast
 import importlib
@@ -22,6 +24,7 @@ from unittest.mock import patch
 
 import test_deploy_340 as d340  # o módulo, não as classes: classes de teste importadas rodariam de novo aqui
 import versao_340
+import versao_350
 
 REPO = Path(__file__).resolve().parents[1]
 HERE = REPO / 'deploy' / 'versao-3.5.0'
@@ -71,13 +74,18 @@ def git(folder, *args):
 
 
 def make_repo(folder, change=None, extra=None):
-    """Repositório temporário com dois commits: o da 3.4.0 (código do commit da main) e o da 3.5.0 (código atual)."""
+    """Repositório temporário com dois commits: o da 3.4.0 (código do commit da main) e o da 3.5.0 (código do commit da 3.5.0
+    e scripts de publicação da raiz)."""
     versao_340.extract(folder, list(versao_340.files_340()) + ['deploy/versao-3.4.0/arquivos.py'])
     git(folder, 'init', '-q')
     git(folder, 'add', '-A')
     git(folder, '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', '3.4.0 ficticia')
     sha340 = git(folder, 'rev-parse', 'HEAD')
-    for name in list(arquivos.FILES) + list(arquivos.SCRIPT_SOURCES.values()):
+    for name in arquivos.FILES:
+        target = folder / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(versao_350.read(name))
+    for name in arquivos.SCRIPT_SOURCES.values():
         target = folder / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO / name, target)
@@ -155,7 +163,7 @@ class PackageTest(Base):
         self.assertEqual(len(payload), 43)
         for name, content in payload.items():
             self.assertEqual(arquivos.sha256(content), manifest['arquivos'][name]['sha256'])
-            self.assertEqual(content, (REPO / name).read_bytes())
+            self.assertEqual(content, versao_350.read(name))
         for name, source in arquivos.SCRIPT_SOURCES.items():
             self.assertEqual(scripts[name], (REPO / source).read_bytes())
         self.assertIn('reverter_clientes.py', scripts)
@@ -200,23 +208,28 @@ class PackageTest(Base):
                 self.assertFalse(arquivos.safe_path(name))
 
     def test_list_covers_every_module_and_file_the_app_loads(self):
-        local = {p.stem for p in REPO.glob('*.py')}
+        # Sobre o código do commit da 3.5.0: a lista dela não leva a área de trabalhos e ganhos (issue #29).
+        tree = versao_350.names()
+        source = lambda name: versao_350.read(name).decode()
+        local = {name[:-3] for name in tree if '/' not in name and name.endswith('.py')}
         needed, queue = set(), ['wsgi']
         while queue:
             module = queue.pop()
             if module in needed:
                 continue
             needed.add(module)
-            for node in ast.walk(ast.parse((REPO / (module + '.py')).read_text())):
+            for node in ast.walk(ast.parse(source(module + '.py'))):
                 names = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module] if isinstance(node, ast.ImportFrom) and node.module else []
                 queue.extend(n.split('.')[0] for n in names if n.split('.')[0] in local)
         self.assertEqual({m + '.py' for m in needed}, set(arquivos.PYTHON_FILES))
-        import cloud_app
-        import public_server
-        served = set(re.findall(r'"/[^"]+":\s*"([^"]+)"', re.search(r'allowed_files = \{[^}]+\}', (REPO / 'server.py').read_text())[0]))
-        served |= {name for name, kind in cloud_app.PUBLIC_ASSETS.values()} | set(cloud_app.CLOUD_ASSETS.values()) | set(public_server.FILES.values())
+        values = lambda name, variable: next(ast.literal_eval(node.value) if isinstance(node.value, ast.Dict) else ast.literal_eval(node.value.generators[0].iter)
+                                             for node in ast.parse(source(name)).body
+                                             if isinstance(node, ast.Assign) and getattr(node.targets[0], 'id', None) == variable)
+        served = set(re.findall(r'"/[^"]+":\s*"([^"]+)"', re.search(r'allowed_files = \{[^}]+\}', source('server.py'))[0]))
+        served |= {name for name, kind in values('cloud_app.py', 'PUBLIC_ASSETS').values()} | set(values('cloud_app.py', 'CLOUD_ASSETS').values())
+        served |= set(values('public_server.py', 'FILES'))
         served |= {'landing.html', 'entrar.html', 'index.html'}
-        existing = {str(p.relative_to(REPO / 'static')) for p in (REPO / 'static').rglob('*') if p.is_file()}
+        existing = {name[len('static/'):] for name in tree if name.startswith('static/')}
         self.assertEqual({'static/' + n for n in served & existing}, set(arquivos.STATIC_FILES))
 
     def test_financial_summary_compares_workplaces_by_the_340_columns(self):
