@@ -1,5 +1,13 @@
 # Histórico de versões
 
+## 3.6.0 (não publicada)
+
+Parte da 3.5.0 publicada (commit `4caafd9`) e não muda o banco. Como publicar e como voltar atrás: `deploy/versao-3.6.0/ROTEIRO.md`. Pré-requisito: a issue #30 na `main`.
+
+- **#30 Início no computador.** Muda só `static/display-mode.css` e `static/display-mode.js`.
+- **Publicação:** pacote próprio em `deploy/versao-3.6.0/` (43 arquivos, nenhum novo). O gerador exige o commit da 3.5.0 igual ao de `deploy/versao-3.5.0/publicacao.json` e recusa uma `main` em que nenhum arquivo mude. O instalador confere que o código no ar é o do pacote 3.5.0 e que a base está no esquema dela, ensaia a versão nova numa cópia do banco e exige tabelas financeiras e esquema idênticos, sem backup novo (sinal de migração). Se a volta automática do código falhar (disco cheio), ele lista os arquivos que ficaram na versão nova e indica o `reverter.py`; morto antes da conferência final, ele a refaz na execução seguinte (marcador `instalacao-em-andamento.json`). O gerador recusa uma lista da pasta de trabalho diferente da do commit. A reversão é só do código.
+- **Testes:** `tests/test_deploy_360.py`, com o código da 3.5.0 lido do commit publicado (`tests/versao_350.py`), inclui o ensaio 3.5.0 → 3.6.0 → reversão numa pasta que imita `/home/Behoms/metas`.
+
 ## 3.5.0 (publicada em 24/12/2026)
 
 Publicada às 15h31 (Brasília), commit `4caafd9`. Registro em `deploy/versao-3.5.0/publicacao.json`.
