@@ -171,9 +171,361 @@ html[data-display-mode="mobile"] .goal-ring svg{display:block;width:88px;height:
 html[data-display-mode="mobile"] .goal-ring>div{inset:auto 0 auto;top:0;height:88px}
 html[data-display-mode="mobile"] .goal-ring strong{font-size:17px;line-height:1.2;letter-spacing:-.4px;white-space:nowrap}
 html[data-display-mode="mobile"] .goal-ring span{position:absolute;top:93px;left:0;width:100%;max-width:none;font-size:10px;line-height:1.3;white-space:nowrap;text-align:center}
+
+/* Issue #25: conforto no celular. Tudo abaixo vale só em html[data-display-mode="mobile"]; o computador não muda. */
+/* Base */
+/* M25-03: o fim da página encosta na barra de navegação (8 + 48 + área segura), sem faixa vazia; o aviso fica logo acima dela. */
+html[data-display-mode="mobile"] body{padding-bottom:calc(64px + max(8px,env(safe-area-inset-bottom)))}
+html[data-display-mode="mobile"] .toast{bottom:calc(68px + max(8px,env(safe-area-inset-bottom)))}
+/* M25-07: piso de leitura. Apoio com 12 px ou mais, leitura com 14 px ou mais. */
+html[data-display-mode="mobile"] .eyebrow{font-size:12px;letter-spacing:1.2px;line-height:1.4}
+/* Cabeçalho */
+/* M25-06: os controles ganham cara de botão e a contagem de pendências usa as cores de "confirmações". As duas linhas da issue #7 ficaram só na consulta pública; no painel do dono o cabeçalho tem uma linha (escopo extra, no fim do arquivo). */
+html[data-display-mode="mobile"] .topbar{padding-top:max(12px,env(safe-area-inset-top))}
+html[data-display-mode="mobile"] .topbar .brand{min-height:44px}
+html[data-display-mode="mobile"] .top-actions #pending-badge{background:var(--color-confirmed-soft);color:var(--color-confirmed-text);border-color:transparent;border-radius:var(--radius-pill)}
+html[data-display-mode="mobile"] body[data-view="confirmations"] .top-actions #pending-badge{background:var(--color-confirmed-text);color:var(--color-surface)}
+/* Navegação inferior */
+/* M25-04: rótulos de 12 px em uma linha; a aba ativa continua marcada mesmo com o "hover" preso depois do toque. */
+html[data-display-mode="mobile"] .view-nav button{font-size:12px;line-height:1.3;padding:5px 2px}
+html[data-display-mode="mobile"] .view-nav>[data-open-view]{white-space:nowrap;overflow-wrap:normal}
+html[data-display-mode="mobile"] .view-nav button:hover{background:transparent}
+html[data-display-mode="mobile"] .view-nav button.active,html[data-display-mode="mobile"] .view-nav button.active:hover{background:var(--color-received-soft);color:var(--color-received-text);font-weight:600}
+/* M25-27: com o teclado aberto sobre um campo de digitação da página (simulação, valor de um registro), a barra sai da frente e volta quando o campo perde o foco. Só vale com a tela encolhida pelo teclado; listas e datas não abrem teclado e ficam de fora. Em navegador sem :has() a regra é ignorada. */
+html[data-display-mode="mobile"][data-compact-viewport="true"] body:has(main :is(input:not(:is([type=checkbox],[type=radio],[type=date],[type=month],[type=time])),textarea):focus) .view-nav,html[data-display-mode="mobile"][data-compact-viewport="true"] body:has(main :is(input:not(:is([type=checkbox],[type=radio],[type=date],[type=month],[type=time])),textarea):focus) .top-actions #quick-add{display:none}
+/* Herói */
+/* M25-07 */
+html[data-display-mode="mobile"] .command-room .eyebrow{font-size:12px;letter-spacing:1.2px}
+html[data-display-mode="mobile"] .command-numbers>span:first-child{font-size:12px;letter-spacing:.8px}
+html[data-display-mode="mobile"] .command-goal small{font-size:12px}
+html[data-display-mode="mobile"] .command-room p#hero-action-plan{font-size:14px;line-height:1.6;margin:8px 0}
+html[data-display-mode="mobile"] .command-progress{grid-template-columns:minmax(0,1fr) 112px;column-gap:8px}
+html[data-display-mode="mobile"] .goal-ring{width:112px}
+html[data-display-mode="mobile"] .goal-ring span{font-size:12px}
+/* M25-08: na consulta pública a próxima ação sobe para logo depois dos números (display-mode.js). No painel do dono vale a ordem do escopo extra, no fim do arquivo. */
+html[data-display-mode="mobile"] .command-room p#context-phrase{margin:8px 0 12px}
+html[data-display-mode="mobile"] .next-step{margin-top:14px}
+html[data-display-mode="mobile"] .command-sprint{margin-top:16px}
+html[data-display-mode="mobile"] .mobile-goal-details{margin-top:4px}
+/* Início */
+/* M25-07 */
+html[data-display-mode="mobile"] .status-key{gap:8px}
+html[data-display-mode="mobile"] .status-key .pill{font-size:12px;padding:4px 10px}
+html[data-display-mode="mobile"] .achievement-badge strong{font-size:15px;line-height:1.4}
+html[data-display-mode="mobile"] .achievement-badge .badge-state{font-size:12px}
+html[data-display-mode="mobile"] .milestone-step{font-size:12px;padding:8px 12px}
+html[data-display-mode="mobile"] .composition summary{font-size:14px}
+/* M25-21: cada linha recolhível do histórico é um alvo de 44 px (o respiro em volta diminui na mesma medida); "Encerrar meta" ocupa a largura do cartão; conquista com o símbolo ao lado do texto; contagem de dias e alvo da meta alinhados à esquerda; na composição o valor fica sempre à direita. */
+html[data-display-mode="mobile"] .monthly-history{padding:6px 0}
+html[data-display-mode="mobile"] .monthly-history summary{min-height:44px;padding:10px 0;box-sizing:border-box}
+html[data-display-mode="mobile"] .monthly-history[open]{padding-bottom:12px}
+html[data-display-mode="mobile"] .closing-panel>.button{display:flex;justify-content:center;width:100%;margin:12px 0 0}
+html[data-display-mode="mobile"] .closing-panel>.button+.monthly-history{margin-top:16px}
+html[data-display-mode="mobile"] .achievement-badge{display:grid;grid-template-columns:28px minmax(0,1fr);column-gap:12px;row-gap:2px;align-items:start;padding:14px 16px}
+html[data-display-mode="mobile"] .achievement-badge>.badge-symbol{grid-column:1;grid-row:1/span 3;align-self:center;font-size:22px}
+html[data-display-mode="mobile"] .achievement-badge>:not(.badge-symbol){grid-column:2}
+html[data-display-mode="mobile"] .journey-count{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:14px 16px}
+html[data-display-mode="mobile"] .journey-count span{max-width:none;text-align:left;margin:0}
+html[data-display-mode="mobile"] .goal-journey>.button{margin-top:0;padding:8px 12px;justify-self:start}
+html[data-display-mode="mobile"] .progress-caption{flex-direction:column;align-items:flex-start;gap:2px}
+html[data-display-mode="mobile"] .legend{flex-direction:row;flex-wrap:wrap;justify-content:flex-start;gap:4px 18px}
+html[data-display-mode="mobile"] #year-details .data-line{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:4px 12px}
+html[data-display-mode="mobile"] #year-details .data-line>.composition-actions{grid-column:1/-1}
+/* M25-22: na consulta pública os históricos vêm depois da meta do mês e do objetivo maior; no painel do dono ficam recolhidos (escopo extra). Nos dois casos display-mode.js move os painéis e o espaço entre cartões é o da grade. */
+html[data-display-mode="mobile"] .closing-panel{margin-top:0}
+/* Agenda */
+/* M25-01: o título longo de um trabalho quebra dentro do cartão em vez de alargar a página; valores em R$ seguem em uma linha. */
+html[data-display-mode="mobile"] .data-line>div:first-child{min-width:0;max-width:100%}
+html[data-display-mode="mobile"] .schedule-row>div:first-child>b{white-space:normal;overflow-wrap:anywhere}
+/* M25-07 */
+html[data-display-mode="mobile"] .agenda-estimate b{font-size:14px}
+/* M25-16: "Iniciar turno" (ou "Encerrar turno") e "+ Agendar freelance" ocupam a largura do cartão; em "Próximos freelances" o valor fica à direita, na altura do título. */
+html[data-display-mode="mobile"] .section-title>#shift-button,html[data-display-mode="mobile"] .section-title>#schedule-job{flex:1 1 100%;width:100%;min-height:48px;text-align:center}
+html[data-display-mode="mobile"] #upcoming-jobs .data-line{flex-wrap:nowrap;align-items:flex-start}
+html[data-display-mode="mobile"] #upcoming-jobs .data-line>span{flex:1 1 0;min-width:0}
+html[data-display-mode="mobile"] #upcoming-jobs .data-line>b{flex:0 0 auto;font-size:16px;line-height:1.3}
+/* M25-23: sem turno em andamento, a regra de cálculo fica recolhida numa linha (display-mode.js); os títulos das duas listas usam o mesmo tamanho e peso; a possibilidade tracejada não encosta no item seguinte. */
+html[data-display-mode="mobile"] .mobile-shift-help summary{display:flex;align-items:center;gap:8px;min-height:44px;font-size:14px;color:var(--color-muted);cursor:pointer;list-style:none}
+html[data-display-mode="mobile"] .mobile-shift-help summary::-webkit-details-marker{display:none}
+html[data-display-mode="mobile"] .mobile-shift-help summary:before{content:'＋';font-size:18px}
+html[data-display-mode="mobile"] .mobile-shift-help[open] summary:before{content:'−'}
+html[data-display-mode="mobile"] .mobile-shift-help .muted-note{margin:4px 0 0}
+html[data-display-mode="mobile"] #upcoming-jobs .data-line>span{font-weight:600;font-size:16px;line-height:1.35}
+html[data-display-mode="mobile"] #upcoming-jobs .data-line>span>small{font-weight:400;font-size:14px}
+html[data-display-mode="mobile"] .schedule-row>div:first-child>b{font-size:16px;line-height:1.35}
+html[data-display-mode="mobile"] .schedule-row[data-status="estimated"]{margin-bottom:8px}
+/* Um fio separa os trabalhos lançados ("Próximos freelances") dos itens da agenda logo abaixo, como entre os itens da agenda. */
+html[data-display-mode="mobile"] #upcoming-jobs>.data-line{border-bottom:1px solid var(--color-line-subtle);padding-bottom:16px;margin-bottom:4px}
+/* Registros */
+/* M25-02: o menu "•••" e os formulários que o substituem abrem abaixo das ações, na largura do cartão, sempre dentro da tela. Ficam no fluxo da página: empurram o lançamento seguinte em vez de cobri-lo; com o menu aberto o "•••" passa para a linha dele, logo acima das opções. */
+html[data-display-mode="mobile"] .record-menu{position:static}
+html[data-display-mode="mobile"] .record-menu[open]{flex:1 1 100%;min-width:0}
+html[data-display-mode="mobile"] .record-menu[open]>summary{width:fit-content}
+html[data-display-mode="mobile"] .record-popover,html[data-display-mode="mobile"] .record-popover+.inline-confirm{position:static;width:auto;margin-top:8px;box-shadow:none}
+html[data-display-mode="mobile"] .record-popover+.inline-confirm input{flex:1 1 100%;width:auto}
+/* M25-07 */
+html[data-display-mode="mobile"] .record-description strong{font-size:16px;line-height:1.4;overflow-wrap:anywhere}
+html[data-display-mode="mobile"] .record-month>summary{font-size:15px;line-height:1.4;padding:8px 0}
+/* Antes de cada mês fica um só fio: o do próprio mês (o do último lançamento acima dele fica transparente). */
+html[data-display-mode="mobile"] .record-row:has(+.record-month),html[data-display-mode="mobile"] .record-month>.record-row:last-child{border-bottom-color:transparent}
+/* M25-13: os filtros ficam recolhidos numa linha (display-mode.js move o formulário para dentro); os totais aparecem na primeira dobra e a legenda abaixo diz o recorte ativo. */
+html[data-display-mode="mobile"] .mobile-filter-details{border:1px solid var(--color-line);border-radius:var(--radius-control);margin-top:12px}
+html[data-display-mode="mobile"] .mobile-filter-details>summary{display:flex;align-items:center;justify-content:space-between;min-height:48px;padding:0 14px;font-size:14px;font-weight:600;cursor:pointer;list-style:none}
+html[data-display-mode="mobile"] .mobile-filter-details>summary::-webkit-details-marker{display:none}
+html[data-display-mode="mobile"] .mobile-filter-details>summary:after{content:'＋';font-size:18px;color:var(--color-muted)}
+html[data-display-mode="mobile"] .mobile-filter-details[open]>summary:after{content:'−'}
+html[data-display-mode="mobile"] .mobile-filter-details>form{padding:0 14px 14px}
+/* M25-14: valor e selo na mesma linha, alinhados à esquerda com o nome; "Recebi" é o botão largo do cartão. */
+html[data-display-mode="mobile"] .record-row{gap:8px;padding:16px 0}
+html[data-display-mode="mobile"] .record-value{flex-direction:row;flex-wrap:wrap;align-items:center;justify-content:flex-start;gap:6px 12px}
+html[data-display-mode="mobile"] .record-value>strong{font-size:20px;line-height:1.4;white-space:nowrap}
+html[data-display-mode="mobile"] .record-value .status-chip{max-width:100%}
+html[data-display-mode="mobile"] .record-actions>.button.primary{min-height:48px;font-size:15px}
+/* Análises */
+/* M25-17: o resultado da simulação fica logo abaixo do campo; os atalhos vêm depois, com os desativados no fim. Só a ordem visual muda. */
+html[data-display-mode="mobile"] .analysis-panel{display:flex;flex-direction:column}
+html[data-display-mode="mobile"] .analysis-panel>.field{margin-top:0}
+html[data-display-mode="mobile"] .analysis-panel>#simulation-error{order:1}
+html[data-display-mode="mobile"] .analysis-panel>.simulation-result{order:2;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:12px 14px}
+html[data-display-mode="mobile"] .simulation-result>span{gap:2px;line-height:1.4;justify-content:space-between}
+html[data-display-mode="mobile"] .simulation-result b{font-size:clamp(15px,4.4vw,18px);white-space:nowrap}
+html[data-display-mode="mobile"] .analysis-panel>.simulation-shortcuts{order:3}
+html[data-display-mode="mobile"] .analysis-panel>.simulation-advanced{order:4;margin-top:0}
+html[data-display-mode="mobile"] .analysis-panel .input-prefix{max-width:none}
+html[data-display-mode="mobile"] #simulation{scroll-margin-block:96px 200px}
+html[data-display-mode="mobile"] .simulation-shortcuts .button:disabled{order:2}
+/* M25-18: cada fonte em duas colunas (nome à esquerda, valor à direita) e o resumo com rótulo e número na mesma linha. */
+html[data-display-mode="mobile"] .source-row{grid-template-columns:minmax(0,1fr) auto;column-gap:12px;align-items:start;padding:14px 0;min-height:0}
+html[data-display-mode="mobile"] .source-row>div{gap:2px;min-width:0}
+html[data-display-mode="mobile"] .source-row strong{line-height:1.3}
+html[data-display-mode="mobile"] .source-row small{line-height:1.45}
+html[data-display-mode="mobile"] .source-row>div:last-child{align-items:flex-end;text-align:right}
+html[data-display-mode="mobile"] .source-row>div:last-child strong{font-size:16px;white-space:nowrap}
+html[data-display-mode="mobile"] .income-split{gap:10px;padding:14px 16px}
+html[data-display-mode="mobile"] .income-split>div{flex-direction:row;justify-content:space-between;align-items:baseline;gap:12px}
+html[data-display-mode="mobile"] .income-split strong{font-size:18px;white-space:nowrap}
+/* M25-20: o gráfico do celular é desenhado em outra escala (analysis.js), com rótulos de 14 unidades e traços proporcionais. */
+html[data-display-mode="mobile"] .evolution-chart>svg{min-height:0;height:auto;margin-top:12px}
+html[data-display-mode="mobile"] .chart-axis{font-size:14px}
+html[data-display-mode="mobile"] .chart-realized,html[data-display-mode="mobile"] .chart-planned{stroke-width:2.5}
+html[data-display-mode="mobile"] .chart-goal{stroke-width:1.5;stroke-dasharray:5 4}
+/* M25-19: o ritmo é o número principal do painel e "Felhen a receber" vira uma linha; os trechos da barra de fontes ganham um fio de separação; a legenda do gráfico fica em linha e a tabela de valores mostra que abre. */
+html[data-display-mode="mobile"] .analysis-grid>div:first-child strong{font-size:clamp(26px,7.4vw,30px);line-height:1.25}
+html[data-display-mode="mobile"] .analysis-grid>div:nth-child(2){display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px;align-items:baseline;padding:12px 0}
+html[data-display-mode="mobile"] .analysis-grid>div:nth-child(2) strong{grid-column:2;grid-row:1;font-size:18px;margin:0;white-space:nowrap}
+html[data-display-mode="mobile"] .analysis-grid>div:nth-child(2) small{grid-column:1/-1}
+html[data-display-mode="mobile"] .source-bar>span+span{box-shadow:inset 2px 0 0 var(--color-surface)}
+html[data-display-mode="mobile"] .evolution-chart .legend{margin-top:8px}
+html[data-display-mode="mobile"] .evolution-chart .legend .muted-note{margin-top:0}
+html[data-display-mode="mobile"] .chart-table>summary{gap:8px;list-style:none;font-weight:600;color:var(--color-text)}
+html[data-display-mode="mobile"] .chart-table>summary::-webkit-details-marker{display:none}
+html[data-display-mode="mobile"] .chart-table>summary:before{content:'＋';font-size:18px}
+html[data-display-mode="mobile"] .chart-table[open]>summary:before{content:'−'}
+html[data-display-mode="mobile"] .chart-table td,html[data-display-mode="mobile"] .chart-table th{padding:10px 6px;vertical-align:top}
+html[data-display-mode="mobile"] .chart-table td:first-child{white-space:nowrap}
+html[data-display-mode="mobile"] .chart-table td:nth-child(n+2),html[data-display-mode="mobile"] .chart-table th:nth-child(n+2){text-align:right;font-variant-numeric:tabular-nums}
+/* Ajustes */
+/* M25-25: "Locais de trabalho" abre a tela, depois as preferências e por último o histórico importado (só a ordem visual muda). Em cada local o valor fica no canto direito; o cadastro vai para baixo da lista, na largura do cartão; as opções com caixa respondem ao toque na linha inteira. */
+html[data-display-mode="mobile"] .dashboard>.experience-settings{order:1}
+html[data-display-mode="mobile"] .dashboard>section:has(#view-history){order:2}
+html[data-display-mode="mobile"] #places .data-line{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:4px 12px;padding:14px 0}
+html[data-display-mode="mobile"] #places .data-line>span{grid-column:1;font-size:16px;font-weight:600;overflow-wrap:anywhere}
+html[data-display-mode="mobile"] #places .data-line>span>small{font-weight:400}
+html[data-display-mode="mobile"] #places .data-line>b{grid-column:2;max-width:150px;white-space:normal;text-align:right;line-height:1.4}
+html[data-display-mode="mobile"] #places .data-line>.company-insight{grid-column:1/-1;margin-top:2px}
+html[data-display-mode="mobile"] section.panel:has(>#places){display:flex;flex-direction:column}
+html[data-display-mode="mobile"] section.panel:has(>#places)>.section-title{display:contents}
+html[data-display-mode="mobile"] section.panel:has(>#places) h3{font-size:23px;line-height:1.3;letter-spacing:-.6px}
+html[data-display-mode="mobile"] #places{order:1;margin-top:8px}
+html[data-display-mode="mobile"] #new-place{order:2;width:100%;min-height:48px;margin-top:12px}
+html[data-display-mode="mobile"] .experience-settings{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+html[data-display-mode="mobile"] .experience-settings>.eyebrow{margin-bottom:-6px}
+html[data-display-mode="mobile"] .setting-toggle{min-height:48px;padding:8px 0;gap:12px;font-size:16px;border-bottom:1px solid var(--color-line-subtle)}
+html[data-display-mode="mobile"] .setting-toggle input{width:24px;height:24px;flex-shrink:0;margin:0}
+/* Confirmações */
+/* M25-15: sem moldura dentro de moldura; nome à esquerda e valor à direita; a ação principal ocupa a largura do cartão e as demais ficam em duas colunas iguais. */
+html[data-display-mode="mobile"] .confirmation-center{padding:4px 0 0;border:0;border-radius:0;background:transparent;box-shadow:none}
+html[data-display-mode="mobile"] .confirmation-center>.section-title,html[data-display-mode="mobile"] .confirmation-center>.muted-note{padding-inline:4px}
+html[data-display-mode="mobile"] .confirmation-center>.section-title{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 10px}
+html[data-display-mode="mobile"] .confirmation-center>.section-title>div{display:contents}
+html[data-display-mode="mobile"] .confirmation-center>.section-title .eyebrow{grid-column:1/-1}
+html[data-display-mode="mobile"] .confirmation-grid{gap:12px}
+html[data-display-mode="mobile"] .confirmation-card{padding:18px;box-shadow:var(--shadow-card)}
+html[data-display-mode="mobile"] .confirmation-head{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:4px 12px}
+html[data-display-mode="mobile"] .confirmation-head>strong:first-child{overflow-wrap:anywhere}
+html[data-display-mode="mobile"] .confirmation-value{text-align:right;white-space:nowrap}
+html[data-display-mode="mobile"] .confirmation-card .payment-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:4px}
+html[data-display-mode="mobile"] .confirmation-card .payment-actions>.button.primary{grid-column:1/-1;min-height:52px;font-size:16px}
+html[data-display-mode="mobile"] .confirmation-card .payment-actions>.button.primary+.button{grid-column:1/-1}
+html[data-display-mode="mobile"] .confirmation-card .payment-actions>.button:last-child:nth-child(odd){grid-column:1/-1}
+html[data-display-mode="mobile"] .confirmation-card .proposal-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:16px}
+html[data-display-mode="mobile"] .confirmation-card .proposal-actions>.button.primary{grid-column:1/-1;min-height:48px;font-size:16px}
+html[data-display-mode="mobile"] .mini-number strong{font-size:18px}
+/* A proposta do assistente começa no mesmo respiro dos cartões de pagamento. */
+html[data-display-mode="mobile"] .confirmation-card>small.muted-note:first-child{margin-top:0}
+/* Diálogos e formulários */
+/* M25-09: no iPhone a lista de opções tem a mesma altura dos outros campos; a seta é desenhada aqui porque a aparência nativa sai. */
+html[data-display-mode="mobile"] select{-webkit-appearance:none;appearance:none;min-height:48px;padding-right:40px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8' fill='none' stroke='%2374877b' stroke-width='2'%3E%3Cpath d='M1 1.5l5 5 5-5'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 14px center;background-size:12px 8px}
+/* M25-10: título com o "×" e botão principal ficam à vista enquanto o formulário rola. A folha usa a cor padrão do navegador (Canvas), nos dois temas; as faixas fixas repetem essa cor. As distâncias negativas levam o título até a borda da folha (o preenchimento dela é 24 px). */
+html[data-display-mode="mobile"] dialog:not(.celebration-dialog){scroll-padding-bottom:104px}
+html[data-display-mode="mobile"] dialog:not(.celebration-dialog) .dialog-heading{position:sticky;top:-24px;z-index:3;background:Canvas;margin:-24px -20px 12px;padding:16px 20px 8px}
+html[data-display-mode="mobile"] dialog:not(.celebration-dialog)>form>button.full[type="submit"]{position:sticky;bottom:0;z-index:2;min-height:52px;box-shadow:0 -12px 12px -4px Canvas,0 40px 0 0 Canvas}
+/* M25-11: a folha sobe junto com o teclado (mesmas variáveis do chat). */
+html[data-display-mode="mobile"] dialog:not(.celebration-dialog){bottom:var(--owner-viewport-bottom,0px);max-height:min(92dvh,calc(var(--owner-viewport-height,100dvh) - 12px))}
+/* Com o teclado aberto sobra pouca altura: título e botão voltam a rolar com o formulário. */
+html[data-display-mode="mobile"][data-compact-viewport="true"] dialog:not(.celebration-dialog) .dialog-heading,html[data-display-mode="mobile"][data-compact-viewport="true"] dialog:not(.celebration-dialog)>form>button.full[type="submit"]{position:static;box-shadow:none}
+/* M25-26: a folha do "+" mostra só as ações de registro (as duas telas de "Explorar" já estão na barra de navegação); os campos lado a lado do computador, empilhados aqui, seguem o fluxo dos demais e ficam com o mesmo espaço entre eles. */
+html[data-display-mode="mobile"] #quick-add-dialog .quick-actions>.eyebrow,html[data-display-mode="mobile"] #quick-add-dialog .quick-actions>.eyebrow~.button{display:none}
+html[data-display-mode="mobile"] dialog .form-grid{display:block}
+/* Chat */
+/* M25-07 */
+html[data-display-mode="mobile"] .mini-number span{font-size:14px;line-height:1.4}
+html[data-display-mode="mobile"] .proposal-dates{font-size:14px;line-height:1.5;gap:4px 14px}
+html[data-display-mode="mobile"] .message-date{font-size:12px}
+/* M25-12: abrir o chat pelo cabeçalho leva o foco ao painel, sem subir o teclado (display-mode.js). */
+html[data-display-mode="mobile"] #assistant-panel:focus{outline:none}
+/* M25-26: "×" do chat com 44 px e fundo; campo de mensagem sem alça de redimensionar; "Enviar" maior e afastado do campo. */
+html[data-display-mode="mobile"] .chat-header #close-assistant{font-size:22px;line-height:1;width:44px;height:44px;padding:0;margin-left:8px;border-radius:50%;background:var(--color-surface-soft);flex-shrink:0}
+html[data-display-mode="mobile"] #message-input{resize:none}
+/* O campo de mensagem tem contorno mesmo sem foco (o chat não foca o campo ao abrir). O ponto do cabeçalho é só decorativo (não muda com a conexão; o estado está escrito no subtítulo) e sai no celular; o título ocupa o espaço até o "×". */
+html[data-display-mode="mobile"] .chat-composer textarea{border:1px solid var(--color-control-border);border-radius:var(--radius-control);padding:10px 12px;background:var(--color-surface)}
+html[data-display-mode="mobile"] .chat-header>div{flex:1 1 auto;min-width:0}
+html[data-display-mode="mobile"] .chat-header .online-dot{display:none}
+html[data-display-mode="mobile"][data-compact-viewport="true"] #message-input{height:60px;min-height:60px}
+html[data-display-mode="mobile"] .composer-actions{margin-top:8px;gap:8px}
+html[data-display-mode="mobile"] .composer-actions #send-chat{min-height:48px;min-width:96px;padding-inline:16px;font-size:16px}
+html[data-display-mode="mobile"] #messages .structured-proposal .proposal-actions{gap:10px}
+/* A partir de 360 px */
+@media(min-width:360px){
+/* M25-05: o "+" fica ancorado dentro da barra de navegação, numa sexta coluna reservada; não cobre conteúdo. Abaixo de 360 px ele continua no cabeçalho. */
+html[data-display-mode="mobile"] body:not(.public-access) .view-nav{grid-template-columns:repeat(5,minmax(0,1fr)) 52px}
+/* O "+" encosta na borda direita da sexta coluna: a folga que sobra fica entre ele e a última aba (4 px em 360, 8 px a partir de 375). */
+html[data-display-mode="mobile"] body:not(.public-access) .top-actions #quick-add{position:fixed;right:max(4px,calc(50% - 236px));bottom:max(8px,env(safe-area-inset-bottom));width:48px;height:48px;min-height:48px;padding:0;border-radius:var(--radius-control);font-size:24px;line-height:1;z-index:36}
+/* M25-14: "Recebi" cresce até ocupar o espaço livre da primeira linha de ações. */
+html[data-display-mode="mobile"] .record-actions>.button.primary{flex:1 1 120px}
+/* M25-06 */
+html[data-display-mode="mobile"] .top-actions #open-assistant,html[data-display-mode="mobile"] .top-actions #pending-badge{font-size:14px;padding-inline:12px}
+html[data-display-mode="mobile"] .top-actions #open-assistant{border-color:var(--color-line);background:var(--color-surface);border-radius:var(--radius-pill)}
+}
+@media(min-width:375px){
+html[data-display-mode="mobile"] body:not(.public-access) .view-nav{grid-template-columns:repeat(5,minmax(0,1fr)) 56px}
+}
+/* Abaixo de 360 px */
+@media(max-width:359px){
+/* M25-17: sem largura para dois valores lado a lado, o resultado da simulação volta a uma coluna. */
+html[data-display-mode="mobile"] .analysis-panel>.simulation-result{grid-template-columns:minmax(0,1fr)}
+}
+/* Até 380 px */
+@media(max-width:380px){
+/* M25-24: em "Ganhos por empresa" o nome ocupa a linha inteira e os valores ficam abaixo, à direita. */
+html[data-display-mode="mobile"] .company-result{flex-wrap:wrap;gap:6px 16px}
+html[data-display-mode="mobile"] .company-result>div:first-child{flex:1 1 100%}
+html[data-display-mode="mobile"] .company-values{max-width:none;margin-left:auto}
+/* M25-21: em tela estreita a conquista com valor longo (duas linhas de detalhe) continua com até 100 px. */
+html[data-display-mode="mobile"] .achievement-badge{grid-template-columns:24px minmax(0,1fr);column-gap:10px;row-gap:0;padding:10px 14px}
+html[data-display-mode="mobile"] .achievement-badge small{line-height:1.45}
+}
+/* Escopo extra (decisões do dono em 24/12/2026): Início na opção B, cabeçalho em uma linha e confirmação antes de sair ou descartar. Substitui M25-06 (duas linhas), M25-08 e M25-22 (ordem do Início) no painel do dono. A consulta pública (body.public-access) não tem "Sair" nem aba de ajustes e fica como estava. */
+/* Cabeçalho em uma linha: marca, chat e pendentes. "Sair" e o alternador vão para "Empresas e ajustes" (display-mode.js). */
+html[data-display-mode="mobile"] body:not(.public-access) .topbar{display:flex;flex-wrap:nowrap;align-items:center;gap:10px}
+html[data-display-mode="mobile"] body:not(.public-access) .topbar .brand{flex:1 1 auto;min-width:0}
+html[data-display-mode="mobile"] body:not(.public-access) .topbar .brand>.brand-greeting{min-width:0;overflow:hidden}
+html[data-display-mode="mobile"] body:not(.public-access) .topbar .brand>.brand-greeting strong{overflow:hidden;text-overflow:ellipsis}
+html[data-display-mode="mobile"] body:not(.public-access) .top-actions{flex:0 0 auto;flex-wrap:nowrap}
+html[data-display-mode="mobile"] body:not(.public-access) .top-actions #open-assistant,html[data-display-mode="mobile"] body:not(.public-access) .top-actions #pending-badge{white-space:nowrap}
+html[data-display-mode="mobile"] body:not(.public-access) .top-actions #pending-badge{margin-left:0}
+/* Início, bloco 1: a meta geral. Anel grande no centro; abaixo o valor garantido, quanto falta, o alvo e os dias até o prazo. A meta do mês e a próxima ação saem do herói: são os blocos seguintes. */
+html[data-display-mode="mobile"] body:not(.public-access) .command-room .command-sprint,html[data-display-mode="mobile"] body:not(.public-access) .command-room .next-step{display:none}
+/* O herói cabe numa dobra junto com o título e o total de "A receber agora" (390 x 780, detalhes fechados): respiros menores e anel de 128 a 140 px. */
+html[data-display-mode="mobile"] body:not(.public-access) .command-room{padding-block:16px;margin-bottom:16px}
+html[data-display-mode="mobile"] body:not(.public-access) .command-room p#context-phrase{margin:6px 0 8px}
+html[data-display-mode="mobile"] body:not(.public-access) .command-progress{grid-template-columns:minmax(0,1fr);gap:2px;justify-items:center;text-align:center}
+html[data-display-mode="mobile"] body:not(.public-access) .goal-ring{--ring:clamp(128px,34vw,140px);grid-column:1;grid-row:1;width:var(--ring);height:calc(var(--ring) + 22px);margin-bottom:4px}
+html[data-display-mode="mobile"] body:not(.public-access) .goal-ring svg{width:var(--ring);height:var(--ring)}
+html[data-display-mode="mobile"] body:not(.public-access) .goal-ring>div{height:var(--ring)}
+html[data-display-mode="mobile"] body:not(.public-access) .goal-ring strong{font-size:calc(var(--ring)*.18);letter-spacing:-1px}
+html[data-display-mode="mobile"] body:not(.public-access) .goal-ring span{top:calc(var(--ring) + 4px);font-size:13px}
+html[data-display-mode="mobile"] body:not(.public-access) .goal-ring circle{stroke-width:9}
+html[data-display-mode="mobile"] body:not(.public-access) .command-numbers>span:first-child{grid-column:1;grid-row:2}
+html[data-display-mode="mobile"] body:not(.public-access) .command-room h1#hero-guaranteed{grid-column:1;grid-row:3;font-size:clamp(30px,9.4vw,40px);margin:0 0 2px}
+html[data-display-mode="mobile"] body:not(.public-access) .command-numbers>.hero-gap{grid-column:1;grid-row:4;max-width:310px;margin:0 0 4px;font-size:15px;line-height:1.5;color:var(--color-inverse)}
+html[data-display-mode="mobile"] body:not(.public-access) .command-goal{grid-column:1;grid-row:5;flex-direction:row;flex-wrap:wrap;justify-content:center;align-items:baseline;gap:0 8px}
+html[data-display-mode="mobile"] body:not(.public-access) .goal-countdown{grid-column:1;grid-row:6;justify-content:center}
+html[data-display-mode="mobile"] body:not(.public-access) .goal-countdown>div{justify-content:center}
+/* O prazo fica logo abaixo da contagem de dias, que é o que ele explica (fora de "Detalhes da meta" ele não fica solto). */
+html[data-display-mode="mobile"] body:not(.public-access) .goal-countdown>#hero-goal-deadline{flex-basis:100%;margin:0;font-size:13px;line-height:1.4;text-align:center;color:var(--color-inverse-muted)}
+html[data-display-mode="mobile"] body:not(.public-access) .mobile-goal-details{margin-top:4px;border-top:1px solid var(--color-control-border)}
+html[data-display-mode="mobile"] body:not(.public-access) .mobile-goal-details .hero-breakdown{margin:4px 0 12px}
+html[data-display-mode="mobile"] body:not(.public-access) .mobile-goal-details .hero-breakdown small{margin:0}
+/* Início, blocos 2 e 4: "A receber agora" (some quando não há pagamento vencido) e "Próximos agendados". */
+html[data-display-mode="mobile"] .mobile-home-block.is-empty{display:none}
+html[data-display-mode="mobile"] .mobile-home-block>.section-title{flex-wrap:nowrap;justify-content:space-between;gap:10px;margin-bottom:6px}
+html[data-display-mode="mobile"] .mobile-home-block>.section-title h2{margin:0;min-width:0}
+html[data-display-mode="mobile"] .mobile-home-block>.section-title .pill{flex-shrink:0;white-space:nowrap;font-size:13px}
+html[data-display-mode="mobile"] .mobile-home-block>.button{display:flex;align-items:center;justify-content:center;width:100%;min-height:48px;font-size:15px}
+html[data-display-mode="mobile"] .mobile-due-total{display:block;font-size:30px;line-height:1.3;letter-spacing:-1px;font-variant-numeric:tabular-nums;white-space:nowrap}
+html[data-display-mode="mobile"] .mobile-due-note{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;margin:2px 0 14px;color:var(--color-muted)}
+html[data-display-mode="mobile"] .mobile-upcoming-list{list-style:none;margin:0 0 14px;padding:0}
+html[data-display-mode="mobile"] .mobile-upcoming-list>li{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:2px 12px;padding:12px 0;border-bottom:1px solid var(--color-line-subtle)}
+html[data-display-mode="mobile"] .mobile-upcoming-list b{font-size:16px;line-height:1.35}
+html[data-display-mode="mobile"] .mobile-upcoming-list strong{font-size:16px;line-height:1.35;white-space:nowrap;font-variant-numeric:tabular-nums}
+html[data-display-mode="mobile"] .mobile-upcoming-list span,html[data-display-mode="mobile"] .mobile-upcoming-list small{grid-column:1/-1;min-width:0;font-size:14px;line-height:1.5;color:var(--color-muted);overflow-wrap:anywhere}
+html[data-display-mode="mobile"] .mobile-upcoming-list small{color:var(--color-estimated-text)}
+/* Início, bloco 3: na meta do mês, quanto falta fica logo abaixo da barra; ritmo e estimativa da agenda recolhidos numa linha. */
+html[data-display-mode="mobile"] .mobile-month-gap{margin:14px 0 0;font-size:16px;font-weight:600;line-height:1.4;color:var(--color-text)}
+html[data-display-mode="mobile"] .mobile-month-gap:empty{display:none}
+html[data-display-mode="mobile"] .mobile-month-more{margin-top:10px;border-top:1px solid var(--color-line-subtle)}
+html[data-display-mode="mobile"] .mobile-month-more>summary{display:flex;align-items:center;gap:8px;min-height:44px;font-size:14px;color:var(--color-muted);cursor:pointer;list-style:none}
+html[data-display-mode="mobile"] .mobile-month-more>summary::-webkit-details-marker{display:none}
+html[data-display-mode="mobile"] .mobile-month-more>summary:before{content:'＋';font-size:18px}
+html[data-display-mode="mobile"] .mobile-month-more[open]>summary:before{content:'−'}
+html[data-display-mode="mobile"] .mobile-month-more>.agenda-estimate{margin-top:12px}
+/* Início, fim da tela: conquistas, históricos e consolidado recolhidos, cada um numa linha com cara de cartão; os painéis abrem abaixo dela. */
+html[data-display-mode="mobile"] .mobile-home-fold{min-width:0}
+html[data-display-mode="mobile"] .mobile-home-fold>summary{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;align-content:center;column-gap:12px;min-height:56px;padding:8px 18px;box-sizing:border-box;border:1px solid var(--color-line);border-radius:var(--radius-card);background:var(--color-surface);box-shadow:var(--shadow-card);font-size:16px;font-weight:600;cursor:pointer;list-style:none}
+html[data-display-mode="mobile"] .mobile-home-fold>summary::-webkit-details-marker{display:none}
+html[data-display-mode="mobile"] .mobile-home-fold>summary:after{content:'＋';grid-column:2;grid-row:1/span 2;font-size:20px;line-height:1;font-weight:400;color:var(--color-muted)}
+html[data-display-mode="mobile"] .mobile-home-fold[open]>summary:after{content:'−'}
+html[data-display-mode="mobile"] .mobile-home-fold>summary>span{grid-column:1}
+html[data-display-mode="mobile"] .mobile-home-fold>summary>.mobile-fold-hint{grid-column:1;font-weight:400;line-height:1.4;color:var(--color-attention-text)}
+html[data-display-mode="mobile"] .mobile-home-fold>summary>.mobile-fold-hint:empty{display:none}
+html[data-display-mode="mobile"] .mobile-home-fold>:not(summary){margin-top:12px;min-width:0}
+/* Aberta, a linha e o que ela mostra formam um cartão só: a linha vira o cabeçalho e cada painel de dentro é uma seção dele, separada por um fio, com a mesma margem do texto da linha. */
+html[data-display-mode="mobile"] .mobile-home-fold[open]{border:1px solid var(--color-line);border-radius:var(--radius-card);background:var(--color-surface);box-shadow:var(--shadow-card)}
+html[data-display-mode="mobile"] .mobile-home-fold[open]>summary{border-color:transparent;background:transparent;box-shadow:none}
+html[data-display-mode="mobile"] .mobile-home-fold[open]>:not(summary){margin-top:0;border:0;border-top:1px solid var(--color-line-subtle);border-radius:0;background:transparent;box-shadow:none}
+html[data-display-mode="mobile"] .mobile-home-fold[open]>.status-key{padding:16px 18px}
+html[data-display-mode="mobile"] .mobile-home-fold[open]>.goal-journey{padding-inline:18px}
+/* Ajustes: conta e exibição num bloco próprio, no topo da tela; o alternador ocupa a largura livre e "Sair" fica ao lado. */
+html[data-display-mode="mobile"] .mobile-account{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 10px;padding:16px 18px}
+html[data-display-mode="mobile"] .mobile-account>.eyebrow{grid-column:1/-1;margin:0}
+html[data-display-mode="mobile"] .mobile-account>.display-mode-toggle{grid-column:auto;grid-row:auto;width:auto;min-height:48px;padding:8px 10px;gap:8px;border-radius:var(--radius-control);font-size:15px}
+html[data-display-mode="mobile"] .mobile-account>.display-mode-toggle span{display:inline}
+html[data-display-mode="mobile"] .mobile-account>.display-mode-toggle:last-child{grid-column:1/-1}
+html[data-display-mode="mobile"] .mobile-account>.button{min-height:48px;margin:0;border:1px solid var(--color-line);background:var(--color-surface);color:var(--color-attention-text);min-width:76px;padding-inline:16px;font-size:15px;font-weight:600}
+/* Confirmação antes de sair e de descartar uma proposta: dois botões largos, o de manter em segundo. */
+html[data-display-mode="mobile"] .mobile-confirm h2{margin:0 0 8px}
+html[data-display-mode="mobile"] .mobile-confirm p{margin:0;font-size:16px;line-height:1.5;color:var(--color-muted)}
+html[data-display-mode="mobile"] .mobile-confirm-actions{display:grid;gap:10px;margin-top:20px}
+html[data-display-mode="mobile"] .mobile-confirm-actions .button{width:100%;min-height:52px;font-size:16px}
+html[data-display-mode="mobile"] .mobile-confirm-yes{background:var(--color-attention-text);border-color:var(--color-attention-text);color:var(--color-surface)}
+html[data-display-mode="mobile"] .mobile-confirm-yes:hover{background:var(--color-attention-text)}
+/* Até 380 px: o cabeçalho de uma linha aperta os espaços para o nome caber. */
+@media(max-width:380px){
+html[data-display-mode="mobile"] body:not(.public-access) .topbar{gap:8px}
+html[data-display-mode="mobile"] body:not(.public-access) .top-actions #open-assistant,html[data-display-mode="mobile"] body:not(.public-access) .top-actions #pending-badge{padding-inline:10px}
+}
+/* Abaixo de 360 px: os dois botões de conta e exibição ficam um sob o outro. */
+@media(max-width:359px){
+html[data-display-mode="mobile"] .mobile-account{grid-template-columns:minmax(0,1fr)}
+}
 /* Abertura do dia no celular: pré-mensagem pequena perto do botão do chat; some sozinha. */
 html[data-display-mode="mobile"] .opening-teaser{display:block;position:absolute;z-index:40;max-width:min(280px,calc(100vw - 32px));padding:10px 14px;border:1px solid var(--color-control-border);border-radius:4px 14px 14px 14px;background:var(--color-forest);color:var(--color-inverse);box-shadow:var(--shadow-floating);font:inherit;font-size:14px;line-height:1.4;text-align:left;cursor:pointer}
+/* No painel do dono o botão "Chat" fica à direita do cabeçalho de uma linha: a bolha encosta pela direita dele e a ponta passa para o canto direito. */
+html[data-display-mode="mobile"] .opening-teaser[data-side="end"]{border-radius:14px 4px 14px 14px}
 html[data-display-mode="mobile"] .quick-replies .button{font-size:14px}
+/* Chat aberto no celular: o aviso (com "Desfazer" depois de uma confirmação) sai de cima do campo de mensagem e dos atalhos e fica no alto da conversa, logo abaixo do cabeçalho e da nota do chat. A altura vem de display-mode.js; sem ela o aviso fica onde M25-03 o põe. */
+html[data-display-mode="mobile"][data-notice-in-chat="true"] body.assistant-open>.toast{top:var(--owner-notice-top);bottom:auto}
 /* Teclado aberto no celular (viewport baixo): a nota do chat fica em uma linha, para o campo e o botão Enviar caberem na tela. */
 html[data-display-mode="mobile"][data-compact-viewport="true"] .chat-panel .chat-note{display:flex;align-items:center;gap:8px;padding-top:4px;padding-bottom:4px;flex-shrink:0}
 html[data-display-mode="mobile"][data-compact-viewport="true"] .chat-panel .chat-note>span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
