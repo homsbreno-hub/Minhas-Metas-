@@ -474,8 +474,19 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 jobs=[(ident,payload) for ident,payload in jobs if payload.get('place')==summary['source'] and payload.get('date')==started.date().isoformat() and (not agenda_id or ident==agenda_id)]
                 # Primeiro a agenda que ainda espera o trabalho; sem ela, a que foi paga antes de o trabalho ser
                 # registrado: o lançamento recebido é reaproveitado em vez de nascer outro a receber.
-                # Em bases antigas, mais de uma agenda pode apontar para o mesmo lançamento recebido: conta como um destino só.
-                matches=[payload for ident,payload in jobs if payload.get('state')=='confirmed'] or list({payload['entry_id']:payload for ident,payload in jobs if self._paid_before_work(db,ident,payload)}.values())
+                # Em bases antigas, mais de uma agenda pode apontar para o mesmo lançamento: conta como um destino só.
+                destinations=lambda found: list({payload.get('entry_id') or ('agenda',ident):payload for ident,payload in found}.values())
+                matches=destinations([job for job in jobs if job[1].get('state')=='confirmed'])
+                if not matches:
+                    matches=destinations([job for job in jobs if self._paid_before_work(db,*job)])
+                    if len(matches)>1:
+                        # Mais de um trabalho pago antes no mesmo local e dia: vale o de valor igual ao fechamento.
+                        # Valores iguais são equivalentes; o primeiro da agenda recebe este turno e o outro fica para o próximo.
+                        paid=[(payload,db.execute('SELECT amount_cents FROM ledger WHERE id=?',(payload['entry_id'],)).fetchone()['amount_cents']) for payload in matches]
+                        matches=[payload for payload,cents in paid if cents==summary['total_cents']][:1]
+                        if not matches:
+                            way_out='Corrija o valor combinado do turno ao encerrar ou edite o recebimento correspondente.' if fixed_shift else 'Edite o recebimento correspondente antes de encerrar.'
+                            raise ValueError(f"Há mais de um trabalho já pago neste local e dia ({' e '.join(brl(cents) for payload,cents in paid)}) e nenhum tem o valor deste fechamento ({brl(summary['total_cents'])}). {way_out}")
                 existing=None;prepaid=False
                 if len(matches)==1 and matches[0].get('entry_id'):
                     row=db.execute('SELECT * FROM ledger WHERE id=?',(matches[0]['entry_id'],)).fetchone()

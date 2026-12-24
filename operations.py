@@ -29,16 +29,18 @@ class Operations:
             self._reconcile_agenda(db)
 
     def _link_agenda(self, db, source, work_on, entry_id, agenda_id=None):
-        matches=[]
-        for row in db.execute('SELECT * FROM agenda'):
-            payload=json.loads(row['payload'])
-            if payload.get('place')==source and payload.get('date')==work_on and payload.get('state')=='confirmed' and (not agenda_id or row['id']==agenda_id): matches.append((row,payload))
-        if len(matches)==1:
-            row,payload=matches[0];after={**payload,'state':'worked','entry_id':entry_id}
+        confirmed=[(row,json.loads(row['payload'])) for row in db.execute('SELECT * FROM agenda').fetchall()]
+        confirmed=[(row,payload) for row,payload in confirmed if payload.get('state')=='confirmed']
+        matches=[(row,payload) for row,payload in confirmed if payload.get('place')==source and payload.get('date')==work_on and (not agenda_id or row['id']==agenda_id)]
+        # Em bases antigas, mais de uma agenda pode apontar para o mesmo lançamento: é um destino só e todas acompanham.
+        if len({payload.get('entry_id') or ('agenda',row['id']) for row,payload in matches})!=1: return
+        shared=matches[0][1].get('entry_id')
+        for index,(row,payload) in enumerate([item for item in confirmed if item[1].get('entry_id')==shared] if shared else matches):
+            after={**payload,'state':'worked','entry_id':entry_id}
             db.execute('UPDATE agenda SET payload=?,revision=revision+1 WHERE id=?',(json.dumps(after),row['id']))
-            self._record_change(db,'agenda',row['id'],payload,after,row['revision']+1,'linked:'+entry_id)
+            self._record_change(db,'agenda',row['id'],payload,after,row['revision']+1,'linked:'+entry_id+(':'+row['id'] if index else ''))
 
-    def _sync_agenda(self, db, entry_id, state, key, also=()):
+    def _sync_agenda(self, db, entry_id, state, key, also=(), skip=None):
         """A agenda acompanha o lançamento vinculado: cancelado cancela, recebido conclui.
 
         ``also`` traz agendas já concluídas que mesmo assim acompanham esta mudança: as que só constavam
@@ -46,7 +48,7 @@ class Operations:
         """
         for row in db.execute('SELECT * FROM agenda').fetchall():
             payload=json.loads(row['payload'])
-            if payload.get('entry_id')!=entry_id or (payload.get('state') not in ('possible','confirmed') and row['id'] not in also): continue
+            if payload.get('entry_id')!=entry_id or row['id']==skip or (payload.get('state') not in ('possible','confirmed') and row['id'] not in also): continue
             after={**payload,'state':state}
             db.execute('UPDATE agenda SET payload=?,revision=? WHERE id=?',(json.dumps(after),row['revision']+1,row['id']))
             # Bases antigas podem ter mais de uma agenda no mesmo lançamento: uma chave por agenda.
@@ -212,6 +214,8 @@ class Operations:
                     if entry:
                         if self._effective_entry(db,entry)['status']=='received': raise ActionValidationError('Este trabalho já foi pago. Confira o recebimento antes de cancelar.')
                         self._ledger_change(db,entry,{'status':'cancelled'},'agenda-ledger:'+key)
+                        # As outras agendas do mesmo lançamento (bases antigas) acompanham; esta é gravada logo abaixo.
+                        self._sync_agenda(db,before['entry_id'],'cancelled','ledger-agenda:'+key,skip=row['id'])
             elif kind in ('confirm','edit'):
                 if kind=='confirm': after.update(state='confirmed',status='Confirmado por você')
                 if a.get('workplace_id'):
@@ -278,21 +282,8 @@ class Operations:
             v=db.execute('SELECT revision FROM entry_versions WHERE entry_id=?',(event['entity_id'],)).fetchone()
             if (v['revision'] if v else 0)!=event['revision']: raise ActionValidationError('O registro recebeu outra alteração. Confira antes de editar.')
             row=db.execute('SELECT * FROM ledger WHERE id=?',(event['entity_id'],)).fetchone()
-            prefix='ledger-agenda:'+event['request_key']+':'
-            synced=db.execute('SELECT * FROM action_events WHERE substr(request_key,1,?)=? AND undone=0',(len(prefix),prefix)).fetchall()
-            for item in synced:
-                agenda=db.execute('SELECT * FROM agenda WHERE id=?',(item['entity_id'],)).fetchone()
-                if agenda['revision']!=item['revision']: raise ActionValidationError('A agenda deste registro já mudou. Confira os dados antes de desfazer.')
-            for item in synced:
-                db.execute('UPDATE agenda SET payload=?,revision=revision+1 WHERE id=?',(item['before_json'],item['entity_id']))
-                db.execute('UPDATE action_events SET undone=1 WHERE id=?',(item['id'],))
-            if before is None:
-                linked=db.execute("SELECT * FROM action_events WHERE request_key=?",('linked:'+row['id'],)).fetchone()
-                if linked:
-                    agenda=db.execute('SELECT * FROM agenda WHERE id=?',(linked['entity_id'],)).fetchone()
-                    if agenda['revision']!=linked['revision']: raise ActionValidationError('A agenda deste registro já mudou. Confira os dados antes de desfazer.')
-                    db.execute('UPDATE agenda SET payload=?,revision=revision+1 WHERE id=?',(linked['before_json'],linked['entity_id']))
-                    db.execute('UPDATE action_events SET undone=1 WHERE id=?',(linked['id'],))
+            self._restore_agendas(db,'ledger-agenda:'+event['request_key']+':')
+            if before is None: self._restore_agendas(db,'linked:'+row['id']+':',exact='linked:'+row['id'])
             result=self._ledger_change(db,row,before if before is not None else {'status':'cancelled'},a['request_key'])
         else:
             row=db.execute('SELECT * FROM agenda WHERE id=?',(event['entity_id'],)).fetchone()
@@ -304,6 +295,7 @@ class Operations:
                 if self._effective_entry(db,ledger)['revision']!=linked['revision']: raise ActionValidationError('O pagamento deste trabalho já mudou. Confira os registros.')
                 self._ledger_change(db,ledger,json.loads(linked['before_json']),'undo-agenda-ledger:'+a['request_key'])
                 db.execute('UPDATE action_events SET undone=1 WHERE id=?',(linked['id'],))
+            self._restore_agendas(db,'ledger-agenda:'+event['request_key']+':')
             if after.get('entry_id') and after.get('entry_id')!=(before or {}).get('entry_id'):  # lançamento criado por esta ação, inclusive ao substituir um vínculo órfão
                 ledger=db.execute('SELECT * FROM ledger WHERE id=?',(after['entry_id'],)).fetchone()
                 current=self._effective_entry(db,ledger)
@@ -314,6 +306,16 @@ class Operations:
             result=self._record_change(db,'agenda',row['id'],after,restored,row['revision']+1,a['request_key'])
         db.execute('UPDATE action_events SET undone=1 WHERE id IN (?,?)',(event['id'],result['event_id']))
         return {'undone':True}
+
+    def _restore_agendas(self, db, prefix, exact=None):
+        """Devolve ao estado anterior as agendas que acompanharam a ação desfeita (uma chave por agenda)."""
+        synced=db.execute('SELECT * FROM action_events WHERE (substr(request_key,1,?)=? OR request_key=?) AND undone=0',(len(prefix),prefix,exact)).fetchall()
+        for item in synced:
+            agenda=db.execute('SELECT * FROM agenda WHERE id=?',(item['entity_id'],)).fetchone()
+            if agenda['revision']!=item['revision']: raise ActionValidationError('A agenda deste registro já mudou. Confira os dados antes de desfazer.')
+        for item in synced:
+            db.execute('UPDATE agenda SET payload=?,revision=revision+1 WHERE id=?',(item['before_json'],item['entity_id']))
+            db.execute('UPDATE action_events SET undone=1 WHERE id=?',(item['id'],))
 
     def _create_agenda(self,db,a,key):
         from domain import iso_day,money,local_time,TZ
