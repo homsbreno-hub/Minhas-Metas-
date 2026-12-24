@@ -155,7 +155,7 @@
   const agreementLabel=days=>!Number.isInteger(days)?'Prazo habitual não informado':days===0?'Paga no dia do trabalho':'Paga '+days+(days===1?' dia':' dias')+' depois do trabalho';
   const durationLabel=minutes=>Number.isInteger(minutes)&&minutes>0?hoursLabel(minutes):'Tempo não informado';
   const hourlyRateLabel=cents=>Number.isInteger(cents)?brlText(cents)+'/h':'Sem base';
-  const earningsCaption=report=>{const l=report&&report.labels;return l?[l.period,l.source,l.service,l.status,l.income_category,l.basis].join(' · '):'';};
+  const earningsCaption=report=>{const l=report&&report.labels;return l?[l.period,l.source,l.service,l.status,l.income_category,l.basis,l.undated].filter(Boolean).join(' · '):'';};
 
   const recalculate=state=>{
     const rows=state.ledger,active=rows.filter(r=>['pending','scheduled'].includes(r.status));

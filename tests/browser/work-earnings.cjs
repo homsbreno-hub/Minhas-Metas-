@@ -46,11 +46,19 @@ async function ready(page){
  if(await page.locator('#assistant-panel').isVisible())await page.locator('#close-assistant').click();
  await page.evaluate(()=>document.querySelector('#opening-teaser')?.remove());
 }
+// Diagnóstico de layout, para quando uma conferência do celular falha com a máquina carregada (revisão da #29): modo de
+// exibição, folhas de estilo carregadas (com o número de regras), estado da aba nova, pedidos que falharam e os elementos
+// mais largos que a tela.
+const layoutReport=page=>page.evaluate(()=>({mode:document.documentElement.dataset.displayMode,width:innerWidth,scroll:document.documentElement.scrollWidth-innerWidth,
+ sheets:[...document.styleSheets].map(s=>{let n=-1;try{n=s.cssRules.length;}catch{}return (s.href||'inline').replace(location.origin,'')+':'+n;}),
+ tab:(t=>t&&{display:getComputedStyle(t).display,parent:t.parentElement?.className})(document.querySelector('#open-earnings')),
+ wide:[...document.querySelectorAll('body *')].filter(e=>e.getClientRects().length&&e.getBoundingClientRect().right>innerWidth+1).slice(0,8)
+  .map(e=>(e.id?'#'+e.id:e.tagName.toLowerCase()+'.'+[...e.classList].join('.'))+' '+Math.round(e.getBoundingClientRect().right))})).then(found=>({...found,failed:page.failedRequests||[]}));
 const post=(page,url,body)=>page.evaluate(([url,body])=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json','X-Meta-Request':'1'},body:JSON.stringify(body)}).then(async r=>({status:r.status,body:await r.json()})),[url,body]);
 const api=page=>page.evaluate(()=>fetch('/api/state').then(r=>r.json()));
 async function openEarnings(page,mobile){
  if(mobile){
-  assert.equal(await page.locator('#open-earnings').isVisible(),false,'no celular a barra fica com as cinco abas e o "+"');
+  if(await page.locator('#open-earnings').isVisible())throw Error('no celular a barra fica com as cinco abas e o "+": '+JSON.stringify(await layoutReport(page)));
   await page.locator('.view-nav [data-open-view="records"]').click();await page.locator('#records-earnings-entry').click();
  }else await page.locator('#open-earnings').click();
  await until(page,()=>document.body.dataset.view==='earnings'&&!document.querySelector('#earnings-xlsx').disabled);
@@ -137,6 +145,7 @@ async function run(engine,width){
   await openEarnings(page,mobile);
   await page.locator('#earnings-filters label.choice:has(input[value="all"])').click();await applied(page);
   assert.equal(plain(await page.locator('#earnings-caption').innerText()),'Todo o histórico · Todos os clientes · Todos os serviços e projetos · Todas as situações · Todos os tipos de renda · Recebimento ou previsão');
+  assert.equal(await page.locator('#earnings-undated-field').isVisible(),false,'em todo o histórico a opção dos recebidos sem dia exato não muda nada e some');
   assert.equal(plain(await page.locator('#earnings-received').innerText()),money(135000));
   assert.equal(plain(await page.locator('#earnings-to-receive').innerText()),money(25000));
   assert.equal(plain(await page.locator('#earnings-total').innerText()),money(160000));
@@ -150,7 +159,7 @@ async function run(engine,width){
   assert.match(services,/Sem classificação 1 lançamento 1 sem tempo informado/,'antigos sem serviço: nada classificado por suposição');
   assert.equal(await page.locator('#earnings-rows .company-result').count(),3);
   assert.deepEqual(await visibleWidths(page),[],'a consulta cabe na tela');
-  const scroll=await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth);assert(scroll<=1,'sem rolagem lateral');
+  const scroll=await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth);if(scroll>1)throw Error('sem rolagem lateral: '+JSON.stringify(await layoutReport(page)));
   await page.screenshot({path:path.join(output,`${engine}-${width}-consulta.png`),fullPage:true});
 
   // 4. Filtros: cliente; a planilha baixada bate com a tela.
@@ -184,7 +193,45 @@ async function run(engine,width){
   await page.emulateMedia({media:'screen'});
   await page.screenshot({path:path.join(output,`${engine}-${width}-filtrado.png`),fullPage:false});
 
-  // 6. Registros fica só com a lista: os totais por empresa saíram de lá.
+  // 6. Planilha pedida e filtro trocado antes de ela chegar: o botão não volta a valer para os filtros antigos enquanto
+  // a consulta nova carrega (revisão da #29). As duas respostas são atrasadas de propósito.
+  await page.locator('#earnings-source').selectOption('');await applied(page);
+  const slow=ms=>async route=>{await new Promise(done=>setTimeout(done,ms));await route.continue();};
+  await page.route('**/api/earnings/xlsx',slow(700));await page.route('**/api/earnings',slow(3000));
+  const late=page.waitForEvent('download');await page.locator('#earnings-xlsx').click();
+  await page.locator('#earnings-status').selectOption('received');
+  await late;await page.waitForTimeout(300);
+  assert.equal(await page.locator('#earnings-xlsx').isDisabled(),true,'a consulta nova ainda carrega: nada de exportar os filtros antigos');
+  await page.unroute('**/api/earnings/xlsx');await page.unroute('**/api/earnings');
+  await applied(page);
+  assert.match(plain(await page.locator('#earnings-caption').innerText()),/ · Recebido · /);
+  await page.locator('#earnings-status').selectOption('all');await applied(page);
+
+  // 7. Registrar os ganhos de um trabalho da agenda: a previsão vem do acordo (dia do trabalho + prazo) e a pessoa confere.
+  const yesterday=await page.evaluate(day=>MetaPresentation.isoAddDays(day,-1),today);
+  const made=await post(page,'/api/action',{entity:'agenda',action:'create',request_key:'agenda-'+engine+width,state:'confirmed',workplace_id:id,date:yesterday});
+  assert.equal(made.status,200,JSON.stringify(made.body));
+  await page.evaluate(()=>refresh());
+  await until(page,day=>state.schedule.some(job=>job.date===day&&job.state==='confirmed'),yesterday);
+  await page.evaluate(day=>openAgendaEditor(state.schedule.find(job=>job.date===day&&job.state==='confirmed'),true),yesterday);
+  const suggested=await page.evaluate(day=>MetaPresentation.agreementDueDate(day,30),yesterday);
+  assert.equal(await page.locator('#central-date').inputValue(),suggested,'previsão sugerida pelo prazo do acordo (30 dias)');
+  assert.match(plain(await page.locator('#central-agreement').innerText()),/^Acordo: Paga 30 dias depois do trabalho\. Previsão sugerida: .*; confira antes de registrar\.$/);
+  await page.locator('#central-place').selectOption(ids['Bar Teste']);
+  assert.equal(await page.locator('#central-date').inputValue(),today,'local sem prazo no acordo: a previsão volta para hoje');
+  assert.equal(await page.locator('#central-agreement').isVisible(),false);
+  await page.locator('#central-place').selectOption(id);
+  assert.equal(await page.locator('#central-date').inputValue(),suggested);
+  assert.deepEqual(await visibleWidths(page),[],'conclusão da agenda cabe na tela');
+  await page.screenshot({path:path.join(output,`${engine}-${width}-agenda-acordo.png`)});
+  await page.locator('#central-amount').fill('250');
+  const before=(await api(page)).ledger.length;
+  await page.locator('#central-submit').click();
+  await until(page,n=>state.ledger.length>n&&!centralBusy&&!document.querySelector('dialog[open]'),before);
+  const worked=(await api(page)).ledger.find(row=>row.work_on===yesterday&&row.source==='Buffet Teste');
+  assert.deepEqual([worked.status,worked.due_on,worked.amount_cents],['pending',suggested,25000],'a previsão conferida é a gravada');
+
+  // 8. Registros fica só com a lista: os totais por empresa saíram de lá.
   await page.locator('.view-nav [data-open-view="records"]').click();
   assert.equal(await page.locator('#income-report .report-summary, #company-results').count(),0);
   assert.equal(await page.locator('#records-earnings-entry').isVisible(),true);

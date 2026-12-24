@@ -123,6 +123,20 @@ function openAgendaEditor(job,complete=false){
  const fields=$('central-fields');fields.replaceChildren();text('central-dialog-title',complete?'Como foi o turno?':'Detalhes do trabalho');
  const select=centralField(fields,'Local','select','','central-place');const empty=node('option','','Selecione o local');empty.value='';select.append(empty);for(const p of state.workplaces.filter(p=>MetaPresentation.clientCategory(p)==='freelance')){const option=node('option','',p.name);option.value=p.id;select.append(option);}select.value=job.workplace_id||'';select.required=true;
  const date=centralField(fields,complete?'Previsão de recebimento':'Data do trabalho','date',complete?state.date:job.date,'central-date');date.required=true;
+ // Issue #29: ao registrar os ganhos, a previsão vem do acordo do local (dia do trabalho + prazo habitual) e a pessoa confere.
+ // Enquanto a pessoa não muda a data, trocar o local troca a sugestão. Sem prazo no acordo, continua o dia de hoje.
+ const agreement=node('p','muted-note pay-line job-agreement');agreement.id='central-agreement';agreement.hidden=true;agreement.setAttribute('aria-live','polite');
+ if(complete)date.closest('label').after(agreement);
+ date.addEventListener('input',()=>{date.dataset.userEdited='true';});
+ function suggestDue(){
+  if(!complete)return;
+  const p=state.workplaces.find(r=>r.id===select.value),days=Number.isInteger(p?.payment_days)?p.payment_days:null,notes=String(p?.agreement_notes||'').trim(),parts=[];
+  const suggested=days!==null?MetaPresentation.agreementDueDate(job.date,days):null;
+  if(date.dataset.userEdited!=='true')date.value=suggested||state.date;
+  if(suggested)parts.push(MetaPresentation.agreementLabel(days)+'. Previsão sugerida: '+dateLabel(suggested)+'; confira antes de registrar.');
+  if(notes)parts.push('Observações: '+notes);
+  agreement.hidden=!parts.length;agreement.textContent=parts.length?'Acordo: '+parts.join(' '):'';
+ }
  const start=centralField(fields,'Chegada'+(complete?'':' (opcional)'),'time',job.start_time||'','central-start');
  const end=centralField(fields,'Saída','time','','central-end');end.closest('label').hidden=!complete;
  const payment=centralField(fields,'Previsão de recebimento (se houver valor combinado)','date',job.due_on||'','central-payment');payment.closest('label').hidden=complete;
@@ -137,6 +151,7 @@ function openAgendaEditor(job,complete=false){
   else text('central-preview',hourly?'Informe chegada e saída. Se a saída for menor que a chegada, ela será no dia seguinte.':'Valor fechado, sem comissão. Ainda não é dinheiro recebido.');
  }
  for(const input of [select,start,end,amount,tickets])input.addEventListener('input',preview);preview();
+ select.addEventListener('change',suggestDue);suggestDue();
  centralDialogAction=()=>centralCommand({entity:'agenda',action:complete?'complete':'edit',id:job.id,revision:job.revision,workplace_id:select.value,date:date.value,payment_date:payment.value,start_time:start.value,end_time:end.value,amount:amount.value,closed_total:tickets.closest('label').hidden?'':tickets.value,...(complete?{service:service.value,duration:duration.closest('label').hidden?'':duration.value}:{})});text('central-submit',complete?'Registrar a receber':'Salvar detalhes');$('central-dialog').showModal();
 }
 function renderCentral(){

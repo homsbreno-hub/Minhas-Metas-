@@ -36,6 +36,12 @@ async function until(page,predicate,arg,timeout=45000){
  const limit=Date.now()+timeout;
  while(!(await page.evaluate(predicate,arg))){if(Date.now()>limit)throw Error('Tempo esgotado esperando: '+predicate);await page.waitForTimeout(100);}
 }
+// Diagnóstico de layout, para quando a conferência de rolagem lateral falha com a máquina carregada (revisão da #29).
+const layoutReport=page=>page.evaluate(()=>({mode:document.documentElement.dataset.displayMode,width:innerWidth,scroll:document.documentElement.scrollWidth-innerWidth,
+ sheets:[...document.styleSheets].map(s=>{let n=-1;try{n=s.cssRules.length;}catch{}return (s.href||'inline').replace(location.origin,'')+':'+n;}),
+ tab:(t=>t&&{display:getComputedStyle(t).display,parent:t.parentElement?.className})(document.querySelector('#open-earnings')),
+ wide:[...document.querySelectorAll('body *')].filter(e=>e.getClientRects().length&&e.getBoundingClientRect().right>innerWidth+1).slice(0,8)
+  .map(e=>(e.id?'#'+e.id:e.tagName.toLowerCase()+'.'+[...e.classList].join('.'))+' '+Math.round(e.getBoundingClientRect().right))})).then(found=>({...found,failed:page.failedRequests||[]}));
 async function ready(page){
  await until(page,()=>typeof state!=='undefined'&&!!state&&document.querySelector('#hero-guaranteed')?.dataset.cents!==undefined);
  await page.waitForTimeout(300);
@@ -74,6 +80,7 @@ async function run(engine,width){
  const browser=await (engine==='webkit'?webkit:chromium).launch(engine==='webkit'?{headless:true}:{headless:true,channel:'chrome'});
  const context=await browser.newContext({viewport:{width,height:900},isMobile:width<1024,hasTouch:width<1024,reducedMotion:'reduce'});
  const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+ page.failedRequests=[];page.on('requestfailed',r=>page.failedRequests.push(r.url()+' '+(r.failure()?.errorText||'')));
  const hosts=new Set();page.on('request',r=>hosts.add(new URL(r.url()).host));
  try{
   await page.goto(server.origin+'/');await ready(page);
@@ -204,6 +211,7 @@ async function run(engine,width){
   await view(page,'settings');await page.locator(`button[aria-label="Alterar forma de pagamento de ${longName}"]`).click();
   const fit=await page.evaluate(()=>{const d=document.querySelector('#place-dialog'),h=document.querySelector('#place-heading').getBoundingClientRect(),r=d.getBoundingClientRect();
    return {overflow:d.scrollWidth-d.clientWidth,scrollLeft:d.scrollLeft,headingInside:h.left>=r.left-1&&h.right<=r.right+1,page:document.documentElement.scrollWidth-document.documentElement.clientWidth};});
+  if(fit.page)console.error('rolagem lateral na página: '+JSON.stringify(await layoutReport(page)));
   assert.deepEqual(fit,{overflow:0,scrollLeft:0,headingInside:true,page:0},'o título quebra a linha e o diálogo não rola para o lado');
   assert.deepEqual(await visibleWidths(page),[],'formulário com nome longo cabe na tela');
   assert.equal(await page.locator('#place-submit').isVisible(),true);

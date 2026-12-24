@@ -204,13 +204,15 @@ def summarize(rows):
     """Totais de um grupo de lançamentos. Cancelados ficam fora de tudo, menos da contagem própria.
 
     Média por hora = recebido dos trabalhos com duração conhecida ÷ horas desses mesmos trabalhos. A projeção junta o que
-    ainda vai entrar (a receber e agendado) dos trabalhos com duração, separada da média do que já entrou.
+    ainda vai entrar (a receber e agendado) dos trabalhos com duração, separada da média do que já entrou. Tempo e média
+    são só de trabalhos (freelance e projeto): o salário entra nos valores, mas não conta como trabalho com ou sem tempo.
     """
     active = [r for r in rows if r['status'] != 'cancelled']
     cancelled = [r for r in rows if r['status'] == 'cancelled']
     total = lambda items: sum(r['amount_cents'] for r in items)
     by = lambda status: [r for r in active if r['status'] == status]
-    timed = [r for r in active if r['duration_minutes']]
+    work = [r for r in active if r['income_category'] != 'salary']
+    timed = [r for r in work if r['duration_minutes']]
     timed_received = [r for r in timed if r['status'] == 'received']
     minutes = sum(r['duration_minutes'] for r in timed)
     received_minutes = sum(r['duration_minutes'] for r in timed_received)
@@ -218,7 +220,7 @@ def summarize(rows):
     return {'count': len(active), 'received_cents': total(by('received')), 'pending_cents': pending, 'scheduled_cents': scheduled,
             'to_receive_cents': pending + scheduled, 'total_cents': total(active),
             'cancelled_count': len(cancelled), 'cancelled_cents': total(cancelled),
-            'timed_count': len(timed), 'untimed_count': len(active) - len(timed), 'minutes': minutes,
+            'timed_count': len(timed), 'untimed_count': len(work) - len(timed), 'minutes': minutes,
             'received_minutes': received_minutes, 'received_timed_cents': total(timed_received),
             'hourly_cents': rate(total(timed_received), received_minutes),
             'projected_timed_cents': total(timed), 'projected_hourly_cents': rate(total(timed), minutes)}
@@ -241,7 +243,10 @@ def build_report(state, filters=None, generated_at=None):
     A mesma função alimenta a tela e a planilha: os arquivos exportados refletem exatamente os filtros aplicados na tela.
     Filtros: ``period`` (month, previous, range com ``from`` e ``to``, all), ``basis`` (payment: recebimento ou previsão;
     work: dia do trabalho), ``source`` (cliente ou local), ``service`` (nome, ``NO_SERVICE`` para os sem classificação),
-    ``status`` e ``income_category``.
+    ``status``, ``income_category`` e ``include_undated`` (padrão: sim).
+
+    Recebido importado sem dia exato (só o mês é conhecido): com ``include_undated``, entra no total do período cujo
+    intervalo encosta no mês dele, como a consulta da aba Registros fazia por padrão; sem, fica fora e é avisado.
     """
     filters = filters if isinstance(filters, dict) else {}
     today = state['date']
@@ -252,7 +257,8 @@ def build_report(state, filters=None, generated_at=None):
     basis, status = filters.get('basis') or 'payment', filters.get('status') or 'all'
     source, service = str(filters.get('source') or '').strip(), filters.get('service') or ''
     category = filters.get('income_category') or ''
-    if basis not in BASES or status not in STATUSES or not isinstance(service, str):
+    include_undated = filters.get('include_undated', True)
+    if basis not in BASES or status not in STATUSES or not isinstance(service, str) or not isinstance(include_undated, bool):
         raise ValueError('Escolha uma opção válida para o filtro.')
     if category and category not in INCOME_CATEGORIES:
         raise ValueError('Escolha um tipo de renda válido.')
@@ -263,7 +269,7 @@ def build_report(state, filters=None, generated_at=None):
         raise ValueError('Cliente não encontrado. Escolha um da lista.')
     if service and service != NO_SERVICE and service not in services:
         raise ValueError('Serviço ou projeto não encontrado. Escolha um da lista.')
-    selected, outside = [], []
+    selected, outside, undated = [], [], []
     for row in ledger:
         if category and row['income_category'] != category or source and row['source'] != source:
             continue
@@ -279,11 +285,15 @@ def build_report(state, filters=None, generated_at=None):
         if period == 'all':
             selected.append(item)
         elif when is None:
-            # Sem a data do critério: fica fora do período e é avisado. O recebido antigo sem dia exato só conta quando o
-            # mês conhecido dele encosta no período (como a consulta da aba Registros fazia).
+            # Sem a data do critério: fica fora do período e é avisado. O recebido antigo sem dia exato só é considerado
+            # quando o mês conhecido dele encosta no período; aí entra no total, se a pessoa mantém a opção marcada.
             if basis == 'payment' and was_received and row.get('received_on'):
                 first, last = month_bounds(int(row['received_on'][:4]), int(row['received_on'][5:7]))
                 if end < first or start > last:
+                    continue
+                if include_undated:
+                    selected.append(item)
+                    undated.append(item)
                     continue
             outside.append(item)
         elif start <= when <= end:
@@ -299,21 +309,27 @@ def build_report(state, filters=None, generated_at=None):
                              'payment_days': place.get('payment_days'), 'agreement_notes': place.get('agreement_notes') or '',
                              'count': found['count'] if found else 0, 'received_cents': found['received_cents'] if found else 0,
                              'to_receive_cents': found['to_receive_cents'] if found else 0})
+    # A opção só muda alguma coisa com período limitado e data de recebimento: fora disso, não aparece na legenda.
+    undated_applies = period != 'all' and basis == 'payment'
     labels = {'period': period_label, 'basis': 'Dia do trabalho' if basis == 'work' else 'Recebimento ou previsão',
+              'undated': '' if include_undated or not undated_applies else 'Sem recebidos sem dia exato',
               'source': source or 'Todos os clientes', 'service': UNCLASSIFIED if service == NO_SERVICE else service or 'Todos os serviços e projetos',
               'status': STATUS_LABELS.get(status, 'Todas as situações'), 'income_category': CATEGORY_LABELS.get(category, 'Todos os tipos de renda')}
     return {'filters': {'period': period, 'from': start, 'to': end, 'basis': basis, 'source': source, 'service': service,
-                        'status': status, 'income_category': category},
+                        'status': status, 'income_category': category, 'include_undated': include_undated},
             'labels': labels, 'date': today, 'generated_at': (generated_at or datetime.now(TZ)).isoformat(timespec='minutes'),
             'options': {'sources': sources, 'services': services},
             'totals': summarize(selected), 'outside': {'count': len([r for r in outside if r['status'] != 'cancelled']),
                                                          'cents': sum(r['amount_cents'] for r in outside if r['status'] != 'cancelled')},
+            'undated': {'count': len([r for r in undated if r['status'] != 'cancelled']),
+                        'cents': sum(r['amount_cents'] for r in undated if r['status'] != 'cancelled')},
             'by_client': by_client, 'by_service': group(selected, 'service', UNCLASSIFIED), 'rows': selected, 'clients': clients_list}
 
 
 def caption(report):
     labels = report['labels']
-    return ' · '.join((labels['period'], labels['source'], labels['service'], labels['status'], labels['income_category'], labels['basis']))
+    parts = (labels['period'], labels['source'], labels['service'], labels['status'], labels['income_category'], labels['basis'], labels['undated'])
+    return ' · '.join(part for part in parts if part)
 
 
 def filename(report):
@@ -336,6 +352,8 @@ def spreadsheet(report, owner=''):
         [xlsx.Bold('Filtros desta consulta')],
         ['Período', labels['period']], ['Cliente ou local', labels['source']], ['Serviço ou projeto', labels['service']],
         ['Situação', labels['status']], ['Tipo de renda', labels['income_category']], ['Data usada', labels['basis']],
+        ['Recebidos sem dia exato', 'Fora do período' if labels['undated'] else
+         'Incluídos pelo mês do recebimento' if report['filters']['period'] != 'all' and report['filters']['basis'] == 'payment' else 'Não se aplica'],
         [],
         [xlsx.Bold('Totais'), xlsx.Bold('Valor'), xlsx.Bold('Lançamentos')],
         ['Recebido', xlsx.Money(t['received_cents'])],
@@ -350,8 +368,11 @@ def spreadsheet(report, owner=''):
         ['Média por hora do recebido', hourly(t['hourly_cents'])],
         ['Projeção por hora com o que falta receber', projected(t['projected_hourly_cents'])],
         [],
-        ['Média por hora = recebido dos trabalhos com duração conhecida ÷ horas desses trabalhos. Previsto nunca conta como recebido.'],
+        ['Média por hora = recebido dos trabalhos com duração conhecida ÷ horas desses trabalhos. Previsto nunca conta como recebido. '
+         'Salário fica fora do tempo e da média por hora.'],
     ]
+    if report['undated']['count']:
+        summary.append(['Recebidos sem dia exato, incluídos pelo mês', xlsx.Money(report['undated']['cents']), report['undated']['count']])
     if report['outside']['count']:
         summary.append(['Fora do período por falta de data', xlsx.Money(report['outside']['cents']), report['outside']['count']])
     summary = [row for row in summary if row is not None]
@@ -364,7 +385,8 @@ def spreadsheet(report, owner=''):
     entries = [[xlsx.Bold(name) for name in ('Data', 'Cliente ou local', 'Serviço ou projeto', 'Descrição', 'Tipo de renda', 'Situação', 'Valor',
                                               'Duração (horas)', 'Tempo', 'Dia do trabalho', 'Recebido em', 'Previsão')]]
     for row in report['rows']:
-        entries.append([short_date(row['date']) or 'Sem data', row['source'], row['service'] or UNCLASSIFIED, row['label'],
+        month = report['filters']['basis'] == 'payment' and row['received_on'] and not row['received_date_exact'] and f"{row['received_on'][5:7]}/{row['received_on'][:4]} (sem dia)"
+        entries.append([short_date(row['date']) or month or 'Sem data', row['source'], row['service'] or UNCLASSIFIED, row['label'],
                         CATEGORY_LABELS.get(row['income_category'], ''), STATUS_LABELS.get(row['status'], row['status']), xlsx.Money(row['amount_cents']),
                         xlsx.Hours(row['duration_minutes']) if row['duration_minutes'] else None,
                         hours_text(row['duration_minutes']) if row['duration_minutes'] else 'Tempo não informado',

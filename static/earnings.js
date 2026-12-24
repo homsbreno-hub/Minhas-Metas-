@@ -3,21 +3,25 @@
  * Só o painel do dono: a consulta pública não carrega este arquivo. Os números vêm de /api/earnings, a mesma consulta que
  * gera a planilha, com os filtros aplicados na tela. Nada aqui grava lançamentos; só o acordo do cliente é salvo. */
 const EARNINGS_NO_SERVICE='__sem_classificacao__';
-let earningsReport=null,earningsSequence=0,earningsTimer=null,agreementEditing=null,agreementKey=null;
+let earningsReport=null,earningsSequence=0,earningsTimer=null,earningsScheduled=false,agreementEditing=null,agreementKey=null;
 const earningsOwner=()=>!document.body.classList.contains('public-access');
 const earningsDay=iso=>iso?iso.slice(8,10)+'/'+iso.slice(5,7)+'/'+iso.slice(0,4):'';
 function earningsPeriod(){return document.querySelector('input[name="earnings-period"]:checked')?.value||'month';}
 function earningsFilters(){
- const period=earningsPeriod(),filters={period,source:$('earnings-source').value,service:$('earnings-service').value,status:$('earnings-status').value,income_category:$('earnings-category').value,basis:$('earnings-basis').value};
+ const period=earningsPeriod(),filters={period,source:$('earnings-source').value,service:$('earnings-service').value,status:$('earnings-status').value,income_category:$('earnings-category').value,basis:$('earnings-basis').value,include_undated:$('earnings-undated').checked};
  if(period==='range')Object.assign(filters,{from:$('earnings-from').value,to:$('earnings-to').value});
  return filters;
 }
 function earningsExportReady(ready){for(const id of ['earnings-xlsx','earnings-print'])$(id).disabled=!ready;}
+// A tela mostra exatamente o resultado de `report`: nenhuma consulta agendada, em curso ou com erro depois dele.
+function earningsShowing(report,sequence){return !!report&&earningsReport===report&&sequence===earningsSequence&&!earningsScheduled&&!$('earnings-view').hasAttribute('aria-busy')&&$('earnings-error').hidden;}
 async function loadEarnings(){
  if(typeof state==='undefined'||!state||!earningsOwner())return;
- clearTimeout(earningsTimer);
+ clearTimeout(earningsTimer);earningsScheduled=false;
  const filters=earningsFilters(),sequence=++earningsSequence;
  $('earnings-range').hidden=filters.period!=='range';
+ // Recebido importado sem dia exato: a opção só muda algo com período limitado e data de recebimento.
+ $('earnings-undated-field').hidden=filters.period==='all'||filters.basis==='work';
  // Enquanto a tela não mostra o resultado destes filtros, nada é exportado: os arquivos sempre batem com a tela.
  earningsExportReady(false);$('earnings-error').hidden=true;
  if(filters.period==='range'&&(!filters.from||!filters.to)){text('earnings-caption','Escolha o início e o fim do período.');return;}
@@ -32,7 +36,7 @@ async function loadEarnings(){
  }finally{if(sequence===earningsSequence)$('earnings-view').removeAttribute('aria-busy');}
 }
 // A exportação fica desligada desde o instante da mudança até a tela mostrar o resultado novo.
-function scheduleEarnings(delay=250){earningsExportReady(false);clearTimeout(earningsTimer);earningsTimer=setTimeout(loadEarnings,delay);}
+function scheduleEarnings(delay=250){earningsExportReady(false);earningsScheduled=true;clearTimeout(earningsTimer);earningsTimer=setTimeout(loadEarnings,delay);}
 function fillEarningsOption(select,items,first){
  const chosen=select.value;select.replaceChildren(...first.map(([value,label])=>{const option=node('option','',label);option.value=value;return option;}));
  for(const name of items){const option=node('option','',name);option.value=name;select.append(option);}
@@ -53,7 +57,7 @@ function earningsGroupLine(item){
 function earningsDateLine(row){
  if(row.status==='cancelled')return 'Cancelado · fora dos totais';
  const parts=[];
- if(row.status==='received')parts.push(row.received_date_exact?'Recebido em '+earningsDay(row.received_on):'Recebido em '+row.received_on.slice(5,7)+'/'+row.received_on.slice(0,4)+' (dia não informado)');
+ if(row.status==='received')parts.push(row.received_date_exact||!row.received_on?'Recebido em '+earningsDay(row.received_on):'Recebido em '+row.received_on.slice(5,7)+'/'+row.received_on.slice(0,4)+' (dia não informado)');
  else parts.push('Previsto para '+earningsDay(row.due_on));
  if(row.work_on)parts.push('trabalho em '+earningsDay(row.work_on));
  return parts.join(' · ');
@@ -72,7 +76,7 @@ function earningsStats(t){
   ['Horas informadas',MetaPresentation.hoursLabel(t.minutes),t.timed_count+(t.timed_count===1?' trabalho com tempo':' trabalhos com tempo')],
   ['Média por hora do recebido',MetaPresentation.hourlyRateLabel(t.hourly_cents),t.received_minutes?cash(t.received_timed_cents)+' em '+MetaPresentation.hoursLabel(t.received_minutes):'Nenhum recebido com tempo informado'],
   ['Projeção com o que falta receber',MetaPresentation.hourlyRateLabel(t.projected_hourly_cents),waiting>0?'Inclui '+cash(waiting)+' ainda a receber':'Nada a receber com tempo informado'],
-  ['Tempo não informado',t.untimed_count+(t.untimed_count===1?' trabalho':' trabalhos'),'Fora da média por hora']]){
+  ['Tempo não informado',t.untimed_count+(t.untimed_count===1?' trabalho':' trabalhos'),'Fora da média por hora (salário não entra)']]){
   const stat=node('div','earnings-stat');stat.append(node('span','',label),node('strong','',value),node('small','',detail));box.append(stat);
  }
 }
@@ -102,6 +106,7 @@ function renderEarnings(){
  text('earnings-received',cash(t.received_cents));text('earnings-to-receive',cash(t.to_receive_cents));text('earnings-total',cash(t.total_cents));
  const notes=[];
  if(t.cancelled_count)notes.push(t.cancelled_count+(t.cancelled_count===1?' lançamento cancelado':' lançamentos cancelados')+' ('+cash(t.cancelled_cents)+') ficam fora dos totais e continuam na lista.');
+ if(report.undated.count)notes.push(report.undated.count+(report.undated.count===1?' recebido sem dia exato':' recebidos sem dia exato')+' ('+cash(report.undated.cents)+') '+(report.undated.count===1?'entra':'entram')+' pelo mês do recebimento. Desmarque "Incluir recebidos sem dia exato" para deixá-los fora.');
  if(report.outside.count)notes.push(report.outside.count+(report.outside.count===1?' lançamento sem a data usada':' lançamentos sem a data usada')+' ('+cash(report.outside.cents)+') ficaram fora deste período. Escolha "Todo o histórico" para vê-los.');
  $('earnings-notes').hidden=!notes.length;text('earnings-notes',notes.join(' '));
  earningsStats(t);
@@ -116,7 +121,7 @@ function renderEarnings(){
  renderAgreements();
 }
 async function downloadEarnings(){
- if(!earningsReport)return;const button=$('earnings-xlsx'),report=earningsReport;button.disabled=true;
+ if(!earningsReport)return;const button=$('earnings-xlsx'),report=earningsReport,sequence=earningsSequence;button.disabled=true;
  try{
   // A planilha é pedida com os filtros da consulta que está na tela (e o dia dela: se o dia virou, o servidor pede para atualizar).
   const response=await fetch('/api/earnings/xlsx',{method:'POST',headers:{'Content-Type':'application/json','X-Meta-Request':'1'},body:JSON.stringify({...report.filters,expected_date:report.date})});
@@ -125,7 +130,11 @@ async function downloadEarnings(){
   const blob=await response.blob(),name=/filename="([^"]+)"/.exec(response.headers.get('Content-Disposition')||'')?.[1]||'meus-trabalhos-e-ganhos.xlsx';
   const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=name;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
   toast('Planilha gerada com os filtros da tela: '+MetaPresentation.earningsCaption(report)+'.');
- }catch(error){toast(error.message,true);}finally{button.disabled=earningsReport!==report||!$('earnings-error').hidden;}
+ }catch(error){toast(error.message,true);}finally{
+  // Só religa se a tela ainda mostra esta consulta. Filtros trocados durante o download deixam o botão com a consulta nova:
+  // desligado enquanto ela carrega, ligado por loadEarnings quando o resultado aparece.
+  if(earningsShowing(report,sequence))button.disabled=false;
+ }
 }
 function openAgreement(client){
  agreementEditing=client;agreementKey=crypto.randomUUID();$('agreement-form').reset();

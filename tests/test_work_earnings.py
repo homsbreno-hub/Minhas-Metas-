@@ -467,6 +467,71 @@ class ReportTest(Scenario):
         self.assertEqual(len(tables['entry_details']), 5)
 
 
+class ImportedAndSalaryTest(Base):
+    """Recebido importado sem dia exato (só o mês) e salário: achados da revisão independente."""
+
+    def setUp(self):
+        super().setUp()
+        seed = [{'source': 'Empresa Importada', 'label': 'Lote importado', 'amount_cents': 50000, 'status': 'received',
+                 'received_on': '2026-12-01', 'due_on': None}]
+        self.store = Store(Path(self.tmp.name) / 'importada', {**copy.deepcopy(CONFIG), 'seed': seed})
+        self.seed = self.store.snapshot(DAY)['ledger'][0]['id']
+
+    def test_imported_received_without_day_counts_by_month_as_the_old_records_tab_did(self):
+        current = self.report()
+        self.assertEqual((current['totals']['received_cents'], current['undated'], current['outside']), (50000, {'count': 1, 'cents': 50000}, {'count': 0, 'cents': 0}),
+                         'padrão igual ao antigo: "Incluir valores sem data exata" marcado')
+        self.assertEqual(current['filters']['include_undated'], True)
+        self.assertEqual([r['id'] for r in current['rows']], [self.seed])
+        window = self.report(period='range', **{'from': '2026-12-10', 'to': '2026-12-15'})
+        self.assertEqual(window['totals']['received_cents'], 50000, 'o mês do recebimento encosta no período')
+        previous = self.report(period='previous')
+        self.assertEqual((previous['totals']['received_cents'], previous['undated']['count'], previous['outside']['count']), (0, 0, 0), 'outro mês: nem conta nem avisa')
+        left_out = self.report(include_undated=False)
+        self.assertEqual((left_out['totals']['received_cents'], left_out['outside'], left_out['rows']), (0, {'count': 1, 'cents': 50000}, []))
+        self.assertTrue(earnings.caption(left_out).endswith(' · Sem recebidos sem dia exato'))
+        self.assertEqual(earnings.caption(self.report(basis='work', include_undated=False)).count('sem dia exato'), 0, 'sem efeito, sem legenda')
+        self.assertEqual(self.report(period='all')['totals']['received_cents'], 50000)
+        with self.assertRaisesRegex(ValueError, 'opção válida'):
+            self.report(include_undated='sim')
+        _, data, _ = self.store.earnings_spreadsheet({}, DAY)
+        book = read_xlsx(data)
+        summary = {row[0]: row[1:] for row in book['Resumo'] if row}
+        self.assertEqual(summary['Recebidos sem dia exato'], ['Incluídos pelo mês do recebimento'])
+        self.assertEqual(summary['Recebidos sem dia exato, incluídos pelo mês'], [500.0, 1.0])
+        self.assertEqual(summary['Recebido'], [500.0])
+        self.assertEqual(book['Lançamentos'][1][0], '12/2026 (sem dia)')
+        _, data, _ = self.store.earnings_spreadsheet({'include_undated': False}, DAY)
+        self.assertEqual({row[0]: row[1:] for row in read_xlsx(data)['Resumo'] if row}['Recebidos sem dia exato'], ['Fora do período'])
+
+    def test_salary_is_not_a_work_without_time(self):
+        self.launch(kind='payment', income_category='salary', source='Empresa Exemplo', label='Salário', amounts=['3000'], date='2026-12-05')
+        self.launch(kind='payment', income_category='salary', source='Empresa Exemplo', label='Salário com horas', amounts=['1000'], date='2026-12-06', duration='8')
+        self.launch(kind='payment', income_category='freelance', source='Evento Exemplo', label='Sem tempo', amounts=['200'], date='2026-12-07', work_date='2026-12-07')
+        self.launch(kind='payment', income_category='freelance', source='Evento Exemplo', label='Com tempo', amounts=['300'], date='2026-12-08', work_date='2026-12-08', duration='3')
+        t = self.report()['totals']
+        # Salário entra no recebido (4.000 + 500 + importado 500), mas não no tempo, na contagem "sem tempo" nem na média.
+        self.assertEqual((t['received_cents'], t['count']), (500000, 5))
+        self.assertEqual((t['timed_count'], t['untimed_count'], t['minutes'], t['hourly_cents']), (1, 2, 180, 10000),
+                         'sem tempo: o freelance e o importado; o salário fica fora')
+        salary = self.report(income_category='salary')['totals']
+        self.assertEqual((salary['received_cents'], salary['timed_count'], salary['untimed_count'], salary['hourly_cents']), (400000, 0, 0, None))
+
+    def test_public_consult_does_not_load_the_owner_area(self):
+        import public_server
+        app = public_server.build_public_server(self.store.folder, 0)
+        thread = threading.Thread(target=app.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(app.server_close)
+        self.addCleanup(app.shutdown)
+        with urllib.request.urlopen(f'http://127.0.0.1:{app.server_port}/', timeout=10) as response:
+            html = response.read().decode()
+        self.assertIn('class="public-access"', html)
+        for asset in ('/earnings.js', '/earnings.css'):
+            self.assertNotIn(asset, html, 'a área do dono não é pedida pela consulta pública (nem dá 404)')
+        self.assertIn('/app.js', html)
+
+
 class XlsxTest(unittest.TestCase):
     def test_columns_names_and_reproducible_bytes(self):
         self.assertEqual([xlsx.column_letter(i) for i in (0, 25, 26, 51, 52, 701, 702)], ['A', 'Z', 'AA', 'AZ', 'BA', 'ZZ', 'AAA'])

@@ -172,7 +172,8 @@ function updateJobClient(){
  $('job-hours-toggle').hidden=!(client&&mode==='hourly'&&!commission);text('job-hours-toggle',jobByValue?'Informar as horas trabalhadas':'Informar o valor em reais');
  const delivery=category==='project'&&mode!=='hourly';text('job-label-text',delivery?'Entrega':'Descrição');$('job-label').placeholder=delivery?'Ex.: etapa 1 do site':category==='project'?'Ex.: horas de suporte':category==='salary'?'Ex.: salário de dezembro':'Ex.: evento de sábado';
  // Duração (issue #29): com as horas de um cliente por hora, as horas já são a duração; o campo some para não pedir duas vezes.
- $('job-duration-field').hidden=hourly;
+ // Salário não é trabalho com tempo: fica fora do tempo e da média por hora, então a duração não é pedida.
+ $('job-duration-field').hidden=hourly||!client;
  previewJobHours();suggestJobDate();
 }
 // Acordo do cliente (issue #29): o prazo habitual sugere a data prevista a partir do dia do trabalho e as observações aparecem.

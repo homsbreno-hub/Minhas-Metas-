@@ -40,15 +40,18 @@ with tempfile.TemporaryDirectory() as d:
  s.add_workplace({'name':'Bar Exemplo','mode':'hourly','amount':'30'})
  s.apply(s.proposal(dict(kind='payment',income_category='freelance',source='Bar Exemplo',label='x',amounts=['10'],date='2026-12-05',work_date='2026-12-05',service='Garçom')))
  out=[]
- for f in ({},{'period':'previous','source':'Bar Exemplo','status':'received','basis':'work'},{'period':'all','service':earnings.NO_SERVICE,'income_category':'project'},{'period':'range','from':'2026-12-01','to':'2026-12-10','service':'Garçom'}):
+ for f in ({},{'period':'previous','source':'Bar Exemplo','status':'received','basis':'work'},{'period':'all','service':earnings.NO_SERVICE,'income_category':'project'},{'period':'range','from':'2026-12-01','to':'2026-12-10','service':'Garçom'},{'include_undated':False},{'period':'all','include_undated':False}):
   r=s.earnings_report(f,'2026-12-20');out.append([r,earnings.caption(r)])
  print(json.dumps(out))`;
  const run=spawnSync('python3',['-c',code],{cwd:path.resolve(__dirname,'..'),encoding:'utf8'});
  assert.equal(run.status,0,run.stderr);
  const cases=JSON.parse(run.stdout);
- assert.equal(cases.length,4);
+ assert.equal(cases.length,6);
  for(const [report,caption] of cases)assert.equal(P.earningsCaption(report),caption);
  assert.equal(cases[0][1],'Dezembro de 2026 · Todos os clientes · Todos os serviços e projetos · Todas as situações · Todos os tipos de renda · Recebimento ou previsão');
  assert.equal(cases[2][1],'Todo o histórico · Todos os clientes · Sem classificação · Todas as situações · Projeto · Recebimento ou previsão');
+ // Sem os recebidos sem dia exato, a legenda diz isso; em "Todo o histórico" a opção não muda nada e não aparece.
+ assert.equal(cases[4][1],'Dezembro de 2026 · Todos os clientes · Todos os serviços e projetos · Todas as situações · Todos os tipos de renda · Recebimento ou previsão · Sem recebidos sem dia exato');
+ assert.equal(cases[5][1],'Todo o histórico · Todos os clientes · Todos os serviços e projetos · Todas as situações · Todos os tipos de renda · Recebimento ou previsão');
  assert.equal(P.earningsCaption(null),'');
 });
