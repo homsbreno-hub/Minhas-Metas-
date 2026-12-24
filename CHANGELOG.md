@@ -1,6 +1,8 @@
 # Histórico de versões
 
-## 3.5.0 (não publicada; sai depois da 3.4.0)
+## 3.5.0 (publicada em 24/12/2026)
+
+Publicada às 15h31 (Brasília), commit `4caafd9`. Registro em `deploy/versao-3.5.0/publicacao.json`.
 
 Parte da 3.4.0 publicada e traz uma migração de banco. Como publicar e como voltar atrás: `deploy/versao-3.5.0/ROTEIRO.md`. Pré-requisito: a 3.4.0 no ar e conferida.
 
@@ -14,7 +16,9 @@ Parte da 3.4.0 publicada e traz uma migração de banco. Como publicar e como vo
 - **Publicação:** pacote próprio em `deploy/versao-3.5.0/` (43 arquivos, com `clients.py`). O instalador confere que o código no ar é o do pacote 3.4.0 (pelo commit em que ele foi gerado), ensaia a migração numa cópia do banco e compara as tabelas financeiras tratando a coluna e a tabela novas. O pacote leva `scripts/reverter_clientes.py`: numa reversão, o código da 3.4.0 não abre a base migrada (grava `workplaces` sem nomear as colunas), então o roteiro de volta desfaz o esquema depois de restaurar o código, mantendo todos os lançamentos.
 - **Testes:** os pacotes 3.4.0 e 3.5.0 são testados com o código da 3.4.0 lido do commit da `main` (`tests/versao_340.py`). O CI passa a buscar o histórico inteiro do Git.
 
-## 3.4.0 (não publicada)
+## 3.4.0 (publicada em 24/12/2026)
+
+Publicada às 15h25 (Brasília), commit `b57b5fb`. Registro em `deploy/versao-3.4.0/publicacao.json`. O código no ar antes dela tinha publicações feitas direto na hospedagem em 01/12, 12/12 e 19/12, sem registro; todos os arquivos correspondiam a commits já contidos na 3.4.0.
 
 Reúne tudo o que entrou na `main` depois da última publicação, de 20/11/2026. Como publicar e como voltar atrás: `deploy/versao-3.4.0/ROTEIRO.md`. Nenhum lançamento é alterado pela instalação. A migração só cria tabelas e índices que faltam e reconcilia a agenda.
 
