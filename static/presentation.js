@@ -90,7 +90,22 @@
     if(label&&label!==automatic)parts.push('“'+label+'”');
     return parts.join(' · ')+'.';
   };
-  const scheduleStatus=entry=>entry.status==='Possibilidade'?{key:'estimated',label:'Possibilidade',icon:'◇'}:{key:'confirmed',label:'Trabalho confirmado',icon:'✓'};
+  const scheduleStatus=entry=>entry.awaiting_shift?{key:'received',label:'Pago antes · falta o turno',icon:'✓'}:entry.status==='Possibilidade'?{key:'estimated',label:'Possibilidade',icon:'◇'}:{key:'confirmed',label:'Trabalho confirmado',icon:'✓'};
+  // Trabalho que ainda espera o turno: o confirmado e o que consta concluído só porque foi pago antes (awaiting_shift vem do servidor).
+  const agendaAwaitsShift=job=>job.state==='confirmed'||job.awaiting_shift===true;
+  const agendaListed=(job,day)=>job.date>=day&&(!['cancelled','worked'].includes(job.state)||job.awaiting_shift===true);
+  // Trabalho sugerido ao iniciar o turno: o escolhido na agenda; sem escolha, o do dia, confirmado antes do já pago (mesma ordem do fechamento).
+  const shiftJob=(state,selectedId)=>{
+    const waiting=state.schedule.filter(agendaAwaitsShift);
+    if(selectedId)return waiting.find(job=>job.id===selectedId)||null;
+    const today=waiting.filter(job=>job.date===state.date);
+    return today.find(job=>job.state==='confirmed')||today[0]||null;
+  };
+  // No trabalho já pago vale o que foi recebido: o fechamento só reaproveita o lançamento se o valor do turno for igual.
+  const shiftJobCents=(job,ledger)=>{
+    const paid=job.awaiting_shift?ledger.find(row=>row.id===job.entry_id):null;
+    return paid?paid.amount_cents:job.agreed_cents||null;
+  };
 
   const recalculate=state=>{
     const rows=state.ledger,active=rows.filter(r=>['pending','scheduled'].includes(r.status));
@@ -126,7 +141,7 @@
     const companies=sources.filter(s=>rows.some(r=>r.source===s)).map(source=>({source,...totals(rows.filter(r=>r.source===source))})).sort((a,b)=>b.received_cents-a.received_cents||b.mapped_cents-a.mapped_cents||a.source.localeCompare(b.source));
     return {filters:f,sources,rows,totals:totals(rows),undated:totals(unknown),companies};
   };
-  const api={moneyCents,isFixedIncome,incomeCategory,isFreelance,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,cancelProposalView,quickReplies,dayOpeningPlan,dayOpeningDue,chatSignature,guidedSummary,recalculate,report};
+  const api={moneyCents,isFixedIncome,incomeCategory,isFreelance,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,agendaAwaitsShift,agendaListed,shiftJob,shiftJobCents,cancelProposalView,quickReplies,dayOpeningPlan,dayOpeningDue,chatSignature,guidedSummary,recalculate,report};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   else root.MetaPresentation=Object.freeze(api);
 })(typeof window!=='undefined'?window:this);

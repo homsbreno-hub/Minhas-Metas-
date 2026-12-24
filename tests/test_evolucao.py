@@ -114,5 +114,24 @@ class PrivacyTest(unittest.TestCase):
     def test_landing_assets(self):
         for path in ['/landing.css','/login.js','/lion-real.png']:
             with self.subTest(path=path):self.assertEqual(self.request(path)['status'],200)
+    def test_visitor_cannot_read_panel_assets_and_landing_is_clean(self):
+        for path in ['/tokens.css','/style.css','/cloud.css','/cloud.js','/app.js']:
+            with self.subTest(path=path):
+                blocked=self.request(path)
+                self.assertEqual(blocked['status'],303)
+                self.assertEqual(blocked['headers']['Location'],'/entrar')
+        for path in ['/','/entrar']:
+            page=self.request(path)['body'].decode()
+            self.assertIn('landing.css',page)
+            self.assertNotIn('cloud.css',page)
+            self.assertNotIn('cloud.js',page)
+            self.assertNotIn('comiss',page.lower())
+        r=self.request('/entrar','POST',{'password':self.password})
+        cookie=SimpleCookie();cookie.load(r['headers']['Set-Cookie']);header=SESSION_COOKIE+'='+cookie[SESSION_COOKIE].value
+        for path in ['/tokens.css','/style.css','/cloud.css','/cloud.js']:
+            with self.subTest(owner=path):self.assertEqual(self.request(path,cookie=header)['status'],200)
+        panel=self.request('/',cookie=header)['body'].decode()
+        self.assertIn('/cloud.css',panel)
+        self.assertIn('/cloud.js',panel)
 
 if __name__=='__main__':unittest.main()

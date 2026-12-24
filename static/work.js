@@ -4,11 +4,12 @@ function initializeWork(){
  const old=$('shift-form'),form=old.cloneNode(true);old.replaceWith(form);
  form.querySelector('.close-dialog').addEventListener('click',()=>$('shift-dialog').close());
  const payment=centralField(form,'Previsão de recebimento','date','','shift-payment-date');payment.required=true;
+ const agreed=centralField(form,'Valor combinado deste turno (R$)','text','','shift-agreed');agreed.inputMode='decimal';
  const tickets=centralField(form,'Total das comandas registradas (R$)','text','','shift-closed-total');tickets.inputMode='decimal';tickets.readOnly=true;
  const photo=centralButton('Enviar foto das comandas',()=>{$('shift-dialog').close();toggleAssistant(true);$('message-input').value='Confira os totais finais destas comandas da RT166 e prepare o lançamento para eu confirmar.';$('photo-input').click();});photo.id='shift-photo';
- const preview=node('div','closing-preview');preview.id='shift-preview';preview.setAttribute('aria-live','polite');form.insertBefore(payment.closest('label'),$('shift-submit'));form.insertBefore(tickets.closest('label'),$('shift-submit'));form.insertBefore(photo,$('shift-submit'));form.insertBefore(preview,$('shift-submit'));
- $('shift-place').addEventListener('change',()=>{updateShiftPlace();previewProductShift();});for(const id of ['shift-date','shift-time','shift-closed-total','shift-payment-date','shift-fixed'])$(id).addEventListener('input',previewProductShift);$('shift-date').addEventListener('change',()=>{if(!state.active_shift)updateShiftPlace();});
- form.addEventListener('submit',async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;const active=state.active_shift;try{const payload={kind:active?'close':'start',date:$('shift-date').value,[active?'end_time':'start_time']:$('shift-time').value,workplace_id:$('shift-place').value,fixed_amount:$('shift-fixed').value,expected_end:active?null:$('shift-expected').value};if(active){payload.payment_date=$('shift-payment-date').value;if(active.workplace_id==='rt166')payload.closed_total=$('shift-closed-total').value||'0';}else if(selectedAgendaId)payload.agenda_id=selectedAgendaId;await directAction(payload);$('shift-dialog').close();selectedAgendaId=null;}catch(error){toast(error.message,true);}finally{b.disabled=false;}});
+ const preview=node('div','closing-preview');preview.id='shift-preview';preview.setAttribute('aria-live','polite');form.insertBefore(payment.closest('label'),$('shift-submit'));form.insertBefore(agreed.closest('label'),$('shift-submit'));form.insertBefore(tickets.closest('label'),$('shift-submit'));form.insertBefore(photo,$('shift-submit'));form.insertBefore(preview,$('shift-submit'));
+ $('shift-place').addEventListener('change',()=>{updateShiftPlace();previewProductShift();});for(const id of ['shift-date','shift-time','shift-closed-total','shift-payment-date','shift-fixed','shift-agreed'])$(id).addEventListener('input',previewProductShift);$('shift-date').addEventListener('change',()=>{if(!state.active_shift)updateShiftPlace();});
+ form.addEventListener('submit',async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{await directAction(shiftPayload());$('shift-dialog').close();selectedAgendaId=null;}catch(error){toast(error.message,true);}finally{b.disabled=false;}});
  renderShift=renderLiveShift;renderLedger=renderCompactRecords;
  const field=node('label','field','Mês');const month=node('input');month.type='month';month.id='filter-month';field.append(month);document.querySelector('.filter-grid').append(field);month.addEventListener('change',event=>{event.stopPropagation();if(!month.value)return;$('filter-from').value=month.value+'-01';$('filter-to').value=MetaInsights.addDays(MetaInsights.addDays(month.value+'-01',32).slice(0,7)+'-01',-1);$('filter-undated').checked=$('filter-basis').value==='payment';filterDirty=true;loadReport(readFilters()).catch(()=>{});});
  document.body.append(template('<dialog id="schedule-dialog"><form id="schedule-form"><div class="dialog-heading"><h2>Agendar freelance</h2><button class="close-dialog" type="button" aria-label="Fechar">×</button></div><label class="field">Situação do trabalho<select id="agenda-state"><option value="confirmed">Confirmado</option><option value="possible">Possibilidade</option></select></label><label class="field">Empresa<select id="agenda-place"></select></label><label class="field">Data do trabalho<input id="agenda-date" type="date" required></label><label class="field">Chegada prevista (opcional)<input id="agenda-time" type="time"></label><label class="field">Valor combinado (opcional, R$)<input id="agenda-amount" inputmode="decimal" placeholder="Ex.: 180,00"></label><label class="field">Previsão de recebimento<input id="agenda-payment" type="date"></label><p class="muted-note" id="agenda-rule">Só um valor confirmado com data de pagamento entra na projeção oficial. Possibilidades ficam separadas.</p><button class="button primary full" type="submit">Salvar agendamento</button></form></dialog>'));
@@ -47,12 +48,27 @@ function openShiftDetail(row){
 function openSchedule(){
  $('schedule-form').reset();agendaPlaceWaiting=false;fillAgendaPlaces('');$('agenda-date').value=state.date;$('agenda-place').required=true;$('schedule-dialog').showModal();
 }
+function fixedShift(shift){return !!shift&&shift.fixed_cents>0&&!shift.rate_cents;}
+function shiftPayload(){
+ const active=state.active_shift;
+ const payload={kind:active?'close':'start',date:$('shift-date').value,[active?'end_time':'start_time']:$('shift-time').value,workplace_id:$('shift-place').value,fixed_amount:$('shift-fixed').value,expected_end:active?null:$('shift-expected').value};
+ if(!active){if(selectedAgendaId)payload.agenda_id=selectedAgendaId;return payload;}
+ payload.payment_date=$('shift-payment-date').value;if(active.workplace_id==='rt166')payload.closed_total=$('shift-closed-total').value||'0';
+ // O valor combinado só segue quando foi corrigido no fechamento; sem mudança, o turno fica como foi iniciado.
+ if(fixedShift(active)&&centralMoney($('shift-agreed').value)!==active.fixed_cents)payload.agreed_amount=$('shift-agreed').value;
+ return payload;
+}
 function openProductShift(){
- const active=state.active_shift;const job=selectedAgendaId?state.schedule.find(j=>j.id===selectedAgendaId):state.schedule.find(j=>j.date===state.date&&j.state==='confirmed');
- if(!active&&job?.workplace_id){$('shift-place').value=job.workplace_id;selectedAgendaId=job.id;}
+ const active=state.active_shift;const job=active?null:MetaPresentation.shiftJob(state,selectedAgendaId);
+ // O vínculo só segue para um trabalho que ainda espera o turno e tem local: escolha antiga ou já resolvida é descartada.
+ selectedAgendaId=job?.workplace_id?job.id:null;
+ if(job?.workplace_id)$('shift-place').value=job.workplace_id;
  if(active)$('shift-place').value=active.workplace_id;
  for(const id of ['shift-dialog-title','shift-submit'])text(id,active?'Encerrar turno':'Iniciar turno');text('shift-time-label',active?'Hora real da saída':'Hora real da chegada');$('shift-location-fields').hidden=!!active;$('expected-end-field').hidden=!!active;$('shift-date').value=state.date;$('shift-time').value=new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',timeZone:'America/Sao_Paulo'});updateShiftPlace();
- if(!active&&job?.agreed_cents){$('shift-fixed').value=(job.agreed_cents/100).toFixed(2).replace('.',',');}
+ const agreed=job?MetaPresentation.shiftJobCents(job,state.ledger):null;
+ if(agreed){$('shift-fixed').value=(agreed/100).toFixed(2).replace('.',',');}
+ if(job?.awaiting_shift&&selectedAgendaId)text('shift-rule','Este trabalho já foi pago ('+cash(agreed)+'). Ao encerrar o turno, o valor recebido é reaproveitado e nada novo entra a receber.');
+ $('shift-agreed').closest('label').hidden=!fixedShift(active);$('shift-agreed').value=fixedShift(active)?(active.fixed_cents/100).toFixed(2).replace('.',','):'';
  $('shift-payment-date').closest('label').hidden=!active;$('shift-payment-date').required=!!active;$('shift-payment-date').value=state.date;
  const rt=active?.workplace_id==='rt166';$('shift-closed-total').closest('label').hidden=!rt;$('shift-photo').hidden=!rt;$('shift-closed-total').value=rt?(active.sales_cents/100).toFixed(2).replace('.',','):'';previewProductShift();$('shift-dialog').showModal();
 }
@@ -60,7 +76,8 @@ function previewProductShift(){
  const s=state.active_shift,box=$('shift-preview');box.replaceChildren();if(!s)return;
  let end=new Date($('shift-date').value+'T'+$('shift-time').value+':00-03:00'),start=new Date(s.started_at);if(end<start&&$('shift-date').value===s.started_at.slice(0,10))end=new Date(end.getTime()+86400000);
  const minutes=Math.floor((end-start)/60000);if(!Number.isFinite(minutes)||minutes<1||minutes>2160){box.append(node('p','','Confira a chegada e a saída. O turno pode passar da meia-noite.'));return;}
- const wage=s.fixed_cents||Math.round(minutes*s.rate_cents/60),totalSales=s.workplace_id==='rt166'?Math.max(0,centralMoney($('shift-closed-total').value)||0):0,commission=s.commission_divisor?Math.round(totalSales/s.commission_divisor):0;
+ const corrected=fixedShift(s)?centralMoney($('shift-agreed').value):NaN;
+ const wage=(corrected>0?corrected:s.fixed_cents)||Math.round(minutes*s.rate_cents/60),totalSales=s.workplace_id==='rt166'?Math.max(0,centralMoney($('shift-closed-total').value)||0):0,commission=s.commission_divisor?Math.round(totalSales/s.commission_divisor):0;
  box.append(node('b','',Math.floor(minutes/60)+'h'+String(minutes%60).padStart(2,'0')+' de trabalho'),node('p','',s.rate_cents?cash(wage)+' pelas horas':cash(wage)+' pelo valor fechado'));
  if(s.workplace_id==='rt166')box.append(node('p','',cash(totalSales)+' de comandas '+MetaPresentation.commissionFormula(s.commission_divisor)+' = '+cash(commission)+' de comissão'),node('small','','O campo é o total final do turno, incluindo as comandas já registradas. Ele não soma as mesmas comandas duas vezes.'));
  box.append(node('strong','closing-value',cash(wage+commission)+' a receber'),node('small','','A entrada só vira recebida quando você confirmar o pagamento.'));

@@ -111,7 +111,9 @@ function openPaymentEditor(row){
 }
 function scheduleControls(job){
  const root=node('div','payment-actions');const cmd=(action,extra={})=>centralCommand({entity:'agenda',action,id:job.id,revision:job.revision,...extra});
- if(job.date===state.date&&job.state==='confirmed'){root.append(centralButton(state.active_shift?'Ver turno':'Iniciar turno',()=>{if(state.active_shift)showView('agenda');else{selectedAgendaId=job.id;openProductShift();}},true));}
+ if(job.date===state.date&&MetaPresentation.agendaAwaitsShift(job)){root.append(centralButton(state.active_shift?'Ver turno':'Iniciar turno',()=>{if(state.active_shift)showView('agenda');else{selectedAgendaId=job.id;openProductShift();}},true));}
+ // Já pago antes do trabalho: só falta o turno. Editar ou cancelar a agenda não cabe mais; o recebimento é ajustado nos registros.
+ if(job.awaiting_shift){root.append(node('small','muted-note',job.date===state.date?'Já recebido. Inicie o turno para registrar o trabalho; nenhum valor novo entra a receber.':'Já recebido. No dia do trabalho, inicie o turno por aqui.'));return root;}
  if(job.date<state.date){root.append(centralButton('Registrar ganhos',()=>openAgendaEditor(job,true),true),centralButton('Não trabalhei',()=>cmd('cancel')));}
  else if(job.state==='possible')root.append(centralButton('Confirmar trabalho',()=>cmd('confirm'),true),centralButton('Definir local e valor',()=>openAgendaEditor(job)),centralButton('Descartar',()=>cmd('cancel')));
  else root.append(centralButton(job.start_time?'Editar horário':'Confirmar horário',()=>openAgendaEditor(job)),centralButton('Editar',()=>openAgendaEditor(job)));
