@@ -223,6 +223,11 @@ test('resumo do cartao acompanha a proposta: datas com ano, local novo so quando
  assert.equal(p.guidedSummary({kind:'scheduled',guided:true,source:'Empresa Beta',amounts:['2800.00'],income_category:'salary',date:'2027-01-05',label:'Salário programado'},state),'Salário programado · Empresa Beta · R$ 2.800,00 · pagamento previsto para 05/01/2027.');
  assert.equal(p.guidedSummary({kind:'payment',guided:true},null),'Freelance recebido · empresa a conferir · valor a conferir · em sem data.');
  assert.equal(p.guidedSummary({kind:'receive',guided:true,entry_id:'sumiu',date:'2026-12-23'},state),'Recebimento em 23/12, quitando o valor que já estava a receber.');
+ // Local cadastrado escrito sem acento ou com espaços a mais é o mesmo local: o resumo não promete cadastrar de novo (mesma chave do servidor).
+ const accented={...state,workplaces:[...(state.workplaces||[]),{id:'w-cafe',name:'Café Central'}]};
+ for(const written of ['Cafe Central','café  central',' CAFÉ CENTRAL '])
+  assert.equal(p.guidedSummary({...pending,source:written},accented).includes('local novo'),false,written);
+ assert.equal(p.placeKey(' Café  Central '),'cafe central');
  const before=JSON.stringify(pending);p.guidedSummary(pending,state);assert.equal(JSON.stringify(pending),before);
 });
 test('reenvio do chat: a chave so e reaproveitada enquanto a conversa nao avanca',()=>{
