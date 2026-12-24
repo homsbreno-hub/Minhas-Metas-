@@ -73,6 +73,53 @@ class AgendaFollowsEntryTest(unittest.TestCase):
         states = sorted(job['state'] for job in self.store.snapshot()['schedule'])
         self.assertEqual(states, ['cancelled', 'possible'])
 
+    def duplicate_job(self):
+        job = self.job()
+        with self.store.connection() as db:
+            payload = db.execute('SELECT payload FROM agenda WHERE id=?', (job['id'],)).fetchone()[0]
+            db.execute("INSERT INTO agenda VALUES('agenda-duplicada',?,0)", (payload,))
+
+    def states(self, store=None):
+        return sorted(job['state'] for job in (store or self.store).snapshot()['schedule'])
+
+    def test_every_job_linked_to_the_entry_follows_and_undo_restores_all(self):
+        self.duplicate_job()
+        event = self.ledger('receive', 'receive-duplicated', date=self.today)
+        self.assertEqual(self.states(), ['worked', 'worked'])
+        reopened = Store(self.tmp.name, copy.deepcopy(CONFIG))
+        self.assertEqual(self.states(reopened), ['worked', 'worked'])
+        reopened.command({'action': 'undo', 'event_id': event['event_id'], 'request_key': 'undo-duplicated'})
+        self.assertEqual(self.states(reopened), ['confirmed', 'confirmed'])
+        self.assertEqual(self.entry()['status'], 'scheduled')
+        again = Store(self.tmp.name, copy.deepcopy(CONFIG))
+        self.assertEqual(self.states(again), ['confirmed', 'confirmed'])
+
+    def test_cancelling_reaches_duplicated_jobs_too(self):
+        self.duplicate_job()
+        self.ledger('cancel', 'cancel-duplicated')
+        self.assertEqual(self.states(), ['cancelled', 'cancelled'])
+
+    def test_job_with_a_link_to_a_missing_entry_gets_a_real_entry_when_edited(self):
+        job = self.job()
+        with self.store.connection() as db:
+            db.execute('PRAGMA foreign_keys=OFF')
+            for table in ('job_dates', 'entry_versions', 'entry_notes', 'payment_checks'):
+                db.execute(f'DELETE FROM {table} WHERE entry_id=?', (job['entry_id'],))
+            db.execute('DELETE FROM ledger WHERE id=?', (job['entry_id'],))
+        self.assertEqual(self.store.snapshot()['ledger'], [])
+        job = self.job()
+        event = self.store.command({'entity': 'agenda', 'action': 'edit', 'id': job['id'], 'revision': job['revision'],
+                                    'request_key': 'edit-orphan', 'amount': '350'})
+        edited = self.job()
+        rows = self.store.snapshot()['ledger']
+        self.assertEqual([(r['id'], r['status'], r['amount_cents']) for r in rows], [(edited['entry_id'], 'scheduled', 35000)])
+        self.assertNotEqual(edited['entry_id'], job['entry_id'])
+        self.store.command({'action': 'undo', 'event_id': event['event_id'], 'request_key': 'undo-edit-orphan'})
+        after_undo = self.store.snapshot()
+        self.assertEqual([r['status'] for r in after_undo['ledger']], ['cancelled'])
+        self.assertEqual(after_undo['pending_cents'], 0)
+        self.assertEqual(self.job()['entry_id'], job['entry_id'])
+
     def test_stuck_jobs_are_reconciled_when_the_store_opens(self):
         entry = self.entry()
         with self.store.connection() as db:

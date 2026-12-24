@@ -210,7 +210,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             monthly_goals = {**self.config["monthly_goals"], **{r["key"].split(":",1)[1]:int(r["value"]) for r in db.execute("SELECT key,value FROM meta WHERE key LIKE 'monthly_goal:%'")}}
             cycles = monthly_state(db, self.config, monthly_goals, ledger, day)
             general = general_state(db, self.config, ledger, day)
-        period = self.goal_period(day)
+            period = self._goal_period(db, day)
         start, deadline = period["goal_start"], period["deadline"]
         target = monthly_goals.get(month)
         totals = goal_totals(ledger, day, start, deadline, period["goal_cents"], target)
@@ -225,14 +225,17 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 **period, **totals, **cycles, **general, "monthly_target_cents": target,
                 "ledger": ledger, "active_shift": active, "messages": messages, "monthly_goals":monthly_goals}
 
+    def _goal_period(self, db, day):
+        goal = current_goal(goal_list(db, self.config), day)
+        return {"goal_id": goal["id"], "goal_cents": goal["goal_cents"], "goal_start": goal["goal_start"],
+                "goal_start_estimated": goal["goal_start_estimated"], "deadline": goal["deadline"],
+                **calendar_progress(goal["goal_start"], goal["deadline"], day)}
+
     def goal_period(self, day=None):
         """Período da meta geral vigente em ``day``; metas anteriores ficam no histórico."""
         day = iso_day(day or today())
         with self.connection() as db:
-            goal = current_goal(goal_list(db, self.config), day)
-        return {"goal_id": goal["id"], "goal_cents": goal["goal_cents"], "goal_start": goal["goal_start"],
-                "goal_start_estimated": goal["goal_start_estimated"], "deadline": goal["deadline"],
-                **calendar_progress(goal["goal_start"], goal["deadline"], day)}
+            return self._goal_period(db, day)
 
     def update_goal_start(self, value, estimated=False):
         start = iso_day(value)
@@ -246,16 +249,10 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 raise ValueError("Esta meta já foi encerrada. O período dela permanece no histórico.")
             if start > min(today(), goal["deadline"]):
                 raise ValueError("O início precisa ser uma data até hoje e anterior ao prazo final.")
-            previous = goals[goals.index(goal) - 1] if goals.index(goal) else None
-            if previous and start <= previous["deadline"]:
-                raise ValueError("O início precisa ser posterior ao prazo da meta anterior.")
-            if goal["id"] == "base":
-                for key, value in (("goal_start", start), ("goal_start_estimated", str(estimated).lower())):
-                    db.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
-            else:
-                key = "general_goal:" + goal["id"]
-                stored = json.loads(db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()["value"])
-                db.execute("UPDATE meta SET value=? WHERE key=?", (json.dumps({**stored, "goal_start": start, "goal_start_estimated": estimated}), key))
+            if goal["id"] != "base":
+                raise ValueError("O início desta meta é o dia seguinte ao prazo da anterior e não pode ser alterado, para nenhum recebimento ficar fora das metas.")
+            for key, value in (("goal_start", start), ("goal_start_estimated", str(estimated).lower())):
+                db.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
         return self.goal_period()
 
     def report(self, filters=None, day=None):
