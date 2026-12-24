@@ -819,19 +819,19 @@ class ChatAndAgendaReviewRouteTest(RouteCase):
         return Store(self.tmp.name, copy.deepcopy(CONFIG)).snapshot()
 
     def test_job_paid_before_is_refused_by_the_chat_without_a_card_and_the_guided_flow_ends_clean(self):
-        job = self.book(amount='200', payment_date='2026-12-30')
+        job = self.book(amount='200', payment_date='2026-12-30', date=TODAY)  # pago no dia, antes do turno
         self.say('recebi 200 do bar exemplo hoje')
         self.confirm()
         self.assertEqual(self.jobs(), [('worked', job['entry_id'], True)])
         before = self.store.export()['tables']
         refusal = 'Esse trabalho já foi pago antes (R$ 200,00 em 23/12) e está na agenda esperando o turno. Não criei outro lançamento'
-        for text in ('trabalhei no Bar Exemplo dia 20/12 por 200, pagam dia 05/01', 'recebi 200 do bar exemplo hoje pelo freela do dia 20/12'):
+        for text in ('trabalhei no Bar Exemplo dia 23/12 por 200, pagam dia 05/01', 'recebi 200 do bar exemplo hoje pelo freela do dia 23/12'):
             with self.subTest(text=text):
                 self.say(text)
                 self.assertIsNone(self.last_card())
                 self.assertTrue(self.last_reply().startswith(refusal), self.last_reply())
                 self.assertIn('inicie o turno desse dia pela agenda', self.last_reply())
-        for text in ('fazer um registro', 'Freelance', 'Bar Exemplo', 'Trabalho feito, vão me pagar', '200', 'Outra data', '20/12', 'Outra data', '05/01'):
+        for text in ('fazer um registro', 'Freelance', 'Bar Exemplo', 'Trabalho feito, vão me pagar', '200', 'Outra data', '23/12', 'Outra data', '05/01'):
             self.assertEqual(self.say(text)['status'], 200, text)
         self.say('Sem descrição')
         state = self.state()
@@ -845,7 +845,7 @@ class ChatAndAgendaReviewRouteTest(RouteCase):
         self.assertEqual(self.last_card()['kind'], 'payment')
 
     def test_cancel_through_chat_cancels_jobs_paid_before_and_undo_restores_them(self):
-        job = self.book(amount='200', payment_date='2026-12-30')
+        job = self.book(amount='200', payment_date='2026-12-30', date=TODAY)  # pago no dia, antes do turno
         self.duplicate(job['id'])
         self.say('recebi 200 do bar exemplo hoje')
         self.confirm()

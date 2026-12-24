@@ -697,7 +697,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 if a.get("entry_revision") != row["revision"]: raise ValueError("Este registro mudou em outra ação. Atualize e confira os dados.")
                 # Como na central: a agenda concluída só pelo pagamento antecipado (ainda sem turno) também é cancelada.
                 # Conferido antes da mudança: depois de cancelado, o lançamento já não conta como pago antes do trabalho.
-                prepaid = self._agendas_paid_before_work(db, row["id"])
+                prepaid = self._agendas_concluded_by_receipt(db, row["id"])
                 self._ledger_change(db, raw, {"status": "cancelled"}, proposal_id)
                 self._sync_agenda(db, row["id"], "cancelled", "ledger-agenda:" + proposal_id, also=prepaid)
                 result = f"Cancelado: {brl(row['amount_cents'])} · {row['source']}. O registro continua no histórico."
