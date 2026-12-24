@@ -5,6 +5,7 @@ locais gravados com INSERT posicional, freelances, projeto pela regra de nome, s
 agenda e histórico. Nenhum lançamento existente pode mudar.
 """
 import copy
+import importlib.util
 import json
 import os
 import sqlite3
@@ -267,6 +268,104 @@ class ClientsMigrationTest(unittest.TestCase):
         public = public_state(ReadOnlyStore(self.folder, copy.deepcopy(CONFIG)))
         self.assertEqual({p['name'] for p in public['workplaces']}, {'RT166', 'A+ Gastronomia', 'Bar Teste'})
         self.assertEqual(schema_of(self.db_path)[1], False, 'a leitura pública não migra')
+
+
+
+def load_revert_script():
+    spec = importlib.util.spec_from_file_location('reverter_clientes', ROOT / 'scripts' / 'reverter_clientes.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class RevertClientsSchemaTest(unittest.TestCase):
+    """Revisão: depois da migração, o código anterior (INSERT de 5 valores em workplaces) não subia. A reversão documentada
+    restaurava só o código; restaurar o backup antes-clientes perderia os lançamentos posteriores."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.folder = Path(self.tmp.name) / 'dados'
+        self.db_path = self.folder / 'metas.sqlite3'
+        self.revert = load_revert_script()
+
+    def use_new_code(self):
+        """Base no formato da main, aberta pelo código novo (migra) e com lançamentos feitos depois da publicação."""
+        build_main_database(self.folder)
+        store = Store(self.folder, copy.deepcopy(CONFIG))
+        project = store.add_workplace({'name': 'Cliente Alfa', 'category': 'project', 'mode': 'hourly', 'amount': '80'})
+        store.apply(store.proposal({'kind': 'pending', 'income_category': 'project', 'workplace_id': project, 'hours': '3:30', 'date': DAY, 'label': 'Horas'}))
+        store.apply(store.proposal({'kind': 'start', 'date': DAY, 'start_time': '08:00', 'workplace_id': project}))
+        store.apply(store.proposal({'kind': 'close', 'date': DAY, 'end_time': '10:00'}))
+        store.apply(store.proposal({'kind': 'payment', 'income_category': 'freelance', 'source': 'Bar Novo', 'amounts': ['90'], 'date': DAY, 'label': 'x',
+                                    'new_workplace': {'mode': 'fixed', 'amount': '90'}}))
+        return store
+
+    def test_revert_keeps_every_entry_and_lets_the_old_code_insert_places_again(self):
+        store = self.use_new_code()
+        before = dump(self.db_path)
+        before_totals = totals(store.snapshot(DAY))
+        with store.connection() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM entry_terms').fetchone()[0], 3)
+        # Sem --confirmar, nada muda.
+        dry = self.revert.revert(self.folder)
+        self.assertEqual((dry['done'], dry['project_clients'], dry['terms_rows']), (False, ['Cliente Alfa'], 3))
+        self.assertEqual(dump(self.db_path), before)
+
+        done = self.revert.revert(self.folder, confirm=True)
+        self.assertTrue(done['done'])
+        backup = Path(done['backup'])
+        self.assertEqual((backup.parent, backup.stat().st_mode & 0o777), (self.folder / 'backups', 0o600))
+        self.assertEqual(dump(backup), before, 'o backup é a base de antes da reversão')
+        self.assertEqual(schema_of(self.db_path), ({'id', 'name', 'mode', 'amount_cents', 'commission_divisor'}, False))
+        after = dump(self.db_path)
+        self.assertEqual(sorted(set(before['meta']) - set(after['meta'])), [('schema_clientes', '1')], 'só a marca da migração sai de meta')
+        self.assertEqual({k: v for k, v in after.items() if k != 'meta'}, {k: v for k, v in before.items() if k != 'meta'},
+                         'lançamentos, turnos, comandas, agenda e locais (5 colunas) iguais')
+        self.assertEqual(totals(ReadOnlyStore(self.folder, copy.deepcopy(CONFIG)).snapshot(DAY)), before_totals, 'recebido, a receber e metas iguais')
+        db = sqlite3.connect(self.db_path)
+        try:
+            self.assertEqual(db.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
+            # O código anterior grava assim; antes da reversão: "table workplaces has 6 columns but 5 values were supplied".
+            db.execute("INSERT OR IGNORE INTO workplaces VALUES('rt166','RT166','hourly',2200,11)")
+            db.execute("INSERT INTO workplaces VALUES('novo','Local Novo','fixed',0,NULL)")
+            db.rollback()
+        finally:
+            db.close()
+        # Repetir não faz nada; o código novo, se subir de novo, migra outra vez com outro backup.
+        self.assertFalse(self.revert.revert(self.folder, confirm=True)['done'])
+        Store(self.folder, copy.deepcopy(CONFIG))
+        self.assertEqual(schema_of(self.db_path)[1], True)
+        self.assertEqual(len(list((self.folder / 'backups').glob(clients.BACKUP_PREFIX + '*.sqlite3'))), 2)
+
+    def test_open_project_counter_or_failed_backup_change_nothing(self):
+        store = self.use_new_code()
+        project = next(p['id'] for p in store.snapshot(DAY)['workplaces'] if p['name'] == 'Cliente Alfa')
+        store.apply(store.proposal({'kind': 'start', 'date': DAY, 'start_time': '11:00', 'workplace_id': project}))
+        before = dump(self.db_path)
+        with self.assertRaisesRegex(self.revert.RevertError, 'contador aberto do projeto Cliente Alfa'):
+            self.revert.revert(self.folder, confirm=True)
+        self.assertEqual(dump(self.db_path), before)
+        store.apply(store.proposal({'kind': 'close', 'date': DAY, 'end_time': '12:00'}))
+        before = dump(self.db_path)
+        from unittest.mock import patch
+        with patch.object(self.revert, 'backup', side_effect=self.revert.RevertError('Não foi possível fazer o backup antes de reverter. Nada foi alterado.')):
+            with self.assertRaisesRegex(self.revert.RevertError, 'backup'):
+                self.revert.revert(self.folder, confirm=True)
+        self.assertEqual(dump(self.db_path), before)
+        self.assertEqual(schema_of(self.db_path)[1], True)
+
+    def test_command_line(self):
+        self.use_new_code()
+        script = str(ROOT / 'scripts' / 'reverter_clientes.py')
+        shown = subprocess.run([sys.executable, '-I', script, str(self.folder)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertIn('Nada foi alterado. Para reverter, rode de novo com --confirmar.', shown.stdout)
+        done = subprocess.run([sys.executable, '-I', script, str(self.folder), '--confirmar'], capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('Esquema revertido.', done.stdout)
+        self.assertIn('Clientes de projeto que passam a aparecer como locais no código anterior: Cliente Alfa', done.stdout)
+        self.assertEqual(schema_of(self.db_path)[0], {'id', 'name', 'mode', 'amount_cents', 'commission_divisor'})
 
 
 if __name__ == '__main__':

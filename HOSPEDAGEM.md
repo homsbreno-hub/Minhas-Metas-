@@ -16,6 +16,18 @@ Manter backup privado e separado do Git: SQLite pelo mecanismo de backup do pró
 
 Para restaurar: suspender escritas, guardar uma cópia do estado atual, restaurar a versão correspondente do código e o banco transacional junto dos anexos/configurações, preservar permissões restritas, conferir `PRAGMA integrity_check` e chaves estrangeiras, recarregar e validar autenticação, totais e registros. Uma restauração do banco pode remover alterações posteriores ao backup; exige revisão e confirmação do proprietário.
 
+## Reverter a versão do cadastro de clientes (issue #34)
+
+A primeira abertura da versão com cadastro de clientes muda o esquema (coluna `category` em `workplaces` e tabela `entry_terms`), com backup `data/backups/antes-clientes-<id>.sqlite3` antes. Depois disso, o código anterior não sobe sobre a base: ele grava `workplaces` com INSERT de 5 valores. Reverter só o código não basta, e restaurar o backup `antes-clientes` apaga o que foi lançado depois da publicação. Para voltar mantendo os lançamentos:
+
+1. Desligar o painel (PythonAnywhere: aba Web, "Disable"), para nenhum processo gravar no meio.
+2. Encerrar no painel um contador de projeto que esteja aberto, antes de desligar; o script recusa se houver um.
+3. Conferir o que vai mudar: `python3 scripts/reverter_clientes.py /home/Behoms/metas/data`. Nada é alterado sem `--confirmar`.
+4. Reverter: `python3 scripts/reverter_clientes.py /home/Behoms/metas/data --confirmar`. O script faz backup em `data/backups/antes-reverter-clientes-<id>.sqlite3` (conferido por `integrity_check` e contagem de linhas), devolve `workplaces` às 5 colunas com as mesmas linhas, apaga `entry_terms` e a marca `schema_clientes`, e confere dentro da transação que as demais tabelas ficaram idênticas. Se algo falhar, nada muda. O script usa só a biblioteca padrão e pode rodar com o código novo ou com o anterior.
+5. Instalar o código anterior e religar (Enable e Reload). Se o código novo subir de novo sobre a base, ele migra outra vez, com outro backup.
+
+O que se perde: o detalhe de horas e valor da hora de cada lançamento novo (`entry_terms`). O valor de cada lançamento continua em `ledger` e o tipo de renda em `meta`. Clientes de projeto continuam cadastrados e, no código anterior, aparecem como locais de freelance; o script lista quais são.
+
 ## Migração para outra hospedagem
 
 1. Escolher um provedor compatível com WSGI, HTTPS e disco persistente; SQLite exige uma topologia que respeite seu bloqueio de arquivos.
