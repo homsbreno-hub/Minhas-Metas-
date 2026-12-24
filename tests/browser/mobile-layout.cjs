@@ -901,6 +901,64 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
    }
    await page.setViewportSize({width,height:844});
   }
+  if([360,390,1440].includes(width)){
+   // Issue #26: durações curtas como botões diretos e o passo seguinte "Agora a meta..." antes de salvar (sem envio).
+   // No celular o botão fica na dobra "Consolidado da meta", fechada: abre pelo próprio botão, como as outras verificações de diálogo.
+   assert(await page.evaluate(()=>[...document.querySelectorAll('#general-actions button')].some(b=>b.textContent.trim()==='Criar metas de 2027')),`${label}: fixture must offer "Criar metas de 2027"`);
+   assert(await openGeneralGoal(page));
+   assert(await page.locator('#general-goal-dialog').isVisible());
+   assert.deepEqual(await page.locator('#general-goal-durations .duration-option span').allInnerTexts(),['1 mês','2 meses','3 meses','6 meses','12 meses','Outra duração','Escolher data final']);
+   if(mobile)await openedChecks(page,check,`${label} general-goal`);
+   for(const [value,end]of[['1','31 de janeiro de 2027'],['2','28 de fevereiro de 2027'],['3','31 de março de 2027']]){
+    await page.locator(`#general-goal-durations input[value="${value}"]`).click();
+    assert.match(await page.locator('#general-goal-preview').innerText(),new RegExp(end));
+   }
+   // Valor inválido fica no passo 1, com o campo à vista, em vez de aparecer só no passo seguinte.
+   await page.locator('#general-goal-amount').fill('abc');
+   await page.locator('#general-goal-submit').click();
+   assert.match(await page.locator('#general-goal-error').innerText(),/Confira o valor da meta geral/);
+   assert(await page.locator('#general-goal-amount').isVisible(),'amount stays visible');
+   assert.equal(await page.locator('#general-goal-next').isVisible(),false);
+   await page.locator('#general-goal-amount').fill('30.000');
+   assert.equal(await page.locator('#general-goal-submit').innerText(),'Continuar');
+   assert.deepEqual(await visibleWidths(page),[],`${label}: general goal fits`);
+   await page.locator('#general-goal-submit').click();
+   assert(await page.locator('#general-goal-next').isVisible(),'next step visible');
+   assert.equal(await page.locator('#general-goal-heading').innerText(),'Agora a meta de janeiro');
+   assert.equal(await page.locator('#general-goal-main').isVisible(),false);
+   assert(await page.locator('#general-goal-skip').isVisible());
+   assert.equal(await page.locator('#general-goal-submit').innerText(),'Criar meta de janeiro');
+   assert.match(await page.locator('#general-goal-next-skip').innerText(),/31\/12\/2026/);
+   assert.deepEqual(await visibleWidths(page),[],`${label}: next step fits`);
+   // "Agora não" e "Voltar" cabem na tela, têm altura de toque e não ficam sob o botão principal (fixo no rodapé do diálogo no celular).
+   const nextStep=await page.evaluate(()=>{
+    const {box,within,hit,overlaps}=__qa,dialog=document.querySelector('#general-goal-dialog'),submit=box(document.querySelector('#general-goal-submit')),screen={left:0,top:0,right:innerWidth,bottom:innerHeight};
+    dialog.scrollTop=dialog.scrollHeight;
+    const buttons=[...document.querySelectorAll('#general-goal-next-actions>button')].map(button=>{button.scrollIntoView({block:'nearest'});const own=box(button);return {text:button.textContent,width:own.width,height:own.height,inside:within(own,screen)&&within(own,box(dialog)),hit:hit(button),clear:!overlaps(own,box(document.querySelector('#general-goal-submit')))};});
+    const shadow=getComputedStyle(document.querySelector('#general-goal-submit')).boxShadow,actions=document.querySelector('#general-goal-next-actions'),stacked=!!(document.querySelector('#general-goal-submit').compareDocumentPosition(actions)&Node.DOCUMENT_POSITION_FOLLOWING)&&getComputedStyle(actions).position!=='static'&&Number(getComputedStyle(actions).zIndex)>=Number(getComputedStyle(document.querySelector('#general-goal-submit')).zIndex);
+    dialog.scrollTop=0;
+    return {buttons,submit:{inside:within(submit,screen),hit:hit(document.querySelector('#general-goal-submit'))},shadow,stacked};
+   });
+   check(nextStep.buttons.length===2&&nextStep.buttons.every(button=>button.width>0&&button.height>=44&&button.inside&&button.hit&&button.clear),`${label}: next step buttons must fit, answer a tap and stay clear of the main button (${JSON.stringify(nextStep.buttons)})`);
+   check(nextStep.submit.inside&&nextStep.submit.hit,`${label}: the main button of the next step must be in view (${JSON.stringify(nextStep.submit)})`);
+   // No celular a sombra do botão principal (que cobre o que rola por baixo dele) não pode pintar sobre "Agora não" e "Voltar".
+   if(mobile)check(nextStep.shadow==='none'||nextStep.stacked,`${label}: the shadow of the sticky main button must not paint over the next step buttons (${nextStep.shadow})`);
+   if(mobile)await openedChecks(page,check,`${label} general-goal next step`);
+   await page.locator('#general-goal-submit').click();
+   assert.match(await page.locator('#general-goal-error').innerText(),/Agora não/);
+   await page.screenshot({path:path.join(output,`next-step-${engine}-${width}.png`)});
+   await page.locator('#general-goal-back').click();
+   assert(await page.locator('#general-goal-main').isVisible());
+   assert.equal(await page.locator('#general-goal-heading').innerText(),'Nova meta');
+   // Mês planejado na seção recolhida: o passo não se repete e o botão volta a confirmar.
+   await page.locator('#general-goal-monthly summary').click();
+   await page.locator('#general-goal-monthly-list input[data-month="2027-01"]').fill('800');
+   assert.equal(await page.locator('#general-goal-submit').innerText(),'Confirmar meta');
+   await page.locator('#general-goal-dialog .close-dialog').click();
+   assert.equal(await page.locator('dialog[open]').count(),0,`${label}: the general goal dialog must close`);
+   // O fluxo acima rola a página; volta ao topo para o chat e o recarregamento da abertura do dia partirem do início.
+   await page.evaluate(()=>scrollTo(0,0));
+  }
   if(!mobile){
    // M25-11 is phone only: on the computer focusing a field never moves the dialog afterwards.
    await page.locator('#quick-add').click();await page.locator('#quick-receive').click();

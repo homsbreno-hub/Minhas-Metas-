@@ -370,6 +370,8 @@ html[data-display-mode="mobile"] select{-webkit-appearance:none;appearance:none;
 html[data-display-mode="mobile"] dialog:not(.celebration-dialog){scroll-padding-bottom:104px}
 html[data-display-mode="mobile"] dialog:not(.celebration-dialog) .dialog-heading{position:sticky;top:-24px;z-index:3;background:Canvas;margin:-24px -20px 12px;padding:16px 20px 8px}
 html[data-display-mode="mobile"] dialog:not(.celebration-dialog)>form>button.full[type="submit"]{position:sticky;bottom:0;z-index:2;min-height:52px;box-shadow:0 -12px 12px -4px Canvas,0 40px 0 0 Canvas}
+/* Passo seguinte da meta geral (issue #26): "Agora não" e "Voltar" vêm logo depois do botão principal; ficam na mesma camada dele e, por virem depois, são pintados sobre a faixa que a sombra desenha abaixo do botão. O título fixo (camada 3) continua por cima. */
+html[data-display-mode="mobile"] dialog:not(.celebration-dialog)>form>.general-next-actions{position:relative;z-index:2}
 /* M25-11: a folha sobe junto com o teclado (mesmas variáveis do chat). */
 html[data-display-mode="mobile"] dialog:not(.celebration-dialog){bottom:var(--owner-viewport-bottom,0px);max-height:min(92dvh,calc(var(--owner-viewport-height,100dvh) - 12px))}
 /* Com o teclado aberto sobra pouca altura: título e botão voltam a rolar com o formulário. */

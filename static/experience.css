@@ -92,5 +92,9 @@ html{scroll-padding-top:84px}button,a,input,select,textarea,summary{touch-action
 .monthly-plan summary{cursor:pointer;font-weight:600;line-height:1.5}
 .monthly-plan-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px 12px;margin-top:10px}
 .monthly-plan-row{margin:0;text-transform:capitalize}
+/* Passo seguinte da meta geral: a meta de freelance do primeiro mês, que pode ser pulada. */
+.general-next-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.general-next-actions .button{flex:1 1 140px;min-height:44px}
+#general-goal-error{color:#a33f34;font-size:.95rem}
 .quick-replies{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;white-space:normal}.quick-replies .button{min-height:44px;max-width:100%;font-size:11px;padding:8px 12px;text-align:left;white-space:normal;overflow-wrap:anywhere}.guided-summary{margin:6px 0 10px;white-space:normal;overflow-wrap:anywhere}
 .opening-teaser{display:none}
