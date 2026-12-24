@@ -25,6 +25,10 @@ SESSION_COOKIE='__Host-metas-session'
 SESSION_SECONDS=12*60*60
 LOGIN_HTML=(ROOT/'static'/'landing.html').read_text()
 CLOUD_ASSETS={'/cloud.js':'cloud.js','/cloud.css':'cloud.css','/login.js':'login.js','/landing.css':'landing.css'}
+LOGIN_ATTEMPTS=5
+LOGIN_BLOCK_SECONDS=15*60
+WRONG_PASSWORD='Não foi possível entrar. Confira sua senha.'
+TOO_MANY_ATTEMPTS='Muitas tentativas. Aguarde 15 minutos antes de tentar novamente.'
 
 class CloudAgent:
     """Apenas a API configurada na hospedagem. Não procura login ou executável local."""
@@ -59,26 +63,43 @@ class CloudAuth:
             raise
         finally:
             db.close()
+    def _attempts(self,db,bucket):
+        return db.execute('SELECT count,expires FROM attempts WHERE bucket=?',(bucket,)).fetchone()
+    @staticmethod
+    def _blocked(attempts,moment):
+        return bool(attempts and attempts[0]>=LOGIN_ATTEMPTS and attempts[1]>moment)
+    def _password_matches(self,password):
+        """Cálculo caro (PBKDF2). Nunca chamar com transação de escrita aberta: seguraria o banco de sessões para todos."""
+        digest=hashlib.pbkdf2_hmac('sha256',password.encode(),bytes.fromhex(self.credentials['salt']),self.credentials['iterations']).hex()
+        return hmac.compare_digest(digest,self.credentials['password_hash'])
     def login(self,password,remote,now=None):
-        now=time.time() if now is None else now
+        clock=time.time if now is None else lambda:now
         if not isinstance(password,str) or not 12<=len(password)<=512:
-            raise ValueError('Não foi possível entrar. Confira sua senha.')
+            raise ValueError(WRONG_PASSWORD)
         bucket=hashlib.sha256((self.credentials['salt']+str(remote)).encode()).hexdigest()
+        # 1. Só leitura: quem já está bloqueado é recusado sem gastar o cálculo da senha.
+        with self.db() as db:
+            if self._blocked(self._attempts(db,bucket),clock()):raise ValueError(TOO_MANY_ATTEMPTS)
+        # 2. Cálculo da senha sem nenhuma transação aberta; outras tentativas e a conferência de sessão não esperam por ele.
+        valid=self._password_matches(password)
+        # 3. Transação curta só para registrar o resultado. O limite é lido e conferido de novo aqui dentro: tentativas
+        #    simultâneas passam juntas pelo passo 1, e sem esta conferência a sexta teria a senha avaliada ou renovaria
+        #    um bloqueio iniciado enquanto ela era calculada.
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
-            old=db.execute('SELECT count,expires FROM attempts WHERE bucket=?',(bucket,)).fetchone()
-            if old and old[0]>=5 and old[1]>now:
-                raise ValueError('Muitas tentativas. Aguarde 15 minutos antes de tentar novamente.')
-            valid=hmac.compare_digest(hashlib.pbkdf2_hmac('sha256',password.encode(),bytes.fromhex(self.credentials['salt']),self.credentials['iterations']).hex(),self.credentials['password_hash'])
+            moment=clock()
+            old=self._attempts(db,bucket)
+            if self._blocked(old,moment):raise ValueError(TOO_MANY_ATTEMPTS)
             if not valid:
-                count=old[0]+1 if old and old[1]>now else 1
-                db.execute('INSERT INTO attempts VALUES(?,?,?) ON CONFLICT(bucket) DO UPDATE SET count=excluded.count,expires=excluded.expires',(bucket,count,now+900))
+                # A quinta falha grava o fim do bloqueio. Quem está bloqueado sai na linha acima, então esse prazo não é mais alterado.
+                count=old[0]+1 if old and old[1]>moment else 1
+                db.execute('INSERT INTO attempts VALUES(?,?,?) ON CONFLICT(bucket) DO UPDATE SET count=excluded.count,expires=excluded.expires',(bucket,count,moment+LOGIN_BLOCK_SECONDS))
             else:
                 db.execute('DELETE FROM attempts WHERE bucket=?',(bucket,))
-                db.execute('DELETE FROM sessions WHERE expires<=?',(now,))
+                db.execute('DELETE FROM sessions WHERE expires<=?',(moment,))
                 token=secrets.token_urlsafe(32)
-                db.execute('INSERT INTO sessions VALUES(?,?)',(hashlib.sha256(token.encode()).hexdigest(),now+SESSION_SECONDS))
-        if not valid:raise ValueError('Não foi possível entrar. Confira sua senha.')
+                db.execute('INSERT INTO sessions VALUES(?,?)',(hashlib.sha256(token.encode()).hexdigest(),moment+SESSION_SECONDS))
+        if not valid:raise ValueError(WRONG_PASSWORD)
         return token
     def valid(self,token,now=None):
         if not token or not isinstance(token,str) or len(token)>128:return False

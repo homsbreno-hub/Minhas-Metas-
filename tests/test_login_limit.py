@@ -1,0 +1,290 @@
+"""Entrada com senha na hospedagem: cálculo da senha fora da transação de escrita, corrida entre tentativas e bloqueio de duração fixa."""
+import copy
+import hashlib
+import io
+import json
+import sqlite3
+import tempfile
+import threading
+import unittest
+from contextlib import closing
+from http.cookies import SimpleCookie
+from pathlib import Path
+from unittest.mock import patch
+
+import cloud_app
+from cloud_app import CloudApplication, CloudAuth, SESSION_COOKIE
+from domain import Store
+
+CONFIG = json.loads((Path(__file__).parents[1] / 'config.example.json').read_text())
+CONFIG.update(owner='Pessoa fictícia', seed=[], schedule=[], monthly_goals={'2026-12': 50000})
+PASSWORD = 'senha-ficticia-apenas-teste'
+WRONG = 'senha-errada-ficticia'
+SALT = bytes(range(16))
+ADDRESS = '198.51.100.7'
+OTHER_ADDRESS = '203.0.113.20'
+WRONG_MESSAGE = 'Não foi possível entrar. Confira sua senha.'
+BLOCKED_MESSAGE = 'Muitas tentativas. Aguarde 15 minutos antes de tentar novamente.'
+REAL_PBKDF2 = hashlib.pbkdf2_hmac
+
+
+def quick_hash(name, password, salt, iterations, dklen=None):
+    """Substituto barato do PBKDF2 para os testes que fazem dezenas de tentativas."""
+    return hashlib.sha256(salt + password).digest()
+
+
+def credentials(compute=quick_hash):
+    return {'salt': SALT.hex(), 'iterations': 600000, 'password_hash': compute('sha256', PASSWORD.encode(), SALT, 600000).hex()}
+
+
+class LoginCase(unittest.TestCase):
+    compute = staticmethod(quick_hash)
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.during_hash = None  # chamada no meio do cálculo da senha, com a senha testada
+        self.hashed = []
+        hashing = patch.object(cloud_app.hashlib, 'pbkdf2_hmac', self.observed_hash)
+        hashing.start()
+        self.addCleanup(hashing.stop)
+        self.auth = CloudAuth(self.folder, credentials(self.compute))
+
+    def observed_hash(self, name, password, salt, iterations, dklen=None):
+        self.hashed.append(password.decode())
+        if self.during_hash:
+            self.during_hash(password.decode())
+        return self.compute(name, password, salt, iterations, dklen)
+
+    def attempt(self, password, now, remote=ADDRESS):
+        try:
+            return 'ok', self.auth.login(password, remote, now)
+        except ValueError as error:
+            return 'recusado', str(error)
+
+    def wrong_attempts(self, times, start=0.0, step=10.0, remote=ADDRESS):
+        for index in range(times):
+            self.assertEqual(self.attempt(WRONG, start + index * step, remote), ('recusado', WRONG_MESSAGE))
+
+    def meanwhile(self, password, now, remote=ADDRESS, when=None):
+        """Faz outra tentativa chegar ao fim enquanto a primeira ainda está no cálculo da senha. Devolve a lista com o resultado."""
+        inner, started = [], []
+
+        def hook(checking):
+            if not started and (when is None or checking == when):
+                started.append(True)
+                inner.append(self.attempt(password, now, remote))
+        self.during_hash = hook
+        return inner
+
+    def attempts(self):
+        with closing(sqlite3.connect(self.auth.path)) as db:
+            return db.execute('SELECT count,expires FROM attempts ORDER BY expires').fetchall()
+
+    def sessions(self):
+        with closing(sqlite3.connect(self.auth.path)) as db:
+            return db.execute('SELECT COUNT(*) FROM sessions').fetchone()[0]
+
+    def write_lock_is_free(self):
+        """Outra conexão consegue iniciar uma gravação agora, sem esperar?"""
+        db = sqlite3.connect(self.auth.path, timeout=0)
+        try:
+            db.execute('BEGIN IMMEDIATE')
+            db.rollback()
+            return True
+        except sqlite3.OperationalError:
+            return False
+        finally:
+            db.close()
+
+
+class HashOutsideWriteTransactionTest(LoginCase):
+    def test_password_is_checked_with_no_write_transaction_open(self):
+        free = []
+        self.during_hash = lambda password: free.append((password, self.write_lock_is_free()))
+        self.assertEqual(self.attempt(WRONG, 0), ('recusado', WRONG_MESSAGE))
+        status, token = self.attempt(PASSWORD, 1)
+        self.assertEqual(status, 'ok')
+        self.assertEqual(free, [(WRONG, True), (PASSWORD, True)])
+        self.assertTrue(self.auth.valid(token, 2))
+
+    def test_another_login_completes_while_one_is_still_being_checked(self):
+        inner = self.meanwhile(PASSWORD, 1, OTHER_ADDRESS)
+        self.assertEqual(self.attempt(WRONG, 0), ('recusado', WRONG_MESSAGE))
+        self.assertEqual(inner[0][0], 'ok')
+        self.assertTrue(self.auth.valid(inner[0][1], 2))
+        self.assertEqual(self.attempts(), [(1, 900.0)])
+
+
+class RealCostHashTest(LoginCase):
+    compute = staticmethod(REAL_PBKDF2)
+
+    def test_real_600k_hash_runs_outside_the_write_transaction(self):
+        free = []
+        self.during_hash = lambda password: free.append(self.write_lock_is_free())
+        self.assertEqual(self.attempt(WRONG, 0), ('recusado', WRONG_MESSAGE))
+        status, token = self.attempt(PASSWORD, 1)
+        self.assertEqual((status, free), ('ok', [True, True]))
+        self.assertTrue(self.auth.valid(token, 2))
+        self.assertEqual(self.attempts(), [])
+
+
+class SimultaneousAttemptsTest(LoginCase):
+    def test_burst_of_simultaneous_wrong_passwords_stops_at_the_fifth(self):
+        barrier = threading.Barrier(8, timeout=5)
+        self.during_hash = lambda password: barrier.wait()
+        results = []
+
+        def run():
+            try:
+                results.append(self.attempt(WRONG, 0))
+            except Exception as error:  # barreira quebrada ou banco ocupado: a tentativa ficou presa na fila
+                results.append(('preso', type(error).__name__))
+        threads = [threading.Thread(target=run) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(30)
+        self.assertEqual(sorted(results), [('recusado', BLOCKED_MESSAGE)] * 3 + [('recusado', WRONG_MESSAGE)] * 5)
+        self.assertEqual(self.attempts(), [(5, 900.0)])
+        self.during_hash = None
+        self.assertEqual(self.attempt(PASSWORD, 1), ('recusado', BLOCKED_MESSAGE))
+        self.assertEqual(self.sessions(), 0)
+
+    def test_correct_password_that_finishes_after_the_fifth_failure_is_refused(self):
+        self.wrong_attempts(4, step=1)
+        inner = self.meanwhile(WRONG, 5, when=PASSWORD)
+        self.assertEqual(self.attempt(PASSWORD, 10), ('recusado', BLOCKED_MESSAGE))
+        self.assertEqual(inner, [('recusado', WRONG_MESSAGE)])
+        self.assertEqual(self.sessions(), 0)
+        self.assertEqual(self.attempts(), [(5, 905.0)])
+
+    def test_two_wrong_attempts_checked_at_the_same_time_are_both_counted(self):
+        self.wrong_attempts(3, step=1)
+        inner = self.meanwhile(WRONG, 5)
+        self.assertEqual(self.attempt(WRONG, 5), ('recusado', WRONG_MESSAGE))
+        self.assertEqual(inner, [('recusado', WRONG_MESSAGE)])
+        self.assertEqual(self.attempts(), [(5, 905.0)])
+        self.assertEqual(self.attempt(PASSWORD, 6), ('recusado', BLOCKED_MESSAGE))
+
+    def test_correct_password_that_finishes_first_enters_and_the_late_failure_starts_a_new_count(self):
+        self.wrong_attempts(4, step=1)
+        inner = self.meanwhile(PASSWORD, 5)
+        self.assertEqual(self.attempt(WRONG, 6), ('recusado', WRONG_MESSAGE))
+        self.assertEqual(inner[0][0], 'ok')
+        self.assertTrue(self.auth.valid(inner[0][1], 7))
+        self.assertEqual(self.attempts(), [(1, 906.0)])
+
+
+class FixedBlockDurationTest(LoginCase):
+    def block(self):
+        """Cinco falhas em 0, 10, 20, 30 e 40 s: bloqueio até 940 s."""
+        self.wrong_attempts(5)
+        self.assertEqual(self.attempts(), [(5, 940.0)])
+
+    def test_attempts_during_the_block_are_refused_and_do_not_extend_it(self):
+        self.block()
+        checked = len(self.hashed)
+        for now in (41, 100, 500, 939, 939.9):
+            self.assertEqual(self.attempt(WRONG, now), ('recusado', BLOCKED_MESSAGE))
+            self.assertEqual(self.attempt(PASSWORD, now), ('recusado', BLOCKED_MESSAGE))
+            self.assertEqual(self.attempts(), [(5, 940.0)])
+        self.assertEqual(len(self.hashed), checked, 'tentativa bloqueada não deve gastar o cálculo da senha')
+        self.assertEqual(self.sessions(), 0)
+
+    def test_correct_password_works_again_when_the_fifteen_minutes_end(self):
+        self.block()
+        for now in (300, 600, 900):
+            self.attempt(WRONG, now)
+        status, token = self.attempt(PASSWORD, 940)
+        self.assertEqual(status, 'ok')
+        self.assertTrue(self.auth.valid(token, 941))
+        self.assertEqual(self.attempts(), [])
+
+    def test_attempt_being_checked_when_the_block_starts_does_not_extend_it(self):
+        self.wrong_attempts(4)
+        inner = self.meanwhile(WRONG, 40)
+        self.assertEqual(self.attempt(WRONG, 700), ('recusado', BLOCKED_MESSAGE))
+        self.assertEqual(inner, [('recusado', WRONG_MESSAGE)])
+        self.assertEqual(self.attempts(), [(5, 940.0)])
+        self.during_hash = None
+        self.assertEqual(self.attempt(PASSWORD, 940)[0], 'ok')
+
+    def test_wrong_password_after_the_block_starts_a_new_count_of_five(self):
+        self.block()
+        self.assertEqual(self.attempt(WRONG, 941), ('recusado', WRONG_MESSAGE))
+        self.assertEqual(self.attempts(), [(1, 1841.0)])
+        self.wrong_attempts(3, start=942, step=1)
+        self.assertEqual(self.attempt(PASSWORD, 950)[0], 'ok')
+        self.wrong_attempts(5, start=1000, step=1)
+        self.assertEqual(self.attempt(PASSWORD, 1005), ('recusado', BLOCKED_MESSAGE))
+        self.assertEqual(self.attempts(), [(5, 1904.0)])
+
+    def test_block_applies_only_to_the_address_that_failed(self):
+        self.block()
+        status, token = self.attempt(PASSWORD, 50, OTHER_ADDRESS)
+        self.assertEqual(status, 'ok')
+        self.assertTrue(self.auth.valid(token, 51))
+        self.assertEqual(self.attempt(PASSWORD, 50), ('recusado', BLOCKED_MESSAGE))
+        self.assertEqual(self.attempts(), [(5, 940.0)])
+
+
+class MessagesTest(LoginCase):
+    def test_malformed_passwords_get_the_usual_message_without_counting_or_hashing(self):
+        for password in (None, 12345678901234, '', 'curta', 'x' * 513, ['senha-ficticia-apenas-teste']):
+            self.assertEqual(self.attempt(password, 0), ('recusado', WRONG_MESSAGE))
+        self.assertEqual((self.hashed, self.attempts(), self.sessions()), ([], [], 0))
+
+    def test_wrong_blocked_and_correct_answers_keep_their_messages(self):
+        for index in range(5):
+            self.assertEqual(self.attempt(WRONG, index), ('recusado', 'Não foi possível entrar. Confira sua senha.'))
+        self.assertEqual(self.attempt(WRONG, 6), ('recusado', 'Muitas tentativas. Aguarde 15 minutos antes de tentar novamente.'))
+        self.assertEqual(self.attempt(PASSWORD, 7), ('recusado', 'Muitas tentativas. Aguarde 15 minutos antes de tentar novamente.'))
+        status, token = self.attempt(PASSWORD, 904)
+        self.assertEqual(status, 'ok')
+        self.assertGreaterEqual(len(token), 32)
+
+
+class HttpLoginCase(LoginCase):
+    def setUp(self):
+        super().setUp()
+        Store(self.folder, copy.deepcopy(CONFIG))
+        (self.folder / 'config.json').write_text(json.dumps(CONFIG))
+        (self.folder / 'owner-auth.json').write_text(json.dumps(credentials()))
+        self.app = CloudApplication(self.folder, 'https://example.test')
+        self.auth = self.app.auth
+
+    def enter(self, password, remote=ADDRESS, **headers):
+        body = json.dumps({'password': password}).encode()
+        result = {}
+        env = {'PATH_INFO': '/entrar', 'REQUEST_METHOD': 'POST', 'HTTP_HOST': 'example.test', 'wsgi.url_scheme': 'https',
+               'HTTP_COOKIE': '', 'wsgi.input': io.BytesIO(body), 'CONTENT_LENGTH': str(len(body)),
+               'HTTP_ORIGIN': 'https://example.test', 'CONTENT_TYPE': 'application/json', 'HTTP_X_META_REQUEST': '1', **headers}
+        if remote is not None:
+            env['REMOTE_ADDR'] = remote
+
+        def start(status, response_headers):
+            result.update(status=int(status.split()[0]), headers=dict(response_headers))
+        result['body'] = json.loads(b''.join(self.app(env, start)))
+        return result
+
+
+class HttpMessagesTest(HttpLoginCase):
+    def test_http_answers_keep_status_message_and_cookie_behaviour(self):
+        for _ in range(5):
+            wrong = self.enter(WRONG)
+            self.assertEqual((wrong['status'], wrong['body']), (400, {'error': WRONG_MESSAGE}))
+            self.assertNotIn('Set-Cookie', wrong['headers'])
+        blocked = self.enter(PASSWORD)
+        self.assertEqual((blocked['status'], blocked['body']), (400, {'error': BLOCKED_MESSAGE}))
+        self.assertNotIn('Set-Cookie', blocked['headers'])
+        entered = self.enter(PASSWORD, OTHER_ADDRESS)
+        self.assertEqual((entered['status'], entered['body']), (200, {'ok': True}))
+        cookie = SimpleCookie()
+        cookie.load(entered['headers']['Set-Cookie'])
+        self.assertTrue(self.auth.valid(cookie[SESSION_COOKIE].value))
+
+
+if __name__ == '__main__':
+    unittest.main()
