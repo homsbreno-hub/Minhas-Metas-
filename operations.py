@@ -33,6 +33,9 @@ class Operations:
             CREATE TABLE IF NOT EXISTS proposal_versions(proposal_id TEXT PRIMARY KEY REFERENCES proposals(id),revision INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS entry_notes(entry_id TEXT PRIMARY KEY REFERENCES ledger(id),notes TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS ticket_cancellations(ticket_id TEXT PRIMARY KEY REFERENCES tickets(id),cancelled_at TEXT NOT NULL,request_key TEXT UNIQUE NOT NULL);
+            -- Histórico de cada agenda ou lançamento: o retrato consulta uma vez por agenda concluída.
+            -- Sem o índice, cada consulta varria a tabela inteira e uma base grande travava os outros processos.
+            CREATE INDEX IF NOT EXISTS action_events_entity ON action_events(entity,entity_id);
             ''')
             # Leitura e gravação da agenda na mesma transação de escrita: com vários processos subindo juntos,
             # só um reconcilia; os outros esperam e já encontram a agenda corrigida.
@@ -41,7 +44,7 @@ class Operations:
                 db.execute('INSERT OR IGNORE INTO agenda(id,payload) VALUES(?,?)', (f'agenda:{i}', json.dumps({**row, 'state':'possible' if row['status']=='Possibilidade' else 'confirmed', 'workplace_id':'rt166' if row['place']=='RT166' else None})))
             self._reconcile_agenda(db)
 
-    def _link_agenda(self, db, source, work_on, entry_id, agenda_id=None):
+    def _link_agenda(self, db, source, work_on, entry_id, agenda_id=None, dry=False):
         """Liga o lançamento ao trabalho da agenda do mesmo local e dia.
 
         Vale para agenda confirmada e, quando não há confirmada no mesmo local e dia, para agenda concluída cujo
@@ -52,6 +55,7 @@ class Operations:
         Sem destino, ou com mais de um destino possível, nada é ligado. Devolve False, sem mexer em nada,
         quando o destino já aponta para OUTRO lançamento ativo: trocar o vínculo deixaria esse lançamento
         órfão e o mesmo trabalho contaria duas vezes.
+        ``dry=True`` só confere (mesma resposta) e não liga nada: é o caso do lançamento agendado.
         """
         jobs=[(row,json.loads(row['payload'])) for row in db.execute('SELECT * FROM agenda').fetchall()]
         statuses={}
@@ -71,6 +75,7 @@ class Operations:
         if len({payload.get('entry_id') or ('agenda',row['id']) for row,payload in matches})!=1: return True
         shared=matches[0][1].get('entry_id')
         if shared and shared!=entry_id and status(shared) not in (None,'cancelled'): return False
+        if dry: return True
         group=[(row,payload) for row,payload in jobs if payload.get('entry_id')==shared and eligible(payload)] if shared else matches
         for index,(row,payload) in enumerate(group):
             after={**payload,'state':'worked','entry_id':entry_id}
@@ -84,7 +89,10 @@ class Operations:
         ``also`` traz agendas já concluídas que mesmo assim acompanham esta mudança: as que só constavam
         concluídas por causa do pagamento antecipado e ainda esperavam o turno.
         """
-        for row in db.execute('SELECT * FROM agenda').fetchall():
+        # Só as agendas cujo texto cita o lançamento (o vínculo é conferido abaixo): reler e decodificar a agenda
+        # inteira a cada chamada deixava a reconciliação de uma base grande quadrática.
+        rows=db.execute('SELECT * FROM agenda WHERE instr(payload,?)>0',(entry_id,)).fetchall() if entry_id else ()
+        for row in rows:
             payload=json.loads(row['payload'])
             if payload.get('entry_id')!=entry_id or row['id']==skip or (payload.get('state') not in ('possible','confirmed') and row['id'] not in also): continue
             after={**payload,'state':state}
@@ -99,7 +107,7 @@ class Operations:
         em vez de criar outro a receber. Trabalho registrado pela central ou pelo chat e pago depois não entra
         aqui: nesse caso quem concluiu a agenda foi o registro do trabalho, não o recebimento.
         """
-        entry=self._received_without_shift(db,agenda_id,payload)
+        entry=self._received_without_shift(db,agenda_id,payload) or self._linked_payment(db,agenda_id,payload)
         # Recebido depois do dia do trabalho não é pagamento antecipado: o trabalho já passou sem turno e a agenda
         # fica só concluída, sem esperar turno nem barrar outro lançamento daquele local e dia.
         return bool(entry) and (entry['received_on'] or '')<=(payload.get('date') or '')
@@ -111,6 +119,20 @@ class Operations:
         if not entry or entry['shift_id'] or self._effective_entry(db,entry)['status']!='received': return None
         return entry if self._concluded_by_payment(db,agenda_id) else None
 
+    def _linked_payment(self, db, agenda_id, payload):
+        """Agenda concluída ao ser ligada a um lançamento que já nasceu recebido (recebimento com o dia do trabalho).
+
+        Para o turno, é o mesmo caso do recebimento pela lista: pago até o dia do trabalho, o turno reaproveita o valor.
+        Só vale para o pagamento antecipado (``_paid_before_work``); o cancelamento segue a regra do vínculo comum.
+        """
+        if payload.get('state')!='worked' or not payload.get('entry_id'): return None
+        entry=db.execute('SELECT * FROM ledger WHERE id=?',(payload['entry_id'],)).fetchone()
+        if not entry or entry['shift_id'] or self._effective_entry(db,entry)['status']!='received': return None
+        keys=('linked:'+entry['id'],'linked:'+entry['id']+':'+str(agenda_id))
+        if not db.execute("SELECT 1 FROM action_events WHERE entity='agenda' AND entity_id=? AND undone=0 AND request_key IN (?,?)",(agenda_id,*keys)).fetchone(): return None
+        born=db.execute("SELECT after_json FROM action_events WHERE entity='ledger' AND entity_id=? AND before_json IS NULL ORDER BY created_at LIMIT 1",(entry['id'],)).fetchone()
+        return entry if born and json.loads(born['after_json']).get('status')=='received' else None
+
     def _concluded_by_payment(self, db, agenda_id):
         """A agenda passou a concluída por um recebimento (ao vivo ou na reconciliação), não pelo registro do trabalho."""
         events=db.execute("SELECT request_key,after_json FROM action_events WHERE entity='agenda' AND entity_id=? AND undone=0",(agenda_id,)).fetchall()
@@ -119,6 +141,22 @@ class Operations:
     def _agendas_concluded_by_receipt(self, db, entry_id):
         """Agendas que só constam concluídas por causa deste recebimento: acompanham o cancelamento dele."""
         return [row['id'] for row in db.execute('SELECT * FROM agenda').fetchall() if json.loads(row['payload']).get('entry_id')==entry_id and self._received_without_shift(db,row['id'],json.loads(row['payload']))]
+
+    def _shift_twins(self, db, source, work_on):
+        """Lançamentos em aberto (agendado ou a receber), sem turno e sem agenda, do freelance deste local e dia.
+
+        É o mesmo trabalho lançado antes pelo chat ou pelo formulário: o fechamento do turno o reaproveita, como o chat
+        já faz na ordem inversa. O lançamento ligado a uma agenda segue a regra da agenda (a agenda concluída pelo
+        registro do trabalho deixa outro turno no mesmo dia ser outro trabalho). Recebido não entra: sem agenda, não
+        dá para saber se foi pagamento antecipado deste trabalho ou outro trabalho do dia já pago.
+        """
+        linked={json.loads(row['payload']).get('entry_id') for row in db.execute('SELECT payload FROM agenda').fetchall()}
+        found=[]
+        for raw in db.execute('SELECT l.* FROM ledger l JOIN job_dates j ON j.entry_id=l.id WHERE l.shift_id IS NULL AND j.work_on=? ORDER BY l.created_at,l.id',(work_on,)).fetchall():
+            if place_key(raw['source'])!=place_key(source) or raw['id'] in linked: continue
+            row=self._effective_entry(db,raw)
+            if row['income_category']=='freelance' and row['status'] in ('pending','scheduled'): found.append(raw)
+        return found
 
     def _reconcile_agenda(self, db):
         """Corrige agendas que ficaram abertas depois de o lançamento ser cancelado ou recebido."""
@@ -285,8 +323,17 @@ class Operations:
                 if entry:
                     effective=self._effective_entry(db,entry)
                     if effective['status']!='scheduled': raise ActionValidationError('Este trabalho já tem ganhos registrados. Edite pelos registros.')
-                    if before.get('entry_id')==after.get('entry_id') and (after.get('place')!=before.get('place') or after.get('agreed_cents')!=before.get('agreed_cents') or after.get('due_on')!=before.get('due_on') or after.get('date')!=before.get('date')):
-                        self._ledger_change(db,entry,{'source':after['place'],'amount_cents':after['agreed_cents'],'due_on':after['due_on'],'_work_on':after['date']},'agenda-ledger:'+key)
+                    if before.get('entry_id')==after.get('entry_id'):
+                        # Só o que este pedido mudou vai para o lançamento. Valor e previsão são comparados com o lançamento
+                        # (é o que a tela mostra): editados ou remarcados pela lista, não voltam aos dados antigos da agenda
+                        # quando a pessoa muda só o dia ou o local.
+                        changes={}
+                        if after.get('place')!=before.get('place'): changes['source']=after['place']
+                        if a.get('amount') and after['agreed_cents']!=effective['amount_cents']: changes['amount_cents']=after['agreed_cents']
+                        if a.get('payment_date') and after['due_on']!=effective['due_on']: changes['due_on']=after['due_on']
+                        if after.get('date')!=before.get('date'): changes['_work_on']=after['date']
+                        if changes: self._ledger_change(db,entry,changes,'agenda-ledger:'+key)
+                        after.update(agreed_cents=changes.get('amount_cents',effective['amount_cents']),due_on=changes.get('due_on',effective['due_on']))
             elif kind=='complete':
                 if before['date']>today(): raise ActionValidationError('O trabalho ainda está no futuro.')
                 place=db.execute('SELECT * FROM workplaces WHERE id=?',(a.get('workplace_id') or before.get('workplace_id'),)).fetchone()

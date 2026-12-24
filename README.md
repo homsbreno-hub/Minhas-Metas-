@@ -65,6 +65,8 @@ A meta inicial continua em `config.json`. A partir do último dia do prazo, o pr
 
 Enquanto a meta seguinte não for criada, recebimentos após 31/12/2026 não entram no objetivo geral e não é possível criar metas mensais de 2027.
 
+Regra atual do a receber na virada (meta geral e mensal): agendado e a receber contam na meta cujo período contém a previsão de pagamento; recebido conta pela data em que entrou. Um valor que venceu no período anterior e ainda não foi pago continua em “Esperando você” e nas respostas do chat sobre o que falta receber (marcado como atrasado), mas não aparece no a receber nem no programado da meta vigente. Quando é recebido, passa a contar no recebido da meta vigente. O retrato de encerramento da meta anterior não muda. Mostrar esses vencidos à parte na meta vigente seria uma mudança de regra, a decidir pelo proprietário antes de implementar.
+
 ```sh
 python3 -m unittest discover -s tests -p 'test_*.py'
 node --test tests/*.cjs
