@@ -51,9 +51,10 @@ FORBIDDEN_PREFIXES = ('data/', 'tests/', '.github/', 'deploy/', 'scripts/', 'res
 FORBIDDEN_NAMES = {'config.json', 'config.example.json', 'owner-auth.json', 'openai-private.json', 'deployment.json'}
 
 # Tabelas que guardam dinheiro ou o que o sustenta, comparadas por todas as colunas. As duas últimas são as da migração da
-# 3.7.0: ausente conta como vazia, então a migração (que as cria vazias) não muda o resumo, e qualquer linha nelas, sim.
+# 3.7.0 (colunas exatamente as de earnings.py): ausente conta como vazia, então a migração (que as cria vazias) não muda o
+# resumo, e qualquer linha nelas, sim.
 NEW_TABLES = {
-    'entry_details': ('entry_id', 'service', 'minutes', 'request_key', 'created_at'),
+    'entry_details': ('entry_id', 'service', 'minutes', 'request_key', 'created_at', 'previous'),
     'client_agreements': ('workplace_id', 'payment_days', 'notes', 'updated_at'),
 }
 FINANCIAL_TABLES = ('ledger', 'entry_versions', 'job_dates', 'payment_checks', 'shifts', 'tickets', 'shift_settlements',

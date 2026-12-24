@@ -2,13 +2,12 @@
 a migração da issue #29 e reverter o código.
 
 A hospedagem fictícia imita /home/Behoms/metas numa pasta temporária: código da 3.5.0 publicada (do commit registrado,
-tests/versao_350.py), base criada por esse código e a 3.6.0 instalada por cima pelo próprio instalador da 3.6.0. Só dados
-fictícios, nada de rede e nenhum acesso à hospedagem real.
+tests/versao_350.py), base criada por esse código e a 3.6.0 instalada por cima pelo próprio instalador da 3.6.0, com o
+pacote que o gerador da 3.6.0 produz do commit dela. Só dados fictícios, nada de rede e nenhum acesso à hospedagem real.
 
-A 3.6.0 ainda não tem commit publicado. Enquanto ``deploy/versao-3.6.0/publicacao.json`` não existir (ou
-``METAS_COMMIT_360`` não for informado), a 3.6.0 fictícia é o código da 3.5.0 publicada com uma marca nos dois arquivos da
-issue #30 (o Python da 3.6.0 é o mesmo da 3.5.0), e a 3.7.0 é o código da raiz com a mesma marca. Depois do registro, a
-3.6.0 sai do commit publicado.
+O commit da 3.6.0, nesta ordem (o mesmo critério de tests/versao_360.py da #29): ``METAS_COMMIT_360``; o registrado em
+``deploy/versao-3.6.0/publicacao.json`` depois da publicação; senão, a ``main`` de antes da #29 (``fd4f749``, com a #30).
+A 3.7.0 é o código da raiz. A lista de arquivos alterados é a que o gerador calcula comparando os dois.
 
 As classes que precisam do código da 3.7.0 (issue #29: earnings.py na raiz) são puladas enquanto ela não estiver nesta
 árvore. Para o ensaio completo antes do merge, rode num worktree descartável com a branch do pacote e a
@@ -69,23 +68,32 @@ needs_29 = unittest.skipUnless(HAS_29, 'a issue #29 (earnings.py) ainda não est
                                        'worktree com a feat/meus-trabalhos-e-ganhos mesclada, ou depois do merge dela')
 
 
+# main de 24/12/2026 com o pacote da 3.6.0 (PR #44) e a issue #30 (PR #50), antes da issue #29.
+MAIN_BEFORE_29 = 'fd4f749eea8fd0fdabac28575565e809ccc39b47'
+
+
 def commit_360():
-    """Commit da 3.6.0 publicada (variável METAS_COMMIT_360 ou registro da publicação), ou None enquanto ela não foi publicada."""
+    """Commit da 3.6.0: METAS_COMMIT_360, o do registro da publicação ou, antes dele, a main de antes da #29."""
     if os.environ.get('METAS_COMMIT_360'):
         return os.environ['METAS_COMMIT_360']
     record = REPO / RECORD_360
-    return json.loads(record.read_text())['commit'] if record.is_file() else None
+    if record.is_file() and json.loads(record.read_text()).get('commit'):
+        return json.loads(record.read_text())['commit']
+    return MAIN_BEFORE_29
 
 
-# Marca nos dois arquivos da issue #30 enquanto a 3.6.0 não tem commit publicado: 3.6.0 e 3.7.0 fictícias levam a mesma.
-MARKS = {} if commit_360() else {'static/display-mode.css': '\n/* 3.6.0 fictícia: Início no computador */\n',
-                                 'static/display-mode.js': '\n// 3.6.0 fictícia: Início no computador\n'}
+def extract_360(target, names=None):
+    """Grava em ``target`` os arquivos do commit da 3.6.0 (por padrão, os do pacote 3.6.0)."""
+    for name in list(names or a360.FILES):
+        path = Path(target) / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(subprocess.run(['git', '-C', str(REPO), 'show', f'{commit_360()}:{name}'], check=True, capture_output=True).stdout)
 
 # Migração da #29 refeita à mão, para conferir a 3.6.0 sobre a base migrada mesmo sem earnings.py na árvore. Precisa ser o
 # mesmo SQL de earnings.py (conferido quando ele existe).
 ENTRY_DETAILS = ("CREATE TABLE IF NOT EXISTS entry_details(entry_id TEXT PRIMARY KEY REFERENCES ledger(id),"
                  "service TEXT CHECK(service IS NULL OR length(service) BETWEEN 1 AND 100),"
-                 "minutes INTEGER CHECK(minutes IS NULL OR minutes>0),request_key TEXT,created_at TEXT NOT NULL)")
+                 "minutes INTEGER CHECK(minutes IS NULL OR minutes>0),request_key TEXT,created_at TEXT NOT NULL,previous TEXT)")
 CLIENT_AGREEMENTS = ("CREATE TABLE IF NOT EXISTS client_agreements(workplace_id TEXT PRIMARY KEY,"
                      "payment_days INTEGER CHECK(payment_days IS NULL OR payment_days BETWEEN 0 AND 365),"
                      "notes TEXT NOT NULL DEFAULT '' CHECK(length(notes)<=1000),updated_at TEXT NOT NULL)")
@@ -107,7 +115,7 @@ report = store.earnings_report({"period": "all"})
 print(json.dumps({"servico_na_consulta": "Show fictício" in json.dumps(report, ensure_ascii=False)}))
 '''
 
-# Com a 3.6.0, sobre a base migrada: abre, mostra os totais, grava um recebimento, edita um cliente e exporta.
+# Com a 3.6.0, sobre a base migrada: abre, mostra os totais, grava um recebimento, desfaz e grava de novo, e exporta.
 WORK_360 = r'''
 import copy, json, sys
 from pathlib import Path
@@ -115,12 +123,22 @@ code, data, config = Path(sys.argv[1]), Path(sys.argv[2]), json.loads(sys.argv[3
 sys.path.insert(0, str(code))
 from domain import Store
 store = Store(data, copy.deepcopy(config))
+def launch(label):
+    pid = store.proposal({"kind": "payment", "source": "Bar Fictício", "amounts": ["70"], "date": "2026-12-22",
+                          "income_category": "freelance", "label": label})
+    store.apply(pid)
+    with store.connection() as db:
+        return db.execute("SELECT id FROM action_events WHERE request_key=?", (pid,)).fetchone()["id"]
 before = store.snapshot("2026-12-22")["received_cents"]
-store.apply(store.proposal({"kind": "payment", "source": "Bar Fictício", "amounts": ["70"], "date": "2026-12-22",
-                            "income_category": "freelance", "label": "Com a 3.6.0 depois da reversão"}))
+event = launch("Com a 3.6.0, desfeito")
+launched = store.snapshot("2026-12-22")["received_cents"]
+undo = store.command({"action": "undo", "event_id": event, "request_key": "desfaz-na-360"})
+undone = store.snapshot("2026-12-22")["received_cents"]
+launch("Com a 3.6.0 depois da reversão")
 after = store.snapshot("2026-12-22")["received_cents"]
-tables = sorted(store.export()["tables"])
-print(json.dumps({"antes": before, "depois": after, "tabelas_exportadas": tables}))
+exported = store.export()["tables"]
+print(json.dumps({"antes": before, "lancado": launched, "desfeito": undone, "depois": after, "undo": undo.get("undone"),
+                  "tabelas_exportadas": sorted(exported), "lancamentos_exportados": len(exported["ledger"])}))
 '''
 
 # Instalador do pacote extraído que recebe SIGTERM (sem tratamento: o processo morre na hora, como com o console fechado)
@@ -152,47 +170,20 @@ def commit_all(folder, message):
     return git(folder, 'rev-parse', 'HEAD')
 
 
-def mark(folder):
-    for name, text in MARKS.items():
-        with (folder / name).open('a') as code:
-            code.write(text)
-
-
 def make_repo_360(folder):
-    """Repositório temporário até a 3.6.0 publicada. Devolve (repo, commit da 3.6.0, (nome, bytes, manifesto) do pacote 3.6.0).
-
-    Sem a 3.6.0 publicada: commit da 3.5.0 (código do commit publicado) e commit da 3.6.0 fictícia (o mesmo código com a
-    marca da #30, os scripts da 3.6.0 e o registro da 3.5.0), e o pacote gerado pelo gerador da 3.6.0. Com ela publicada:
-    um commit com o código da 3.6.0 lido do commit publicado, e o pacote gerado do repositório de verdade.
-    """
-    published = commit_360()
-    if published:
-        names = list(a360.FILES) + list(a360.SCRIPT_SOURCES.values())
-        for name in names:
-            path = folder / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(subprocess.run(['git', '-C', str(REPO), 'show', f'{published}:{name}'], check=True, capture_output=True).stdout)
-        git(folder, 'init', '-q')
-        sha360 = commit_all(folder, '3.6.0 publicada')
-        return folder, sha360, g360.build(REPO, published, versao_350.COMMIT_350)
-    versao_350.extract(folder, list(versao_350.files_350()) + [versao_350.LIST_350])
+    """Repositório temporário com um commit da 3.6.0 (código e scripts lidos do commit dela). Devolve (repo, commit, pacote
+    3.6.0 como (nome, bytes, manifesto)), com o pacote gerado pelo gerador da 3.6.0 a partir do repositório de verdade."""
+    extract_360(folder, list(a360.FILES) + list(a360.SCRIPT_SOURCES.values()))
     git(folder, 'init', '-q')
-    sha350 = commit_all(folder, '3.5.0 publicada')
-    mark(folder)
-    for source in a360.SCRIPT_SOURCES.values():
-        (folder / source).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(REPO / source, folder / source)
-    (folder / RECORD_350).write_text(json.dumps({'version': '3.5.0', 'commit': sha350, 'package_sha256': 'f' * 64}))
-    sha360 = commit_all(folder, '3.6.0 ficticia')
-    return folder, sha360, g360.build(folder, sha360, sha350)
+    sha360 = commit_all(folder, '3.6.0')
+    return folder, sha360, g360.build(REPO, commit_360(), versao_350.COMMIT_350)
 
 
 def add_370(folder, sha360, package_360, record=True, change=None):
-    """Commit da 3.7.0 por cima: código da raiz (com a mesma marca da #30), scripts da 3.7.0 e o registro da 3.6.0."""
+    """Commit da 3.7.0 por cima: código da raiz, scripts da 3.7.0 e o registro da 3.6.0."""
     for name in arquivos.FILES:
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO / name, folder / name)
-    mark(folder)
     for source in arquivos.SCRIPT_SOURCES.values():
         (folder / source).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO / source, folder / source)
@@ -212,6 +203,14 @@ def migrate_by_hand(database):
         db.execute(ENTRY_DETAILS)
         db.execute(CLIENT_AGREEMENTS)
         db.execute("INSERT INTO meta(key,value) VALUES('schema_trabalhos','1') ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+
+
+def assert_360_works(test, shown):
+    """A 3.6.0 lançou (+R$ 70), desfez (de volta ao total de antes), lançou de novo e exportou, sobre a base migrada."""
+    test.assertEqual((shown['lancado'] - shown['antes'], shown['desfeito'], shown['undo'], shown['depois'] - shown['antes']),
+                     (7000, shown['antes'], True, 7000))
+    test.assertNotIn('entry_details', shown['tabelas_exportadas'])  # a 3.6.0 ignora as tabelas novas
+    test.assertNotIn('client_agreements', shown['tabelas_exportadas'])
 
 
 def run_code(script, code, data):
@@ -276,13 +275,13 @@ class ListTest(unittest.TestCase):
 
 
 class CheckTest(unittest.TestCase):
-    """Conferências da migração sobre uma base de verdade da 3.6.0 (criada pelo código da 3.5.0 publicada). Roda sempre."""
+    """Conferências da migração sobre uma base de verdade da 3.6.0 (criada pelo código do commit da 3.6.0). Roda sempre."""
 
     @classmethod
     def setUpClass(cls):
         cls.shared = Path(tempfile.mkdtemp())
         cls.code = cls.shared / 'codigo-360'
-        versao_350.extract(cls.code)  # o Python da 3.6.0 é o da 3.5.0 publicada
+        extract_360(cls.code)
         versao_350.make_base(cls.code, cls.shared / 'data', CONFIG)
 
     @classmethod
@@ -336,7 +335,7 @@ class CheckTest(unittest.TestCase):
     def test_money_schema_and_other_backups_are_caught(self):
         cases = {
             'tabelas financeiras mudaram: ledger': "UPDATE ledger SET amount_cents=amount_cents+1",
-            'tabelas financeiras mudaram: entry_details': "INSERT INTO entry_details VALUES((SELECT id FROM ledger LIMIT 1),'x',10,'k','2026-12-24')",
+            'tabelas financeiras mudaram: entry_details': "INSERT INTO entry_details(entry_id,service,minutes,request_key,created_at) VALUES((SELECT id FROM ledger LIMIT 1),'x',10,'k','2026-12-24')",
             'objetos novos inesperados no esquema: extra': 'CREATE TABLE extra(x)',
             'objetos removidos do esquema: action_events_entity': 'DROP INDEX action_events_entity',
             'objetos do esquema alterados: workplaces': 'ALTER TABLE workplaces ADD COLUMN extra TEXT',
@@ -380,10 +379,11 @@ class CheckTest(unittest.TestCase):
         self.migrated_copy()
         with sqlite3.connect(self.database) as db:
             entry, place = db.execute('SELECT id FROM ledger LIMIT 1').fetchone()[0], db.execute('SELECT id FROM workplaces LIMIT 1').fetchone()[0]
-            db.execute("INSERT INTO entry_details VALUES(?,'Serviço fictício',90,'k','2026-12-24T20:00:00-03:00')", (entry,))
+            db.execute("INSERT INTO entry_details VALUES(?,'Serviço fictício',90,'k','2026-12-24T20:00:00-03:00',"
+                       "'{\"service\": null, \"minutes\": null, \"request_key\": \"k0\", \"previous\": null}')", (entry,))
             db.execute("INSERT INTO client_agreements VALUES(?,15,'Acordo fictício','2026-12-24T20:00:00-03:00')", (place,))
         shown = run_code(WORK_360, self.code, self.data)
-        self.assertEqual(shown['depois'] - shown['antes'], 7000)
+        assert_360_works(self, shown)
         self.assertNotIn('entry_details', shown['tabelas_exportadas'])  # a 3.6.0 ignora as tabelas novas
         with sqlite3.connect(self.database) as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM entry_details').fetchone()[0], 1)
@@ -414,16 +414,17 @@ class PackageTest(unittest.TestCase):
             scripts = {n[len('scripts/'):]: package.read(n) for n in names if n.startswith('scripts/')}
         self.assertEqual(names, {'manifest.json'} | {'payload/' + n for n in arquivos.FILES} | {'scripts/' + n for n in arquivos.SCRIPTS})
         for name, content in payload.items():
-            self.assertEqual(content, (REPO / name).read_bytes() + MARKS.get(name, '').encode(), name)
+            self.assertEqual(content, (REPO / name).read_bytes(), name)
         for name, source in arquivos.SCRIPT_SOURCES.items():
             self.assertEqual(scripts[name], (REPO / source).read_bytes())
         # A base publicada é exatamente o manifesto do pacote 3.6.0 que o gerador da 3.6.0 produz do commit dela.
         self.assertEqual(self.manifest['base_publicada'], {n: item['sha256'] for n, item in self.package_360[2]['arquivos'].items()})
         self.assertEqual(self.manifest['versao_anterior']['arquivos'], 43)
         self.assertEqual((self.manifest['versao_anterior']['versao'], self.manifest['versao_anterior']['commit']), ('3.6.0', self.sha360))
-        self.assertTrue(set(arquivos.NEW_FILES) <= set(self.manifest['alterados']))
-        self.assertTrue({'domain.py', 'server.py', 'operations.py', 'clients.py'} <= set(self.manifest['alterados']))
-        self.assertNotIn('static/display-mode.css', self.manifest['alterados'])
+        # Alterados: o que o gerador calcula comparando com a 3.6.0, sem lista fixa (a 3.6.0 ainda pode receber o PR #47).
+        changed = sorted(n for n in arquivos.FILES if arquivos.sha256((REPO / n).read_bytes()) != self.manifest['base_publicada'].get(n))
+        self.assertEqual(self.manifest['alterados'], changed)
+        self.assertTrue(set(arquivos.NEW_FILES) <= set(changed))
 
     def test_generator_refusals(self):
         cases = []
@@ -584,7 +585,7 @@ class InstallTest(unittest.TestCase):
         self.assertIsNone(self.startup())
         self.assertEqual(versao_350.open_with(self.root, self.root / 'data', CONFIG), totals_370)
         shown = run_code(WORK_360, self.root, self.root / 'data')
-        self.assertEqual(shown['depois'] - shown['antes'], 7000)
+        assert_360_works(self, shown)
         # De novo a 3.7.0: base já migrada, nenhum backup novo da migração, e o que foi gravado com a 3.7.0 continua lá.
         receipt = self.install()
         self.assertEqual((receipt['status'], receipt['migracao']['base_ja_migrada'], receipt['migracao']['tabelas_criadas']),
