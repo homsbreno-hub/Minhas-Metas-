@@ -250,6 +250,79 @@ class UndoAroundEarlyPaymentTest(Scenario):
                 self.assertEqual(self.tables(), before)
                 self.assert_one_received_entry()
 
+    def test_central_does_not_register_the_paid_job_again(self):
+        self.pay()
+        self.clock.return_value = WORK
+        other = self.book('outra-agenda', amount=None)
+        before = self.tables()
+        job = self.job()
+        attempts = [({'id': job['id'], 'revision': job['revision'], 'action': 'complete', 'amount': '200', 'date': DUE}, 'já foi concluído'),
+                    ({'id': job['id'], 'revision': job['revision'], 'action': 'cancel'}, 'já foi concluído'),
+                    ({'id': other, 'revision': self.job(other)['revision'], 'action': 'complete', 'amount': '200', 'date': DUE}, 'Já existe um lançamento deste local nesta data')]
+        for index, (attempt, reason) in enumerate(attempts):
+            with self.subTest(attempt['action'], agenda='paga' if attempt['id'] == job['id'] else 'outra'):
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.store.command({'entity': 'agenda', 'request_key': f'central-{index}', **attempt})
+                self.assertEqual(self.tables(), before)
+        self.assertEqual([(r['status'], r['amount_cents']) for r in self.store.snapshot()['ledger']], [('received', 20000)])
+        self.assert_totals(20000, 0)
+
+    def test_e_undo_of_a_confirmation_is_refused_after_the_entry_changed(self):
+        changes = {'valor': {'action': 'edit', 'amount': '250'},
+                   'previsão': {'action': 'reschedule', 'date': '2026-12-12'},
+                   'nota': {'action': 'notes', 'notes': 'combinado por mensagem'},
+                   'recebimento': {'action': 'receive', 'date': BOOKED}}
+        for name, change in changes.items():
+            with self.subTest(name):
+                self.restart()
+                idea = self.book('possibilidade', amount=None, state='possible', day='2026-12-08')
+                self.assertNotIn('entry_id', self.job(idea))
+                self.assert_totals(0, 20000)
+                confirmed = self.store.command({'entity': 'agenda', 'action': 'confirm', 'id': idea, 'revision': self.job(idea)['revision'],
+                                                'amount': '300', 'payment_date': DUE, 'request_key': 'confirmar'})
+                created = self.entry(idea)
+                self.assertEqual((created['status'], created['amount_cents'], created['revision']), ('scheduled', 30000, 0))
+                self.assert_totals(0, 50000)
+                self.store.command({'id': created['id'], 'revision': 0, 'request_key': 'outra-acao', **change})
+                updated, job, before = self.entry(idea), self.job(idea), self.tables()
+                self.assertEqual(updated['revision'], 1)
+                with self.assertRaisesRegex(ValueError, 'já mudou|recebeu outra alteração'):
+                    self.undo(confirmed)
+                self.assertEqual(self.tables(), before)
+                self.assertEqual((self.entry(idea), self.job(idea)), (updated, job))
+                self.assertNotEqual(updated['status'], 'cancelled')
+                self.assertEqual(sum(sum(pair) for pair in self.totals()['metas gerais']), 45000 if name == 'valor' else 50000)
+                self.assertEqual(self.job(idea)['state'], 'worked' if name == 'recebimento' else 'confirmed')
+
+
+class CancelThroughTheEntryTest(Scenario):
+    def test_d_cancelled_entry_and_job_stay_coherent_after_reopening(self):
+        self.assert_totals(0, 20000)
+        entry = self.entry()
+        self.store.command({'action': 'cancel', 'id': entry['id'], 'revision': entry['revision'], 'request_key': 'cancelar-lancamento'})
+        for reopened in (False, True, True):
+            with self.subTest(reopened=reopened):
+                before = self.tables()
+                if reopened:
+                    self.open_store()
+                    self.assertEqual(self.tables(), before)
+                state = self.store.snapshot()
+                self.assertEqual([(j['state'], j['entry_id']) for j in state['schedule']], [('cancelled', entry['id'])])
+                self.assertEqual([(r['id'], r['status'], r['amount_cents']) for r in state['ledger']], [(entry['id'], 'cancelled', 20000)])
+                self.assertEqual((state['mapped_cents'], state['due']), (0, []))
+                self.assert_totals(0, 0)
+                report = self.store.report({'from': '2026-12-01', 'to': '2026-12-31'})['totals']
+                self.assertEqual((report['mapped_cents'], report['received_cents'], report['pending_cents'], report['scheduled_cents']), (0, 0, 0, 0))
+        with self.store.connection() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM action_events WHERE request_key LIKE 'reconcile:%'").fetchone()[0], 0)
+        # O trabalho cancelado não volta a receber um turno: o que for feito no dia gera o próprio lançamento.
+        self.start(linked=False)
+        self.close()
+        state = self.store.snapshot()
+        self.assertEqual(sorted((r['status'], r['amount_cents']) for r in state['ledger']), [('cancelled', 20000), ('pending', 20000)])
+        self.assertEqual(self.job()['state'], 'cancelled')
+        self.assert_totals(0, 20000)
+
 
 class EarlyPaymentHttpTest(Scenario):
     def setUp(self):
