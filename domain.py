@@ -357,20 +357,30 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
         com vários processos, o reenvio da mesma mensagem passava pelos dois e gerava dois cartões.
         Uma reserva mais velha que CHAT_RESERVATION (processo que morreu no meio) deixa de valer.
         """
-        name = "chat_request:" + key
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            if db.execute("SELECT 1 FROM messages WHERE request_key=?", (key,)).fetchone():
-                return "done"
-            row = db.execute("SELECT value FROM meta WHERE key=?", (name,)).fetchone()
-            try:
-                busy = bool(row) and now() - datetime.fromisoformat(row["value"]) < CHAT_RESERVATION
-            except (ValueError, TypeError):
-                busy = False
-            if busy:
-                return "busy"
-            db.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (name, now().isoformat()))
+            situation = self._chat_request_state(db, key)
+            if situation != "free":
+                return situation
+            db.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", ("chat_request:" + key, now().isoformat()))
         return "reserved"
+
+    def chat_request_state(self, key):
+        """Só consulta, sem reservar: "done", "busy" ou "free". A rota usa antes da trava em memória, para o reenvio de
+        uma mensagem ainda em processamento responder na hora em vez de esperar a trava."""
+        with self.connection() as db:
+            return self._chat_request_state(db, key)
+
+    @staticmethod
+    def _chat_request_state(db, key):
+        if db.execute("SELECT 1 FROM messages WHERE request_key=?", (key,)).fetchone():
+            return "done"
+        row = db.execute("SELECT value FROM meta WHERE key=?", ("chat_request:" + key,)).fetchone()
+        try:
+            busy = bool(row) and now() - datetime.fromisoformat(row["value"]) < CHAT_RESERVATION
+        except (ValueError, TypeError):
+            busy = False
+        return "busy" if busy else "free"
 
     def release_chat_request(self, key):
         """Devolve a reserva da mensagem, com ou sem sucesso. Gravada, a própria mensagem passa a barrar o reenvio."""

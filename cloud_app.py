@@ -44,6 +44,7 @@ LOGIN_CHECK_SECONDS=60
 WRONG_PASSWORD='Não foi possível entrar. Confira sua senha.'
 TOO_MANY_ATTEMPTS='Muitas tentativas. Aguarde 15 minutos antes de tentar novamente.'
 TOO_MANY_AT_ONCE='Há muitas tentativas de entrada ao mesmo tempo. Aguarde alguns segundos e tente novamente.'
+AUTH_BUSY='O acesso está ocupado agora. Aguarde alguns segundos e tente novamente; nada foi alterado.'
 
 def client_address(environ):
     """Endereço que identifica quem está tentando a senha; único ponto em que o limite de tentativas obtém essa informação.
@@ -209,12 +210,18 @@ class CloudApplication:
         try:
             cookies=SimpleCookie();cookies.load(environ.get('HTTP_COOKIE',''));token=cookies[SESSION_COOKIE].value if SESSION_COOKIE in cookies else ''
         except Exception:token=''
+        # Banco de sessões ocupado ou com erro: não dá para saber se é o dono. As páginas e arquivos públicos seguem como
+        # para o visitante, mas os dados (/api/*) e os envios (exceto a própria senha) respondem 503, "tente de novo":
+        # um 401 mandaria o dono já logado para a tela de senha e um envio dele pareceria recusado por falta de login.
+        auth_busy=False
         try:owner=self.auth.valid(token)
-        except sqlite3.Error:owner=False  # banco de sessões ocupado: trata como visitante, sem derrubar a página
+        except sqlite3.Error:owner,auth_busy=False,True
         request=OwnerRequest(self.server,environ) if owner else VisitorRequest(self.public_server,environ)
         try:
             if environ.get('HTTP_HOST','').lower()!=self.host:
                 request.respond({'error':'Endereço não permitido.'},403)
+            elif auth_busy and (path.startswith('/api/') or (method=='POST' and path!='/entrar')):
+                request.respond({'error':AUTH_BUSY},503,extra={'Retry-After':'5'})
             elif not self.insecure and environ.get('wsgi.url_scheme')!='https' and environ.get('HTTP_X_FORWARDED_PROTO')!='https':
                 # O caminho chega decodificado (pode trazer \r\n de um %0d%0a): vai codificado para não abrir outro cabeçalho.
                 request.respond(b'',308,extra={'Location':self.origin+quote(path.encode('latin-1','replace'),safe="/-._~!$&'()*+,;=:@%")})
