@@ -13,6 +13,7 @@ import uuid
 from pathlib import Path
 
 import ai_agent
+import chat_rules
 import server
 from domain import Store
 
@@ -321,6 +322,44 @@ class ManualLaunchTest(ClientCase):
         after = self.financial()
         self.assertEqual([r for r in after['ledger'] if r['id'] == 'antigo'], before['ledger'])
         self.assertEqual([t['entry_id'] for t in after['entry_terms']], [r['id'] for r in after['ledger'] if r['id'] != 'antigo'])
+
+
+class GuidedChatProjectTest(ClientCase):
+    def talk(self, *messages):
+        draft, result = None, None
+        for text in messages:
+            result = chat_rules.interpret(text, self.store.snapshot(DAY), draft)
+            draft = result['draft']
+        return result
+
+    def confirm(self, proposal):
+        message = self.store.apply(self.store.proposal(proposal))
+        return message, self.ledger()[0]
+
+    def test_new_project_by_the_hour_from_the_chat_registers_the_client_and_the_hours(self):
+        done = self.talk('fazer um registro', 'Projeto', 'Outra empresa', 'Cliente Exemplo', 'Por hora', '80', 'Trabalho feito, vão me pagar', '3h30', 'Hoje', 'Sem descrição')
+        message, entry = self.confirm(done['proposal'])
+        self.assertEqual(message, 'R$ 280,00 da Cliente Exemplo: a receber registrado, e Cliente Exemplo entrou no cadastro de clientes.')
+        place = next(p for p in self.store.snapshot(DAY)['workplaces'] if p['name'] == 'Cliente Exemplo')
+        self.assertEqual((place['category'], place['mode'], place['amount_cents']), ('project', 'hourly', 8000))
+        self.assertEqual((entry['income_category'], entry['amount_cents']), ('project', 28000))
+        self.assertEqual({k: self.terms(entry['id'])[k] for k in ('workplace_id', 'mode', 'rate_cents', 'minutes')},
+                         {'workplace_id': place['id'], 'mode': 'hourly', 'rate_cents': 8000, 'minutes': 210})
+        # Na próxima vez, o cliente já é conhecido: nada de perguntar como paga; as horas usam o cadastro.
+        again = self.talk('fazer um registro', 'Projeto', 'Cliente Exemplo', 'Trabalho feito, vão me pagar')
+        self.assertEqual(again['reply'], 'Quantas horas, a R$ 80,00 por hora? Escreva como 3:30 ou 3,5, ou o valor com R$.')
+
+    def test_old_project_without_registry_asks_once_and_keeps_old_records(self):
+        with self.store.connection() as db:
+            db.execute("INSERT INTO ledger VALUES('antigo','NetEasy','Parcela antiga',90000,'received','2026-12-01',NULL,NULL,'2026-12-01T10:00:00-03:00','k-antigo')")
+        before = [r for r in self.financial()['ledger'] if r['id'] == 'antigo']
+        done = self.talk('fazer um registro', 'Projeto', 'NetEasy', 'Valor fixo por entrega', '1.500', 'Trabalho feito, vão me pagar', 'R$ 1.500', 'Hoje', 'Etapa 2')
+        self.assertIn('“NetEasy” ainda não tem forma de pagamento cadastrada', self.talk('fazer um registro', 'Projeto', 'NetEasy')['reply'])
+        message, entry = self.confirm(done['proposal'])
+        self.assertTrue(message.endswith('e NetEasy entrou no cadastro de clientes.'))
+        self.assertEqual((entry['label'], entry['amount_cents'], self.terms(entry['id'])['mode']), ('Etapa 2', 150000, 'fixed'))
+        self.assertEqual([r for r in self.financial()['ledger'] if r['id'] == 'antigo'], before)
+        self.assertIsNone(self.terms('antigo'))
 
 
 if __name__ == '__main__':

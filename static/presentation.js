@@ -82,6 +82,7 @@
     if(p.kind==='receive')return 'Recebimento'+(cents?' de '+brl(cents):'')+(row&&row.source?' de '+row.source:'')+' em '+day(p.date)+', quitando o valor que já estava a receber.'+(note?' Observação: “'+note+'”.':'');
     const category=incomeCategory(p),situation=p.kind==='payment'?'recebido':p.kind==='pending'?'a receber':category==='freelance'?'agendado':'programado';
     const automatic=categoryLabel(p)+' '+situation,source=String(p.source||'').trim(),parts=[automatic,source||'empresa a conferir',cents?brl(cents):'valor a conferir'];
+    const minutes=p.hours?hoursMinutes(p.hours):null;if(minutes)parts[2]+=' ('+hoursLabel(minutes)+')';  // horas de cliente por hora (issue #34)
     if(p.kind==='payment')parts.push('em '+day(p.date));
     else{if(p.work_date)parts.push('trabalho em '+day(p.work_date));parts.push('pagamento previsto para '+day(p.date));}
     const place=p.new_workplace,known=places.some(w=>String(w.name||'').trim().toLowerCase()===source.toLowerCase());

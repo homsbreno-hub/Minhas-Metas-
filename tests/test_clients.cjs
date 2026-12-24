@@ -124,3 +124,10 @@ test('tela: lancamento manual escolhe o cliente; por hora envia as horas e a con
  assert.equal(ui.elements['job-new-client'].hidden,false,'projeto antigo sem cadastro pergunta como paga');
  assert.throws(()=>ui.run('jobPayload()'),/Diga como esse cliente paga/);
 });
+
+test('resumo do cartao do passo a passo mostra as horas e o cliente novo de projeto',()=>{
+ const state={date:'2026-12-23',ledger:[],workplaces:[]};
+ const card={kind:'pending',guided:true,source:'Cliente Novo',amounts:['280.00'],income_category:'project',date:'2026-12-24',label:'Projeto a receber',hours:'3:30',new_workplace:{mode:'hourly',amount:'80.00'}};
+ assert.equal(p.guidedSummary(card,state),'Projeto a receber · Cliente Novo · R$ 280,00 (3h30) · pagamento previsto para 24/12 · cliente novo: R$ 80,00 por hora.');
+ assert.equal(p.guidedSummary({...card,hours:'abc'},state),'Projeto a receber · Cliente Novo · R$ 280,00 · pagamento previsto para 24/12 · cliente novo: R$ 80,00 por hora.');
+});
