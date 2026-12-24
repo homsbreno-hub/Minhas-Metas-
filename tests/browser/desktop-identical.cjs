@@ -1,6 +1,7 @@
 /* Optional proof that issue #25 (mobile comfort) leaves the computer layout untouched.
  * NODE_PATH=<playwright>/node_modules node tests/browser/desktop-identical.cjs
- * Renders the base commit (MOBILE_BASE_REF, default c10ecc8: the commit before issue #25) and the
+ * Renders the base commit (MOBILE_BASE_REF, default 7f20c36: the interface without issue #25, already
+ * with the general goal cycles merged into this branch) and the
  * working tree side by side with the same synthetic fixture and a fixed clock, at 1440 and 1024 px,
  * in WebKit and Chrome: 5 screens and "Esperando você" in full page, 7 dialogs and the chat.
  * Every pair of PNGs must be byte-identical; the chart SVG must be the same markup; switching to
@@ -12,7 +13,7 @@ const {webkit,chromium}=require('playwright');
 const {execFileSync}=require('node:child_process');
 const fs=require('node:fs'),path=require('node:path');
 const {root,buildState,startServer,FIXTURE_DATE}=require('./fixture.cjs');
-const ref=process.env.MOBILE_BASE_REF||'c10ecc8';
+const ref=process.env.MOBILE_BASE_REF||'7f20c36';
 const output=process.env.MOBILE_QA_OUTPUT||'/tmp/minhas-metas-desktop-qa';
 const ATTEMPTS=Number(process.env.MOBILE_QA_ATTEMPTS)||3; // Chrome dithers large gradients differently from run to run; a real change differs every time.
 const VIEWS=['home','agenda','records','analysis','settings'];
@@ -54,8 +55,12 @@ async function capture(browser,origin,width,roundTrip){
   for(const view of ROUND_TRIP){await page.locator(`.view-nav [data-open-view="${view}"]`).click();await shot('roundtrip-before-'+view,true,photos);}
   await page.locator('#display-mode-toggle').click();
   if(await page.locator('html').getAttribute('data-display-mode')!=='mobile')throw Error('toggle must open the phone layout');
+  // On the phone layout the toggle lives in "Empresas e ajustes".
+  await page.locator('.view-nav [data-open-view="settings"]').click();
   await page.locator('#display-mode-toggle').click();await page.waitForTimeout(200);
   for(const view of ROUND_TRIP){await page.locator(`.view-nav [data-open-view="${view}"]`).click();await shot('roundtrip-after-'+view,true,photos);}
+  // The chart is redrawn for the phone and again for the computer: the markup must come back the same.
+  shots.set('roundtrip-after-chart.svg',Buffer.from(await page.evaluate(()=>document.querySelector('#evolution-chart svg')?.outerHTML||'')));
  }
  if(errors.length)throw Error('script errors: '+errors.join(' | '));
  await context.close();return shots;
@@ -75,7 +80,7 @@ async function capture(browser,origin,width,roundTrip){
       if(attempt>1)retried++;
       const before=await capture(browser,base.origin,width,false),after=await capture(browser,head.origin,width,true);
       // Round trip: compare the working tree with itself (before and after visiting the phone layout).
-      const pairs=[...before.keys()].map(name=>[name,before.get(name),after.get(name)]).concat(ROUND_TRIP.map(view=>['roundtrip-'+view+'.png',after.get('roundtrip-before-'+view+'.png'),after.get('roundtrip-after-'+view+'.png')]));
+      const pairs=[...before.keys()].map(name=>[name,before.get(name),after.get(name)]).concat(ROUND_TRIP.map(view=>['roundtrip-'+view+'.png',after.get('roundtrip-before-'+view+'.png'),after.get('roundtrip-after-'+view+'.png')]),[['roundtrip-evolution-chart.svg',before.get('evolution-chart.svg'),after.get('roundtrip-after-chart.svg')]]);
       if(before.size<15)throw Error(`${engine} ${width}: only ${before.size} of 15 captures, fixture or dialogs changed`);
       if(pending===null){pending=new Set(pairs.map(pair=>pair[0]));total=pairs.length;}
       for(const [name,a,b] of pairs){if(a&&b&&a.equals(b))pending.delete(name);else last[name]=[a,b];}
