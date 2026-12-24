@@ -364,6 +364,9 @@ class ManualLaunchTest(ClientCase):
         _, message, entry = self.launch(income_category='project', source='cliente exemplo', hours='2', amounts=['160.00'], new_workplace={'mode': 'hourly', 'amount': '80'})
         self.assertEqual((message, entry['source']), ('R$ 160,00 da Cliente Exemplo: a receber registrado.', 'Cliente Exemplo'))
         self.assertEqual(len([p for p in self.store.snapshot(DAY)['workplaces'] if p['name'] == 'Cliente Exemplo']), 1)
+        # Sem horas, o valor gravado é o mostrado: segue com o cadastro, como o cartão do chat com a origem corrigida (test_chat_flow).
+        _, message, entry = self.launch(income_category='project', source='Cliente Exemplo', amounts=['50'], new_workplace={'mode': 'fixed', 'amount': '50'})
+        self.assertEqual((message, self.terms(entry['id'])['rate_cents']), ('R$ 50,00 da Cliente Exemplo: a receber registrado.', 8000))
 
     def test_card_edit_recalculates_hours_and_typed_value_drops_them(self):
         project = self.store.add_workplace({'name': 'Cliente Exemplo', 'category': 'project', 'mode': 'hourly', 'amount': '80'})

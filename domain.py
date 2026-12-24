@@ -817,9 +817,10 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                         raise ValueError(f"“{place['name']}” já está cadastrado como {kind_label}. Cada nome tem um tipo só; escolha o cliente certo ou use outro nome.")
                     place = None
                 new = a.get('new_workplace')
-                if isinstance(new, dict) and not registering and place and category in clients.CLIENT_CATEGORIES:
-                    # "Cliente novo" com o nome de um cadastro do mesmo tipo: a forma de pagamento informada não pode ser trocada
-                    # em silêncio pela do cadastro (a tela mostrou outra conta). Igual à do cadastro, segue com ele.
+                if isinstance(new, dict) and not registering and place and category in clients.CLIENT_CATEGORIES and a.get('hours') not in (None, ''):
+                    # "Cliente novo" por horas com o nome de um cadastro do mesmo tipo: a conta mostrada usou o valor da hora
+                    # informado, e o do cadastro mudaria o valor em silêncio. Igual à do cadastro, segue com ele. Sem horas, o
+                    # valor é o mostrado e o lançamento segue com o cadastro, como antes (cartão do chat com a origem corrigida).
                     asked = (new.get('mode'), money(new['amount']) if new.get('amount') not in (None, '0', '0.00') else 0)
                     if asked != (place['mode'], place['amount_cents']):
                         raise ValueError(f"“{place['name']}” já está cadastrado ({clients.pay_label(place)}). Escolha-o na lista ou altere a forma de pagamento em Empresas e ajustes. Nada foi gravado.")
