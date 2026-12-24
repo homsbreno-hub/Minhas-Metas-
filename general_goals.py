@@ -18,6 +18,8 @@ MAX_MONTHS = 60
 KEEP_RECENT_BACKUPS = 20
 # Só os arquivos que a própria aplicação cria: 'antes-meta-<32 hex>' e 'antes-meta-geral-<32 hex>'.
 AUTOMATIC_BACKUP = re.compile(r'antes-meta-(geral-)?[0-9a-f]{32}\.sqlite3')
+# Cada backup criado pela aplicação fica anotado em ``meta`` sob 'auto_backup:<nome do arquivo>'.
+BACKUP_RECORD = 'auto_backup:'
 BACKUP_TZ = ZoneInfo('America/Sao_Paulo')
 
 
@@ -25,28 +27,63 @@ class GeneralGoalError(ValueError):
     """Validação que pode ser apresentada na interface."""
 
 
-def prune_backups(folder, keep):
+def register_backup(db, path):
+    """Anota que este backup foi criado pela aplicação, na transação da operação que o criou.
+
+    O nome do arquivo não prova a origem: uma cópia manual pode ter o nome de um backup automático.
+    Por isso a limpeza só remove o que está anotado aqui. Se a operação for desfeita, a anotação
+    some junto e o arquivo fica protegido como qualquer cópia manual.
+    """
+    db.execute('INSERT INTO meta VALUES(?,?)', (BACKUP_RECORD + path.name, datetime.now(BACKUP_TZ).isoformat()))
+
+
+def prune_backups(db, folder, keep):
     """Limita os backups automáticos de metas: ficam os mais recentes e o último de cada mês.
 
-    Só toca nos backups automáticos (nome gerado pela aplicação) dentro de ``folder``;
-    cópias manuais, mesmo com nome parecido, ficam. O mês é o do fuso da aplicação.
-    ``keep`` (o backup da operação em curso) nunca é removido. Uma falha aqui não impede a operação.
+    Só considera arquivos anotados por ``register_backup`` que ainda existem em ``folder``; os
+    demais (cópias manuais, backups automáticos anteriores à anotação, backup de operação
+    desfeita) nunca são removidos. A ordem e o mês vêm da data anotada, no fuso da aplicação, e
+    não da data de modificação do arquivo. Quem remove o arquivo remove a anotação; anotação de
+    arquivo que não existe mais é descartada. ``keep`` (o backup da operação em curso) nunca é
+    removido. Uma falha aqui não impede a operação.
     """
     try:
-        dated = sorted(((path.stat().st_mtime, path) for path in folder.glob('antes-meta-*.sqlite3') if path.is_file() and AUTOMATIC_BACKUP.fullmatch(path.name)), key=lambda item: (item[0], item[1].name), reverse=True)
-    except OSError:
-        return
-    months = set()
-    for index, (modified, path) in enumerate(dated):
-        month = datetime.fromtimestamp(modified, BACKUP_TZ).strftime('%Y-%m')
-        newest_of_month = month not in months
-        months.add(month)
-        if index < KEEP_RECENT_BACKUPS or newest_of_month or path == keep:
-            continue
-        try:
-            path.unlink()
-        except OSError:
-            pass
+        dated = []
+        for key, value in db.execute('SELECT key,value FROM meta WHERE key GLOB ?', (BACKUP_RECORD + '*',)).fetchall():
+            name = key[len(BACKUP_RECORD):]
+            if not AUTOMATIC_BACKUP.fullmatch(name):
+                continue  # Anotação que a aplicação não gravaria: não indica o que apagar.
+            path = folder / name
+            if path.is_symlink() or not path.is_file():
+                db.execute('DELETE FROM meta WHERE key=?', (key,))
+                continue
+            try:
+                created = datetime.fromisoformat(value)
+            except (TypeError, ValueError):
+                continue  # Sem data confiável não há como ordenar: o arquivo fica.
+            created = created.replace(tzinfo=BACKUP_TZ) if created.tzinfo is None else created.astimezone(BACKUP_TZ)
+            dated.append((created, name, key, path))
+        dated.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        months = set()
+        for index, (created, name, key, path) in enumerate(dated):
+            month = created.strftime('%Y-%m')
+            newest_of_month = month not in months
+            months.add(month)
+            if index < KEEP_RECENT_BACKUPS or newest_of_month or path == keep:
+                continue
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                continue  # O arquivo ficou: a anotação fica para a próxima tentativa.
+            db.execute('DELETE FROM meta WHERE key=?', (key,))
+    except Exception:
+        # A limpeza é acessória: um erro dela (disco, banco, dado inesperado) não desfaz a operação.
+        # Só não dá para seguir se o próprio banco tiver abandonado a transação: aí a operação
+        # não seria gravada e confirmar sucesso seria falso.
+        if not db.in_transaction:
+            raise
 
 
 def goal_list(db, config):
@@ -220,7 +257,7 @@ class GeneralGoals:
                 backup_path.chmod(0o600)
             except (sqlite3.Error, OSError):
                 raise GeneralGoalError('Não foi possível fazer o backup. Nenhuma meta foi alterada.') from None
-            prune_backups(backups, backup_path)
+            register_backup(db, backup_path)
             if closing:
                 db.execute('INSERT INTO meta VALUES(?,?)', ('general_closed:' + ident, json.dumps(closing)))
             else:
@@ -228,4 +265,6 @@ class GeneralGoals:
             for month, target in planned.items():
                 db.execute('INSERT INTO meta VALUES(?,?)', ('monthly_goal:' + month, str(target)))
             db.execute('INSERT INTO meta VALUES(?,?)', (key, json.dumps({**signature, 'fingerprint': fingerprint})))
+            # Por último: só remove backups antigos depois que tudo desta operação já foi gravado.
+            prune_backups(db, backups, backup_path)
         return {'repeated': False, 'id': ident}
