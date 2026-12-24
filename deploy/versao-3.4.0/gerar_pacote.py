@@ -25,11 +25,18 @@ ZIP_TIME = (2026, 1, 1, 0, 0, 0)
 
 
 def git(repo, *args):
-    return subprocess.run(('git', '-C', str(repo)) + args, check=True, capture_output=True).stdout
+    done = subprocess.run(('git', '-C', str(repo)) + args, capture_output=True)
+    if done.returncode:
+        raise SystemExit('git ' + ' '.join(args[:2]) + ' falhou: ' + done.stderr.decode(errors='replace').strip()[:300])
+    return done.stdout
 
 
 def read_commit(repo, commit, names):
     """Lê os arquivos pedidos do commit (git archive). Falta de qualquer um interrompe a geração."""
+    present = set(git(repo, 'ls-tree', '-r', '--name-only', commit).decode().splitlines())
+    absent = [name for name in names if name not in present]
+    if absent:
+        raise SystemExit('Arquivos ausentes no commit: ' + ', '.join(absent))
     raw = git(repo, 'archive', '--format=tar', commit, '--', *names)
     found = {}
     with tarfile.open(fileobj=io.BytesIO(raw)) as archive:

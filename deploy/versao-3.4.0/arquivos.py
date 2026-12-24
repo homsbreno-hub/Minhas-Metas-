@@ -57,7 +57,7 @@ def financial_summary(path):
 
     Tabela ausente conta como vazia: numa base antiga, a migração pode criá-la vazia sem mudar nenhum valor.
     """
-    db = sqlite3.connect('file:' + str(path) + '?mode=ro', uri=True)
+    db = sqlite3.connect('file:' + str(path) + '?mode=ro', uri=True)  # fechada no finally
     try:
         names = table_names(db)
         result = {}
@@ -72,7 +72,7 @@ def financial_summary(path):
                 digest.update(b'\n')
             item = {'linhas': db.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0], 'hash': digest.hexdigest()}
             for column in ('amount_cents', 'total_cents'):
-                if column in columns:
+                if column in columns and item['linhas']:  # vazia fica igual a ausente: a migração pode criá-la vazia
                     item['soma_' + column] = db.execute(f'SELECT COALESCE(SUM("{column}"),0) FROM "{table}"').fetchone()[0]
             result[table] = item
         if 'ledger' in names:

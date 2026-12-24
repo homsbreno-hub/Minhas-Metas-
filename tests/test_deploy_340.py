@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -76,6 +77,8 @@ class Base(unittest.TestCase):
         store = Store(data, copy.deepcopy(CONFIG))
         (data / 'config.json').write_text(json.dumps(CONFIG))
         (data / 'deployment.json').write_text(json.dumps({'origin': 'https://exemplo.test'}))
+        salt = bytes(range(16))
+        (data / 'owner-auth.json').write_text(json.dumps({'salt': salt.hex(), 'iterations': 600000, 'password_hash': '00' * 32}))
         place = store.add_workplace({'name': 'Bar Fictício', 'mode': 'fixed', 'amount': '100'})
         for kind, amount in (('payment', '150'), ('pending', '200'), ('scheduled', '300')):
             store.apply(store.proposal({'kind': kind, 'source': 'Bar Fictício', 'amounts': [amount], 'date': '2026-12-20',
@@ -163,7 +166,7 @@ class InstallTest(Base):
         for name in arquivos.FILES:
             self.assertEqual(arquivos.sha256((self.root / name).read_bytes()), self.manifest['arquivos'][name]['sha256'], name)
         after_tree = self.tree(self.root)
-        for name in ('config.json', 'setup_cloud.py', 'data/config.json', 'data/deployment.json'):
+        for name in ('config.json', 'setup_cloud.py', 'data/config.json', 'data/deployment.json', 'data/owner-auth.json'):
             self.assertEqual(after_tree[name], before_tree[name])
         self.assertEqual(arquivos.financial_summary(database), before_money)
         with sqlite3.connect(database) as db:
@@ -227,20 +230,41 @@ class InstallTest(Base):
                 code.write('\nraise RuntimeError("falha simulada na abertura")\n')
         self.archive = self.package(broken, 'repo-quebrado')[0]
         before = self.tree(self.root)
-        with self.assertRaisesRegex(instalar.InstallError, 'não abriu a cópia da base .*falha simulada'):
+        with self.assertRaisesRegex(instalar.InstallError, 'não subiu sobre a cópia da base .*falha simulada'):
             self.install()
         self.assertEqual(self.tree(self.root), before)
         backup = next(self.backups.iterdir())
         self.assertFalse((backup / 'conferencia').exists())  # a cópia com dados não fica para trás
 
-    def test_failure_on_the_real_base_puts_the_previous_code_back(self):
-        real = instalar.run_migration
+    def test_web_module_that_fails_at_startup_is_caught_in_the_trial(self):
+        def broken(folder):
+            with (folder / 'cloud_app.py').open('a') as code:
+                code.write('\nraise RuntimeError("falha simulada no site")\n')
+        self.archive = self.package(broken, 'repo-site-quebrado')[0]
+        before = self.tree(self.root)
+        with self.assertRaisesRegex(instalar.InstallError, 'não subiu sobre a cópia da base .*falha simulada no site'):
+            self.install()
+        self.assertEqual(self.tree(self.root), before)
 
-        def fail_on_real(python, code, data):
-            return 'falha simulada na base real' if Path(data).resolve() == (self.root / 'data').resolve() else real(python, code, data)
+    def test_busy_database_stops_before_any_change(self):
+        before = self.tree(self.root)
+        holder = sqlite3.connect(self.root / 'data' / 'metas.sqlite3', isolation_level=None)
+        self.addCleanup(holder.close)
+        holder.execute('BEGIN IMMEDIATE')
+        with patch.object(instalar.sqlite3, 'connect', side_effect=lambda *a, **k: sqlite3.Connection(*a, **{**k, 'timeout': 0.2})):
+            with self.assertRaisesRegex(instalar.InstallError, 'O banco está ocupado'):
+                self.install()
+        holder.execute('ROLLBACK')
+        self.assertEqual({k: v for k, v in self.tree(self.root).items() if not k.startswith('data/')}, {k: v for k, v in before.items() if not k.startswith('data/')})
+
+    def test_failure_on_the_real_base_puts_the_previous_code_back(self):
+        real = instalar.run_startup
+
+        def fail_on_real(python, code):
+            return 'falha simulada na base real' if Path(code).resolve() == self.root.resolve() else real(python, code)
 
         before = self.tree(self.root)
-        with patch.object(instalar, 'run_migration', side_effect=fail_on_real):
+        with patch.object(instalar, 'run_startup', side_effect=fail_on_real):
             with self.assertRaisesRegex(instalar.InstallError, 'código anterior foi restaurado'):
                 self.install()
         after = self.tree(self.root)
@@ -255,6 +279,36 @@ class InstallTest(Base):
         result = reverter.revert(backup, force=True, out=self.lines.append)
         self.assertEqual(result['alterados_depois_da_instalacao'], ['static/app.js'])
         self.assertTrue((self.root / 'static' / 'app.js').read_bytes().endswith(b'/* versao anterior ficticia */\n'))
+
+    def test_revert_interrupted_halfway_can_be_run_again(self):
+        backup = Path(self.install()['backup'])
+        real = reverter.atomic_write
+        calls = []
+
+        def fail_once(path, data):
+            calls.append(path)
+            if len(calls) == 5:
+                raise OSError(28, 'sem espaço (simulado)')
+            real(path, data)
+
+        with patch.object(reverter, 'atomic_write', side_effect=fail_once):
+            with self.assertRaisesRegex(reverter.RevertError, 'parou no meio .*não faça Reload'):
+                reverter.revert(backup, out=self.lines.append)
+        result = reverter.revert(backup, out=self.lines.append)  # sem --forcar
+        self.assertEqual(result['alterados_depois_da_instalacao'], [])
+        self.assertTrue((self.root / 'domain.py').read_bytes().endswith(b'# versao anterior ficticia\n'))
+
+    def test_empty_table_created_by_the_migration_counts_as_absent(self):
+        database = self.tmp / 'antiga.sqlite3'
+        with closing(sqlite3.connect(database)) as db:
+            db.execute('CREATE TABLE ledger(id TEXT PRIMARY KEY, amount_cents INTEGER, status TEXT)')
+            db.execute("INSERT INTO ledger VALUES('a',100,'received')")
+            db.commit()
+        before = arquivos.financial_summary(database)
+        with closing(sqlite3.connect(database)) as db:
+            db.execute('CREATE TABLE shift_settlements(shift_id TEXT PRIMARY KEY, total_cents INTEGER)')
+            db.commit()
+        self.assertEqual(arquivos.financial_summary(database), before)
 
     def test_command_line_runs_from_the_extracted_package(self):
         # Como no console: extrai o pacote numa pasta e roda scripts/instalar.py e scripts/reverter.py.

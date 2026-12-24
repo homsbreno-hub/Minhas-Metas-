@@ -43,18 +43,25 @@ def revert(backup, root=None, force=False, out=print):
     for name, data in restore.items():
         if sha256(data) != files[name]['sha256_antes']:
             raise RevertError('O backup do código não confere com o registro: ' + name + '. Nada foi alterado.')
-    changed = sorted(name for name, item in files.items()
-                     if not (root / name).is_file() or sha256((root / name).read_bytes()) != item['sha256_instalado'])
+    def current(name):
+        return sha256((root / name).read_bytes()) if (root / name).is_file() else None
+
+    # Já de volta ao anterior (reversão interrompida e repetida) não conta como mudança feita depois da instalação.
+    changed = sorted(name for name, item in files.items() if current(name) not in (item['sha256_instalado'], item['sha256_antes']))
     if changed and not force:
         raise RevertError('Estes arquivos mudaram depois da instalação e a reversão apagaria a mudança: ' + ', '.join(changed)
                           + '. Confira com o responsável; para seguir mesmo assim, rode de novo com --forcar. Nada foi alterado.')
     removed = []
-    for name, item in files.items():
-        if item['existia']:
-            atomic_write(root / name, restore[name])
-        elif (root / name).exists():
-            (root / name).unlink()
-            removed.append(name)
+    try:
+        for name, item in files.items():
+            if item['existia']:
+                atomic_write(root / name, restore[name])
+            elif (root / name).exists():
+                (root / name).unlink()
+                removed.append(name)
+    except OSError as error:
+        raise RevertError(f'A reversão parou no meio ({type(error).__name__}: {str(error)[:200]}). O código está misturado entre as '
+                          'duas versões: não faça Reload. Resolva o erro (por exemplo, espaço em disco) e rode a reversão de novo.') from None
     wrong = [name for name, data in restore.items() if (root / name).read_bytes() != data]
     if wrong:
         raise RevertError('Arquivos não ficaram iguais ao backup: ' + ', '.join(wrong) + '. Rode a reversão de novo.')
