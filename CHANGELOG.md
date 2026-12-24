@@ -1,5 +1,13 @@
 # Histórico de versões
 
+## 3.7.0 (não publicada)
+
+Parte da 3.6.0 publicada e traz uma migração pequena. Como publicar e como voltar atrás: `deploy/versao-3.7.0/ROTEIRO.md`. Pré-requisitos: a 3.6.0 no ar, com o registro em `deploy/versao-3.6.0/publicacao.json`, e a issue #29 na `main`.
+
+- **#29 Meus trabalhos e ganhos.** Descrição da funcionalidade na entrada da própria issue (vem com o merge dela). Na primeira abertura, o banco ganha as tabelas `entry_details` e `client_agreements`, vazias, e a marca `schema_trabalhos`, com backup conferido antes (`data/backups/antes-trabalhos-*`). Nenhuma linha existente muda.
+- **Publicação:** pacote próprio em `deploy/versao-3.7.0/` (47 arquivos; novos: `earnings.py`, `xlsx.py`, `static/earnings.css` e `static/earnings.js`). O gerador exige `--commit-360` igual ao de `deploy/versao-3.6.0/publicacao.json` e recusa uma `main` sem os arquivos da #29. O instalador herda o da 3.6.0 (base no esquema anterior, ensaio numa cópia do banco, volta automática do código, marcador de instalação em andamento, retomada da conferência final) e confere a migração: só as duas tabelas novas e a marca, todo o resto do esquema e as tabelas financeiras idênticos, exatamente um backup `antes-trabalhos-*` conferido (nenhum numa base já migrada). A reversão é só do código: o código da 3.6.0 abre a base migrada e ignora as tabelas novas, que ficam para uma nova instalação.
+- **Testes:** `tests/test_deploy_370.py`, com o ensaio 3.6.0 → 3.7.0 → reversão → 3.7.0 de novo numa pasta que imita `/home/Behoms/metas` (a 3.6.0 instalada pelo próprio instalador dela sobre a 3.5.0 publicada). As partes que dependem do código da #29 são puladas enquanto ela não estiver na árvore.
+
 ## 3.6.0 (não publicada)
 
 Parte da 3.5.0 publicada (commit `4caafd9`) e não muda o banco. Como publicar e como voltar atrás: `deploy/versao-3.6.0/ROTEIRO.md`. Pré-requisito: a issue #30 na `main`.

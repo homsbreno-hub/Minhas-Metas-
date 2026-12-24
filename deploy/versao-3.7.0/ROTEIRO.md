@@ -1,0 +1,85 @@
+# Roteiro de publicação da versão 3.7.0
+
+Publica no PythonAnywhere a versão 3.7.0: Meus trabalhos e ganhos (issue #29). Até agora, nada desta versão foi publicado.
+
+A 3.7.0 **parte da 3.6.0 publicada**. Ela tem uma **migração pequena**: na primeira abertura, o banco ganha as tabelas `entry_details` e `client_agreements` (vazias) e a marca `schema_trabalhos`, com o backup `data/backups/antes-trabalhos-*.sqlite3` antes. Nenhuma linha existente muda. A reversão é **só do código**: o código da 3.6.0 abre a base migrada e ignora as duas tabelas.
+
+O passo a passo de console, as mensagens de parada e as conferências seguem o roteiro da 3.6.0 (`deploy/versao-3.6.0/ROTEIRO.md`). Abaixo, só o que muda.
+
+## 1. Pré-requisitos
+
+1. **3.6.0 publicada e conferida**, com o registro em `deploy/versao-3.6.0/publicacao.json` na `main` (no padrão do da 3.5.0, com `"version": "3.6.0"`, `"commit"` e `"package_sha256"`). Sem esse registro, o gerador da 3.7.0 para.
+2. **Issue #29 mesclada na `main`** e **CI verde** no commit que vai ser publicado.
+3. **Aprovação do dono**, espaço para **duas** cópias do banco (backup da instalação e backup `antes-trabalhos-*` da migração) e um horário sem uso do painel de 10 a 15 minutos.
+4. **Anotar os números de antes:** Recebido, Programado, Recebido + programado, quanto falta, a meta do mês e "Esperando você".
+
+## 2. Gerar o pacote (no computador)
+
+Troque `CCCCCCC` pelo commit da 3.6.0 publicada (o de `deploy/versao-3.6.0/publicacao.json`, o mesmo do nome `minhas-metas-3.6.0-CCCCCCC.zip`):
+
+```sh
+git switch main
+git pull
+python3 deploy/versao-3.7.0/gerar_pacote.py --commit main --commit-360 CCCCCCC --saida dist
+```
+
+O gerador recusa: `--commit-360` ausente ou diferente do registrado; uma `main` sem o registro da 3.6.0; uma `main` sem `earnings.py`, `xlsx.py`, `static/earnings.css` ou `static/earnings.js` (a #29 ainda não entrou); um `--commit-360` que já tenha esses arquivos ou seja o próprio commit da 3.7.0; uma `deploy/versao-3.7.0/arquivos.py` da pasta de trabalho diferente da do commit.
+
+A saída mostra `minhas-metas-3.7.0-<commit>.zip`, o `sha256`, `"arquivos": 47`, `"alterados"` com os 4 arquivos novos e os que a #29 mudou (`clients.py`, `domain.py`, `operations.py`, `public_server.py`, `server.py`, `static/app.js`, `static/central.js`, `static/index.html`, `static/presentation.js`), e `"versao_anterior"` com a 3.6.0 e 43 arquivos.
+
+## 3. Enviar e instalar
+
+Como na 3.6.0, trocando a pasta por `~/deploy-3.7.0` e o pacote pelo da 3.7.0:
+
+```sh
+cd ~/deploy-3.7.0
+sha256sum minhas-metas-3.7.0-YYYYYYY.zip
+python3.13 -m zipfile -e minhas-metas-3.7.0-YYYYYYY.zip .
+python3.13 scripts/instalar.py minhas-metas-3.7.0-YYYYYYY.zip
+```
+
+O que o instalador confere a mais que o da 3.6.0:
+
+- **antes de tudo:** a base está no esquema da 3.6.0 (`workplaces.category`, `entry_terms`, `schema_clientes = 1`). Se ela já tiver as tabelas da 3.7.0 (instalação anterior revertida só no código), elas precisam estar inteiras e com a marca; migração pela metade para a instalação;
+- **no ensaio e na base real:** a migração só cria `entry_details` e `client_agreements` (com as colunas esperadas, vazias) e a marca `schema_trabalhos = 1`; todo objeto que já existia no esquema (tabelas, índices, gatilhos) fica com o mesmo SQL; as tabelas financeiras ficam idênticas; aparece **exatamente um** backup `antes-trabalhos-*`, que passa no `PRAGMA integrity_check` e tem o financeiro e o esquema de antes (numa base já migrada, nenhum); nenhum outro backup novo.
+
+**Resultado esperado:** `"status": "instalado_aguardando_reload"`, `"financeiro_igual": true`, `"arquivos_atualizados": 47`, `"arquivos_novos"` com os 4 arquivos novos e `"migracao"` com `"tabelas_criadas": ["entry_details", "client_agreements"]`, `"schema_trabalhos": "1"` e o caminho do `"backup_antes_trabalhos"`. **Anote o caminho do backup da instalação** (`/home/Behoms/backups/antes-3.7.0-...`).
+
+Mensagens próprias da 3.7.0:
+
+| Mensagem | O que fazer |
+|---|---|
+| `A base não está no esquema da 3.6.0 (... migração da 3.7.0 pela metade ...)` | Não siga; avise quem cuida do código. Nada mudou. |
+| `No ensaio, a migração não passou nas conferências` | Nada mudou. Guarde a pasta do backup e avise quem cuida do código. |
+| `... A base real já tinha sido migrada e ficou com as tabelas entry_details e client_agreements ...` | O código da 3.6.0 voltou e abre essa base: o site segue na 3.6.0. Uma nova instalação reaproveita a migração. Avise quem cuida do código antes de tentar de novo. |
+
+As demais mensagens são as da tabela da seção 3 do roteiro da 3.6.0, trocando 3.5.0 por 3.6.0 e 3.6.0 por 3.7.0.
+
+## 4. Reload e conferências
+
+Aba **Web** → **Reload**, os quatro `curl` do roteiro da 3.6.0 e, no navegador (só o dono, sem salvar nada de teste):
+
+1. **Login e números:** iguais aos anotados.
+2. **Meus trabalhos e ganhos:** abre no computador (botão ao lado das abas) e no celular (entrada em Registros); lançamentos antigos aparecem como "Sem classificação" e "Tempo não informado"; a planilha baixa.
+3. **Log de erros** sem erro novo.
+
+## 5. Como reverter
+
+```sh
+cd ~/deploy-3.7.0
+python3.13 scripts/reverter.py /home/Behoms/backups/antes-3.7.0-AAAAMMDDTHHMMSSZ
+```
+
+Os 43 arquivos da 3.6.0 voltam e os 4 novos saem. **O banco não muda:** as tabelas `entry_details` e `client_agreements` e a marca ficam, com o que foi gravado nelas (serviço, duração, acordos); a 3.6.0 as ignora e uma nova instalação da 3.7.0 as reaproveita, sem nova migração. A saída traz `"esquema_anterior_igual": true` e `"tabelas_da_versao_que_ficam": ["client_agreements", "entry_details"]`. Depois: **Reload** e as conferências da seção 4 do roteiro da 3.6.0.
+
+Restaurar o **banco** por um backup (o da instalação ou o `antes-trabalhos-*`) é outra decisão, só do dono, pelo procedimento de `HOSPEDAGEM.md`: perde o que foi lançado depois.
+
+## 6. Depois de aceito
+
+Apague `~/deploy-3.7.0`, mantenha `/home/Behoms/backups/antes-3.7.0-...` e o `antes-trabalhos-*` até a próxima versão, registre em `deploy/versao-3.7.0/publicacao.json` (sem números financeiros) e atualize `CHANGELOG.md` e o "Estado" do README.
+
+## Ensaio automático (dados fictícios)
+
+`tests/test_deploy_370.py` monta, numa pasta que imita `/home/Behoms/metas`, a 3.5.0 publicada com uma base criada por ela e instala a 3.6.0 com o próprio instalador da 3.6.0. Enquanto a 3.6.0 não tiver registro, ela é fictícia: o código da 3.5.0 publicada com uma marca nos dois arquivos da #30 (o Python da 3.6.0 é o mesmo da 3.5.0). O ensaio instala a 3.7.0 pela linha de comando, confere a migração, usa a área nova (acordo e serviço com duração), reverte sem mudar um byte do banco, sobe a 3.6.0 sobre a base migrada, lança com ela e instala a 3.7.0 de novo sem nova migração. Também cobre: as recusas do gerador; as paradas sem mudar nada; a falha na base real depois da migração (código de volta, 3.6.0 subindo); o instalador morto depois de migrar a base real e a conferência retomada. A conferência de que a 3.6.0 abre a base migrada roda sempre; o resto só com a #29 na árvore.
+
+Isso não comprova a publicação. Valem as conferências feitas na hospedagem.
