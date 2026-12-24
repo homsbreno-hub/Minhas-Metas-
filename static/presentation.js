@@ -110,18 +110,20 @@
   const agendaPlace=(job,workplaces)=>(workplaces||[]).find(w=>job.workplace_id?w.id===job.workplace_id:placeKey(w.name)===placeKey(job.place))||null;
   // Issue #45: trabalho confirmado de freelance de valor fixo com lançamento ligado (agendado ou a receber) não depende de turno.
   // Fica aguardando o recebimento, confirmado pela lista "Esperando você" na data prevista. Devolve esse lançamento, ou null.
-  // Forma do trabalho: a com que ele foi lançado (pay_mode, do servidor) e, sem lançamento, a do cliente. Trocar a forma do
-  // cliente depois não muda um trabalho já lançado.
-  const agendaMode=(job,workplaces)=>job.pay_mode||agendaPlace(job,workplaces)?.mode||null;
+  // Regra única da forma de um trabalho da agenda (issue #45): 'hourly', 'fixed' ou null. O servidor a decide pelo próprio trabalho
+  // já lançado (condições gravadas do lançamento ligado, ou a forma do cliente quando ele nasceu) e manda em pay_mode; o cadastro
+  // atual do cliente só vale sem essa informação (trabalho sem lançamento, ou retrato antigo). Trocar a forma do cliente não muda
+  // um trabalho já lançado. Agenda, Início, botão geral do turno e editor da agenda usam esta regra.
+  const jobPayMode=(job,state)=>job.pay_mode||agendaPlace(job,state&&state.workplaces)?.mode||null;
   const agendaAwaitsPayment=(job,ledger,workplaces)=>{
     if(!job||job.state!=='confirmed'||!job.entry_id)return null;
     const place=agendaPlace(job,workplaces);
-    if(agendaMode(job,workplaces)!=='fixed'||(place&&clientCategory(place)!=='freelance'))return null;
+    if(jobPayMode(job,{workplaces})!=='fixed'||(place&&clientCategory(place)!=='freelance'))return null;
     const entry=(ledger||[]).find(r=>r.id===job.entry_id);
     return entry&&['scheduled','pending'].includes(entry.status)?entry:null;
   };
   // Turno e contador são do trabalho por hora (decisão do dono, issue #45): só o cliente por hora usa o turno da agenda.
-  const agendaHourly=(job,workplaces)=>agendaMode(job,workplaces)==='hourly';
+  const agendaHourly=(job,workplaces)=>jobPayMode(job,{workplaces})==='hourly';
   // Turno pela agenda: o trabalho foi lançado por hora e o cliente continua por hora (o servidor recusa o vínculo com cliente de valor fixo).
   const agendaUsesShift=(job,workplaces)=>agendaHourly(job,workplaces)&&agendaPlace(job,workplaces)?.mode==='hourly';
   // Botão do turno na agenda: só no dia, para o trabalho por hora que ainda espera o turno. Valor fixo nunca mostra turno.
@@ -151,20 +153,21 @@
     const today=waiting.filter(job=>job.date===state.date);
     return today.find(job=>job.state==='confirmed')||today[0]||null;
   };
-  // Previsão do lançamento que o encerramento do turno aberto reaproveita (revisão da issue #45): o da agenda ligada ao turno ou, sem
+  // Lançamento que o encerramento do turno aberto reaproveita (e a previsão dele) (revisão da issue #45): o da agenda ligada ao turno ou, sem
   // vínculo, o do trabalho confirmado do mesmo local e dia lançado na mesma forma; sem agenda, o lançamento em aberto do mesmo local e
   // dia. Sem nenhum, null (a tela usa hoje). Assim, encerrar não antecipa para hoje um valor previsto para outra data.
-  const shiftReuseDue=state=>{
+  const shiftReuseEntry=state=>{
     const s=state.active_shift;if(!s||!s.started_at)return null;
     const day=s.started_at.slice(0,10),mode=s.fixed_cents>0&&!s.rate_cents?'fixed':'hourly',ledger=state.ledger||[],schedule=state.schedule||[];
     const open=id=>id?ledger.find(r=>r.id===id&&['scheduled','pending'].includes(r.status)):null;
-    const jobs=schedule.filter(j=>s.agenda_id?j.id===s.agenda_id:j.state==='confirmed'&&j.date===day&&placeKey(j.place)===placeKey(s.source)&&(!j.entry_id||(j.pay_mode||mode)===mode));
-    for(const job of jobs){const entry=open(job.entry_id);if(entry)return entry.due_on||null;}
+    const jobs=schedule.filter(j=>s.agenda_id?j.id===s.agenda_id:j.state==='confirmed'&&j.date===day&&placeKey(j.place)===placeKey(s.source)&&(!j.entry_id||(jobPayMode(j,state)||mode)===mode));
+    for(const job of jobs){const entry=open(job.entry_id);if(entry)return entry;}
     if(jobs.length)return null;
     const linked=new Set(schedule.map(j=>j.entry_id).filter(Boolean));
     const twin=ledger.find(r=>!r.shift_id&&['scheduled','pending'].includes(r.status)&&r.work_on===day&&placeKey(r.source)===placeKey(s.source)&&!linked.has(r.id));
-    return twin&&twin.due_on||null;
+    return twin||null;
   };
+  const shiftReuseDue=state=>{const entry=shiftReuseEntry(state);return entry&&entry.due_on||null;};
   // No trabalho já pago vale o que foi recebido: o fechamento só reaproveita o lançamento se o valor do turno for igual.
   const shiftJobCents=(job,ledger)=>{
     const paid=job.awaiting_shift?ledger.find(row=>row.id===job.entry_id):null;
@@ -228,7 +231,7 @@
     const companies=sources.filter(s=>rows.some(r=>r.source===s)).map(source=>({source,...totals(rows.filter(r=>r.source===source))})).sort((a,b)=>b.received_cents-a.received_cents||b.mapped_cents-a.mapped_cents||a.source.localeCompare(b.source));
     return {filters:f,sources,rows,totals:totals(rows),undated:totals(unknown),companies};
   };
-  const api={clientCategory,clientPayLabel,usesCounter,hoursMinutes,hoursLabel,hourlyCents,moneyCents,placeKey,sourceCategory,isFixedIncome,incomeCategory,isFreelance,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,agendaAwaitsShift,agendaPlace,agendaMode,agendaHourly,agendaUsesShift,agendaAwaitsPayment,agendaShiftLabel,agendaListed,shiftJob,shiftJobCents,shiftReuseDue,cancelProposalView,quickReplies,dayOpeningPlan,dayOpeningDue,chatSignature,guidedSummary,recalculate,report};
+  const api={clientCategory,clientPayLabel,usesCounter,hoursMinutes,hoursLabel,hourlyCents,moneyCents,placeKey,sourceCategory,isFixedIncome,incomeCategory,isFreelance,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,agendaAwaitsShift,agendaPlace,jobPayMode,agendaHourly,agendaUsesShift,agendaAwaitsPayment,agendaShiftLabel,agendaListed,shiftJob,shiftJobCents,shiftReuseEntry,shiftReuseDue,cancelProposalView,quickReplies,dayOpeningPlan,dayOpeningDue,chatSignature,guidedSummary,recalculate,report};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   else root.MetaPresentation=Object.freeze(api);
 })(typeof window!=='undefined'?window:this);

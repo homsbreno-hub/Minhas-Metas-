@@ -104,7 +104,8 @@ function openProductShift(){
  const agreed=job?MetaPresentation.shiftJobCents(job,state.ledger):null;
  if(agreed){$('shift-fixed').value=(agreed/100).toFixed(2).replace('.',',');}
  if(job?.awaiting_shift&&selectedAgendaId)text('shift-rule','Este trabalho já foi pago ('+cash(agreed)+'). Ao encerrar o turno, o valor recebido é reaproveitado e nada novo entra a receber.');
- $('shift-agreed').closest('label').hidden=!fixedShift(active);$('shift-agreed').value=fixedShift(active)?(active.fixed_cents/100).toFixed(2).replace('.',','):'';
+ $('shift-agreed').closest('label').hidden=!fixedShift(active);// Encerrar mantém o valor do lançamento reaproveitado: o servidor só troca o valor de um fixo lançado com pedido explícito.
+ const reused=fixedShift(active)?MetaPresentation.shiftReuseEntry(state):null;$('shift-agreed').value=fixedShift(active)?((reused?reused.amount_cents:active.fixed_cents)/100).toFixed(2).replace('.',','):'';
  $('shift-payment-date').closest('label').hidden=!active;$('shift-payment-date').required=!!active;
  // Encerrar mantém a previsão do lançamento reaproveitado; hoje só quando não há lançamento (revisão da issue #45).
  $('shift-payment-date').value=(active&&MetaPresentation.shiftReuseDue(state))||state.date;

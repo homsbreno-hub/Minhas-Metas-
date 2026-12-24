@@ -408,7 +408,8 @@ class Operations:
                 if before['date']>today(): raise ActionValidationError('O trabalho ainda está no futuro.')
                 place=db.execute('SELECT * FROM workplaces WHERE id=?',(a.get('workplace_id') or before.get('workplace_id'),)).fetchone()
                 if not place: raise ActionValidationError('Selecione o local trabalhado.')
-                if place['mode']=='hourly':
+                # Regra única da forma (issue #45): no mesmo cliente, vale a forma com que o trabalho foi lançado.
+                if (self._job_pay_mode(db,before) if place['id']==before.get('workplace_id') else place['mode'])=='hourly':
                     start=local_time(before['date'],a.get('start_time'));end=local_time(before['date'],a.get('end_time'))
                     if end<=start: end+=timedelta(days=1)
                     if end>datetime.now(TZ)+timedelta(minutes=5): raise ActionValidationError('A saída ainda está no futuro.')

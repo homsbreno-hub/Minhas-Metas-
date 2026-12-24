@@ -1660,7 +1660,10 @@ def _propose(reply, notes, proposal, d, msg, intent):
 
 
 def _job_uses_shift(job, state):
-    """O trabalho da agenda usa turno: foi lançado por hora (pay_mode do retrato) e o cliente continua por hora (issue #45)."""
+    """O trabalho da agenda usa turno: foi lançado por hora e o cliente continua por hora (issue #45).
+
+    A forma do trabalho é a regra única do servidor (``pay_mode`` no retrato, ``_job_pay_mode``); sem ela, o cadastro atual.
+    """
     place = next((p for p in state.get("workplaces") or [] if p.get("id") and p.get("id") == job.get("workplace_id")), None)
     if place is None:
         place = next((p for p in state.get("workplaces") or [] if _key(p.get("name")) == _key(job.get("place"))), None)

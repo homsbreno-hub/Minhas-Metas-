@@ -273,3 +273,23 @@ test('revisao #45: Editar da agenda mostra como o cliente paga; por hora nao ped
  ui=screen(agendaState('hourly',AFTER));ui.run('openAgendaEditor(state.schedule[0],true)');
  assert.equal(ui.elements['central-dialog-title'].textContent,'Como foi o turno?');
 });
+test('revisao #45: o editor da agenda segue a forma com que o trabalho foi lancado',()=>{
+ const field=(ui,id)=>ui.elements['central-fields'].children.map(w=>w.children[0]).find(i=>i.id===id);
+ const s=baseState([{...agendaJob('fixed-entry',BEFORE),pay_mode:'fixed'}],{ledger:[agendaEntry('fixed-entry')],workplaces:[{...place,mode:'hourly',amount_cents:2000}]});
+ const ui=screen(s);ui.run('openAgendaEditor(state.schedule[0])');
+ assert.equal(field(ui,'central-amount').closest('label').hidden,false);
+ assert.match(ui.elements['central-preview'].textContent,/^Lançado com valor fixo, antes da troca da forma do cliente\. Com o valor e a previsão de recebimento, o trabalho fica aguardando o recebimento, sem turno\./);
+});
+test('revisao #45: encerrar o turno fixo vem com o valor do lancamento reaproveitado e o envia como pedido explicito',()=>{
+ const job=agendaJob('fixed-entry',DAY),entry=agendaEntry('fixed-entry');
+ const ui=screen(baseState([job],{ledger:[entry],active_shift:liveShift({started_at:DAY+'T10:00:00-03:00',fixed_cents:30000})}));
+ ui.run('openProductShift()');
+ assert.equal(ui.elements['shift-agreed'].value,'200,00');
+ assert.equal(ui.elements['shift-payment-date'].value,'2026-12-10');
+ const payload=ui.run('shiftPayload()');
+ assert.deepEqual([payload.kind,payload.agreed_amount,payload.payment_date],['close','200,00','2026-12-10']);
+ // Sem lançamento a reaproveitar, vale o valor do turno e nada extra é enviado.
+ const alone=screen(baseState([],{ledger:[],active_shift:liveShift({started_at:DAY+'T10:00:00-03:00'})}));
+ alone.run('openProductShift()');
+ assert.equal(alone.elements['shift-agreed'].value,'150,00');assert.equal('agreed_amount' in alone.run('shiftPayload()'),false);
+});
