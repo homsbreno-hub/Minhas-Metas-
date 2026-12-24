@@ -180,6 +180,50 @@ class RequestKeyTest(unittest.TestCase):
         self.assertEqual(self.tables(), before)
         self.assertEqual(self.entry('Trabalho feito')['status'], 'pending')
 
+    def test_key_of_an_undone_action_does_not_answer_for_a_new_request(self):
+        """Pedido feito agora, com a revisão atual, não pode receber o sucesso de uma ação já desfeita."""
+        row = self.add('Primeiro')
+        done = self.cancel(row, 'cancelar')
+        self.command(action='undo', event_id=done['event_id'], request_key='desfazer')
+        current = self.entry('Primeiro')
+        self.assertEqual((current['status'], current['revision']), ('pending', 2))
+        before = self.tables()
+        with self.assertRaisesRegex(ActionValidationError, 'Atualize a página'):
+            self.cancel(current, 'cancelar')
+        self.assertEqual(self.tables(), before)
+        self.assertEqual(self.entry('Primeiro')['status'], 'pending')
+        # O reenvio do corpo original (mesma revisão) continua sendo só uma repetição.
+        replay = self.cancel(row, 'cancelar')
+        self.assertEqual((replay['repeated'], replay['event_id'], replay['undo_until']), (True, done['event_id'], None))
+        self.assertEqual(self.tables(), before)
+        self.cancel(current, 'cancelar-de-novo')
+        self.assertEqual(self.entry('Primeiro')['status'], 'cancelled')
+
+    def test_key_of_a_superseded_action_does_not_answer_for_a_new_request(self):
+        row = self.add('Primeiro')
+        self.command(action='edit', id=row['id'], revision=0, amount='150', request_key='editar')
+        self.command(action='edit', id=row['id'], revision=1, amount='200', request_key='editar-outra')
+        before = self.tables()
+        with self.assertRaisesRegex(ActionValidationError, 'Atualize a página'):
+            self.command(action='edit', id=row['id'], revision=2, amount='150', request_key='editar')
+        self.assertEqual(self.tables(), before)
+        self.assertEqual(self.entry('Primeiro')['amount_cents'], 20000)
+        self.assertTrue(self.command(action='edit', id=row['id'], revision=0, amount='150', request_key='editar')['repeated'])
+
+    def test_agenda_key_of_an_undone_action_does_not_answer_for_a_new_request(self):
+        self.agenda('criar-agenda')
+        job = self.store.snapshot()['schedule'][0]
+        done = self.command(entity='agenda', action='cancel', id=job['id'], revision=0, request_key='cancelar-trabalho')
+        self.command(action='undo', event_id=done['event_id'], request_key='desfazer-trabalho')
+        current = self.store.snapshot()['schedule'][0]
+        self.assertEqual((current['state'], current['revision']), ('possible', 2))
+        before = self.tables()
+        with self.assertRaisesRegex(ActionValidationError, 'Atualize a página'):
+            self.command(entity='agenda', action='cancel', id=job['id'], revision=2, request_key='cancelar-trabalho')
+        self.assertEqual(self.tables(), before)
+        self.assertEqual(self.store.snapshot()['schedule'][0]['state'], 'possible')
+        self.assertTrue(self.command(entity='agenda', action='cancel', id=job['id'], revision=0, request_key='cancelar-trabalho')['repeated'])
+
     def test_refused_request_leaves_the_key_free(self):
         row = self.add('Primeiro')
         with self.assertRaisesRegex(ActionValidationError, 'mudou em outra ação'):
