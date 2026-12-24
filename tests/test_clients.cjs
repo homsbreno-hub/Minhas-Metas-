@@ -147,3 +147,83 @@ test('resumo do cartao do passo a passo mostra as horas e o cliente novo de proj
  assert.equal(p.guidedSummary(card,state),'Projeto a receber · Cliente Novo · R$ 280,00 (3h30) · pagamento previsto para 24/12 · cliente novo: R$ 80,00 por hora.');
  assert.equal(p.guidedSummary({...card,hours:'abc'},state),'Projeto a receber · Cliente Novo · R$ 280,00 · pagamento previsto para 24/12 · cliente novo: R$ 80,00 por hora.');
 });
+
+// Issue #45: "Por hora" e "Valor fixo" aparecem para todo cliente, também o cadastrado, com a forma do cadastro marcada.
+// Os botões de opção são simulados sobre o documento falso; trocar a forma muda o cadastro antes do lançamento.
+function withRadios(ui,...names){
+ const radios={};for(const name of names)radios[name]=['hourly','fixed'].map(value=>({value,checked:false,addEventListener(){}}));
+ const doc=ui.run('document');
+ doc.querySelector=sel=>{const m=/input\[name="([^"]+)"\]:checked/.exec(sel);return m&&radios[m[1]]?radios[m[1]].find(r=>r.checked)||null:null;};
+ doc.querySelectorAll=sel=>{const m=/input\[name="([^"]+)"\]/.exec(sel);return m&&radios[m[1]]?radios[m[1]]:[];};
+ return name=>radios[name].find(r=>r.checked)?.value||'';
+}
+function recordCalls(ui){ui.run("var calls=[];api=async(path,data)=>{calls.push([path,JSON.parse(JSON.stringify(data))]);return {};};directAction=async p=>{calls.push(['lançamento',JSON.parse(JSON.stringify(p))]);};centralCommand=async a=>{calls.push(['agenda',JSON.parse(JSON.stringify(a))]);};toast=(m,e)=>{calls.push(['aviso',m,!!e]);};");return ()=>JSON.parse(JSON.stringify(ui.run('calls')));}
+const submit=(ui,form)=>ui.elements[form].listeners.submit({preventDefault(){},submitter:{disabled:false}});
+
+test('tela: cliente cadastrado mostra Por hora / Valor fixo marcado pelo cadastro; trocar avisa e muda o cadastro antes do lancamento',async()=>{
+ const ui=screen(clientState()),checked=withRadios(ui,'job-mode'),calls=recordCalls(ui);ui.run("openJob('freelance')");
+ const select=ui.elements['job-client'];select.value='id:b2';select.listeners.change();
+ assert.equal(checked('job-mode'),'fixed');
+ assert.equal(ui.elements['job-new-client'].hidden,false,'a escolha continua visível');
+ assert.deepEqual([ui.elements['job-rate-field'].hidden,ui.elements['job-varies-field'].hidden,ui.elements['job-value'].value],[true,true,'180,00']);
+ assert.equal(ui.elements['job-client-pay'].textContent.replace(/\s/g,' '),'Valor fixo por turno: R$ 180,00');
+ // Sem troca, o lançamento vai como antes e o cadastro não muda.
+ Object.assign(ui.elements['job-label'],{value:'Evento'});
+ await submit(ui,'job-form');
+ assert.deepEqual(calls().map(c=>c[0]),['lançamento']);
+ assert.equal(calls()[0][1].workplace_id,'b2');assert.deepEqual(calls()[0][1].amounts,['180,00']);
+ // Troca para por hora: abre o valor da hora, avisa e grava a forma nova antes do lançamento, que segue por horas.
+ ui.run("calls.length=0;setRadio('job-mode','hourly');jobByValue=false;prefillJobTerms();updateJobClient()");
+ assert.deepEqual([ui.elements['job-rate-field'].hidden,ui.elements['job-rate'].required,ui.elements['job-rate'].value,ui.elements['job-hours-field'].hidden],[false,true,'',false]);
+ assert.match(ui.elements['job-client-pay'].textContent,/Isso muda a forma de pagamento de Buffet Teste daqui em diante: este lançamento e os próximos seguem a nova forma\. Lançamentos antigos não mudam\.$/);
+ ui.elements['job-rate'].value='40,00';ui.elements['job-hours'].value='3';
+ await submit(ui,'job-form');
+ assert.deepEqual(calls(),[
+  ['/api/workplace-edit',{id:'b2',mode:'hourly',amount:'40,00',expected:{mode:'fixed',amount_cents:18000},request_key:'chave'}],
+  ['lançamento',{kind:'scheduled',income_category:'freelance',label:'Evento',date:'2026-12-10',work_date:'2026-12-10',notes:'',workplace_id:'b2',source:'Buffet Teste',hours:'3',amounts:['120.00']}]]);
+});
+
+test('tela: cliente por hora vem com o valor da hora preenchido; mudar o valor tambem atualiza o cadastro',async()=>{
+ const ui=screen(clientState()),checked=withRadios(ui,'job-mode'),calls=recordCalls(ui);ui.run("openJob('project')");
+ const select=ui.elements['job-client'];select.value='id:p1';select.listeners.change();
+ assert.equal(checked('job-mode'),'hourly');
+ assert.deepEqual([ui.elements['job-rate-field'].hidden,ui.elements['job-rate'].value],[false,'80,00']);
+ assert.equal(ui.elements['job-client-pay'].textContent.replace(/\s/g,' '),'Por hora: R$ 80,00/h');
+ Object.assign(ui.elements['job-label'],{value:'Suporte'});ui.elements['job-hours'].value='2';
+ await submit(ui,'job-form');
+ assert.deepEqual(calls().map(c=>c[0]),['lançamento']);
+ ui.run('calls.length=0');ui.elements['job-rate'].value='90,00';ui.run('updateJobClient()');
+ assert.match(ui.elements['job-client-pay'].textContent,/Isso muda a forma de pagamento de Cliente Exemplo/);
+ await submit(ui,'job-form');
+ assert.deepEqual(calls().map(c=>[c[0],c[1].mode||c[1].hours,c[1].amount||c[1].amounts?.[0]]),[['/api/workplace-edit','hourly','90,00'],['lançamento','2','180.00']]);
+ // Troca para valor fixo por entrega: pede o valor combinado (ou "varia").
+ ui.run("calls.length=0;setRadio('job-mode','fixed');prefillJobTerms();updateJobClient()");
+ assert.deepEqual([ui.elements['job-rate-field'].hidden,ui.elements['job-varies-field'].hidden,ui.elements['job-rate-label'].textContent],[false,false,'Valor combinado por entrega (R$)']);
+ ui.elements['job-varies'].checked=true;ui.run('updateJobClient()');ui.elements['job-value'].value='700';
+ await submit(ui,'job-form');
+ assert.deepEqual(calls().map(c=>[c[0],c[1].mode,c[1].amount??c[1].amounts?.[0]]),[['/api/workplace-edit','fixed','0'],['lançamento',undefined,'700']]);
+});
+
+test('tela: Agendar freelance pergunta como o cliente paga; por hora pede o valor da hora e nao cria valor programado',async()=>{
+ const ui=screen(clientState()),checked=withRadios(ui,'agenda-mode'),calls=recordCalls(ui);ui.run("agendaClientKey='chave';fillAgendaPlaces('')");
+ assert.equal(ui.elements['agenda-pay'].hidden,true,'sem cliente, sem pergunta');
+ const select=ui.elements['agenda-place'];
+ select.value='b2';ui.run('updateAgendaPay(true)');
+ assert.deepEqual([checked('agenda-mode'),ui.elements['agenda-pay'].hidden,ui.elements['agenda-rate-field'].hidden,ui.elements['agenda-amount-field'].hidden,ui.elements['agenda-amount'].value],['fixed',false,true,false,'180,00']);
+ assert.match(ui.elements['agenda-pay-note'].textContent,/^Valor fixo: com o valor e a previsão de recebimento, o trabalho fica aguardando o recebimento, sem turno\.$/);
+ select.value='b1';ui.run('updateAgendaPay(true)');
+ assert.deepEqual([checked('agenda-mode'),ui.elements['agenda-rate-field'].hidden,ui.elements['agenda-rate'].value,ui.elements['agenda-amount-field'].hidden,ui.elements['agenda-amount'].value],['hourly',false,'30,00',true,'']);
+ assert.equal(ui.elements['agenda-pay-note'].textContent,'Por hora: no dia, o turno soma as horas trabalhadas.');
+ ui.run("$('agenda-state').value='confirmed';$('agenda-date').value='2026-12-12'");
+ await ui.run("submitSchedule({preventDefault(){},submitter:{disabled:false}})");
+ assert.deepEqual(calls().map(c=>[c[0],c[1].workplace_id,c[1].amount]),[['agenda','b1','']]);
+ // Trocar o Bar para valor fixo muda o cadastro antes do agendamento.
+ ui.run("calls.length=0;setRadio('agenda-mode','fixed');pickAgendaMode('fixed')");
+ assert.deepEqual([ui.elements['agenda-rate-field'].hidden,ui.elements['agenda-amount-field'].hidden],[true,false]);
+ ui.run("$('agenda-amount').value='200';$('agenda-payment').value='2026-12-15';updateAgendaPay()");
+ assert.equal(ui.elements['agenda-payment'].required,true);
+ assert.match(ui.elements['agenda-pay-note'].textContent,/^Isso muda a forma de pagamento de Bar Teste daqui em diante/);
+ await ui.run("submitSchedule({preventDefault(){},submitter:{disabled:false}})");
+ assert.deepEqual(calls().map(c=>[c[0],c[1].mode||c[1].workplace_id,c[1].amount]),[['/api/workplace-edit','fixed','200'],['agenda','b1','200']]);
+ assert.deepEqual(calls()[0][1].expected,{mode:'hourly',amount_cents:3000});
+});

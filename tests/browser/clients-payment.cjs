@@ -175,6 +175,44 @@ async function run(engine,width){
   });
   assert.deepEqual([entry.source,entry.amount_cents,entry.income_category,entry.status],['RT166',52000,'freelance','received']);
 
+  // 3b. Issue #45: cliente cadastrado também mostra "Por hora" / "Valor fixo", com a forma do cadastro marcada. Trocar avisa
+  // que muda a forma do cliente dali em diante; o cadastro muda antes do lançamento, que já segue a forma nova.
+  entry=await launch('quick-receive',async()=>{
+   await page.locator('#job-client').selectOption({label:'Bar Teste'});
+   assert.equal(await page.locator('#job-new-client').isVisible(),true,'a escolha aparece para o cliente cadastrado');
+   assert.equal(await page.locator('#job-new-client input[value="hourly"]').isChecked(),true);
+   assert.equal(await page.locator('#job-rate').inputValue(),'30,00','valor da hora do cadastro');
+   assert.equal(plain(await page.locator('#job-client-pay').innerText()),'Por hora: R$ 30,00/h');
+   await page.locator('#job-client').selectOption({label:'Buffet Teste'});
+   assert.equal(await page.locator('#job-new-client input[value="fixed"]').isChecked(),true);
+   assert.equal(await page.locator('#job-rate-field').isVisible(),false);
+   await page.locator('#job-new-client label.choice:has(input[value="hourly"])').click();
+   assert.equal(await page.locator('#job-rate-field').isVisible(),true);
+   assert.match(plain(await page.locator('#job-client-pay').innerText()),/Isso muda a forma de pagamento de Buffet Teste daqui em diante: este lançamento e os próximos seguem a nova forma\. Lançamentos antigos não mudam\./);
+   await page.locator('#job-rate').fill('35,00');await page.locator('#job-hours').fill('2');
+   assert.equal(plain(await page.locator('#job-hours-preview').innerText()),'2h00 × R$ 35,00 = R$ 70,00');
+   await page.screenshot({path:path.join(output,`${engine}-${width}-troca-forma.png`)});
+   await page.locator('#job-label').fill('Evento por hora');
+  });
+  assert.deepEqual([entry.source,entry.amount_cents,entry.income_category],['Buffet Teste',7000,'freelance']);
+  assert.deepEqual((await api()).workplaces.filter(p=>p.name==='Buffet Teste').map(p=>[p.mode,p.amount_cents]),[['hourly',3500]]);
+  // "Agendar freelance" pergunta a forma também: por hora pede o valor da hora e esconde o valor fechado.
+  await page.locator('#quick-add').click();await page.locator('#quick-schedule').click();
+  assert.equal(await page.locator('#schedule-dialog').isVisible(),true);
+  assert.equal(await page.locator('#agenda-pay').isVisible(),false,'sem cliente, sem pergunta');
+  await page.locator('#agenda-place').selectOption({label:'Bar Teste'});
+  assert.equal(await page.locator('#agenda-pay input[value="hourly"]').isChecked(),true);
+  assert.equal(await page.locator('#agenda-rate').inputValue(),'30,00');
+  assert.equal(await page.locator('#agenda-amount-field').isVisible(),false);
+  await page.locator('#agenda-pay label.choice:has(input[value="fixed"])').click();
+  assert.equal(await page.locator('#agenda-rate-field').isVisible(),false);
+  assert.equal(await page.locator('#agenda-amount-field').isVisible(),true);
+  assert.match(plain(await page.locator('#agenda-pay-note').innerText()),/^Isso muda a forma de pagamento de Bar Teste daqui em diante/);
+  assert.deepEqual(await visibleWidths(page),[],'agendamento cabe na tela');
+  await page.screenshot({path:path.join(output,`${engine}-${width}-agendar.png`)});
+  await page.locator('#schedule-dialog .close-dialog').click();
+  assert.deepEqual((await api()).workplaces.filter(p=>p.name==='Bar Teste').map(p=>[p.mode,p.amount_cents]),[['hourly',3000]],'fechar sem salvar não muda o cadastro');
+
   // 4. Alterar a forma de pagamento sem mudar o que já existe.
   state=await api();const before=JSON.stringify(state.ledger);
   await view(page,'settings');await page.locator('button[aria-label="Alterar forma de pagamento de Cliente Exemplo"]').click();

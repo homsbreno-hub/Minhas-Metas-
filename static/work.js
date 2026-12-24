@@ -12,16 +12,49 @@ function initializeWork(){
  form.addEventListener('submit',async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{await directAction(shiftPayload());$('shift-dialog').close();selectedAgendaId=null;}catch(error){toast(error.message,true);}finally{b.disabled=false;}});
  renderShift=renderLiveShift;renderLedger=renderCompactRecords;
  const field=node('label','field','Mês');const month=node('input');month.type='month';month.id='filter-month';field.append(month);document.querySelector('.filter-grid').append(field);month.addEventListener('change',event=>{event.stopPropagation();if(!month.value)return;$('filter-from').value=month.value+'-01';$('filter-to').value=MetaInsights.addDays(MetaInsights.addDays(month.value+'-01',32).slice(0,7)+'-01',-1);$('filter-undated').checked=$('filter-basis').value==='payment';filterDirty=true;loadReport(readFilters()).catch(()=>{});});
- document.body.append(template('<dialog id="schedule-dialog"><form id="schedule-form"><div class="dialog-heading"><h2>Agendar freelance</h2><button class="close-dialog" type="button" aria-label="Fechar">×</button></div><label class="field">Situação do trabalho<select id="agenda-state"><option value="confirmed">Confirmado</option><option value="possible">Possibilidade</option></select></label><label class="field">Empresa<select id="agenda-place"></select></label><label class="field">Data do trabalho<input id="agenda-date" type="date" required></label><label class="field">Chegada prevista (opcional)<input id="agenda-time" type="time"></label><label class="field">Valor combinado (opcional, R$)<input id="agenda-amount" inputmode="decimal" placeholder="Ex.: 180,00"></label><label class="field">Previsão de recebimento<input id="agenda-payment" type="date"></label><p class="muted-note" id="agenda-rule">Só um valor confirmado com data de pagamento entra na projeção oficial. Possibilidades ficam separadas.</p><button class="button primary full" type="submit">Salvar agendamento</button></form></dialog>'));
+ document.body.append(template('<dialog id="schedule-dialog"><form id="schedule-form"><div class="dialog-heading"><h2>Agendar freelance</h2><button class="close-dialog" type="button" aria-label="Fechar">×</button></div><label class="field">Situação do trabalho<select id="agenda-state"><option value="confirmed">Confirmado</option><option value="possible">Possibilidade</option></select></label><label class="field">Empresa<select id="agenda-place"></select></label><fieldset class="choice-field" id="agenda-pay" hidden><legend>Como paga?</legend><div class="choice-row"><label class="choice"><input type="radio" name="agenda-mode" value="hourly"><span>Por hora</span></label><label class="choice"><input type="radio" name="agenda-mode" value="fixed"><span>Valor fixo</span></label></div></fieldset><label class="field" id="agenda-rate-field" hidden>Valor da hora (R$)<input id="agenda-rate" inputmode="decimal" placeholder="80,00" autocomplete="off"></label><p class="muted-note pay-line" id="agenda-pay-note" aria-live="polite" hidden></p><label class="field">Data do trabalho<input id="agenda-date" type="date" required></label><label class="field">Chegada prevista (opcional)<input id="agenda-time" type="time"></label><label class="field" id="agenda-amount-field">Valor combinado (opcional, R$)<input id="agenda-amount" inputmode="decimal" placeholder="Ex.: 180,00"></label><label class="field">Previsão de recebimento<input id="agenda-payment" type="date"></label><p class="muted-note" id="agenda-rule">Só um valor confirmado com data de pagamento entra na projeção oficial. Possibilidades ficam separadas.</p><button class="button primary full" type="submit">Salvar agendamento</button></form></dialog>'));
  $('schedule-dialog').querySelector('.close-dialog').addEventListener('click',()=>$('schedule-dialog').close());
- $('agenda-place').addEventListener('change',e=>{if(e.target.value!=='__new__')return;e.target.value='';agendaPlaceWaiting=true;openClientDialog({category:'freelance',lockCategory:true});});
- const required=()=>{$('agenda-place').required=$('agenda-state').value==='confirmed';$('agenda-payment').required=$('agenda-state').value==='confirmed'&&!!$('agenda-amount').value.trim();};$('agenda-state').addEventListener('change',required);$('agenda-amount').addEventListener('input',required);
- $('schedule-form').addEventListener('submit',async e=>{e.preventDefault();const button=e.submitter;button.disabled=true;try{await centralCommand({entity:'agenda',action:'create',state:$('agenda-state').value,workplace_id:$('agenda-place').value,date:$('agenda-date').value,start_time:$('agenda-time').value,amount:$('agenda-amount').value,payment_date:$('agenda-payment').value});if($('central-error').hidden)$('schedule-dialog').close();}finally{button.disabled=false;}});
+ $('agenda-place').addEventListener('change',e=>{if(e.target.value!=='__new__'){updateAgendaPay(true);return;}e.target.value='';updateAgendaPay(true);agendaPlaceWaiting=true;openClientDialog({category:'freelance',lockCategory:true});});
+ for(const input of document.querySelectorAll('input[name="agenda-mode"]'))input.addEventListener('change',()=>pickAgendaMode(input.value));
+ $('agenda-state').addEventListener('change',()=>updateAgendaPay());for(const id of ['agenda-amount','agenda-rate'])$(id).addEventListener('input',()=>updateAgendaPay());
+ $('schedule-form').addEventListener('submit',submitSchedule);
  if(state){renderShift();if(incomeReport)renderLedger(incomeReport.rows);}setInterval(()=>{if(state?.active_shift)renderLiveShift();},1000);
 }
-let agendaPlaceWaiting=false;
+async function submitSchedule(e){
+ e.preventDefault();const button=e.submitter;button.disabled=true;try{
+  // A forma de pagamento nova do cliente vem antes do agendamento (issue #45).
+  const change=agendaPayChange(),place=agendaPlaceRow();
+  if(change)await api('/api/workplace-edit',{id:place.id,...change,expected:{mode:place.mode,amount_cents:place.amount_cents},request_key:agendaClientKey});
+  await centralCommand({entity:'agenda',action:'create',state:$('agenda-state').value,workplace_id:$('agenda-place').value,date:$('agenda-date').value,start_time:$('agenda-time').value,amount:$('agenda-amount').value,payment_date:$('agenda-payment').value});if($('central-error').hidden)$('schedule-dialog').close();}catch(error){toast(error.message,true);}finally{button.disabled=false;}}
+let agendaPlaceWaiting=false,agendaClientKey=null;
+const centsText=cents=>(cents/100).toFixed(2).replace('.',',');
+// "Como paga?" no agendamento (issue #45): vem marcada a forma do cadastro do cliente. Por hora pede o valor da hora e segue pelo
+// turno; valor fixo pede o valor fechado. Trocar a forma (ou o valor da hora) muda o cadastro dali em diante, sem mexer no que já foi lançado.
+function agendaPlaceRow(){return state.workplaces.find(p=>p.id===$('agenda-place').value)||null;}
+function agendaPayChange(){
+ const place=agendaPlaceRow(),mode=place?radioValue('agenda-mode'):'';if(!mode)return null;
+ if(mode==='hourly')return mode!==place.mode||MetaPresentation.moneyCents($('agenda-rate').value)!==place.amount_cents?{mode,amount:$('agenda-rate').value}:null;
+ return mode!==place.mode?{mode,amount:$('agenda-amount').value.trim()||'0'}:null;
+}
+// Troca da forma no agendamento: o valor do cadastro só volta preenchido na forma do cadastro.
+function pickAgendaMode(mode){
+ const place=agendaPlaceRow();
+ $('agenda-rate').value=mode==='hourly'&&place?.mode==='hourly'?centsText(place.amount_cents):'';
+ $('agenda-amount').value=mode==='fixed'&&place?.mode==='fixed'&&place.amount_cents?centsText(place.amount_cents):'';
+ updateAgendaPay();
+}
+function updateAgendaPay(reset=false){
+ const place=agendaPlaceRow();
+ if(reset){setRadio('agenda-mode',place?place.mode:'');$('agenda-rate').value=place?.mode==='hourly'?centsText(place.amount_cents):'';$('agenda-amount').value=place?.mode==='fixed'&&place.amount_cents?centsText(place.amount_cents):'';}
+ const mode=place?radioValue('agenda-mode'):'',hourly=mode==='hourly',change=agendaPayChange(),note=$('agenda-pay-note');
+ $('agenda-pay').hidden=!place;$('agenda-rate-field').hidden=!hourly;$('agenda-rate').required=hourly;
+ // Por hora não tem valor fechado: o valor sai do turno.
+ $('agenda-amount-field').hidden=hourly;if(hourly)$('agenda-amount').value='';
+ $('agenda-place').required=$('agenda-state').value==='confirmed';$('agenda-payment').required=$('agenda-state').value==='confirmed'&&!!$('agenda-amount').value.trim();
+ note.hidden=!place;note.textContent=!place?'':change?'Isso muda a forma de pagamento de '+place.name+' daqui em diante: este e os próximos trabalhos seguem a nova forma. O que já foi lançado não muda.':hourly?'Por hora: no dia, o turno soma as horas trabalhadas.':'Valor fixo: com o valor e a previsão de recebimento, o trabalho fica aguardando o recebimento, sem turno.';
+}
 // A agenda é só de freelance: os clientes de projeto não aparecem aqui.
-function fillAgendaPlaces(selectedId){const select=$('agenda-place');select.replaceChildren(node('option','','Local a definir'));select.options[0].value='';for(const place of state.workplaces.filter(p=>MetaPresentation.clientCategory(p)==='freelance')){const option=node('option','',place.name);option.value=place.id;select.append(option);}const add=node('option','','+ Novo cliente de freelance');add.value='__new__';select.append(add);select.value=selectedId||'';}
+function fillAgendaPlaces(selectedId){const select=$('agenda-place');select.replaceChildren(node('option','','Local a definir'));select.options[0].value='';for(const place of state.workplaces.filter(p=>MetaPresentation.clientCategory(p)==='freelance')){const option=node('option','',place.name);option.value=place.id;select.append(option);}const add=node('option','','+ Novo cliente de freelance');add.value='__new__';select.append(add);select.value=selectedId||'';updateAgendaPay(true);}
 function clockTime(iso){return new Date(iso).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',timeZone:'America/Sao_Paulo'}).replace(':','h');}
 function timeRange(d){return 'Iniciado '+clockTime(d.started_at)+(d.ended_at?' · finalizado '+clockTime(d.ended_at):' · em andamento');}
 function openClosedTickets(row){
@@ -47,7 +80,7 @@ function openShiftDetail(row){
  dlg.showModal();
 }
 function openSchedule(){
- $('schedule-form').reset();agendaPlaceWaiting=false;fillAgendaPlaces('');$('agenda-date').value=state.date;$('agenda-place').required=true;$('schedule-dialog').showModal();
+ $('schedule-form').reset();agendaPlaceWaiting=false;agendaClientKey=crypto.randomUUID();fillAgendaPlaces('');$('agenda-date').value=state.date;$('agenda-place').required=true;$('schedule-dialog').showModal();
 }
 function fixedShift(shift){return !!shift&&shift.fixed_cents>0&&!shift.rate_cents;}
 function shiftPayload(){
