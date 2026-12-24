@@ -24,6 +24,9 @@ class Operations:
             CREATE TABLE IF NOT EXISTS entry_notes(entry_id TEXT PRIMARY KEY REFERENCES ledger(id),notes TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS ticket_cancellations(ticket_id TEXT PRIMARY KEY REFERENCES tickets(id),cancelled_at TEXT NOT NULL,request_key TEXT UNIQUE NOT NULL);
             ''')
+            # Leitura e gravação da agenda na mesma transação de escrita: com vários processos subindo juntos,
+            # só um reconcilia; os outros esperam e já encontram a agenda corrigida.
+            db.execute('BEGIN IMMEDIATE')
             for i, row in enumerate(self.config.get('schedule', [])):
                 db.execute('INSERT OR IGNORE INTO agenda(id,payload) VALUES(?,?)', (f'agenda:{i}', json.dumps({**row, 'state':'possible' if row['status']=='Possibilidade' else 'confirmed', 'workplace_id':'rt166' if row['place']=='RT166' else None})))
             self._reconcile_agenda(db)

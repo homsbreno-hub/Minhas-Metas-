@@ -1,9 +1,12 @@
 import copy
 import json
+import sqlite3
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 from domain import Store, TZ
 
@@ -133,6 +136,67 @@ class AgendaFollowsEntryTest(unittest.TestCase):
         again = Store(self.tmp.name, copy.deepcopy(CONFIG))
         with again.connection() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM action_events WHERE request_key LIKE 'reconcile:%'").fetchone()[0], 1)
+
+    def stuck_jobs(self, count=8):
+        """Agendas ainda abertas com o lançamento já cancelado, como as deixadas pela versão anterior."""
+        with self.store.connection() as db:
+            payload = json.loads(db.execute('SELECT payload FROM agenda').fetchone()[0])
+            db.execute("INSERT INTO entry_versions VALUES(?,1,NULL,'cancelled')", (payload['entry_id'],))
+            for index in range(count - 1):
+                db.execute('INSERT INTO agenda VALUES(?,?,0)', (f'agenda-presa-{index}', json.dumps(payload)))
+
+    def test_reconciliation_reads_and_writes_inside_one_write_transaction(self):
+        """Sem isso, dois processos subindo juntos leem a mesma agenda como aberta e o segundo falha ao gravar o mesmo evento."""
+        self.stuck_jobs()
+        seen = []
+        original = Store._reconcile_agenda
+
+        def watched(store, db):
+            other = sqlite3.connect(store.db_path, timeout=0)
+            try:
+                other.execute('BEGIN IMMEDIATE')
+                other.rollback()
+                seen.append('outro processo poderia gravar')
+            except sqlite3.OperationalError:
+                seen.append('escrita reservada')
+            finally:
+                other.close()
+            return original(store, db)
+
+        for config in (CONFIG, {**CONFIG, 'schedule': [{'place': 'Local fictício', 'date': self.work, 'status': 'Confirmado', 'time_note': 'A confirmar'}]}):
+            with patch.object(Store, '_reconcile_agenda', watched):
+                Store(self.tmp.name, copy.deepcopy(config))
+        self.assertEqual(seen, ['escrita reservada'] * 2)
+
+    def test_stores_opening_together_reconcile_once_and_none_fails(self):
+        for round_ in range(5):
+            with tempfile.TemporaryDirectory() as folder:
+                self.tmp.name, previous = folder, self.tmp.name
+                try:
+                    self.store = Store(folder, copy.deepcopy(CONFIG))
+                    self.store.command({'entity': 'agenda', 'action': 'create', 'request_key': 'new-job', 'state': 'confirmed',
+                                        'workplace_id': 'aplus', 'date': self.work, 'amount': '200', 'payment_date': self.due})
+                    self.stuck_jobs()
+                    ready, errors = threading.Barrier(4), []
+
+                    def open_store():
+                        try:
+                            ready.wait(timeout=5)
+                            Store(folder, copy.deepcopy(CONFIG))
+                        except Exception as error:  # qualquer falha de abertura reprova
+                            errors.append(repr(error))
+
+                    workers = [threading.Thread(target=open_store) for _ in range(4)]
+                    for worker in workers:
+                        worker.start()
+                    for worker in workers:
+                        worker.join()
+                    self.assertEqual(errors, [], f'rodada {round_}')
+                    with self.store.connection() as db:
+                        self.assertEqual(db.execute("SELECT COUNT(*) FROM action_events WHERE request_key LIKE 'reconcile:%'").fetchone()[0], 8)
+                        self.assertEqual({json.loads(r[0])['state'] for r in db.execute('SELECT payload FROM agenda')}, {'cancelled'})
+                finally:
+                    self.tmp.name = previous
 
     def test_stuck_paid_job_becomes_finished_when_the_store_opens(self):
         entry = self.entry()
