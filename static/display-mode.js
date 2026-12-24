@@ -10,7 +10,7 @@
  const originalViewport=viewport?.content;
  const narrow=window.matchMedia('(max-width: 1023px)').matches;
  let mode;try{mode=readMode(window.localStorage,narrow);}catch{mode=narrow?'mobile':'desktop';}
- const mediaRules=new Map();let toggle,details,moved=[],breakdowns=[],pendingLabel=null;
+ const mediaRules=new Map();let toggle,details,moved=[],breakdowns=[],pendingLabel=null,navLabel=null;
  function adaptLegacyMedia(){
   for(const sheet of document.styleSheets){
    if(!sheet.href||!['/style.css','/experience.css','/cloud.css'].includes(new URL(sheet.href,location.href).pathname))continue;
@@ -44,6 +44,12 @@
   if(mode==='mobile'){const text=badge.textContent;const count=/^(\d+) esperando/.exec(text);if(count){pendingLabel=text;badge.textContent=count[1]+' pendentes';}}
   else if(pendingLabel!==null){badge.textContent=pendingLabel;pendingLabel=null;}
  }
+ /* Phone only: the fifth tab gets a short label so every tab fits on one line; the full name stays for screen readers. */
+ function compactNav(){
+  const tab=document.querySelector('.view-nav>[data-open-view="settings"]');if(!tab)return;
+  if(mode==='mobile'){if(navLabel===null){navLabel=tab.textContent;tab.textContent='Ajustes';tab.setAttribute('aria-label',navLabel);}}
+  else if(navLabel!==null){tab.textContent=navLabel;tab.removeAttribute('aria-label');navLabel=null;}
+ }
  function addDetails(){
   if(details||!document.querySelector('.command-progress'))return;
   details=document.createElement('details');details.className='mobile-goal-details';
@@ -53,7 +59,10 @@
    const element=document.querySelector(selector);if(!element)continue;
    const marker=document.createComment('mobile-detail-position');element.before(marker);moved.push({element,marker});details.append(element);
   }
-  document.querySelector('.command-progress').append(details);
+  // Phone order: numbers, next action, month goal, then the details. restoreDetails() puts everything back.
+  const content=document.querySelector('.command-content'),next=content?.querySelector(':scope>.next-step'),sprint=content?.querySelector(':scope>.command-sprint');
+  if(next&&sprint){const marker=document.createComment('mobile-detail-position');next.before(marker);moved.push({element:next,marker});sprint.before(next);}
+  (content||document.querySelector('.command-progress')).append(details);
   for(const [index,span] of [...document.querySelectorAll('.hero-breakdown>span')].entries()){
    const value=span.querySelector('b');if(!value)continue;
    breakdowns.push({span,children:[...span.childNodes]});const label=document.createElement('small');label.textContent=index===0?'No bolso':'A receber';span.replaceChildren(value,label);
@@ -71,7 +80,7 @@
  }
  function activate(value,persist=false){
   mode=value;root.dataset.displayMode=mode;setViewport();adaptLegacyMedia();
-  if(document.body){if(mode==='mobile')addDetails();else restoreDetails();compactPending();renderToggle();}
+  if(document.body){if(mode==='mobile')addDetails();else restoreDetails();compactPending();compactNav();renderToggle();}
   if(persist){try{writeMode(window.localStorage,mode);}catch{}requestAnimationFrame(()=>window.scrollTo({top:0,left:0,behavior:'instant'}));}
  }
  activate(mode);
@@ -83,4 +92,23 @@
   requestAnimationFrame(()=>activate(mode));
  },{once:true});
  window.addEventListener('resize',positionToggle);window.visualViewport?.addEventListener('resize',positionToggle);window.visualViewport?.addEventListener('scroll',positionToggle);
+ /* Phone only: when the keyboard covers a dialog field, bring the field back into the visible part of the sheet. */
+ document.addEventListener('focusin',event=>{
+  if(root.dataset.displayMode!=='mobile')return;
+  const field=event.target,dialog=field.matches?.('input,select,textarea')?field.closest('dialog[open]'):null;if(!dialog)return;
+  setTimeout(()=>{
+   if(root.dataset.displayMode!=='mobile'||document.activeElement!==field||!dialog.open)return;
+   const stuck=selector=>{const element=dialog.querySelector(selector);return element&&getComputedStyle(element).position==='sticky'?element.getBoundingClientRect():null;};
+   const view=window.visualViewport,top=view?.offsetTop||0,sheet=dialog.getBoundingClientRect(),box=field.getBoundingClientRect();
+   const upper=Math.max(top,sheet.top,stuck('.dialog-heading')?.bottom??0),lower=Math.min(top+(view?.height||window.innerHeight),sheet.bottom,stuck('form>button.full[type="submit"]')?.top??Infinity);
+   if(box.top<upper||box.bottom>lower)field.scrollIntoView({block:'center',behavior:'instant'});
+  },250);
+ });
+ /* Phone only: opening the chat from the header does not raise the keyboard; the field is focused when the person taps it. */
+ document.addEventListener('click',event=>{
+  if(root.dataset.displayMode!=='mobile'||!event.target.closest?.('#open-assistant'))return;
+  const panel=document.getElementById('assistant-panel');
+  if(!panel||panel.hidden||document.activeElement?.id!=='message-input')return;
+  panel.tabIndex=-1;panel.addEventListener('blur',()=>panel.removeAttribute('tabindex'),{once:true});panel.focus({preventScroll:true});
+ });
 })();

@@ -1,0 +1,98 @@
+/* Optional proof that issue #25 (mobile comfort) leaves the computer layout untouched.
+ * NODE_PATH=<playwright>/node_modules node tests/browser/desktop-identical.cjs
+ * Renders the base commit (MOBILE_BASE_REF, default c10ecc8: the commit before issue #25) and the
+ * working tree side by side with the same synthetic fixture and a fixed clock, at 1440 and 1024 px,
+ * in WebKit and Chrome: 5 screens and "Esperando você" in full page, 7 dialogs and the chat.
+ * Every pair of PNGs must be byte-identical; the chart SVG must be the same markup; switching to
+ * the phone layout and back must leave the screen as it was. The baseline is regenerated from git
+ * on every run, so nothing depends on stored screenshots.
+ * Synthetic data only; read-only server (any write answers 405 and fails the run).
+ */
+const {webkit,chromium}=require('playwright');
+const {execFileSync}=require('node:child_process');
+const fs=require('node:fs'),path=require('node:path');
+const {root,buildState,startServer,FIXTURE_DATE}=require('./fixture.cjs');
+const ref=process.env.MOBILE_BASE_REF||'c10ecc8';
+const output=process.env.MOBILE_QA_OUTPUT||'/tmp/minhas-metas-desktop-qa';
+const ATTEMPTS=Number(process.env.MOBILE_QA_ATTEMPTS)||3; // Chrome dithers large gradients differently from run to run; a real change differs every time.
+const VIEWS=['home','agenda','records','analysis','settings'];
+const ROUND_TRIP=VIEWS;
+const DIALOGS=[
+ ['quick-add',async page=>page.locator('#quick-add').click()],
+ ['job',async page=>{await page.locator('#quick-add').click();await page.locator('#quick-receive').click();}],
+ ['shift',async page=>{await page.locator('#quick-add').click();await page.locator('#quick-shift').click();}],
+ ['schedule',async page=>{await page.locator('#quick-add').click();await page.locator('#quick-schedule').click();}],
+ ['place',async page=>{await page.locator('#quick-add').click();await page.locator('#quick-place').click();}],
+ ['general-goal',async page=>page.evaluate(()=>{[...document.querySelectorAll('#general-actions button')].find(b=>b.textContent.startsWith('Criar metas'))?.click();})],
+ ['monthly-goal',async page=>page.evaluate(()=>{[...document.querySelectorAll('#monthly-actions button')].find(b=>b.textContent.startsWith('Ajustar meta do m'))?.click();})]];
+async function capture(browser,origin,width,roundTrip){
+ const context=await browser.newContext({viewport:{width,height:900},reducedMotion:'reduce',deviceScaleFactor:1});
+ const page=await context.newPage(),shots=new Map(),errors=[];
+ page.on('pageerror',e=>errors.push(e.message));
+ await page.clock.setFixedTime(new Date(FIXTURE_DATE+'T15:00:00-03:00'));
+ await page.goto(origin+'/index.html');
+ await page.waitForFunction(()=>document.querySelector('#hero-guaranteed[data-cents]')?.dataset.cents);
+ await page.waitForTimeout(300);
+ if(await page.locator('#celebration-dialog').isVisible())await page.locator('#skip-celebration').click();
+ const mode=await page.locator('html').getAttribute('data-display-mode');
+ if(mode!=='desktop')throw Error(`${width} px must open the computer layout, got ${mode}`);
+ const shot=async(name,fullPage,mask=[])=>{await page.mouse.move(1,1);await page.waitForTimeout(150);shots.set(name+'.png',await page.screenshot({fullPage,mask:[page.locator('.message-date'),...mask]}));};
+ for(const view of VIEWS){await page.locator(`.view-nav [data-open-view="${view}"]`).click();await shot(view,true);}
+ shots.set('evolution-chart.svg',Buffer.from(await page.evaluate(()=>document.querySelector('#evolution-chart svg')?.outerHTML||'')));
+ await page.locator('.view-nav [data-open-view="home"]').click();
+ for(const [name,open] of DIALOGS){
+  await open(page);await page.waitForTimeout(200);
+  if(await page.locator('dialog[open]').count())await shot('dialog-'+name,false);
+  await page.evaluate(()=>{for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();});
+ }
+ await page.locator('#open-assistant').click();await shot('assistant',false);await page.locator('#close-assistant').click();
+ await page.locator('#pending-badge').click();await shot('confirmations',true);
+ if(roundTrip){
+  // Phone layout and back, on the working tree: the computer screen must come back pixel for pixel.
+  // Photos are masked: WebKit resamples an image again after it was shown smaller, which is not layout.
+  const photos=[page.locator('img')];
+  for(const view of ROUND_TRIP){await page.locator(`.view-nav [data-open-view="${view}"]`).click();await shot('roundtrip-before-'+view,true,photos);}
+  await page.locator('#display-mode-toggle').click();
+  if(await page.locator('html').getAttribute('data-display-mode')!=='mobile')throw Error('toggle must open the phone layout');
+  await page.locator('#display-mode-toggle').click();await page.waitForTimeout(200);
+  for(const view of ROUND_TRIP){await page.locator(`.view-nav [data-open-view="${view}"]`).click();await shot('roundtrip-after-'+view,true,photos);}
+ }
+ if(errors.length)throw Error('script errors: '+errors.join(' | '));
+ await context.close();return shots;
+}
+(async()=>{
+ try{execFileSync('git',['rev-parse','--verify','--quiet',ref+'^{commit}'],{cwd:root,stdio:'ignore'});}catch{throw Error(`base ref "${ref}" not found; set MOBILE_BASE_REF`);}
+ fs.rmSync(output,{recursive:true,force:true});fs.mkdirSync(output,{recursive:true});
+ const state=buildState(),base=await startServer(state,ref),head=await startServer(state);
+ const different=[];let compared=0,retried=0;
+ try{
+  for(const engine of ['webkit','chromium']){
+   const browser=await (engine==='webkit'?webkit:chromium).launch(engine==='webkit'?{headless:true}:{headless:true,channel:'chrome'});
+   try{
+    for(const width of [1440,1024]){
+     let pending=null,last={},total=0;
+     for(let attempt=1;attempt<=ATTEMPTS&&(pending===null||pending.size);attempt++){
+      if(attempt>1)retried++;
+      const before=await capture(browser,base.origin,width,false),after=await capture(browser,head.origin,width,true);
+      // Round trip: compare the working tree with itself (before and after visiting the phone layout).
+      const pairs=[...before.keys()].map(name=>[name,before.get(name),after.get(name)]).concat(ROUND_TRIP.map(view=>['roundtrip-'+view+'.png',after.get('roundtrip-before-'+view+'.png'),after.get('roundtrip-after-'+view+'.png')]));
+      if(before.size<15)throw Error(`${engine} ${width}: only ${before.size} of 15 captures, fixture or dialogs changed`);
+      if(pending===null){pending=new Set(pairs.map(pair=>pair[0]));total=pairs.length;}
+      for(const [name,a,b] of pairs){if(a&&b&&a.equals(b))pending.delete(name);else last[name]=[a,b];}
+     }
+     compared+=total;
+     for(const name of pending){
+      different.push(`${engine}-${width}-${name}`);
+      const [a,b]=last[name];const ext=path.extname(name),stem=`${engine}-${width}-${path.basename(name,ext)}`;
+      if(a)fs.writeFileSync(path.join(output,`${stem}.base${ext}`),a);if(b)fs.writeFileSync(path.join(output,`${stem}.head${ext}`),b);
+     }
+    }
+   }finally{await browser.close();}
+  }
+ }finally{base.close();head.close();}
+ const writes=base.writes()+head.writes();
+ for(const name of different)console.log('DIFERENTE '+name);
+ if(writes)console.log(`ERRO: ${writes} tentativa(s) de escrita`);
+ console.log(JSON.stringify({base:ref,compared,retried,different:different.length,writes,output,result:different.length||writes?'DIFERENTES':'IDENTICAS'}));
+ if(different.length||writes)process.exitCode=1;
+})().catch(e=>{console.error(e);process.exitCode=1;});
