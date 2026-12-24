@@ -23,6 +23,7 @@ class Operations:
             ''')
             for i, row in enumerate(self.config.get('schedule', [])):
                 db.execute('INSERT OR IGNORE INTO agenda(id,payload) VALUES(?,?)', (f'agenda:{i}', json.dumps({**row, 'state':'possible' if row['status']=='Possibilidade' else 'confirmed', 'workplace_id':'rt166' if row['place']=='RT166' else None})))
+            self._reconcile_agenda(db)
 
     def _link_agenda(self, db, source, work_on, entry_id, agenda_id=None):
         matches=[]
@@ -33,6 +34,26 @@ class Operations:
             row,payload=matches[0];after={**payload,'state':'worked','entry_id':entry_id}
             db.execute('UPDATE agenda SET payload=?,revision=revision+1 WHERE id=?',(json.dumps(after),row['id']))
             self._record_change(db,'agenda',row['id'],payload,after,row['revision']+1,'linked:'+entry_id)
+
+    def _sync_agenda(self, db, entry_id, state, key):
+        """A agenda acompanha o lançamento vinculado: cancelado cancela, recebido conclui."""
+        for row in db.execute('SELECT * FROM agenda').fetchall():
+            payload=json.loads(row['payload'])
+            if payload.get('entry_id')!=entry_id or payload.get('state') not in ('possible','confirmed'): continue
+            after={**payload,'state':state}
+            db.execute('UPDATE agenda SET payload=?,revision=? WHERE id=?',(json.dumps(after),row['revision']+1,row['id']))
+            self._record_change(db,'agenda',row['id'],payload,after,row['revision']+1,key)
+            return
+
+    def _reconcile_agenda(self, db):
+        """Corrige agendas que ficaram abertas depois de o lançamento ser cancelado ou recebido."""
+        for row in db.execute('SELECT * FROM agenda').fetchall():
+            payload=json.loads(row['payload'])
+            if payload.get('state') not in ('possible','confirmed') or not payload.get('entry_id'): continue
+            entry=db.execute('SELECT * FROM ledger WHERE id=?',(payload['entry_id'],)).fetchone()
+            status=self._effective_entry(db,entry)['status'] if entry else None
+            state={'cancelled':'cancelled','received':'worked'}.get(status)
+            if state: self._sync_agenda(db,payload['entry_id'],state,f"reconcile:{row['id']}:{row['revision']}")
 
     def _record_change(self, db, entity, ident, before, after, revision, key):
         from domain import TZ
@@ -123,6 +144,7 @@ class Operations:
                     if 'notes' in a: changes['_notes']=self._validate_notes(a['notes'])
                 else: raise ActionValidationError('Ação não reconhecida.')
                 result=self._ledger_change(db,raw,changes,key)
+                if kind in ('cancel','receive'): self._sync_agenda(db,row['id'],'cancelled' if kind=='cancel' else 'worked','ledger-agenda:'+key)
                 if kind=='receive': db.execute('INSERT INTO payment_checks VALUES(?,?,?,1)',(uuid.uuid4().hex,row['id'],changes['received_on']))
                 return result
             if entity!='agenda': raise ActionValidationError('Registro não reconhecido.')
@@ -203,6 +225,12 @@ class Operations:
             v=db.execute('SELECT revision FROM entry_versions WHERE entry_id=?',(event['entity_id'],)).fetchone()
             if (v['revision'] if v else 0)!=event['revision']: raise ActionValidationError('O registro recebeu outra alteração. Confira antes de editar.')
             row=db.execute('SELECT * FROM ledger WHERE id=?',(event['entity_id'],)).fetchone()
+            synced=db.execute('SELECT * FROM action_events WHERE request_key=? AND undone=0',('ledger-agenda:'+event['request_key'],)).fetchone()
+            if synced:
+                agenda=db.execute('SELECT * FROM agenda WHERE id=?',(synced['entity_id'],)).fetchone()
+                if agenda['revision']!=synced['revision']: raise ActionValidationError('A agenda deste registro já mudou. Confira os dados antes de desfazer.')
+                db.execute('UPDATE agenda SET payload=?,revision=revision+1 WHERE id=?',(synced['before_json'],synced['entity_id']))
+                db.execute('UPDATE action_events SET undone=1 WHERE id=?',(synced['id'],))
             if before is None:
                 linked=db.execute("SELECT * FROM action_events WHERE request_key=?",('linked:'+row['id'],)).fetchone()
                 if linked:

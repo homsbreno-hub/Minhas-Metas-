@@ -502,6 +502,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                         if not isinstance(values,list) or len(values)!=1: raise ValueError('Informe um único valor recebido.')
                         changes['amount_cents']=money(values[0])
                     self._ledger_change(db, original, changes, proposal_id)
+                    self._sync_agenda(db, row["id"], "worked", "ledger-agenda:" + proposal_id)
                     db.execute("INSERT INTO payment_checks VALUES(?,?,?,1)", (uuid.uuid4().hex, row["id"], day))
                     result = f"Recebimento de {brl(changes.get('amount_cents',row['amount_cents']))} da {row['source']} confirmado."
             elif kind == "not_received":
