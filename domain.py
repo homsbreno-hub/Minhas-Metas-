@@ -595,7 +595,9 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                     # Agenda já paga antes do trabalho consta como concluída, mas ainda espera este turno.
                     if not job or not (job['state']=='confirmed' or self._paid_before_work(db,a['agenda_id'],job)) or job.get('workplace_id')!=place['id'] or job['date']!=day: raise ValueError('Confira o local e a data do trabalho agendado.')
                     db.execute('INSERT INTO shift_agenda VALUES(?,?)',(shift_id,a['agenda_id']))
+                # Valor fixo (issue #45): o tempo só fica registrado; não há estimativa correndo.
                 result = (f"Contador do projeto {place['name']} iniciado às {started:%H:%M}. As horas só entram nas metas como a receber ao encerrar." if project else
+                          f"Chegada na {place['name']} registrada às {started:%H:%M}. Valor combinado: {brl(fixed)}." if not rate else
                           f"Turno na {place['name']} iniciado às {started:%H:%M}. A estimativa já começou; o total só entra nas metas como a receber ao encerrar o turno.")
             elif kind == "tickets":
                 if a.get("shift_id"):
@@ -758,7 +760,11 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                         db.execute('INSERT INTO meta VALUES(?,?)',('income_category:'+entry_id,'freelance'))
                         if terms: clients.record_terms(db, entry_id, terms, summary["minutes"] or None)
                     self._link_agenda(db, summary["source"], started.date().isoformat(), entry_id,agenda_id)
-                    result = f"Turno encerrado: {brl(summary['hourly_cents'] + summary['fixed_cents'])} pelo trabalho + {brl(summary['commission_cents'])} de comissão = {brl(summary['total_cents'])}"
+                    if fixed_shift:
+                        # Valor fixo (issue #45): o valor é o combinado; comissão só aparece quando houver.
+                        result = f"Saída registrada: {brl(summary['fixed_cents'])} pelo valor combinado" + (f" + {brl(summary['commission_cents'])} de comissão = {brl(summary['total_cents'])}" if summary['commission_cents'] else "")
+                    else:
+                        result = f"Turno encerrado: {brl(summary['hourly_cents'] + summary['fixed_cents'])} pelo trabalho + {brl(summary['commission_cents'])} de comissão = {brl(summary['total_cents'])}"
                     if prepaid: result += ". Esse valor já estava recebido antecipadamente; nenhum lançamento novo foi criado."
                     elif twin: result += " a receber. O lançamento que já existia para este trabalho foi atualizado; nenhum outro foi criado. Quando o pagamento entrar, marque como recebido."
                     else: result += " a receber. Quando o pagamento entrar, marque como recebido."

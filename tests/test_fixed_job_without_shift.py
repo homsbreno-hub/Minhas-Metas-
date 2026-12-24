@@ -49,3 +49,24 @@ class FixedJobWithoutShiftTest(Scenario):
         state = self.store.snapshot()
         self.assertEqual([(r['status'], r['amount_cents'], bool(r['shift_id'])) for r in state['ledger']], [('pending', 20000, True)])
         self.assertEqual((self.job()['state'], self.job()['entry_id']), ('worked', state['ledger'][0]['id']))
+
+
+class ShiftMessagesTest(Scenario):
+    """Valor fixo registra chegada e saída sem falar em estimativa correndo; por hora continua como antes."""
+
+    def test_fixed_shift_messages(self):
+        message = self.start(linked=True)
+        self.assertEqual(message, 'Chegada na Buffet fictício registrada às 10:00. Valor combinado: R$ 200,00.')
+        self.assertNotIn('estimativa', message.lower())
+        message = self.close()
+        self.assertTrue(message.startswith('Saída registrada: R$ 200,00 pelo valor combinado a receber.'), message)
+        self.assertNotIn('comissão', message)
+        self.assertNotIn('pelo trabalho', message)
+
+    def test_hourly_shift_messages_do_not_change(self):
+        place = self.store.add_workplace({'name': 'Bar fictício', 'mode': 'hourly', 'amount': '30'})
+        self.clock.return_value = WORK
+        message = self.store.apply(self.store.proposal({'kind': 'start', 'date': WORK, 'start_time': '10:00', 'workplace_id': place}))
+        self.assertEqual(message, 'Turno na Bar fictício iniciado às 10:00. A estimativa já começou; o total só entra nas metas como a receber ao encerrar o turno.')
+        message = self.close()
+        self.assertTrue(message.startswith('Turno encerrado: R$ 150,00 pelo trabalho + R$ 0,00 de comissão = R$ 150,00 a receber.'), message)
