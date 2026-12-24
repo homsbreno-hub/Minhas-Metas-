@@ -93,24 +93,32 @@ class Operations:
             self._record_change(db,'agenda',row['id'],payload,after,row['revision']+1,key+':'+row['id'])
 
     def _paid_before_work(self, db, agenda_id, payload):
-        """Agenda concluída só porque o lançamento foi recebido antes de o trabalho ser registrado.
+        """Agenda concluída só porque o lançamento foi recebido até o dia do trabalho, antes de o trabalho ser registrado.
 
         Ela ainda é o destino do turno daquele local e dia: o fechamento reaproveita o lançamento já recebido
         em vez de criar outro a receber. Trabalho registrado pela central ou pelo chat e pago depois não entra
         aqui: nesse caso quem concluiu a agenda foi o registro do trabalho, não o recebimento.
         """
-        if payload.get('state')!='worked' or not payload.get('entry_id'): return False
+        entry=self._received_without_shift(db,agenda_id,payload)
+        # Recebido depois do dia do trabalho não é pagamento antecipado: o trabalho já passou sem turno e a agenda
+        # fica só concluída, sem esperar turno nem barrar outro lançamento daquele local e dia.
+        return bool(entry) and (entry['received_on'] or '')<=(payload.get('date') or '')
+
+    def _received_without_shift(self, db, agenda_id, payload):
+        """Agenda concluída por um recebimento sem turno, antes ou depois do dia do trabalho. Devolve o lançamento."""
+        if payload.get('state')!='worked' or not payload.get('entry_id'): return None
         entry=db.execute('SELECT * FROM ledger WHERE id=?',(payload['entry_id'],)).fetchone()
-        if not entry or entry['shift_id'] or self._effective_entry(db,entry)['status']!='received': return False
-        return self._concluded_by_payment(db,agenda_id)
+        if not entry or entry['shift_id'] or self._effective_entry(db,entry)['status']!='received': return None
+        return entry if self._concluded_by_payment(db,agenda_id) else None
 
     def _concluded_by_payment(self, db, agenda_id):
         """A agenda passou a concluída por um recebimento (ao vivo ou na reconciliação), não pelo registro do trabalho."""
         events=db.execute("SELECT request_key,after_json FROM action_events WHERE entity='agenda' AND entity_id=? AND undone=0",(agenda_id,)).fetchall()
         return any(e['request_key'].startswith(('ledger-agenda:','reconcile:')) and e['request_key'].endswith(':'+str(agenda_id)) and json.loads(e['after_json']).get('state')=='worked' for e in events)
 
-    def _agendas_paid_before_work(self, db, entry_id):
-        return [row['id'] for row in db.execute('SELECT * FROM agenda').fetchall() if json.loads(row['payload']).get('entry_id')==entry_id and self._paid_before_work(db,row['id'],json.loads(row['payload']))]
+    def _agendas_concluded_by_receipt(self, db, entry_id):
+        """Agendas que só constam concluídas por causa deste recebimento: acompanham o cancelamento dele."""
+        return [row['id'] for row in db.execute('SELECT * FROM agenda').fetchall() if json.loads(row['payload']).get('entry_id')==entry_id and self._received_without_shift(db,row['id'],json.loads(row['payload']))]
 
     def _reconcile_agenda(self, db):
         """Corrige agendas que ficaram abertas depois de o lançamento ser cancelado ou recebido."""
@@ -233,7 +241,7 @@ class Operations:
                     if 'notes' in a: changes['_notes']=self._validate_notes(a['notes'])
                 else: raise ActionValidationError('Ação não reconhecida.')
                 # Conferido antes da mudança: depois de cancelado, o lançamento já não conta como pago antes do trabalho.
-                prepaid=self._agendas_paid_before_work(db,row['id']) if kind=='cancel' else ()
+                prepaid=self._agendas_concluded_by_receipt(db,row['id']) if kind=='cancel' else ()
                 result=self._ledger_change(db,raw,changes,key)
                 if kind in ('cancel','receive'): self._sync_agenda(db,row['id'],'cancelled' if kind=='cancel' else 'worked','ledger-agenda:'+key,also=prepaid)
                 if kind=='receive': db.execute('INSERT INTO payment_checks VALUES(?,?,?,1)',(uuid.uuid4().hex,row['id'],changes['received_on']))
