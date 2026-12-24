@@ -328,7 +328,9 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             existing=db.execute('SELECT id,payload FROM proposals WHERE id=?',(ident,)).fetchone()
             if existing:
                 previous=json.loads(existing['payload'])
-                if any(previous.get(k)!=v for k,v in payload.items()):
+                # O turno aberto que o servidor vinculou às comandas não fazia parte do pedido original.
+                filled={'shift_id'} if previous.get('kind')=='tickets' and 'shift_id' not in payload else set()
+                if set(previous)-filled!=set(payload) or any(previous.get(k)!=v for k,v in payload.items()):
                     raise ValueError('Esta intenção já existe com outros dados. Atualize o painel antes de continuar.')
                 return ident
             if payload.get("kind")=="tickets" and not payload.get("shift_id"):

@@ -293,6 +293,20 @@ class GeneralGoalsTest(unittest.TestCase):
             self.store.goal_period = original
         self.assertIn(state['goal_id'], [g['id'] for g in state['general_goals']])
 
+    def test_shortening_the_deadline_cannot_orphan_a_planned_month(self):
+        self.close()
+        self.create(months=3, monthly={'2027-03': '800'})
+        goal = self.store.snapshot()['general_goals'][1]
+        expected = {k: goal[k] for k in ('goal_cents', 'goal_start', 'deadline')}
+        before = self.store.export()['tables']
+        with self.assertRaisesRegex(GeneralGoalError, 'meta mensal planejada para 03/2027'):
+            self.store.manage_general_goal('update', goal['id'], amount='60000', start='2027-01-01', months=1, request_key='shorten', expected=expected)
+        self.assertEqual(self.store.export()['tables'], before)
+        self.store.manage_general_goal('update', goal['id'], amount='70000', start='2027-01-01', months=4, request_key='extend', expected=expected)
+        state = self.store.snapshot()
+        self.assertEqual((state['general_goals'][1]['goal_cents'], state['general_goals'][1]['deadline']), (7000000, '2027-04-30'))
+        self.assertEqual(state['monthly_goals']['2027-03'], 80000)
+
     def test_second_cycle_closes_and_third_can_be_created(self):
         self.close()
         self.create(months=3)

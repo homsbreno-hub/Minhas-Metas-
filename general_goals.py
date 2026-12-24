@@ -182,6 +182,11 @@ class GeneralGoals:
                 if expected != {k: latest[k] for k in ('goal_cents', 'goal_start', 'deadline')}:
                     raise GeneralGoalError('A meta mudou. Atualize e confira antes de confirmar.')
                 value, first, last = self._general_period(goals[-2], amount, start, deadline, months)
+                # Encurtar o prazo não pode deixar uma meta mensal já planejada fora de todo período.
+                with_goal = {r['key'].split(':', 1)[1] for r in db.execute("SELECT key FROM meta WHERE key LIKE 'monthly_goal:%'")} | set(self.config['monthly_goals'])
+                outside = sorted(m for m in with_goal if last[:7] < m <= latest['deadline'][:7])
+                if outside:
+                    raise GeneralGoalError('Há meta mensal planejada para %s/%s, depois do novo prazo. Mantenha o prazo até esse mês.' % (outside[-1][5:], outside[-1][:4]))
                 stored = json.loads(db.execute('SELECT value FROM meta WHERE key=?', ('general_goal:' + ident,)).fetchone()['value'])
                 record = {**stored, 'goal_cents': value, 'goal_start': first, 'deadline': last}
                 signature = {'action': action, 'id': ident, 'goal_cents': value, 'goal_start': first, 'deadline': last}

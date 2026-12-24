@@ -61,18 +61,20 @@ class MonthlyGoals:
         if not isinstance(request_key, str) or not re.fullmatch(r'[a-zA-Z0-9-]{1,100}', request_key):
             raise MonthlyGoalError('Atualize a página antes de confirmar a meta.')
         with self.connection() as db:
-            goals = goal_list(db, self.config)
-        lower, upper = months_range(goals)
-        if not lower <= month <= upper:
-            raise MonthlyGoalError('Escolha um mês dentro do prazo da meta geral. O prazo geral não será alterado.')
-        value = None
-        if action != 'close':
-            try:
-                value = money(amount)
-            except ValueError as error:
-                raise MonthlyGoalError(str(error)) from None
-        with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
+            # O período das metas gerais é lido já com o bloqueio de escrita: se o prazo fosse
+            # conferido antes, um ajuste da meta geral poderia encurtá-lo entre a conferência e
+            # a gravação, deixando esta meta mensal fora de todo período.
+            goals = goal_list(db, self.config)
+            lower, upper = months_range(goals)
+            if not lower <= month <= upper:
+                raise MonthlyGoalError('Escolha um mês dentro do prazo da meta geral. O prazo geral não será alterado.')
+            value = None
+            if action != 'close':
+                try:
+                    value = money(amount)
+                except ValueError as error:
+                    raise MonthlyGoalError(str(error)) from None
             key = 'monthly_request:' + request_key
             signature = {'action': action, 'month': month, 'amount_cents': value}
             prior = db.execute('SELECT value FROM meta WHERE key=?', (key,)).fetchone()
