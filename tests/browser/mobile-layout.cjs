@@ -482,8 +482,12 @@ const homeOrderChecks=async(page,check,label,width)=>{
  check(without!==before&&!without.includes('undefined')&&again===before,`${label}: "Próximos agendados" must follow the future entries ("${before}" → "${without}" → "${again}")`);
 };
 /* Issue #30, the computer "Início" (sketch approved on 24/12/2026): the overall goal on the left and, stacked on the right, "A receber agora",
- * the month goal and "Próximos agendados", all on the first screen; the rest below as before. Read only: the buttons only change the screen,
- * the "no payment due" case and the open chat are drawn in memory or on screen and drawn back. */
+ * the month goal and "Próximos agendados", all on the first screen and clear of the floating "Versão celular" button; the rest below as
+ * before. Read only: the buttons only change the screen, the "no payment due" case, the open chat and the short windows are drawn in memory
+ * or on screen and drawn back. */
+/* Common laptop windows: 1366 x 768 and 1280 x 800 screens leave about 650 px, 1920 x 1080 at 125 % about 730 px. The guaranteed minimum
+ * height is 650 px from 1280 px wide and 740 px between 1024 and 1279 px (display-mode.css). */
+const SHORT_WINDOWS={1440:[[1366,657],[1536,730],[1280,650]],1024:[[1024,740]]};
 const desktopHomeChecks=async(page,check,label,width)=>{
  const read=()=>page.evaluate(()=>{
   const {box,visible,within}=__qa,one=selector=>document.querySelector(selector),wrap=one('#desktop-home'),hero=one('.command-room'),side=one('.desktop-home-side');
@@ -498,7 +502,10 @@ const desktopHomeChecks=async(page,check,label,width)=>{
    firstScreen:blocks.concat([hero]).filter(visible).every(block=>within(box(block),screen)),
    facts:facts.filter(selector=>!(visible(one(selector))&&within(box(one(selector)),heroBox)&&within(box(one(selector)),screen))),
    fit:box(one('#hero-guaranteed')).right<=heroBox.right-pad+.5&&number.left>=ring.left&&number.right<=ring.right,
-   gone:visible(one('.command-room .next-step'))||hero.contains(one('.command-sprint')),
+   // Text of the first screen under the floating "Versão celular" button.
+   covered:(()=>{const toggle=box(one('#display-mode-toggle'));return [...wrap.querySelectorAll('*')].filter(e=>visible(e)&&[...e.childNodes].some(n=>n.nodeType===3&&n.textContent.trim())&&__qa.overlaps(box(e),toggle)).map(e=>e.textContent.trim().slice(0,30));})(),
+   gone:hero.contains(one('.command-sprint')),
+   next:{shown:visible(one('.command-room .next-step')),label:text('#next-action-label'),button:visible(one('#next-action'))?text('#next-action'):'',hasDue:wrap.classList.contains('has-due')},
    due:{title:text('#mobile-due h2'),count:text('#mobile-due .pill'),total:text('#mobile-due .mobile-due-total'),expected:cash(state.due.reduce((total,row)=>total+row.amount_cents,0)),rows:state.due.length,note:text('#mobile-due .mobile-due-note'),button:text('#mobile-due>.button')},
    month:{title:text('#desktop-month h2'),inside:one('#desktop-month').contains(one('#hero-sprint-gap'))&&one('#desktop-month').contains(one('#hero-month-received')),gap:text('#hero-sprint-gap'),bar:visible(one('#desktop-month .track')),
     legend:text('#desktop-month-legend'),cash:text('#month-cash'),pending:text('#month-pending')},
@@ -512,9 +519,12 @@ const desktopHomeChecks=async(page,check,label,width)=>{
  if(home.missing)return;
  check(home.heroIn&&home.sideRight&&home.level<=1&&home.stacked,`${label}: the overall goal must be on the left and "A receber agora", the month goal and "Próximos agendados" stacked on the right (${JSON.stringify({heroIn:home.heroIn,sideRight:home.sideRight,level:home.level,stacked:home.stacked})})`);
  check(home.firstScreen,`${label}: the overall goal and the three blocks on the right must fit the first screen`);
+ check(home.covered.length===0,`${label}: the floating "Versão celular" button covers text of the first screen (${home.covered.join(' | ')})`);
  check(home.facts.length===0,`${label}: ring, amount, what is missing, days left, deadline, in the pocket and to receive must show in the hero, on the first screen (missing: ${home.facts.join(', ')})`);
  check(home.fit,`${label}: the amount and the percentage of the ring must fit the narrower hero`);
- check(!home.gone,`${label}: the month bar and the next action must leave the hero`);
+ check(!home.gone,`${label}: the month bar must leave the hero`);
+ // With payments due, "A receber agora" does the job of the next action, which leaves the hero.
+ check(home.next.hasDue&&!home.next.shown,`${label}: with payments due the next action must leave the hero (${JSON.stringify(home.next)})`);
  check(home.due.rows>=2&&home.due.title==='A receber agora'&&home.due.total===home.due.expected&&home.due.count.startsWith(home.due.rows+' ')&&home.due.note.length>0&&home.due.button==='Conferir e confirmar',`${label}: "A receber agora" must sum the payments due (${JSON.stringify(home.due)})`);
  check(home.month.title==='Meta do mês'&&home.month.inside&&home.month.bar&&home.month.gap.includes('R$')&&home.month.legend.includes(home.month.cash)&&home.month.legend.includes(home.month.pending),`${label}: the month card must show what is missing, the bar, received and to receive (${JSON.stringify(home.month)})`);
  const expected=await page.evaluate(()=>{const active=job=>!['cancelled','worked'].includes(job.state);return [...state.schedule.filter(job=>job.date>=state.date&&active(job)).map(job=>({date:job.date,time:job.start_time||'',place:job.place||'Local a definir'})),...state.ledger.filter(row=>['pending','scheduled'].includes(row.status)&&row.work_on&&row.work_on>=state.date&&!state.schedule.some(job=>job.entry_id===row.id&&active(job))).map(row=>({date:row.work_on,time:'',place:row.source}))].sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time)).slice(0,3).map(job=>job.place);});
@@ -530,13 +540,20 @@ const desktopHomeChecks=async(page,check,label,width)=>{
  check(await page.evaluate(()=>document.body.dataset.view==='agenda'&&!__qa.visible(document.querySelector('#desktop-home'))),`${label}: "Ver agenda" must open the agenda, where the computer home is not shown`);
  await page.locator('.view-nav [data-open-view="home"]').click();
  const settle=()=>page.evaluate(()=>new Promise(resolve=>setTimeout(resolve,0)));
- // With no payment due the block disappears and the month goal goes up to the top of the column; drawn in memory only.
+ // With no payment due the block disappears, the month goal goes up to the top of the column and the next action stays in the hero, as
+ // before #30: the fixture still has the assistant's proposal waiting, which only the next action (and the header) points to. Drawn in memory only.
  const monthTop=await page.evaluate(()=>Math.round(__qa.box(document.querySelector('#desktop-month')).top));
- await page.evaluate(()=>{window.__due=state.due;state.due=[];render();});await settle();
- const none=await page.evaluate(()=>({due:__qa.visible(document.querySelector('#mobile-due')),month:Math.round(__qa.box(document.querySelector('#desktop-month')).top),side:Math.round(__qa.box(document.querySelector('.desktop-home-side')).top)}));
- await page.evaluate(()=>{state.due=window.__due;delete window.__due;render();});await settle();
+ const withoutDue=async()=>{await page.evaluate(()=>{window.__due=state.due;state.due=[];render();});await settle();};
+ const withDue=async()=>{await page.evaluate(()=>{state.due=window.__due;delete window.__due;render();});await settle();};
+ await withoutDue();
+ const none=await page.evaluate(()=>({due:__qa.visible(document.querySelector('#mobile-due')),month:Math.round(__qa.box(document.querySelector('#desktop-month')).top),side:Math.round(__qa.box(document.querySelector('.desktop-home-side')).top),waiting:document.querySelector('#due-count').textContent}));
+ const nothingDue=await read();
+ await withDue();
  check(!none.due&&none.month===none.side&&none.month<monthTop,`${label}: with no payment due "A receber agora" must disappear and the month goal go up (${JSON.stringify(none)})`);
- check((await read()).due.total===home.due.total,`${label}: "A receber agora" must come back with the payments due`);
+ check(!nothingDue.next.hasDue&&nothingDue.next.shown&&nothingDue.next.label===none.waiting+' para o próximo passo.'&&nothingDue.next.button==='Conferir',`${label}: with no payment due but "${none.waiting}" waiting, the next action must stay in the hero (${JSON.stringify(nothingDue.next)})`);
+ check(nothingDue.firstScreen&&nothingDue.covered.length===0,`${label}: with no payment due everything must still fit the first screen (covered: ${nothingDue.covered.join(' | ')})`);
+ const back=await read();
+ check(back.due.total===home.due.total&&back.next.hasDue&&!back.next.shown,`${label}: "A receber agora" must come back with the payments due, and the next action leave the hero again (${JSON.stringify(back.next)})`);
  if(width>=1200){
   // Chat open beside the page: the hero numbers still fit, nothing is cut.
   await page.locator('#open-assistant').click();await page.waitForTimeout(100);
@@ -544,6 +561,22 @@ const desktopHomeChecks=async(page,check,label,width)=>{
   check(open.fit&&open.facts.length===0&&open.page<=open.screen+1,`${label}: with the chat open the hero must still show everything, uncut (${JSON.stringify({fit:open.fit,facts:open.facts,page:open.page})})`);
   await page.locator('#close-assistant').click();
  }
+ // Short laptop windows: the same first screen, tighter, still clear of the floating button; with and without payments due.
+ for(const [shortWidth,shortHeight] of SHORT_WINDOWS[width]||[]){
+  const where=`${label} ${shortWidth}x${shortHeight}`;
+  await page.setViewportSize({width:shortWidth,height:shortHeight});await settle();
+  for(const due of [true,false]){
+   if(!due)await withoutDue();
+   const short=await read();
+   if(!due)await withDue();
+   const what=due?'':' with no payment due';
+   check(!short.missing&&short.firstScreen&&short.facts.length===0&&short.fit,`${where}: the overall goal and the three blocks must fit the first screen${what} (missing facts: ${short.facts?.join(', ')}, fit ${short.fit})`);
+   check(short.covered?.length===0,`${where}: the floating "Versão celular" button covers text${what} (${short.covered?.join(' | ')})`);
+   check(short.upcoming?.items.length===3&&short.small?.length===0&&short.page<=short.screen+1,`${where}: the three next jobs, text of 12 px or more and no horizontal scrolling${what} (${JSON.stringify({items:short.upcoming?.items,small:short.small,page:short.page})})`);
+   check(due?short.next.hasDue&&!short.next.shown:short.next.shown,`${where}: the next action must ${due?'leave':'stay in'} the hero${what}`);
+  }
+ }
+ await page.setViewportSize({width,height:844});await settle();
 };
 /* "Empresas e ajustes": "Sair" and the layout toggle in a block of their own, the first of the screen. */
 const accountChecks=async(page,check,label)=>{

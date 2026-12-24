@@ -140,8 +140,9 @@
  }
  /* Owner's "Início" on the computer (issue #30, sketch approved on 24/12/2026), on the first screen: the overall goal on the left (the hero
   * keeps ring, amount, what is missing, days left and deadline, in the pocket and to receive) and, stacked on the right, "A receber agora",
-  * the month goal (the bar of the hero moves into its own card) and "Próximos agendados". The next action leaves the hero: "A receber agora"
-  * does its job. Everything below the hero stays as it was. restoreDetails() undoes it. */
+  * the month goal (the bar of the hero moves into its own card) and "Próximos agendados". While payments are due the next action leaves the
+  * hero, "A receber agora" does its job (class has-due, set by syncHome); with none it stays, as before. Everything below the hero stays as
+  * it was. restoreDetails() undoes it. */
  function buildDesktopHome(){
   const hero=document.querySelector('main>.command-room'),sprint=hero?.querySelector('.command-sprint');
   if(desktopHome||!owner()||!hero||!sprint)return;
@@ -164,7 +165,7 @@
   if(due){
    const rows=data?.due||[];
    if(fresh(due,rows.map(row=>[row.id,row.source,row.amount_cents]))){
-    due.classList.toggle('is-empty',!rows.length);due.replaceChildren();
+    due.classList.toggle('is-empty',!rows.length);due.closest('.desktop-home')?.classList.toggle('has-due',rows.length>0);due.replaceChildren();
     if(rows.length){
      const head=make('div','section-title'),title=make('h2','','A receber agora'),summary=dueSummary(rows),open=make('button','button primary','Conferir e confirmar');
      title.id='mobile-due-title';head.append(title,make('span','pill status-attention',summary.count));
@@ -179,7 +180,7 @@
     const head=make('div','section-title'),title=make('h2','','Próximos agendados'),agenda=make('button','button','Ver agenda');
     title.id='mobile-upcoming-title';head.append(title);upcoming.replaceChildren(head);
     if(!lines.length)upcoming.append(make('p','muted-note',data?'Nenhum trabalho agendado daqui para a frente.':'Carregando sua agenda…'));
-    else{const list=make('ul','mobile-upcoming-list');for(const line of lines){const item=make('li');item.append(make('b','',line.when),make('strong','',line.value),make('span','',line.place));if(line.possible)item.append(make('small','','Possibilidade · ainda sem confirmação'));list.append(item);}upcoming.append(list);}
+    else{const list=make('ul','mobile-upcoming-list');for(const line of lines){const item=make('li'),place=make('span','',line.place);place.title=line.place;item.append(make('b','',line.when),make('strong','',line.value),place);if(line.possible)item.append(make('small','','Possibilidade · ainda sem confirmação'));list.append(item);}upcoming.append(list);}
     agenda.type='button';agenda.addEventListener('click',()=>document.querySelector('.view-nav>[data-open-view="agenda"]')?.click());upcoming.append(agenda);
    }
   }
