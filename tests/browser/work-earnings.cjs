@@ -34,7 +34,13 @@ async function until(page,predicate,arg,timeout=45000){
  while(!(await page.evaluate(predicate,arg))){if(Date.now()>limit)throw Error('Tempo esgotado esperando: '+predicate);await page.waitForTimeout(100);}
 }
 async function ready(page){
- await until(page,()=>typeof state!=='undefined'&&!!state&&document.querySelector('#hero-guaranteed')?.dataset.cents!==undefined);
+ // O estado pode chegar antes do último script adiado (earnings.js) rodar: espera também o fim do carregamento.
+ // Se o painel não subir, o erro diz o que faltou e quais pedidos falharam (máquina carregada já derrubou um arquivo estático).
+ try{await until(page,()=>document.readyState==='complete'&&typeof state!=='undefined'&&!!state&&document.querySelector('#hero-guaranteed')?.dataset.cents!==undefined&&!!document.querySelector('#records-earnings-entry'));}
+ catch(error){
+  const seen=await page.evaluate(()=>({readyState:document.readyState,state:typeof state!=='undefined'&&!!state,nav:!!document.querySelector('.view-nav'),earnings:!!document.querySelector('#records-earnings-entry')}));
+  throw Error('o painel não subiu: '+JSON.stringify({...seen,failed:page.failedRequests||[]}));
+ }
  await page.waitForTimeout(300);
  if(await page.locator('#celebration-dialog').isVisible())await page.locator('#skip-celebration').click();
  if(await page.locator('#assistant-panel').isVisible())await page.locator('#close-assistant').click();
@@ -63,6 +69,7 @@ async function run(engine,width){
  const mobile=width<1024;
  const context=await browser.newContext({viewport:{width,height:900},isMobile:mobile,hasTouch:mobile,reducedMotion:'reduce',acceptDownloads:true});
  const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+ page.failedRequests=[];page.on('requestfailed',r=>{if(!r.url().startsWith('blob:'))page.failedRequests.push(r.url()+' '+(r.failure()?.errorText||''));});
  const hosts=new Set();page.on('request',r=>{if(!r.url().startsWith('blob:'))hosts.add(new URL(r.url()).host);});
  try{
   await page.goto(server.origin+'/');await ready(page);
