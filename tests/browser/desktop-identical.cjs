@@ -3,8 +3,9 @@
  * Renders the base commit (MOBILE_BASE_REF, default 7f20c36: the interface without issue #25, already
  * with the general goal cycles merged into this branch) and the
  * working tree side by side with the same synthetic fixture and a fixed clock, at 1440 and 1024 px,
- * in WebKit and Chrome: 5 screens and "Esperando você" in full page, 7 dialogs, the chat and the chat that
- * opens by itself on the first access of the day.
+ * in WebKit and Chrome: 5 screens and "Esperando você" in full page, 7 dialogs, the chat and, when the base
+ * already has the day opening (origin/main does, the default does not), the chat that opens by itself on the
+ * first access of the day.
  * Every pair of PNGs must be byte-identical; the chart SVG must be the same markup; switching to
  * the phone layout and back must leave the screen as it was. The baseline is regenerated from git
  * on every run, so nothing depends on stored screenshots.
@@ -90,6 +91,8 @@ async function captureOpening(browser,server,width){
 }
 (async()=>{
  try{execFileSync('git',['rev-parse','--verify','--quiet',ref+'^{commit}'],{cwd:root,stdio:'ignore'});}catch{throw Error(`base ref "${ref}" not found; set MOBILE_BASE_REF`);}
+ // The day opening exists from origin/main on; an older base (like the default) has nothing to compare there, and says so in the result.
+ let opening=true;try{execFileSync('git',['grep','-q','api/day-open',ref,'--','static/app.js'],{cwd:root,stdio:'ignore'});}catch{opening=false;}
  fs.rmSync(output,{recursive:true,force:true});fs.mkdirSync(output,{recursive:true});
  const state=buildState(),base=await startServer(state,ref),head=await startServer(state);
  const different=[];let compared=0,retried=0;
@@ -102,10 +105,11 @@ async function captureOpening(browser,server,width){
      for(let attempt=1;attempt<=ATTEMPTS&&(pending===null||pending.size);attempt++){
       if(attempt>1)retried++;
       const before=await capture(browser,base.origin,width,false),after=await capture(browser,head.origin,width,true);
-      before.set('assistant-opening.png',await captureOpening(browser,base,width));after.set('assistant-opening.png',await captureOpening(browser,head,width));
+      if(opening){before.set('assistant-opening.png',await captureOpening(browser,base,width));after.set('assistant-opening.png',await captureOpening(browser,head,width));}
       // Round trip: compare the working tree with itself (before and after visiting the phone layout).
       const pairs=[...before.keys()].map(name=>[name,before.get(name),after.get(name)]).concat(ROUND_TRIP.map(view=>['roundtrip-'+view+'.png',after.get('roundtrip-before-'+view+'.png'),after.get('roundtrip-after-'+view+'.png')]),[['roundtrip-evolution-chart.svg',before.get('evolution-chart.svg'),after.get('roundtrip-after-chart.svg')]]);
-      if(before.size<16)throw Error(`${engine} ${width}: only ${before.size} of 16 captures, fixture or dialogs changed`);
+      const expected=opening?16:15;
+      if(before.size<expected)throw Error(`${engine} ${width}: only ${before.size} of ${expected} captures, fixture or dialogs changed`);
       if(pending===null){pending=new Set(pairs.map(pair=>pair[0]));total=pairs.length;}
       for(const [name,a,b] of pairs){if(a&&b&&a.equals(b))pending.delete(name);else last[name]=[a,b];}
      }
@@ -122,6 +126,6 @@ async function captureOpening(browser,server,width){
  const writes=base.writes()+head.writes();
  for(const name of different)console.log('DIFERENTE '+name);
  if(writes)console.log(`ERRO: ${writes} tentativa(s) de escrita`);
- console.log(JSON.stringify({base:ref,compared,retried,different:different.length,writes,output,result:different.length||writes?'DIFERENTES':'IDENTICAS'}));
+ console.log(JSON.stringify({base:ref,dayOpening:opening,compared,retried,different:different.length,writes,output,result:different.length||writes?'DIFERENTES':'IDENTICAS'}));
  if(different.length||writes)process.exitCode=1;
 })().catch(e=>{console.error(e);process.exitCode=1;});

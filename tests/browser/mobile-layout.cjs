@@ -666,23 +666,29 @@ const chatPolishChecks=async(page,check,label)=>{
 /* Chat open on the phone: the notice of a confirmation made in the chat (with "Desfazer") floats inside the screen and covers neither
  * the header of the chat, the message field, "Enviar" nor the shortcuts, which still answer a tap. Shown by the page's own function
  * (centralNotice) with a made-up event; "Desfazer" is never tapped and the notice is hidden again, so nothing is sent. */
-const chatNoticeChecks=async(page,check,label)=>{
- const notice=await page.evaluate(()=>new Promise(resolve=>{
+const chatNoticeChecks=async(page,check,label,withPhotos)=>{
+ const notice=await page.evaluate(withPhotos=>new Promise(resolve=>{
   // The notice moves into any dialog that opens later (experience.js): its earlier content comes back, so no "Desfazer" is left behind.
   const saved=[...document.querySelector('#toast').childNodes],savedClass=document.querySelector('#toast').className;
   centralNotice('R$ 180,00 da Bar Exemplo: recebido registrado.',{event_id:'teste-sem-envio',undo_until:new Date(Date.now()+10000).toISOString()},null);
-  requestAnimationFrame(()=>{
+  const measure=()=>{
    const {box,overlaps,hit,visible,within,name}=__qa,toast=document.querySelector('#toast'),own=box(toast),screen={left:0,top:0,right:innerWidth,bottom:innerHeight};
    const guarded=['.chat-header','#close-assistant','#message-input','#send-chat','#assistant-shortcuts','#attachment-list'].map(selector=>document.querySelector(selector)).filter(e=>e&&visible(e));
    // The shortcut row scrolls sideways: only the shortcuts shown in it right now can be tapped.
    const row=document.querySelector('#assistant-shortcuts'),shortcuts=row&&visible(row)?[...row.querySelectorAll('.button')].filter(e=>visible(e)&&within(box(e),box(row))):[];
-   const taps=[document.querySelector('#close-assistant'),document.querySelector('#message-input'),document.querySelector('#send-chat'),...shortcuts].filter(e=>e&&visible(e)&&within(box(e),screen));
-   const result={shown:!toast.hidden&&!!toast.querySelector('.undo-button'),inside:within(own,screen),top:Math.round(own.top),bottom:Math.round(own.bottom),covered:guarded.filter(e=>overlaps(own,box(e))).map(name),blocked:taps.filter(e=>!hit(e)).map(name)};
-   clearTimeout(centralUndoTimer);clearTimeout(toastTimer);toast.hidden=true;toast.replaceChildren(...saved);toast.className=savedClass;
-   resolve(result);
+   const taps=[document.querySelector('#close-assistant'),document.querySelector('#message-input'),document.querySelector('#send-chat'),...shortcuts,...document.querySelectorAll('#attachment-list .attachment-chip')].filter(e=>e&&visible(e)&&within(box(e),screen));
+   return {shown:!toast.hidden&&!!toast.querySelector('.undo-button'),inside:within(own,screen),top:Math.round(own.top),bottom:Math.round(own.bottom),covered:guarded.filter(e=>overlaps(own,box(e))).map(name),blocked:taps.filter(e=>!hit(e)).map(name)};
+  };
+  requestAnimationFrame(()=>{
+   const first=measure(),toast=document.querySelector('#toast'),done=photos=>{clearTimeout(centralUndoTimer);clearTimeout(toastTimer);toast.hidden=true;toast.replaceChildren(...saved);toast.className=savedClass;resolve({first,photos});};
+   if(!withPhotos){done(null);return;}
+   // Photos attached while the notice is shown take room above the field: the notice moves up with them. Chips drawn in memory only, nothing is uploaded.
+   // Checked on a full-height screen only: with the keyboard open there is no room left between the header and three photos.
+   attached=[1,2,3].map(n=>({id:'teste-'+n,name:'comanda-'+n+'.jpg'}));renderAttachments();
+   requestAnimationFrame(()=>{const photos=measure();attached=[];renderAttachments();done(photos);});
   });
- }));
- check(notice.shown&&notice.inside&&notice.covered.length===0&&notice.blocked.length===0,`${label}: the notice of a confirmation must float inside the screen without covering the chat header, the message field, "Enviar" or the shortcuts (${JSON.stringify(notice)})`);
+ }),withPhotos);
+ for(const [moment,result] of [['',notice.first],[' after attaching photos',notice.photos]].filter(([,result])=>result))check(result.shown&&result.inside&&result.covered.length===0&&result.blocked.length===0,`${label}: the notice of a confirmation${moment} must float inside the screen without covering the chat header, the message field, "Enviar", the shortcuts or the photos (${JSON.stringify(result)})`);
 };
 const quickSheetChecks=async(page,check,label,mobile)=>{
  await page.locator('#quick-add').click();
@@ -907,7 +913,7 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
    check(await page.evaluate(()=>[...document.querySelectorAll('#assistant-panel .proposal-dates,#assistant-panel .mini-number,#assistant-panel .message-date')].filter(__qa.visible).length>=3),`${label}: fixture chat must show the proposal (dates, amount and message time) for the reading audit`);
    await comfort('chat');
    await chatPolishChecks(page,check,`${label} chat`);
-   await chatNoticeChecks(page,check,`${label} chat`);
+   await chatNoticeChecks(page,check,`${label} chat`,true);
    await askChecks(page,check,`${label} "Descartar" in the chat`,page.locator('#messages .proposal-actions button',{hasText:'Descartar'}),()=>held.discard,DISCARD_COPY);
    check(await page.locator('#messages .proposal-actions button',{hasText:'Descartar'}).count()===1,`${label}: the proposal must still be in the chat after the held request`);
    await page.locator('#message-input').click();
@@ -921,7 +927,7 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
    await page.setViewportSize({width,height:360});
    await page.waitForFunction(()=>document.documentElement.dataset.compactViewport==='true');
    assert(await page.locator('#send-chat').evaluate(e=>{const r=e.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight+1;}),`${label}: composer fits a reduced viewport`);
-   await chatNoticeChecks(page,check,`${label} chat with the keyboard open`);
+   await chatNoticeChecks(page,check,`${label} chat with the keyboard open`,false);
    await page.setViewportSize({width,height:844});
   }
   assert.deepEqual(await visibleWidths(page),[],`${label}: assistant fits`);
