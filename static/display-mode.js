@@ -19,7 +19,8 @@
   const jobs=schedule.filter(job=>job.date>=data.date&&active(job)).map(job=>{
    const place=(data.workplaces||[]).find(item=>item.id===job.workplace_id);
    return {date:job.date,time:job.start_time||'',when:when(job.date,job.start_time),place:job.place||'Local a definir',possible:job.state==='possible',
-    value:job.agreed_cents?money(job.agreed_cents):place?.amount_cents?money(place.amount_cents)+(place.mode==='hourly'?'/h':'/turno'):'Valor a combinar'};
+    // Valor fixo não tem turno (issue #45): o valor do cadastro aparece como valor fixo, não por turno.
+    value:job.agreed_cents?money(job.agreed_cents):place?.amount_cents?money(place.amount_cents)+(place.mode==='hourly'?'/h':' · valor fixo'):'Valor a combinar'};
   });
   const entries=(data.ledger||[]).filter(row=>['pending','scheduled'].includes(row.status)&&row.work_on&&row.work_on>=data.date&&!schedule.some(job=>job.entry_id===row.id&&active(job)))
    .map(row=>({date:row.work_on,time:'',when:when(row.work_on),place:row.source,possible:false,value:money(row.amount_cents)}));

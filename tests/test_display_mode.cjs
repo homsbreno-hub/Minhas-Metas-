@@ -48,6 +48,16 @@ test('próximos agendados: agenda e lançamentos futuros, em ordem, no máximo t
  assert.deepEqual(upcomingLines(null),[]);
  assert.deepEqual(upcomingLines({date:'2026-12-12'}),[]);
 });
+test('próximos agendados: cliente de valor fixo sem valor combinado mostra o valor fixo, sem falar em turno (issue #45)',()=>{
+ const data={date:'2026-12-12',workplaces:[{id:'w1',amount_cents:2500,mode:'hourly'},{id:'w2',amount_cents:15000,mode:'fixed'},{id:'w3',amount_cents:0,mode:'fixed'}],
+  schedule:[
+   {id:'a1',date:'2026-12-13',state:'confirmed',workplace_id:'w2',place:'Buffet Exemplo'},
+   {id:'a2',date:'2026-12-14',state:'confirmed',workplace_id:'w1',place:'Bar Exemplo'},
+   {id:'a3',date:'2026-12-15',state:'confirmed',workplace_id:'w3',place:'Varia Exemplo'}],ledger:[]};
+ const lines=upcomingLines(data).map(line=>[line.place,brl(line.value)]);
+ assert.deepEqual(lines,[['Buffet Exemplo','R$ 150,00 · valor fixo'],['Bar Exemplo','R$ 25,00/h'],['Varia Exemplo','Valor a combinar']]);
+ assert.ok(!lines.some(([,value])=>/turno/.test(value)));
+});
 test('os resumos do Início não alteram os dados da página',()=>{
  const rows=[{source:'Bar Exemplo',amount_cents:100}],data={date:'2026-12-12',schedule:[{id:'a1',date:'2026-12-13',state:'confirmed'}],ledger:[],workplaces:[]};
  const before=JSON.stringify([rows,data]);dueSummary(rows);upcomingLines(data);assert.equal(JSON.stringify([rows,data]),before);
