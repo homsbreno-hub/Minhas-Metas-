@@ -9,3 +9,4 @@ owner-auth.json
 openai-private.json
 # Valores reais do proprietário usados só pela trava da landing (scripts/landing_demo).
 scripts/landing_demo/termos-privados.txt
+dist/

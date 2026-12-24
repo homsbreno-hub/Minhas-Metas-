@@ -37,6 +37,8 @@ RT166 continua com remuneração por hora e, em novos turnos desde 13/11/2026, t
 
 ## Publicação, backup e portabilidade
 
+Próxima versão: 3.4.0, ainda não publicada. O que entra está em `CHANGELOG.md`. O pacote, o instalador, a reversão e o passo a passo estão em `deploy/versao-3.4.0/` (comece por `ROTEIRO.md`).
+
 Consulte `HOSPEDAGEM.md` para execução WSGI, backup e migração para outro provedor. Os scripts em `deploy/layout-pos-login/` conferem a base publicada, fazem backup transacional do SQLite e do código, substituem somente cinco arquivos e verificam que o banco permaneceu igual. A reversão restaura apenas o código; não restaura banco antigo nem apaga lançamentos posteriores.
 
 O pacote aprovado é `Nova atualizacao de meta - desktop e celular.zip`, SHA-256 `65321924ab8af5e2efaf6873ab161856ec0be4b6469037ff71d9a644dbcb0ef6`. O nome local foi alterado para `3.3.3..zip` no envio; seu conteúdo e SHA-256 conferiram. Fazer upload sozinho não instala a versão. O backup desta instalação está em `/home/Behoms/backups/antes-layout-pos-login-20261120T133025441096Z`. Os scripts auxiliares estão em `/tmp/metas-layout-pos-login-5093t06z`; a cópia permanente fica neste repositório. Para reversão apenas do código, executar `python3 /tmp/metas-layout-pos-login-5093t06z/reverter_layout.py /home/Behoms/backups/antes-layout-pos-login-20261120T133025441096Z` e fazer Reload. Banco e lançamentos posteriores permanecem preservados.
