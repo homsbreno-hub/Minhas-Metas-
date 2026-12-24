@@ -10,11 +10,15 @@ import re
 import sqlite3
 import uuid
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from calculations import goal_totals
 
 MAX_MONTHS = 60
 KEEP_RECENT_BACKUPS = 20
+# Só os arquivos que a própria aplicação cria: 'antes-meta-<32 hex>' e 'antes-meta-geral-<32 hex>'.
+AUTOMATIC_BACKUP = re.compile(r'antes-meta-(geral-)?[0-9a-f]{32}\.sqlite3')
+BACKUP_TZ = ZoneInfo('America/Sao_Paulo')
 
 
 class GeneralGoalError(ValueError):
@@ -24,16 +28,17 @@ class GeneralGoalError(ValueError):
 def prune_backups(folder, keep):
     """Limita os backups automáticos de metas: ficam os mais recentes e o último de cada mês.
 
-    Só toca em ``antes-meta-*.sqlite3`` dentro de ``folder``. ``keep`` (o backup da
-    operação em curso) nunca é removido. Uma falha aqui não impede a operação.
+    Só toca nos backups automáticos (nome gerado pela aplicação) dentro de ``folder``;
+    cópias manuais, mesmo com nome parecido, ficam. O mês é o do fuso da aplicação.
+    ``keep`` (o backup da operação em curso) nunca é removido. Uma falha aqui não impede a operação.
     """
     try:
-        dated = sorted(((path.stat().st_mtime, path) for path in folder.glob('antes-meta-*.sqlite3') if path.is_file()), reverse=True)
+        dated = sorted(((path.stat().st_mtime, path) for path in folder.glob('antes-meta-*.sqlite3') if path.is_file() and AUTOMATIC_BACKUP.fullmatch(path.name)), key=lambda item: (item[0], item[1].name), reverse=True)
     except OSError:
         return
     months = set()
     for index, (modified, path) in enumerate(dated):
-        month = datetime.fromtimestamp(modified).strftime('%Y-%m')
+        month = datetime.fromtimestamp(modified, BACKUP_TZ).strftime('%Y-%m')
         newest_of_month = month not in months
         months.add(month)
         if index < KEEP_RECENT_BACKUPS or newest_of_month or path == keep:
