@@ -270,6 +270,24 @@ class ProposalKeyTest(unittest.TestCase):
         self.store.apply(ident)
         self.assertEqual(self.store.snapshot()['active_shift']['sales_cents'], 33000)
 
+    def test_ticket_proposal_with_an_explicit_shift_repeats_only_for_that_shift(self):
+        """A dispensa de shift_id vale só para o turno que o servidor preencheu, nunca para um turno informado."""
+        shifts = []
+        for day in ('2026-12-03', '2026-12-04'):
+            self.store.apply(self.store.proposal({'kind': 'start', 'date': day, 'start_time': '10:00', 'workplace_id': 'rt166'}))
+            shifts.append(self.store.snapshot()['active_shift']['id'])
+            self.store.apply(self.store.proposal({'kind': 'close', 'date': day, 'end_time': '14:00'}))
+        payload = {'kind': 'tickets', 'shift_id': shifts[0], 'amounts': ['110'], 'ticket_times': ['12:30'], 'request_key': 'comandas-do-turno'}
+        ident = self.store.proposal(payload)
+        before = self.store.export()['tables']
+        self.assertEqual(self.store.proposal(dict(payload)), ident)
+        with self.assertRaisesRegex(ValueError, 'outros dados'):
+            self.store.proposal({**payload, 'shift_id': shifts[1]})
+        self.assertEqual(self.store.export()['tables'], before)
+        self.store.apply(ident)
+        sales = {row['shift_id']: row['shift_detail']['sales_cents'] for row in self.store.snapshot()['ledger']}
+        self.assertEqual(sales, {shifts[0]: 11000, shifts[1]: 0})
+
     def test_applied_proposal_is_not_applied_again_with_other_amounts(self):
         ident = self.store.proposal(self.payload)
         self.store.apply(ident)
