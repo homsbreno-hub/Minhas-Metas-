@@ -41,9 +41,20 @@
   root.style.setProperty('--owner-viewport-height',height+'px');
   root.style.setProperty('--owner-viewport-bottom',Math.max(0,window.innerHeight-height-(visible?.offsetTop||0))+'px');
   root.dataset.compactViewport=String(height<600);
+  placeNotice();
   if(!toggle)return;
   const scale=mode==='desktop'?Math.max(1,Math.min(4,1/(window.visualViewport?.scale||1))):1;
   toggle.style.setProperty('--toggle-scale',String(scale));
+ }
+ /* Phone only: with the chat open, the notice (with "Desfazer" after a confirmation) leaves the bottom of the screen, where the message field and the shortcuts are, and floats at the top of the conversation, right under the header and the note of the chat. It never goes over the header nor down to the shortcuts. A notice inside a dialog keeps the place of the dialog. */
+ function placeNotice(){
+  const notice=document.getElementById('toast'),panel=document.getElementById('assistant-panel');
+  if(mode!=='mobile'||!notice||!panel||notice.hidden||panel.hidden||notice.parentElement!==document.body||!document.body.classList.contains('assistant-open')){if(root.dataset.noticeInChat){delete root.dataset.noticeInChat;root.style.removeProperty('--owner-notice-top');}return;}
+  const shown=element=>{if(!element||!element.getClientRects().length)return null;const box=element.getBoundingClientRect();return box.height>0?box:null;};
+  const header=shown(panel.querySelector('.chat-header')),messages=shown(document.getElementById('messages'));
+  const below=['#attachment-list','#assistant-shortcuts','.chat-composer'].map(selector=>shown(panel.querySelector(selector))).filter(Boolean).map(box=>box.top);
+  const floor=(header?header.bottom:0)+8,ceiling=(below.length?Math.min(...below):window.innerHeight)-8-notice.getBoundingClientRect().height;
+  root.style.setProperty('--owner-notice-top',Math.round(Math.max(floor,Math.min(messages?messages.top+8:floor,ceiling)))+'px');root.dataset.noticeInChat='true';
  }
  function compactPending(){
   const badge=document.getElementById('pending-badge');if(!badge)return;
@@ -217,6 +228,8 @@
   toggle=document.createElement('button');toggle.id='display-mode-toggle';toggle.className='display-mode-toggle';toggle.type='button';
   toggle.addEventListener('click',()=>activate(mode==='mobile'?'desktop':'mobile',true));(document.querySelector('.topbar')||document.body).append(toggle);renderToggle();
   const badge=document.getElementById('pending-badge');if(badge)new MutationObserver(()=>compactPending()).observe(badge,{childList:true,subtree:true,characterData:true});
+  // The notice follows the chat: it is shown, refilled or hidden (attributes and children of #toast), the chat opens or closes (class of body), or the notice comes back from a dialog (children of body).
+  const notice=document.getElementById('toast'),place=new MutationObserver(()=>placeNotice());if(notice)place.observe(notice,{attributes:true,attributeFilter:['hidden','class'],childList:true});place.observe(document.body,{attributes:true,attributeFilter:['class'],childList:true});
   const shift=document.getElementById('shift-content');if(shift)new MutationObserver(records=>{for(const record of records)for(const gone of record.removedNodes)if(gone.classList?.contains('mobile-shift-help'))shiftHelpOpen=gone.open;compactShiftHelp();}).observe(shift,{childList:true});
   requestAnimationFrame(()=>{
    // The phone blocks of "Início" follow the lists they summarise, which are drawn again whenever the data changes. Watched from here because two of these lists are only created by the scripts that start after this one.

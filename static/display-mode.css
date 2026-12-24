@@ -524,6 +524,8 @@ html[data-display-mode="mobile"] .opening-teaser{display:block;position:absolute
 /* No painel do dono o botão "Chat" fica à direita do cabeçalho de uma linha: a bolha encosta pela direita dele e a ponta passa para o canto direito. */
 html[data-display-mode="mobile"] .opening-teaser[data-side="end"]{border-radius:14px 4px 14px 14px}
 html[data-display-mode="mobile"] .quick-replies .button{font-size:14px}
+/* Chat aberto no celular: o aviso (com "Desfazer" depois de uma confirmação) sai de cima do campo de mensagem e dos atalhos e fica no alto da conversa, logo abaixo do cabeçalho e da nota do chat. A altura vem de display-mode.js; sem ela o aviso fica onde M25-03 o põe. */
+html[data-display-mode="mobile"][data-notice-in-chat="true"] body.assistant-open>.toast{top:var(--owner-notice-top);bottom:auto}
 /* Teclado aberto no celular (viewport baixo): a nota do chat fica em uma linha, para o campo e o botão Enviar caberem na tela. */
 html[data-display-mode="mobile"][data-compact-viewport="true"] .chat-panel .chat-note{display:flex;align-items:center;gap:8px;padding-top:4px;padding-bottom:4px;flex-shrink:0}
 html[data-display-mode="mobile"][data-compact-viewport="true"] .chat-panel .chat-note>span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
