@@ -3,7 +3,8 @@
  * Renders the base commit (MOBILE_BASE_REF, default 7f20c36: the interface without issue #25, already
  * with the general goal cycles merged into this branch) and the
  * working tree side by side with the same synthetic fixture and a fixed clock, at 1440 and 1024 px,
- * in WebKit and Chrome: 5 screens and "Esperando você" in full page, 7 dialogs and the chat.
+ * in WebKit and Chrome: 5 screens and "Esperando você" in full page, 7 dialogs, the chat and the chat that
+ * opens by itself on the first access of the day.
  * Every pair of PNGs must be byte-identical; the chart SVG must be the same markup; switching to
  * the phone layout and back must leave the screen as it was. The baseline is regenerated from git
  * on every run, so nothing depends on stored screenshots.
@@ -65,6 +66,28 @@ async function capture(browser,origin,width,roundTrip){
  if(errors.length)throw Error('script errors: '+errors.join(' | '));
  await context.close();return shots;
 }
+/* First access of the day on the computer: the chat opens by itself. Own context (clean preferences), and the server answers
+ * "first access" only while this capture runs; the opening is a read for the fake server, not a write. */
+async function captureOpening(browser,server,width){
+ const context=await browser.newContext({viewport:{width,height:900},reducedMotion:'reduce',deviceScaleFactor:1});
+ const page=await context.newPage(),errors=[];
+ page.on('pageerror',e=>errors.push(e.message));
+ await page.clock.setFixedTime(new Date(FIXTURE_DATE+'T15:00:00-03:00'));
+ server.setOpeningFirst(true);
+ try{
+  await page.goto(server.origin+'/index.html');
+  await page.waitForFunction(()=>document.querySelector('#hero-guaranteed[data-cents]')?.dataset.cents);
+  await page.waitForFunction(()=>!document.querySelector('#assistant-panel').hidden,null,{timeout:5000}).catch(()=>{throw Error(`${width} px: the chat must open by itself on the first access of the day`);});
+  await page.waitForTimeout(300);
+  if(await page.locator('#celebration-dialog').isVisible())await page.locator('#skip-celebration').click();
+  const mode=await page.locator('html').getAttribute('data-display-mode');
+  if(mode!=='desktop')throw Error(`${width} px must open the computer layout, got ${mode}`);
+  await page.mouse.move(1,1);await page.waitForTimeout(150);
+  const shot=await page.screenshot({fullPage:false,mask:[page.locator('.message-date')]});
+  if(errors.length)throw Error('script errors: '+errors.join(' | '));
+  return shot;
+ }finally{server.setOpeningFirst(false);await context.close();}
+}
 (async()=>{
  try{execFileSync('git',['rev-parse','--verify','--quiet',ref+'^{commit}'],{cwd:root,stdio:'ignore'});}catch{throw Error(`base ref "${ref}" not found; set MOBILE_BASE_REF`);}
  fs.rmSync(output,{recursive:true,force:true});fs.mkdirSync(output,{recursive:true});
@@ -79,9 +102,10 @@ async function capture(browser,origin,width,roundTrip){
      for(let attempt=1;attempt<=ATTEMPTS&&(pending===null||pending.size);attempt++){
       if(attempt>1)retried++;
       const before=await capture(browser,base.origin,width,false),after=await capture(browser,head.origin,width,true);
+      before.set('assistant-opening.png',await captureOpening(browser,base,width));after.set('assistant-opening.png',await captureOpening(browser,head,width));
       // Round trip: compare the working tree with itself (before and after visiting the phone layout).
       const pairs=[...before.keys()].map(name=>[name,before.get(name),after.get(name)]).concat(ROUND_TRIP.map(view=>['roundtrip-'+view+'.png',after.get('roundtrip-before-'+view+'.png'),after.get('roundtrip-after-'+view+'.png')]),[['roundtrip-evolution-chart.svg',before.get('evolution-chart.svg'),after.get('roundtrip-after-chart.svg')]]);
-      if(before.size<15)throw Error(`${engine} ${width}: only ${before.size} of 15 captures, fixture or dialogs changed`);
+      if(before.size<16)throw Error(`${engine} ${width}: only ${before.size} of 16 captures, fixture or dialogs changed`);
       if(pending===null){pending=new Set(pairs.map(pair=>pair[0]));total=pairs.length;}
       for(const [name,a,b] of pairs){if(a&&b&&a.equals(b))pending.delete(name);else last[name]=[a,b];}
      }
