@@ -285,6 +285,7 @@ class Operations:
             v=db.execute('SELECT revision FROM entry_versions WHERE entry_id=?',(event['entity_id'],)).fetchone()
             if (v['revision'] if v else 0)!=event['revision']: raise ActionValidationError('O registro recebeu outra alteração. Confira antes de editar.')
             row=db.execute('SELECT * FROM ledger WHERE id=?',(event['entity_id'],)).fetchone()
+            if before is not None: self._refuse_revived_duplicate(db,row,before,event)
             self._restore_agendas(db,'ledger-agenda:'+event['request_key']+':')
             if before is None: self._restore_agendas(db,'linked:'+row['id']+':',exact='linked:'+row['id'])
             result=self._ledger_change(db,row,before if before is not None else {'status':'cancelled'},a['request_key'])
@@ -296,6 +297,7 @@ class Operations:
             if linked:
                 ledger=db.execute('SELECT * FROM ledger WHERE id=?',(linked['entity_id'],)).fetchone()
                 if self._effective_entry(db,ledger)['revision']!=linked['revision']: raise ActionValidationError('O pagamento deste trabalho já mudou. Confira os registros.')
+                self._refuse_revived_duplicate(db,ledger,json.loads(linked['before_json']),event)
                 self._ledger_change(db,ledger,json.loads(linked['before_json']),'undo-agenda-ledger:'+a['request_key'])
                 db.execute('UPDATE action_events SET undone=1 WHERE id=?',(linked['id'],))
             self._restore_agendas(db,'ledger-agenda:'+event['request_key']+':')
@@ -309,6 +311,24 @@ class Operations:
             result=self._record_change(db,'agenda',row['id'],after,restored,row['revision']+1,a['request_key'])
         db.execute('UPDATE action_events SET undone=1 WHERE id IN (?,?)',(event['id'],result['event_id']))
         return {'undone':True}
+
+    def _refuse_revived_duplicate(self, db, row, restored, event):
+        """Desfazer um cancelamento não devolve o lançamento se, depois dele, o mesmo trabalho ganhou outro registro.
+
+        Caso típico: o lançamento agendado é cancelado com o turno aberto, o turno é encerrado (e cria o próprio
+        lançamento) e o cancelamento é desfeito ainda dentro do prazo.
+        """
+        current=self._effective_entry(db,row)
+        if current['status']!='cancelled' or restored.get('status')=='cancelled': return
+        shift=db.execute('SELECT started_at FROM shifts WHERE id=?',(row['shift_id'],)).fetchone() if row['shift_id'] else None
+        work_on=current['_work_on'] or (shift['started_at'][:10] if shift else None)
+        if not work_on: return
+        others=db.execute("SELECT l.* FROM ledger l LEFT JOIN job_dates j ON j.entry_id=l.id LEFT JOIN shifts s ON s.id=l.shift_id WHERE l.source=? AND l.id!=? AND (j.work_on=? OR substr(s.started_at,1,10)=?)",(row['source'],row['id'],work_on,work_on)).fetchall()
+        def later(other):
+            try: return datetime.fromisoformat(other['created_at'])>datetime.fromisoformat(event['created_at'])
+            except (TypeError,ValueError): return False  # data de criação fora do padrão (importação antiga): não é um registro novo
+        if any(later(other) and self._effective_entry(db,other)['status']!='cancelled' for other in others):
+            raise ActionValidationError('Depois desta ação foi registrado outro lançamento deste local nesta data. Desfazer contaria o trabalho duas vezes; confira os registros.')
 
     def _restore_agendas(self, db, prefix, exact=None):
         """Devolve ao estado anterior as agendas que acompanharam a ação desfeita (uma chave por agenda)."""

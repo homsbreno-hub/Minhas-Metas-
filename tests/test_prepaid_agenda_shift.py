@@ -634,6 +634,60 @@ def money_cents(text):
     return int(text) * 100
 
 
+class UndoAfterTheShiftClosedTest(Scenario):
+    """Cancelar, encerrar o turno e desfazer o cancelamento dentro dos 10 s não pode contar o trabalho duas vezes."""
+
+    def check(self, through, linked):
+        self.start(linked)
+        if through == 'lançamento':
+            entry = self.entry()
+            event = self.store.command({'action': 'cancel', 'id': entry['id'], 'revision': entry['revision'], 'request_key': 'cancelar'})
+        else:
+            job = self.job()
+            event = self.store.command({'entity': 'agenda', 'action': 'cancel', 'id': job['id'], 'revision': job['revision'], 'request_key': 'cancelar'})
+        self.assertEqual((self.job()['state'], self.entry()['status']), ('cancelled', 'cancelled'))
+        self.close()
+        before = self.tables()
+        with self.assertRaisesRegex(ValueError, 'outro lançamento deste local nesta data'):
+            self.store.command({'action': 'undo', 'event_id': event['event_id'], 'request_key': 'desfazer'})
+        self.assertEqual(self.tables(), before)
+        state = self.store.snapshot()
+        self.assertEqual(sorted((r['status'], r['amount_cents'], bool(r['shift_id'])) for r in state['ledger']), [('cancelled', 20000, False), ('pending', 20000, True)])
+        self.assertEqual(self.job()['state'], 'cancelled')
+        self.assert_totals(0, 20000)
+
+    def test_undo_is_refused_when_the_shift_already_created_the_entry(self):
+        for through in ('lançamento', 'agenda'):
+            for linked in (False, True):
+                with self.subTest(through=through, linked=linked):
+                    self.restart()
+                    self.check(through, linked)
+
+    def test_undo_still_works_while_no_other_entry_was_registered(self):
+        for through in ('lançamento', 'agenda'):
+            with self.subTest(through=through):
+                self.restart()
+                self.start(linked=False)
+                target = self.entry() if through == 'lançamento' else self.job()
+                event = self.store.command({'action': 'cancel', 'id': target['id'], 'revision': target['revision'], 'request_key': 'cancelar',
+                                            **({'entity': 'agenda'} if through == 'agenda' else {})})
+                self.store.command({'action': 'undo', 'event_id': event['event_id'], 'request_key': 'desfazer'})
+                self.assertEqual((self.job()['state'], self.entry()['status']), ('confirmed', 'scheduled'))
+                self.close()
+                state = self.store.snapshot()
+                self.assertEqual([(r['status'], r['amount_cents'], bool(r['shift_id'])) for r in state['ledger']], [('pending', 20000, True)])
+                self.assert_totals(0, 20000)
+
+    def test_entry_of_another_place_or_day_does_not_block_the_undo(self):
+        entry = self.entry()
+        event = self.store.command({'action': 'cancel', 'id': entry['id'], 'revision': entry['revision'], 'request_key': 'cancelar'})
+        for index, changes in enumerate(({'source': 'Outro local fictício'}, {'work_date': '2026-12-06'})):
+            self.store.apply(self.store.proposal({'kind': 'pending', 'source': 'Buffet fictício', 'label': f'Outro {index}', 'date': ASKED, 'work_date': WORK,
+                                                  'amounts': ['50'], 'income_category': 'freelance', **changes}))
+        self.store.command({'action': 'undo', 'event_id': event['event_id'], 'request_key': 'desfazer'})
+        self.assertEqual((self.job()['state'], self.entry()['status']), ('confirmed', 'scheduled'))
+
+
 class EarlyPaymentHttpTest(Scenario):
     def setUp(self):
         super().setUp()
