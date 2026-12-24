@@ -11,7 +11,7 @@
   return {count:rows.length+(rows.length===1?' pagamento':' pagamentos'),total:money(rows.reduce((total,row)=>total+row.amount_cents,0)),
    note:names.slice(0,2).join(names.length===2?' e ':', ')+(names.length>2?' e mais '+(names.length-2):'')+' · esperando sua confirmação'};
  }
- /* The three next jobs of "Próximos agendados": the same two lists the agenda shows under "Próximos freelances", jobs of the agenda and future work registered as an entry (app.js renderPlaces), with the same filters. Read only. */
+ /* The three next jobs of "Próximos agendados": the two lists the agenda shows under "Próximos freelances", jobs of the agenda and future work registered as an entry (app.js renderPlaces). Entries use the same filter; of the agenda only jobs still to be done count, so a job already marked worked that waits for its shift (MetaPresentation.agendaListed keeps it in the agenda) is not "next". Read only. */
  function upcomingLines(data){
   if(!data)return [];
   const active=job=>!['cancelled','worked'].includes(job.state),schedule=data.schedule||[];
@@ -110,7 +110,6 @@
    note.before(help);help.append(summary,note);
   }else{const help=box.querySelector(':scope>details.mobile-shift-help'),note=help?.querySelector(':scope>p');if(note)help.replaceWith(note);else help?.remove();}
  }
- /* Owner's "Início" on the phone (decision of 24/12/2026), top to bottom: overall goal (the hero), "A receber agora", month goal, "Próximos agendados" and, folded, achievements, histories and the consolidated view. The two new blocks are created here and filled by syncHome(); existing panels move with markers. restoreDetails() undoes all of it. */
  /* A part of "Início" that exists only while a layout arranges it: shown with the other "Início" panels, removed by restoreDetails(). */
  const part=(element,id)=>{element.id=id;element.dataset.view='home';element.hidden=(document.body.dataset.view||'home')!=='home';homeParts.push(element);return element;};
  /* "A receber agora" and "Próximos agendados", empty: syncHome() fills them. The phone (buildHome) and the computer (buildDesktopHome) place the same two blocks; their names come from the phone, where they started. */
@@ -119,6 +118,7 @@
   due.setAttribute('aria-labelledby','mobile-due-title');upcoming.setAttribute('aria-labelledby','mobile-upcoming-title');
   return {due,upcoming};
  }
+ /* Owner's "Início" on the phone (decision of 24/12/2026), top to bottom: overall goal (the hero), "A receber agora", month goal, "Próximos agendados" and, folded, achievements, histories and the consolidated view. The two new blocks are created here and filled by syncHome(); existing panels move with markers. restoreDetails() undoes all of it. */
  function buildHome(){
   const monthly=document.querySelector('.dashboard>.monthly-panel');if(!monthly)return;
   const {due,upcoming}=homeBlocks();
@@ -180,7 +180,7 @@
     const head=make('div','section-title'),title=make('h2','','Próximos agendados'),agenda=make('button','button','Ver agenda');
     title.id='mobile-upcoming-title';head.append(title);upcoming.replaceChildren(head);
     if(!lines.length)upcoming.append(make('p','muted-note',data?'Nenhum trabalho agendado daqui para a frente.':'Carregando sua agenda…'));
-    else{const list=make('ul','mobile-upcoming-list');for(const line of lines){const item=make('li'),place=make('span','',line.place);place.title=line.place;item.append(make('b','',line.when),make('strong','',line.value),place);if(line.possible)item.append(make('small','','Possibilidade · ainda sem confirmação'));list.append(item);}upcoming.append(list);}
+    else{const list=make('ul','mobile-upcoming-list');for(const line of lines){const item=make('li'),place=make('span','',line.place);if(mode==='desktop')place.title=line.place;item.append(make('b','',line.when),make('strong','',line.value),place);if(line.possible)item.append(make('small','','Possibilidade · ainda sem confirmação'));list.append(item);}upcoming.append(list);}
     agenda.type='button';agenda.addEventListener('click',()=>document.querySelector('.view-nav>[data-open-view="agenda"]')?.click());upcoming.append(agenda);
    }
   }

@@ -496,12 +496,18 @@ const desktopHomeChecks=async(page,check,label,width)=>{
   const screen={left:0,top:0,right:innerWidth,bottom:innerHeight},blocks=['#mobile-due','#desktop-month','#mobile-upcoming'].map(one),text=selector=>one(selector)?.textContent.trim()||'';
   const heroBox=box(hero),sideBox=box(side),pad=parseFloat(getComputedStyle(hero).paddingRight);
   const facts=['.goal-ring','#hero-guaranteed','#hero-uncovered','#hero-goal-days','#hero-goal-deadline','#hero-pocket','#hero-confirmed'];
-  const ring=box(one('.goal-ring')),percent=one('#ring-percent'),range=document.createRange();range.selectNodeContents(percent);const number=range.getBoundingClientRect();
+  // The text itself, not its box: an amount on one line can run past the box of its heading.
+  const drawn=element=>{const range=document.createRange();range.selectNodeContents(element);return range.getBoundingClientRect();};
+  const ring=box(one('.goal-ring')),percent=one('#ring-percent'),amount=one('#hero-guaranteed'),total=one('#mobile-due .mobile-due-total'),pay=one('#mobile-due>.button');
+  // Also with a six-digit amount in the hero and in "A receber agora" (written for the measurement only, then put back).
+  const fits=()=>{const number=drawn(percent),sum=total&&visible(total)?drawn(total):null;return drawn(amount).right<=heroBox.right-pad+.5&&number.left>=ring.left&&number.right<=ring.right&&(!sum||sum.right<=box(pay).left-8&&sum.right<=box(one('#mobile-due')).right+.5);};
+  const swap=(element,text)=>{const before=element?.textContent;if(element)element.textContent=text;return ()=>{if(element)element.textContent=before;};};
+  const usual=fits(),undo=[swap(amount,'R$ 123.456,78'),swap(percent,'100,0%'),swap(total,'R$ 123.456,78')],large=fits();undo.forEach(back=>back());
   return {heroIn:wrap.contains(hero)&&hero.parentElement===wrap,sideRight:sideBox.left>=heroBox.right,level:Math.abs(sideBox.top-heroBox.top),
    stacked:blocks.every(Boolean)&&blocks.every(block=>block.parentElement===side)&&blocks.slice(1).every((block,index)=>box(block).top>=box(blocks[index]).bottom),
    firstScreen:blocks.concat([hero]).filter(visible).every(block=>within(box(block),screen)),
    facts:facts.filter(selector=>!(visible(one(selector))&&within(box(one(selector)),heroBox)&&within(box(one(selector)),screen))),
-   fit:box(one('#hero-guaranteed')).right<=heroBox.right-pad+.5&&number.left>=ring.left&&number.right<=ring.right,
+   fit:usual&&large,
    // Text of the first screen under the floating "Versão celular" button.
    covered:(()=>{const toggle=box(one('#display-mode-toggle'));return [...wrap.querySelectorAll('*')].filter(e=>visible(e)&&[...e.childNodes].some(n=>n.nodeType===3&&n.textContent.trim())&&__qa.overlaps(box(e),toggle)).map(e=>e.textContent.trim().slice(0,30));})(),
    gone:hero.contains(one('.command-sprint')),
@@ -521,7 +527,7 @@ const desktopHomeChecks=async(page,check,label,width)=>{
  check(home.firstScreen,`${label}: the overall goal and the three blocks on the right must fit the first screen`);
  check(home.covered.length===0,`${label}: the floating "Versão celular" button covers text of the first screen (${home.covered.join(' | ')})`);
  check(home.facts.length===0,`${label}: ring, amount, what is missing, days left, deadline, in the pocket and to receive must show in the hero, on the first screen (missing: ${home.facts.join(', ')})`);
- check(home.fit,`${label}: the amount and the percentage of the ring must fit the narrower hero`);
+ check(home.fit,`${label}: the amount and the percentage of the ring must fit the narrower hero, and the total of "A receber agora" must stay clear of its button, also with six digits`);
  check(!home.gone,`${label}: the month bar must leave the hero`);
  // With payments due, "A receber agora" does the job of the next action, which leaves the hero.
  check(home.next.hasDue&&!home.next.shown,`${label}: with payments due the next action must leave the hero (${JSON.stringify(home.next)})`);
@@ -556,9 +562,14 @@ const desktopHomeChecks=async(page,check,label,width)=>{
  check(back.due.total===home.due.total&&back.next.hasDue&&!back.next.shown,`${label}: "A receber agora" must come back with the payments due, and the next action leave the hero again (${JSON.stringify(back.next)})`);
  if(width>=1200){
   // Chat open beside the page: the hero numbers still fit, nothing is cut.
+  // At 1400 px, the narrowest window where the two columns stay beside the chat, too.
   await page.locator('#open-assistant').click();await page.waitForTimeout(100);
-  const open=await read();
-  check(open.fit&&open.facts.length===0&&open.page<=open.screen+1,`${label}: with the chat open the hero must still show everything, uncut (${JSON.stringify({fit:open.fit,facts:open.facts,page:open.page})})`);
+  for(const chatWidth of [width,1400]){
+   await page.setViewportSize({width:chatWidth,height:844});await settle();
+   const open=await read();
+   check(open.fit&&open.facts.length===0&&open.page<=open.screen+1,`${label}: with the chat open at ${chatWidth} px the hero must still show everything, uncut (${JSON.stringify({fit:open.fit,facts:open.facts,page:open.page})})`);
+  }
+  await page.setViewportSize({width,height:844});await settle();
   await page.locator('#close-assistant').click();
  }
  // Short laptop windows: the same first screen, tighter, still clear of the floating button; with and without payments due.

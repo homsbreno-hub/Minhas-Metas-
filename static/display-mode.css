@@ -553,6 +553,12 @@ html[data-display-mode="desktop"] #mobile-due>.section-title{grid-column:1/-1;ma
 html[data-display-mode="desktop"] .mobile-due-total{grid-column:1;font-size:28px;line-height:1.25;font-weight:800;letter-spacing:-1px;font-variant-numeric:tabular-nums;white-space:nowrap}
 html[data-display-mode="desktop"] .mobile-due-note{grid-column:1;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;margin:2px 0 0;font-size:13px;line-height:1.5;color:var(--color-muted)}
 html[data-display-mode="desktop"] #mobile-due>.button{grid-column:2;grid-row:2/span 2}
+/* Cartão estreito (coluna da direita em 1024 px ou com o chat aberto): o botão quebra em duas linhas e o total diminui, para um total de seis dígitos não correr por baixo do botão. Sem suporte a @container fica como acima. */
+html[data-display-mode="desktop"] #mobile-due{container-type:inline-size}
+@container (max-width:399px){
+html[data-display-mode="desktop"] #mobile-due>.button{max-width:120px;padding:6px 12px;white-space:normal;line-height:1.3}
+html[data-display-mode="desktop"] #mobile-due>.mobile-due-total{font-size:24px}
+}
 /* Meta do mês: o período e quanto falta, a barra, recebido e a receber e o ritmo, em cores de cartão claro. A frase que liga a meta do mês à meta geral fica no herói. */
 html[data-display-mode="desktop"] .desktop-month .command-sprint{max-width:none;margin:var(--space-2) 0 0;padding:0;border:0}
 html[data-display-mode="desktop"] .desktop-month .command-sprint>div:first-child{align-items:baseline;font-size:14px;margin-bottom:var(--space-2)}
