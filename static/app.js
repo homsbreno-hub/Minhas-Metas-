@@ -66,9 +66,10 @@ function syncCompanyOptions(){const select=$('filter-source'),selected=select.va
 function setDefaultFilters(){if($('filter-month'))$('filter-month').value='';$('filter-source').value='';$('filter-category').value='';$('filter-basis').value='payment';$('filter-from').value=state.goal_start;$('filter-to').value=state.deadline;$('filter-undated').checked=true;filterDirty=false;}
 function readFilters(){return {source:$('filter-source').value,income_category:$('filter-category').value,basis:$('filter-basis').value,from:$('filter-from').value,to:$('filter-to').value,include_undated:$('filter-undated').checked};}
 async function loadReport(filters){const sequence=++reportSequence;const button=$('apply-filters');button.disabled=true;$('report-error').hidden=true;text('filter-caption','Consultando seus lançamentos…');try{const result=MetaPresentation.report(state,filters);if(sequence!==reportSequence)return;incomeReport=result;activeFilters=result.filters;filterDirty=false;renderReport();}catch(error){if(sequence!==reportSequence)return;$('report-error').hidden=false;text('report-error',error.message);text('filter-caption',incomeReport?'Os resultados anteriores permanecem abaixo. Ajuste os filtros para tentar novamente.':'Não foi possível carregar a consulta.');throw error;}finally{if(sequence===reportSequence)button.disabled=false;}}
-function renderReport(){const report=incomeReport,t=report.totals,f=report.filters;text('report-received',cash(t.received_cents));text('report-pending',cash(t.pending_cents+t.scheduled_cents));text('report-total',cash(t.mapped_cents));text('filter-caption',(f.income_category?{salary:'Salário',project:'Projetos',freelance:'Freelances'}[f.income_category]:'Todos os tipos')+' · '+(f.source||'Todas as empresas')+' · '+(f.basis==='work'?'Data do trabalho':'Recebimento / previsão')+' · '+dateLabel(f.from)+' a '+dateLabel(f.to));
- const note=$('undated-note');note.hidden=report.undated.count===0;if(report.undated.count){const description=f.basis==='payment'?'dia exato de recebimento':'data do trabalho';note.textContent=cash(report.undated.mapped_cents)+' em '+report.undated.count+' lançamento(s) sem '+description+'. '+(f.include_undated?'Esses valores estão incluídos no acumulado desta consulta, sem atribuir um dia a eles.':'Esses valores estão fora deste recorte. Marque a opção acima para consultar também esse acumulado.');}
- const companies=$('company-results');companies.replaceChildren();if(!report.companies.length)companies.append(node('p','muted-note','Sem ganhos ou pagamentos programados neste filtro.'));for(const company of report.companies){const row=node('div','company-result');const title=node('div');title.append(node('strong','',company.source),node('small','',company.count+' '+(company.count===1?'lançamento':'lançamentos')));const values=node('div','company-values');values.append(node('small','','Recebido'),node('b','',cash(company.received_cents)));if(company.pending_cents+company.scheduled_cents)values.append(node('small','company-pending','A receber / agendado: '+cash(company.pending_cents+company.scheduled_cents)));row.append(title,values);companies.append(row);}renderLedger(report.rows);
+// Registros fica só com a lista (issue #29): os totais por empresa e período estão em "Meus trabalhos e ganhos" (earnings.js).
+function renderReport(){const report=incomeReport,f=report.filters;text('filter-caption',(f.income_category?{salary:'Salário',project:'Projetos',freelance:'Freelances'}[f.income_category]:'Todos os tipos')+' · '+(f.source||'Todas as empresas')+' · '+(f.basis==='work'?'Data do trabalho':'Recebimento / previsão')+' · '+dateLabel(f.from)+' a '+dateLabel(f.to));
+ const note=$('undated-note');note.hidden=report.undated.count===0;if(report.undated.count){const description=f.basis==='payment'?'dia exato de recebimento':'data do trabalho';note.textContent=cash(report.undated.mapped_cents)+' em '+report.undated.count+' lançamento(s) sem '+description+'. '+(f.include_undated?'Eles aparecem na lista abaixo, sem atribuir um dia a eles.':'Eles estão fora desta lista. Marque a opção acima para vê-los também.');}
+ renderLedger(report.rows);
 }
 $('income-filter-form').addEventListener('submit',async event=>{event.preventDefault();await loadReport(readFilters()).catch(()=>{});});
 $('income-filter-form').addEventListener('change',event=>{if(['filter-from','filter-to','filter-basis'].includes(event.target.id))$('filter-undated').checked=false;filterDirty=true;text('filter-caption','Filtros alterados. Clique em Aplicar filtros para atualizar.');$('report-error').hidden=true;});
@@ -170,7 +171,28 @@ function updateJobClient(){
  $('job-value-field').hidden=hourly;$('job-value').required=!hourly;$('job-hours-field').hidden=!hourly;$('job-hours').required=hourly;
  $('job-hours-toggle').hidden=!(client&&mode==='hourly'&&!commission);text('job-hours-toggle',jobByValue?'Informar as horas trabalhadas':'Informar o valor em reais');
  const delivery=category==='project'&&mode!=='hourly';text('job-label-text',delivery?'Entrega':'Descrição');$('job-label').placeholder=delivery?'Ex.: etapa 1 do site':category==='project'?'Ex.: horas de suporte':category==='salary'?'Ex.: salário de dezembro':'Ex.: evento de sábado';
- previewJobHours();
+ // Duração (issue #29): com as horas de um cliente por hora, as horas já são a duração; o campo some para não pedir duas vezes.
+ $('job-duration-field').hidden=hourly;
+ previewJobHours();suggestJobDate();
+}
+// Acordo do cliente (issue #29): o prazo habitual sugere a data prevista a partir do dia do trabalho e as observações aparecem.
+// A sugestão só preenche o campo enquanto a pessoa não mudou a data; ela confere e salva. Nada muda no que já foi lançado.
+function suggestJobDate(){
+ const line=$('job-agreement'),date=$('job-date'),place=$('job-category').value==='salary'?null:jobClient().place||null;
+ const days=Number.isInteger(place?.payment_days)?place.payment_days:null,notes=String(place?.agreement_notes||'').trim(),waits=$('job-status').value!=='payment',parts=[];
+ if(date.dataset.suggested==='true'&&date.dataset.userEdited!=='true'&&(!waits||days===null)){date.value=state.date;date.dataset.suggested='false';}
+ if(days!==null){
+  const suggested=waits&&date.dataset.userEdited!=='true'?MetaPresentation.agreementDueDate($('job-work-date').value||state.date,days):null;
+  if(suggested){date.value=suggested;date.dataset.suggested='true';}
+  parts.push(MetaPresentation.agreementLabel(days)+(suggested?'. Data prevista sugerida: '+dateLabel(suggested)+'; confira antes de salvar.':'.'));
+ }
+ if(notes)parts.push('Observações: '+notes);
+ line.hidden=!parts.length;line.textContent=parts.length?'Acordo: '+parts.join(' '):'';
+}
+function jobDetails(){
+ const service=$('job-service').value.trim(),duration=$('job-duration-field').hidden?'':$('job-duration').value.trim();
+ if(duration&&MetaPresentation.hoursMinutes(duration)===null)throw Error('Confira a duração: use 3:30 ou 3,5, de 1 minuto a 24 horas.');
+ return {...(service?{service}:{}),...(duration?{duration}:{})};
 }
 function previewJobHours(){
  const box=$('job-hours-preview');box.hidden=$('job-hours-field').hidden;if(box.hidden)return;
@@ -178,12 +200,13 @@ function previewJobHours(){
  box.textContent=!raw?'Escreva as horas como 3:30 ou 3,5.':minutes===null?'Confira as horas: use 3:30 ou 3,5, de 1 minuto a 24 horas.':!(rate>0)?'Informe o valor da hora para ver a conta.':MetaPresentation.hoursLabel(minutes)+' × '+cash(rate)+' = '+cash(MetaPresentation.hourlyCents(minutes,rate));
 }
 function openJob(category='freelance'){
- if(typeof category!=='string')category='freelance';$('job-form').reset();jobByValue=false;$('job-category').dataset.userEdited='false';$('job-work-date').dataset.userEdited='false';$('job-category').value=category;updateJobCategory();
+ if(typeof category!=='string')category='freelance';$('job-form').reset();jobByValue=false;$('job-category').dataset.userEdited='false';$('job-work-date').dataset.userEdited='false';$('job-date').dataset.userEdited='false';$('job-date').dataset.suggested='false';$('job-category').value=category;updateJobCategory();
+ const services=[...new Set(state.ledger.map(r=>r.service).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'pt-BR'));$('job-service-options').replaceChildren(...services.map(name=>{const option=node('option');option.value=name;return option;}));
  $('job-status').value='scheduled';text('job-date-label','Data prevista do pagamento');$('job-date').value=state.date;$('job-work-date').value=category==='freelance'?state.date:'';
  if(category==='salary')$('job-source').value='Felhen';fillJobClients(category);updateJobClient();$('job-dialog').showModal();
 }
 function jobPayload(){
- const category=$('job-category').value,payload={kind:$('job-status').value,income_category:category,label:$('job-label').value,date:$('job-date').value,work_date:$('job-work-date').value,notes:$('job-notes').value};
+ const category=$('job-category').value,payload={kind:$('job-status').value,income_category:category,label:$('job-label').value,date:$('job-date').value,work_date:$('job-work-date').value,notes:$('job-notes').value,...jobDetails()};
  if(category==='salary')return {...payload,source:$('job-source').value,amounts:[$('job-value').value]};
  const choice=jobClient(),mode=jobMode(choice);
  if(!choice.place&&!choice.legacy&&!choice.fresh)throw Error('Escolha o cliente ou toque em “+ Cliente novo”.');
@@ -197,7 +220,8 @@ function jobPayload(){
  }
  return {...payload,amounts:[$('job-value').value]};
 }
-$('job-work-date').addEventListener('input',()=>{$('job-work-date').dataset.userEdited='true';});
+$('job-work-date').addEventListener('input',()=>{$('job-work-date').dataset.userEdited='true';suggestJobDate();});
+$('job-date').addEventListener('input',()=>{$('job-date').dataset.userEdited='true';});
 $('job-category').addEventListener('change',()=>{$('job-category').dataset.userEdited='true';updateJobCategory();if($('job-category').value!=='freelance'&&$('job-work-date').dataset.userEdited!=='true')$('job-work-date').value='';jobByValue=false;fillJobClients($('job-category').value);updateJobClient();});
 $('job-client').addEventListener('change',()=>{const choice=jobClient();for(const input of document.querySelectorAll('input[name="job-mode"]'))input.checked=false;$('job-varies').checked=false;$('job-rate').value='';jobByValue=false;
  // Valor fixo combinado: já vem preenchido e pode ser editado.
@@ -208,7 +232,7 @@ $('job-source').addEventListener('input',()=>{if($('job-client').value==='new')u
 $('job-hours-toggle').addEventListener('click',()=>{jobByValue=!jobByValue;updateJobClient();(jobByValue?$('job-value'):$('job-hours')).focus();});
 $('job-source').addEventListener('change',()=>{const known=MetaPresentation.incomeCategory({source:$('job-source').value});if(known!=='freelance'&&known!==$('job-category').value&&$('job-category').dataset.userEdited!=='true'){const fresh=$('job-client').value==='new';$('job-category').value=known;if($('job-work-date').dataset.userEdited!=='true')$('job-work-date').value='';updateJobCategory();fillJobClients(known);if(fresh&&known!=='salary')$('job-client').value='new';updateJobClient();}});
 $('new-job').addEventListener('click',openJob);$('schedule-job').addEventListener('click',openJob);
-$('job-status').addEventListener('change',()=>text('job-date-label',$('job-status').value==='payment'?'Data em que recebeu':'Data prevista do pagamento'));
+$('job-status').addEventListener('change',()=>{text('job-date-label',$('job-status').value==='payment'?'Data em que recebeu':'Data prevista do pagamento');suggestJobDate();});
 $('job-form').addEventListener('submit',async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{await directAction(jobPayload());$('job-dialog').close();$('job-form').reset();}catch(err){toast(err.message,true);}finally{b.disabled=false;}});
 $('shift-button').addEventListener('click',()=>{const close=!!state.active_shift;for(const id of ['shift-dialog-title','shift-submit'])text(id,close?'Encerrar turno':'Iniciar turno');text('shift-time-label',close?'Hora real da saída':'Hora que começa a contar');$('shift-location-fields').hidden=close;$('expected-end-field').hidden=close;$('shift-date').value=state.date;$('shift-time').value=new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',timeZone:'America/Sao_Paulo'});updateShiftPlace();$('shift-dialog').showModal();});
 $('shift-place').addEventListener('change',updateShiftPlace);

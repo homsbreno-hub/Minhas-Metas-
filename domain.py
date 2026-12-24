@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 from calculations import calendar_progress, goal_totals, shift_amounts, commission_divisor, income_category, hours_minutes, INCOME_CATEGORIES
 import chat_rules
 import clients
+import earnings
 
 TZ = ZoneInfo("America/Sao_Paulo")
 OPENING_VISIBLE = timedelta(hours=10)  # por quanto tempo a conversa de abertura do dia aparece no chat
@@ -73,7 +74,7 @@ from monthly_goals import MonthlyGoals, monthly_state
 from general_goals import GeneralGoals, GeneralGoalError, general_state, goal_list, current_goal
 
 
-class Store(Operations, MonthlyGoals, GeneralGoals):
+class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
     def __init__(self, folder, config):
         self.folder = Path(folder)
         self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -132,6 +133,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             """)
         # Antes de qualquer outra gravação: backup, coluna de tipo do cliente e tabela de condições (ver clients.migrate).
         clients.migrate(self, existed)
+        # Issue #29: serviço e duração dos lançamentos novos e acordo por cliente, também com backup antes (ver earnings.migrate).
+        earnings.migrate(self, existed)
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             # Colunas sempre nomeadas: a tabela pode ter colunas a mais conforme a idade da base.
@@ -201,6 +204,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             pending_proposals = [{**json.loads(r["payload"]),"id":r["id"],"status":r["status"],"revision":proposal_versions.get(r['id'],0)} for r in db.execute("SELECT * FROM proposals WHERE status='pending'")]
             seed_rows = {f"seed:{i}": row for i, row in enumerate(self.config["seed"])}
             shift_rows = {r["id"]: dict(r) for r in db.execute("SELECT * FROM shifts")}
+            # Issue #29: serviço ou projeto, duração conhecida e cliente de cada lançamento; acordo de cada cliente.
+            details, terms, agreements = earnings.read_extras(db)
             for row in ledger:
                 row['income_category'] = income_category({**row,**({'income_category':categories[row['id']]} if row['id'] in categories else {})})
                 seed = seed_rows.get(row["request_key"], {})
@@ -214,6 +219,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 row['notes'] = notes.get(row['id'],'')
                 row["status"] = version.get("status_override") or row["status"]
                 row["received_date_exact"] = bool(version["exact_date"]) if version.get("exact_date") is not None else not (seed.get("status") == "received")
+                earnings.enrich_entry(row, details, terms)
             # Agenda que ainda espera o trabalho mostra o valor e a previsão do lançamento agendado dela: editados ou
             # remarcados pela lista, são esses que valem, e é deles que a edição da agenda parte.
             booked = {row["id"]: row for row in ledger if row["status"] == "scheduled"}
@@ -239,7 +245,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             opened = db.execute("SELECT * FROM shifts WHERE status='open'").fetchone()
             active = self.shift_summary(db, opened) if opened else None
             # Base ainda não migrada (só a leitura pública abre assim): todo local é freelance, como sempre foi.
-            workplaces = [{**dict(r), "category": clients.place_category(r)} for r in db.execute("SELECT * FROM workplaces ORDER BY name")]
+            workplaces = [{**dict(r), "category": clients.place_category(r), **earnings.agreement_fields(r, agreements)} for r in db.execute("SELECT * FROM workplaces ORDER BY name")]
             if active:
                 # Tipo do contador aberto: projeto por hora ou freelance (local apagado conta como freelance, como sempre).
                 active["category"] = next((p["category"] for p in workplaces if p["id"] == active["workplace_id"]), "freelance")
@@ -523,6 +529,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             # Horas trabalhadas (cliente por hora): conferidas aqui; o valor é calculado na confirmação.
             if payload['kind'] not in ('payment', 'pending', 'scheduled'): raise ValueError('Horas só valem em um lançamento de freelance ou projeto.')
             hours_minutes(payload['hours'])
+        self._check_details(payload)
         if 'new_workplace' in payload:
             # Cliente novo de freelance ou projeto: só é cadastrado junto com o lançamento, na confirmação.
             place=payload['new_workplace']
@@ -894,9 +901,27 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 if terms_place:
                     # Condições deste lançamento novo: cliente, forma de pagamento e valor da época e, quando houver, as horas.
                     clients.record_terms(db, entry_id, terms_place, minutes)
+                # Issue #29: serviço ou projeto e duração informados (opcionais). As horas de cliente por hora já são a duração.
+                self._check_details(a)
+                earnings.record_details(db, entry_id, earnings.clean_service(a.get('service')), earnings.clean_duration(a.get('duration')), proposal_id)
             db.execute("UPDATE proposals SET status='applied' WHERE id=?", (proposal_id,))
         self.message("assistant", result)
         return result
+
+    @staticmethod
+    def _check_details(payload):
+        """Serviço ou projeto e duração (issue #29): opcionais, só em lançamento de valor, e a duração uma vez só."""
+        service, duration = payload.get('service'), payload.get('duration')
+        filled = lambda value: value is not None and not (isinstance(value, str) and not value.strip())
+        if not filled(service) and not filled(duration):
+            return
+        if payload.get('kind') not in ('payment', 'pending', 'scheduled'):
+            raise ValueError('Serviço e duração só valem em um lançamento de valor.')
+        earnings.clean_service(service)
+        if filled(duration):
+            earnings.clean_duration(duration)
+            if payload.get('hours') not in (None, ''):
+                raise ValueError('Informe o tempo uma vez só: as horas trabalhadas já são a duração deste lançamento.')
 
     @staticmethod
     def _chosen_place(db, payload):
@@ -951,7 +976,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             return bool(row)
 
     def edit_proposal(self,ident,changes,expected_revision=None):
-        allowed={'amounts','source','label','date','work_date','workplace_id','start_time','end_time','fixed_amount','expected_end','income_category','hours'}
+        allowed={'amounts','source','label','date','work_date','workplace_id','start_time','end_time','fixed_amount','expected_end','income_category','hours','service','duration'}
         if not isinstance(changes,dict) or not set(changes)<=allowed: raise ValueError('Campos de revisão inválidos.')
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -982,6 +1007,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             for field in ('start_time','end_time','expected_end'):
                 if changes.get(field): local_time(draft.get('date') or today(),changes[field])
             if changes.get('fixed_amount'): money(changes['fixed_amount'])
+            if {'service','duration','hours'}&set(changes): self._check_details(draft)
             if changes.get('hours') not in (None,''):
                 # Horas novas: o valor mostrado no cartão acompanha, pela forma de pagamento do cliente (a conta final é na confirmação).
                 minutes=hours_minutes(changes['hours'])
@@ -1083,7 +1109,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
     def export(self):
         with self.connection() as db:
             result = {"version": 2, "exported_at": datetime.now(TZ).isoformat(), "config": {**self.config, **self.goal_period()},
-                    "tables": {name: [dict(r) for r in db.execute(f"SELECT * FROM {name}")] for name in ("meta", "ledger", "shifts", "tickets", "photos", "messages", "proposals", "payment_checks", "workplaces", "job_dates", "entry_versions", "entry_notes", "action_events", "agenda", "shift_settlements", "shift_agenda", "proposal_versions", "ticket_cancellations", "entry_terms")}}
+                    "tables": {name: [dict(r) for r in db.execute(f"SELECT * FROM {name}")] for name in ("meta", "ledger", "shifts", "tickets", "photos", "messages", "proposals", "payment_checks", "workplaces", "job_dates", "entry_versions", "entry_notes", "action_events", "agenda", "shift_settlements", "shift_agenda", "proposal_versions", "ticket_cancellations", "entry_terms", "entry_details", "client_agreements")}}
             result["config"]["monthly_goals"] = {**self.config["monthly_goals"],**{r["key"].split(":",1)[1]:int(r["value"]) for r in result["tables"]["meta"] if r["key"].startswith("monthly_goal:")}}
             overrides = {r["entry_id"]:r["status_override"] for r in result["tables"]["entry_versions"] if r["status_override"]}
             for row in result["tables"]["ledger"]:

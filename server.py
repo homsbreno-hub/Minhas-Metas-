@@ -25,6 +25,7 @@ from operations import ActionValidationError, place_key
 from calculations import income_category
 from ai_agent import AnswerRefused, LocalAgent, SCHEMA, checked_answer, memory, photo_paths
 import chat_rules
+import xlsx
 
 ROOT = Path(__file__).resolve().parent
 CONFIG = json.loads((ROOT / "config.json").read_text())
@@ -263,7 +264,7 @@ class Handler(BaseHTTPRequestHandler):
                 row = db.execute("SELECT * FROM photos WHERE id=?", (path.rsplit("/", 1)[-1],)).fetchone()
             if row:
                 return self.respond((store.folder / "photos" / row["filename"]).read_bytes(), content_type=row["mime"])
-        allowed_files = {"/monthly.js": "monthly.js", "/general.js": "general.js", "/display-mode.js": "display-mode.js", "/display-mode.css": "display-mode.css", "/": "index.html", "/style.css": "style.css", "/tokens.css": "tokens.css", "/presentation.js": "presentation.js", "/app.js": "app.js", "/central.js":"central.js", "/experience.js":"experience.js", "/experience.css":"experience.css", "/insights.js":"insights.js", "/work.js":"work.js", "/analysis.js":"analysis.js", "/assistant.js":"assistant.js", "/emotion.js":"emotion.js", "/lion.svg": "lion.svg", "/lion-real.png": "lion-real.png"}
+        allowed_files = {"/monthly.js": "monthly.js", "/general.js": "general.js", "/display-mode.js": "display-mode.js", "/display-mode.css": "display-mode.css", "/": "index.html", "/style.css": "style.css", "/tokens.css": "tokens.css", "/presentation.js": "presentation.js", "/app.js": "app.js", "/central.js":"central.js", "/experience.js":"experience.js", "/experience.css":"experience.css", "/insights.js":"insights.js", "/work.js":"work.js", "/analysis.js":"analysis.js", "/assistant.js":"assistant.js", "/emotion.js":"emotion.js", "/earnings.js":"earnings.js", "/earnings.css":"earnings.css", "/lion.svg": "lion.svg", "/lion-real.png": "lion-real.png"}
         if path in allowed_files:
             file = ROOT / "static" / allowed_files[path]
             return self.respond(file.read_bytes(), content_type=mimetypes.guess_type(file.name)[0] or "application/octet-stream")
@@ -348,6 +349,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond({**result, "state":store.snapshot()})
         if path == "/api/report":
             return self.respond(store.report(a))
+        if path == "/api/earnings":
+            # Meus trabalhos e ganhos (issue #29): só leitura. A planilha usa a mesma consulta, com os mesmos filtros.
+            return self.respond(store.earnings_report(a))
+        if path == "/api/earnings/xlsx":
+            name, data, _ = store.earnings_spreadsheet(a)
+            return self.respond(data, content_type=xlsx.MIME, extra={"Content-Disposition": f'attachment; filename="{name}"'})
+        if path == "/api/client-agreement":
+            return self.respond({**store.edit_agreement(a), "state": store.snapshot()})
         if path == "/api/goal-start":
             return self.respond(store.update_goal_start(a["date"], a.get("estimated", False)))
         if path == "/api/workplaces":

@@ -6,6 +6,8 @@ import unicodedata
 import uuid
 from datetime import datetime, timedelta
 
+import earnings
+
 REUSED_KEY='Este identificador de ação já foi usado em outra solicitação. Atualize a página e confira os registros antes de repetir.'
 
 
@@ -372,6 +374,9 @@ class Operations:
                 if before['date']>today(): raise ActionValidationError('O trabalho ainda está no futuro.')
                 place=db.execute('SELECT * FROM workplaces WHERE id=?',(a.get('workplace_id') or before.get('workplace_id'),)).fetchone()
                 if not place: raise ActionValidationError('Selecione o local trabalhado.')
+                # Issue #29: serviço ou projeto e duração do trabalho (opcionais). Por hora, a duração é a chegada até a saída.
+                try: service=earnings.clean_service(a.get('service'));worked=earnings.clean_duration(a.get('duration'))
+                except ValueError as error: raise ActionValidationError(str(error)) from None
                 if place['mode']=='hourly':
                     start=local_time(before['date'],a.get('start_time'));end=local_time(before['date'],a.get('end_time'))
                     if end<=start: end+=timedelta(days=1)
@@ -380,6 +385,7 @@ class Operations:
                     closed=money(a['closed_total']) if a.get('closed_total') else 0
                     if closed and place['id']!='rt166': raise ActionValidationError('Comissão exclusiva da RT166.')
                     value=shift_amounts(minutes,place['amount_cents'],0,closed,commission_divisor(place['id'],before['date'],place['commission_divisor']))['total_cents']
+                    worked=minutes
                 else: value=money(a.get('amount'))
                 duplicate=db.execute("SELECT l.* FROM ledger l LEFT JOIN job_dates j ON j.entry_id=l.id LEFT JOIN shifts s ON s.id=l.shift_id WHERE l.source=? AND l.id!=? AND (j.work_on=? OR substr(s.started_at,1,10)=?)",(place['name'],before.get('entry_id',''),before['date'],before['date'])).fetchall()
                 if any(self._effective_entry(db,r)['status']!='cancelled' for r in duplicate): raise ActionValidationError('Já existe um lançamento deste local nesta data. Confira os registros antes de repetir o turno.')
@@ -392,6 +398,7 @@ class Operations:
                 else:
                     db.execute('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)',(ident,place['name'],'Trabalho de '+before['date'],value,'pending',None,due,None,datetime.now(TZ).isoformat(),key))
                     db.execute('INSERT INTO job_dates VALUES(?,?)',(ident,before['date']))
+                earnings.record_details(db,ident,service,worked,key)
                 after.update(state='worked',entry_id=ident,place=place['name'],workplace_id=place['id'])
             else: raise ActionValidationError('Ação da agenda não reconhecida.')
             revision=row['revision']+1
@@ -437,6 +444,8 @@ class Operations:
             db.execute('UPDATE agenda SET payload=?,revision=revision+1 WHERE id=?',(json.dumps(restored),row['id']))
             result=self._record_change(db,'agenda',row['id'],after,restored,row['revision']+1,a['request_key'])
         db.execute('UPDATE action_events SET undone=1 WHERE id IN (?,?)',(event['id'],result['event_id']))
+        # Serviço e duração gravados pela ação desfeita saem com ela (issue #29).
+        earnings.forget_details(db,event['request_key'])
         # O cliente criado junto sai com o lançamento, ou fica (já em uso) e a resposta diz qual dos dois.
         return {'undone':True,**({removed[0]+'_workplace':removed[1]} if removed else {})}
 
@@ -470,6 +479,9 @@ class Operations:
         if db.execute('SELECT 1 FROM entry_terms WHERE workplace_id=? AND entry_id!=? LIMIT 1',(place['id'],entry_id)).fetchone(): return kept
         # As condições do lançamento desfeito apontam para o cliente criado junto: saem com ele.
         db.execute('DELETE FROM entry_terms WHERE entry_id=? AND workplace_id=?',(entry_id,place['id']))
+        # Acordo salvo nesse meio tempo (issue #29) é do cliente que sai: sai junto.
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='client_agreements'").fetchone():
+            db.execute('DELETE FROM client_agreements WHERE workplace_id=?',(place['id'],))
         db.execute('DELETE FROM workplaces WHERE id=?',(place['id'],))
         return ('removed',place['name'])
 

@@ -183,7 +183,8 @@ class ClientsMigrationTest(unittest.TestCase):
 
         after = dump(self.db_path)
         added = sorted(set(after.pop('meta')) - set(before['meta']))
-        self.assertEqual(added, [('schema_clientes', '1')], 'só a marca da migração entra em meta')
+        # A migração da issue #29 (earnings.migrate) roda na mesma abertura e deixa a marca dela também.
+        self.assertEqual(added, [('schema_clientes', '1'), ('schema_trabalhos', '1')], 'só as marcas das migrações entram em meta')
         self.assertEqual(after, {k: v for k, v in before.items() if k != 'meta'}, 'nenhuma linha financeira mudou')
         self.assertEqual(schema_of(self.db_path), ({'id', 'name', 'mode', 'amount_cents', 'commission_divisor', 'category'}, True))
         with store.connection() as db:

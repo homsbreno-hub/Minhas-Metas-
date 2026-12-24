@@ -1,7 +1,8 @@
 /* Shared synthetic fixture and read-only server for the optional browser checks.
  * Synthetic data only; no production connection, credentials or mutations: every
  * non-GET request is counted in writes() and answered with 405, except the day opening
- * (POST /api/day-open), which every load asks for and which is counted in dayOpenings().
+ * (POST /api/day-open), which every load asks for and which is counted in dayOpenings(), and the query of
+ * "Meus trabalhos e ganhos" (POST /api/earnings, read only), answered with the report of the initial filters.
  * The data is deliberately heavy: long company names, three pending receipts, an
  * assistant proposal, a "possible" agenda entry, past months and a 5-digit value. */
 const {spawnSync,execFileSync}=require('node:child_process');
@@ -38,12 +39,15 @@ with tempfile.TemporaryDirectory() as d, patch('domain.today',return_value='${FI
  s.message('user','Recebi 455,50 do Bar Exemplo no sabado');s.message('assistant','Confira os dados do lancamento antes de confirmar. Nada foi gravado ainda.')
  pid=s.proposal(dict(kind='pending',income_category='freelance',source='Bar Exemplo',label='Turno de sexta',amounts=['320,00'],date='2026-12-15',work_date='2026-12-11'));s.message('assistant','Confira os dados do lancamento.',proposal_id=pid,request_key='proposal:'+pid)
  data=s.snapshot('${FIXTURE_DATE}');data.update(ai_available=False,ai_connected=False,ai_backend='rules',ai_status='offline')
- print(json.dumps(data))
+ # Consulta de "Meus trabalhos e ganhos" (issue #29) com os filtros iniciais da tela, em horário fixo: é uma leitura.
+ earnings=s.earnings_report({},'${FIXTURE_DATE}');earnings['generated_at']='${FIXTURE_DATE}T15:00-03:00'
+ print(json.dumps({'state':data,'earnings':earnings}))
 `;
+let earningsReport=null;
 function buildState(){
  const generated=spawnSync('python3',['-c',PYTHON],{cwd:root,encoding:'utf8'});
  if(generated.status!==0)throw Error('fixture: '+generated.stderr);
- const state=JSON.parse(generated.stdout);
+ const {state,earnings}=JSON.parse(generated.stdout);earningsReport=earnings;
  for(const message of state.messages||[])message.created_at=FIXTURE_DATE+'T10:00:00-03:00'; // fixed time: reproducible screenshots
  return state;
 }
@@ -57,11 +61,13 @@ function startServer(state,ref){
   if(!fromRef.has(name)){let body=null;try{body=execFileSync('git',['show',`${ref}:static/${name}`],{cwd:root,stdio:['ignore','pipe','ignore'],maxBuffer:64*1024*1024});}catch{}fromRef.set(name,body);}
   return fromRef.get(name);
  };
- let dayOpenings=0,openingFirst=false;
+ let dayOpenings=0,openingFirst=false,earningsQueries=0;
  const server=http.createServer((req,res)=>{
   // A abertura do dia é pedida a cada carregamento do painel: não é um lançamento. O servidor de mentira diz que não é o
   // primeiro acesso, a não ser enquanto setOpeningFirst(true) vale (caso que testa a abertura). Qualquer outro envio continua contando como escrita.
   if(req.method==='POST'&&req.url.split('?')[0]==='/api/day-open'){dayOpenings++;res.setHeader('Content-Type','application/json');res.end(JSON.stringify(openingFirst?{ok:true,first:true,greeting:'Bom dia, Pessoa de teste!',text:'Bom dia, Pessoa de teste!\nVamos fazer algum registro hoje ou veio só conferir?',options:[]}:{ok:true,first:false}));return;}
+  // "Meus trabalhos e ganhos" consulta por POST, mas só lê: responde a consulta pronta da base fictícia, sem contar como escrita.
+  if(req.method==='POST'&&req.url.split('?')[0]==='/api/earnings'&&earningsReport){earningsQueries++;res.setHeader('Content-Type','application/json');res.end(JSON.stringify(earningsReport));return;}
   if(req.method!=='GET'){writes++;res.writeHead(405);res.end();return;}
   if(req.url.startsWith('/api/history')){res.setHeader('Content-Type','application/json');res.end(JSON.stringify({mensagens:[]}));return;}
   if(req.url.startsWith('/api/')){res.setHeader('Content-Type','application/json');res.end(JSON.stringify(state));return;}
@@ -72,6 +78,6 @@ function startServer(state,ref){
   if(name==='index.html')body=body.toString().replace('</head>','<link rel="stylesheet" href="/cloud.css"><script src="/cloud.js" defer></script></head>');
   res.setHeader('Content-Type',({'.html':'text/html','.js':'text/javascript','.css':'text/css','.png':'image/png'})[path.extname(name)]||'application/octet-stream');res.end(body);
  });
- return new Promise(resolve=>server.listen(0,'127.0.0.1',()=>resolve({origin:`http://127.0.0.1:${server.address().port}`,writes:()=>writes,dayOpenings:()=>dayOpenings,setOpeningFirst:value=>{openingFirst=!!value;},close:()=>server.close()})));
+ return new Promise(resolve=>server.listen(0,'127.0.0.1',()=>resolve({origin:`http://127.0.0.1:${server.address().port}`,writes:()=>writes,dayOpenings:()=>dayOpenings,earningsQueries:()=>earningsQueries,setOpeningFirst:value=>{openingFirst=!!value;},close:()=>server.close()})));
 }
 module.exports={root,LONG_PLACE,FIXTURE_DATE,buildState,startServer};
