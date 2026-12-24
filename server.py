@@ -10,7 +10,6 @@ import os
 import re
 import sqlite3
 import threading
-import time
 import urllib.error
 import urllib.request
 import uuid
@@ -24,7 +23,7 @@ from general_goals import GeneralGoalError
 from domain import Store, TZ, brl, money, today
 from operations import ActionValidationError, place_key
 from calculations import income_category
-from ai_agent import LocalAgent, SCHEMA, memory, photo_paths, validate_answer
+from ai_agent import AnswerRefused, LocalAgent, SCHEMA, checked_answer, memory, photo_paths
 import chat_rules
 
 ROOT = Path(__file__).resolve().parent
@@ -111,8 +110,9 @@ def offline(text, state, photo_ids):
 
 AI_FAILED_NOTE = "A IA não respondeu agora; respondi só com as regras."
 STALE_DRAFT_NOTE = "Deixei de lado o registro incompleto que estava parado há mais de 30 minutos."
-# Reenvio da mesma mensagem enquanto outro processo ainda a responde: espera até a reserva dele expirar (domain.CHAT_RESERVATION).
-CHAT_WAIT_SECONDS = 130
+# Reenvio da mesma mensagem enquanto ela ainda é respondida (neste ou em outro processo): resposta imediata, sem esperar.
+# Uma reserva deixada por um processo que morreu deixa de valer em domain.CHAT_RESERVATION.
+CHAT_BUSY = "Essa mensagem ainda está sendo respondida. Aguarde alguns segundos; se a resposta não aparecer, envie de novo."
 
 
 class ChatAnswer(tuple):
@@ -153,9 +153,16 @@ def ask_model(text, state, photo_ids, store, agent=None, draft=None):
         return (*offline(text, state, photo_ids), "rules", draft)
     if rules is None:
         # Com fotos, o fluxo é o de sempre: um erro da IA chega à tela e o rascunho não muda.
-        return (*consult_ai(ai, text, state, photo_ids, paths, store, agent, key, model), draft)
+        try:
+            return (*consult_ai(ai, text, state, photo_ids, paths, store, agent, key, model), draft)
+        except AnswerRefused as refused:
+            raise ValueError(str(refused)) from None  # mesmo texto, como ValueError comum: a hospedagem o mostra na tela
     try:
         return (*consult_ai(ai, text, state, photo_ids, paths, store, agent, key, model), rules["draft"])
+    except AnswerRefused as refused:
+        # A IA respondeu, mas faltou um dado (a data, a origem, o dia do trabalho): a pergunta dela chega à conversa,
+        # sem cartão, e a IA não é marcada como falha. A próxima mensagem volta a ela com a conversa recente.
+        return ChatAnswer.of(chat_rules._clip(str(refused)), None, ai, rules["draft"])
     except (ValueError, OSError):
         # Só texto: se a IA falhar, a pessoa recebe a ajuda das regras em vez de um erro, com o aviso de que a IA não respondeu.
         # O estado do agente passa a mostrar a falha, para uma integração quebrada não ficar invisível.
@@ -166,11 +173,15 @@ def ask_model(text, state, photo_ids, store, agent=None, draft=None):
 
 
 def consult_ai(ai, text, state, photo_ids, paths, store, agent, key, model):
-    """Consulta o agente local ou a OpenAI. Devolve (resposta, proposta, modo)."""
+    """Consulta o agente local ou a OpenAI. Devolve (resposta, proposta, modo).
+
+    Falha de transporte ou de leitura levanta ValueError e marca a IA como falha (quem marca é ask_model ou o agente);
+    resposta lida mas recusada na conferência levanta AnswerRefused e conta como resposta da IA.
+    """
     if ai == "codex":
         prompt = MODEL_RULES + "\n" + memory(ROOT, store, state, text)
         answer = agent.ask(prompt, paths, store)
-        reply, proposal = validate_answer(answer, state, photo_ids)
+        reply, proposal = checked_answer(answer, state, photo_ids)
         return reply, proposal, "codex"
     content = [{"type": "input_text", "text": memory(ROOT, store, state, text)}]
     with store.connection() as db:
@@ -190,14 +201,15 @@ def consult_ai(ai, text, state, photo_ids, paths, store, agent, key, model):
             result = json.load(response)
         output = "".join(c.get("text", "") for item in result.get("output", []) if item.get("type") == "message" for c in item.get("content", []) if c.get("type") == "output_text")
         answer = json.loads(output)
-        reply, proposal = validate_answer(answer, state, photo_ids)
-        if agent:
-            agent.last_success, agent.failed = datetime.now(TZ).isoformat(), False
-        return reply, proposal, "openai"
     except urllib.error.HTTPError as error:
         raise ValueError("A leitura pela IA não respondeu. Confira a configuração da integração e tente novamente; nenhum lançamento foi criado.") from None
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, KeyError, TypeError):
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, KeyError, TypeError, AttributeError):
         raise ValueError("Não consegui interpretar a resposta da IA. A foto continua guardada; você pode informar os valores manualmente.") from None
+    # A IA respondeu: a integração funciona, mesmo que a resposta seja recusada na conferência logo abaixo.
+    if agent:
+        agent.last_success, agent.failed = datetime.now(TZ).isoformat(), False
+    reply, proposal = checked_answer(answer, state, photo_ids)
+    return reply, proposal, "openai"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -369,14 +381,18 @@ class Handler(BaseHTTPRequestHandler):
             request_key = str(a.get("request_key", ""))[:100]
             if not request_key or not (text or photos) or not isinstance(photos, list) or len(photos) > 5:
                 raise ValueError("Envie uma mensagem ou até cinco fotos.")
+            # A reserva no banco vale para todos os processos; a trava em memória, só para este. O reenvio de uma mensagem
+            # que ainda está sendo respondida, aqui ou em outro processo, recebe a resposta na hora (409, "tente de novo"),
+            # sem dormir no pedido nem esperar a trava. A consulta antes da trava é só leitura; a reserva é feita dentro dela,
+            # na hora de processar, para não envelhecer enquanto a mensagem espera a vez. Já respondida, é repetição.
+            answers = {"done": ({"ok": True, "repeated": True}, 200), "busy": ({"error": CHAT_BUSY}, 409)}
+            early = store.chat_request_state(request_key)
+            if early in answers:
+                return self.respond(*answers[early])
             with self.server.chat_lock:
-                # A trava em memória vale só neste processo. A reserva no banco cobre o reenvio que cai em outro processo:
-                # ele espera o primeiro terminar e responde como repetição, sem gerar outro cartão.
-                waited = time.monotonic() + CHAT_WAIT_SECONDS
-                while (reserved := store.reserve_chat_request(request_key)) == "busy" and time.monotonic() < waited:
-                    time.sleep(0.25)
-                if reserved != "reserved":
-                    return self.respond({"ok": True, "repeated": True})
+                reserved = store.reserve_chat_request(request_key)
+                if reserved in answers:
+                    return self.respond(*answers[reserved])
                 try:
                     return self.chat_reply(store, text, photos, request_key)
                 finally:

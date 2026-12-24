@@ -16,7 +16,19 @@
     if(String(entry.source||'').toLowerCase().replace(/[^a-z0-9]/g,'')==='neteasy')return 'project';
     return 'freelance';
   };
+  // Mesma chave de local do servidor (operations.place_key): sem maiúsculas, acentos nem espaços extras.
+  const placeKey=name=>String(name||'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().split(/\s+/).filter(Boolean).join(' ');
   const isFreelance=entry=>incomeCategory(entry)==='freelance';
+  // Tipo de renda que o painel supõe para uma origem digitada: o do lançamento ativo mais recente dessa empresa;
+  // sem histórico, a regra fixa (Felhen salário, NetEasy projeto, os demais freelance).
+  const sourceCategory=(source,state)=>{
+    const key=placeKey(source),ledger=state&&Array.isArray(state.ledger)?state.ledger:[];
+    const known=ledger.filter(r=>r&&r.status!=='cancelled'&&placeKey(r.source)===key&&['salary','project','freelance'].includes(r.income_category));
+    if(known.length)return known[known.length-1].income_category;
+    // Sem histórico, um cliente cadastrado diz o próprio tipo (issue #34): projeto ou freelance.
+    const place=(state&&Array.isArray(state.workplaces)?state.workplaces:[]).find(w=>placeKey(w.name)===key);
+    return place&&place.category==='project'?'project':incomeCategory({source});
+  };
   const categoryLabel=entry=>({salary:'Salário',project:'Projeto',freelance:'Freelance'})[incomeCategory(entry)];
   const commissionDivisor=(place,date)=>place.id==='rt166'?(date>='2026-11-13'?33:11):place.commission_divisor;
   const commissionFormula=divisor=>divisor===33?'÷ 11 ÷ 3':divisor?'÷ '+divisor:'sem comissão';
@@ -85,7 +97,7 @@
     const minutes=p.hours?hoursMinutes(p.hours):null;if(minutes)parts[2]+=' ('+hoursLabel(minutes)+')';  // horas de cliente por hora (issue #34)
     if(p.kind==='payment')parts.push('em '+day(p.date));
     else{if(p.work_date)parts.push('trabalho em '+day(p.work_date));parts.push('pagamento previsto para '+day(p.date));}
-    const place=p.new_workplace,known=places.some(w=>String(w.name||'').trim().toLowerCase()===source.toLowerCase());
+    const place=p.new_workplace,known=places.some(w=>placeKey(w.name)===placeKey(source));
     // Freelance cadastra um local; projeto, um cliente (issue #34). O valor fixo de projeto é por entrega.
     if(place&&typeof place==='object'&&(category==='freelance'||category==='project')&&!known){const rate=moneyCents(place.amount||''),project=category==='project';parts.push((project?'cliente novo: ':'local novo: ')+(place.mode==='hourly'&&rate?brl(rate)+' por hora':rate?'valor fixo de '+brl(rate)+(project?' por entrega':''):'valor a combinar'));}
     const label=String(p.label||'').trim().replace(/\s+/g,' ');
@@ -166,7 +178,7 @@
     const companies=sources.filter(s=>rows.some(r=>r.source===s)).map(source=>({source,...totals(rows.filter(r=>r.source===source))})).sort((a,b)=>b.received_cents-a.received_cents||b.mapped_cents-a.mapped_cents||a.source.localeCompare(b.source));
     return {filters:f,sources,rows,totals:totals(rows),undated:totals(unknown),companies};
   };
-  const api={clientCategory,clientPayLabel,usesCounter,hoursMinutes,hoursLabel,hourlyCents,moneyCents,isFixedIncome,incomeCategory,isFreelance,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,agendaAwaitsShift,agendaListed,shiftJob,shiftJobCents,cancelProposalView,quickReplies,dayOpeningPlan,dayOpeningDue,chatSignature,guidedSummary,recalculate,report};
+  const api={clientCategory,clientPayLabel,usesCounter,hoursMinutes,hoursLabel,hourlyCents,moneyCents,placeKey,sourceCategory,isFixedIncome,incomeCategory,isFreelance,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,agendaAwaitsShift,agendaListed,shiftJob,shiftJobCents,cancelProposalView,quickReplies,dayOpeningPlan,dayOpeningDue,chatSignature,guidedSummary,recalculate,report};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   else root.MetaPresentation=Object.freeze(api);
 })(typeof window!=='undefined'?window:this);

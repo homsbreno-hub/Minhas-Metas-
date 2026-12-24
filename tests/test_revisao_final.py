@@ -268,8 +268,12 @@ class ChatAcrossProcessesTest(Case):
             second.start()
             first.join(10)
             second.join(10)
-        self.assertEqual(sorted(r['status'] for r in results), [200, 200])
-        self.assertEqual(sum(bool(r['body'].get('repeated')) for r in results), 1)
+        # O reenvio que chega enquanto a primeira ainda responde não espera: recebe 409 na hora, para tentar de novo.
+        self.assertEqual(sorted(r['status'] for r in results), [200, 409])
+        self.assertEqual(next(r['body'] for r in results if r['status'] == 409), {'error': server.CHAT_BUSY})
+        # Tentando de novo depois da resposta, em qualquer processo, é repetição: nada é gravado de novo.
+        send(other)
+        self.assertEqual(results[-1]['body'], {'ok': True, 'repeated': True})
         state = self.state()
         self.assertEqual(len(state['pending_proposals']), 1)
         self.assertEqual([m['role'] for m in state['messages']], ['user', 'assistant'])

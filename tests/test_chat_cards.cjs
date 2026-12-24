@@ -24,7 +24,7 @@ test('cartao de cancelamento nao altera a proposta nem o lancamento',()=>{
 function page(state){
  const element=(tag,cls,text)=>({tag,className:cls||'',textContent:text===undefined?'':text,children:[],dataset:{},disabled:false,
   classList:{add(name){this.owner.className+=' '+name;}},
-  append(...items){this.children.push(...items);},
+  append(...items){for(const item of items)if(item&&typeof item==='object')item.parentNode=this;this.children.push(...items);},
   get childElementCount(){return this.children.length;},
   addEventListener(type,fn){this['on'+type]=fn;},remove(){},focus(){},
   querySelector(){return null;}});
@@ -36,7 +36,8 @@ function page(state){
   statusBadge:presentation=>node('span','pill status-'+presentation.key,presentation.icon+' '+presentation.label),
   centralButton:(label,fn,primary=false)=>{const button=node('button','button'+(primary?' primary':''),label);button.click=fn;return button;},
   centralMoney:value=>Math.round(Number(String(value).replace(',','.'))*100),
-  centralField:(root,label,type,value='')=>{calls.edited++;const input=node(type==='select'?'select':'input');input.label=label;input.value=value;root.append(input);return input;},
+  // Como o centralField real: o campo fica dentro de um <label>, que é o que se esconde.
+  centralField:(root,label,type,value='')=>{calls.edited++;const wrap=node('label','field',label),input=node(type==='select'?'select':'input');input.label=label;input.value=value;wrap.append(input);root.append(wrap);return input;},
   applyCentralProposal:proposal=>calls.applied.push(proposal.id),
   api:async(route,data)=>{calls.posted.push([route,data]);return {};},
   refresh:async()=>{calls.refreshed++;},
@@ -157,4 +158,91 @@ test('atalhos do assistente: nenhum nome de empresa fixo e nenhum envio ao monta
  for(const label of ['Lançar recebimento','Quanto falta?','A receber','Últimos lançamentos','Cancelar último','Enviar comandas'])assert(source.includes("label:'"+label+"'"),label);
  assert.equal(/RT166|A\+|Felhen|NetEasy|Codex/.test(source),false);
  assert.equal(/Resumo da semana/.test(source),false);
+});
+
+// Edição do cartão: só vai no envio o que a pessoa mudou, e a data do trabalho só existe para freelance (ou quando o cartão já tem).
+const editor=(proposal,state={date:'2026-12-23',ledger:[],workplaces:[],active_shift:null})=>{
+ const sandbox=page(state),root=sandbox.renderStructuredProposal(proposal);
+ sandbox.editProposalInline(root,proposal,proposal.amounts||[]);
+ const form=flat(root).find(n=>n.tag==='form'),field=label=>flat(form).find(n=>n.label===label);
+ const submit=async()=>{await form.onsubmit({preventDefault(){}});return JSON.parse(JSON.stringify(sandbox.calls.posted)).pop()[1].changes;};
+ return {sandbox,form,field,submit};
+};
+test('salario agendado sem data do trabalho: corrigir so o valor nao inventa um dia de trabalho',async()=>{
+ const {form,field,submit}=editor({id:'s1',kind:'scheduled',status:'pending',source:'Empresa Fictícia',amounts:['2800.00'],date:'2027-01-05',income_category:'salary',label:'Salário programado',revision:0});
+ const work=field('Data do trabalho');
+ assert.equal(work.required,false);assert.equal(work.disabled,true);assert.equal(work.parentNode.hidden,true,'o campo fica escondido');
+ flat(form).find(n=>n.tag==='textarea').value='3000.00';
+ assert.deepEqual(await submit(),{amounts:['3000.00']});
+});
+test('trocar o tipo para Freelance mostra e envia a data do trabalho; voltar para Salario esconde de novo',async()=>{
+ const {field,submit}=editor({id:'s2',kind:'scheduled',status:'pending',source:'Empresa Fictícia',amounts:['900.00'],date:'2026-12-28',income_category:'project',label:'Projeto programado',revision:1});
+ const select=field('Tipo de renda'),work=field('Data do trabalho');
+ select.value='freelance';select.onchange();
+ assert.equal(work.required,true);assert.equal(work.disabled,false);assert.equal(work.parentNode.hidden,false);
+ work.value='2026-12-27';
+ assert.deepEqual(await submit(),{income_category:'freelance',work_date:'2026-12-27'});
+ select.value='salary';select.onchange();
+ assert.equal(work.disabled,true);assert.equal(work.parentNode.hidden,true);
+});
+test('cartao que ja tem data do trabalho continua com o campo, e ele so vai no envio se mudar',async()=>{
+ const {field,submit}=editor({id:'s3',kind:'scheduled',status:'pending',source:'Bar Exemplo',amounts:['250.00'],date:'2026-12-30',work_date:'2026-12-28',income_category:'freelance',label:'Trabalho agendado pelo chat',revision:0});
+ const work=field('Data do trabalho');assert.equal(work.required,true);assert.equal(work.disabled,false);
+ assert.deepEqual(await submit(),{});
+ work.value='2026-12-29';assert.deepEqual(await submit(),{work_date:'2026-12-29'});
+});
+test('trocar so a origem nao grava o tipo adivinhado pela origem antiga',async()=>{
+ const {field,submit}=editor({id:'s4',kind:'payment',status:'pending',source:'Felhen',amounts:['500.00'],date:'2026-12-22',income_category:'salary',label:'Recebimento informado no chat',revision:0});
+ const source=field('Empresa / origem'),select=field('Tipo de renda');
+ source.value='Bar Novo Fictício';source.oninput();
+ assert.equal(select.value,'freelance','o tipo acompanha a origem corrigida');
+ assert.deepEqual(await submit(),{source:'Bar Novo Fictício',income_category:'freelance'});
+});
+test('tipo escolhido de proposito nao muda quando a origem e corrigida, e nao vai no envio',async()=>{
+ const state={date:'2026-12-23',ledger:[{source:'Cliente Fictício',status:'received',income_category:'project'}],workplaces:[],active_shift:null};
+ const {field,submit}=editor({id:'s5',kind:'payment',status:'pending',source:'Cliente Ficticio',amounts:['700.00'],date:'2026-12-22',income_category:'project',label:'Recebimento informado no chat',revision:0},state);
+ const source=field('Empresa / origem'),select=field('Tipo de renda');
+ source.value='Cliente Fictício';source.oninput();
+ assert.equal(select.value,'project');
+ assert.deepEqual(await submit(),{source:'Cliente Fictício'});
+ const other=editor({id:'s6',kind:'payment',status:'pending',source:'Cliente Novo',amounts:['700.00'],date:'2026-12-22',income_category:'project',label:'Recebimento informado no chat',revision:0});
+ other.field('Empresa / origem').value='Cliente Novo Ltda';other.field('Empresa / origem').oninput();
+ assert.equal(other.field('Tipo de renda').value,'project','projeto escolhido para uma empresa sem histórico continua projeto');
+});
+test('trocar o tipo na mao e depois a origem mantem o tipo escolhido',async()=>{
+ const {field,submit}=editor({id:'s7',kind:'payment',status:'pending',source:'Felhen',amounts:['500.00'],date:'2026-12-22',income_category:'salary',label:'Recebimento informado no chat',revision:0});
+ field('Tipo de renda').value='project';field('Tipo de renda').onchange();
+ field('Empresa / origem').value='Outra Empresa';field('Empresa / origem').oninput();
+ assert.deepEqual(await submit(),{source:'Outra Empresa',income_category:'project'});
+});
+
+// Atalhos que enviam: mandam o próprio texto, como os botões de resposta, sem apagar o que a pessoa já tinha digitado.
+function assistantPanel(){
+ const element=(tag,cls,text)=>{const made={tag,className:cls||'',textContent:text===undefined?'':text,children:[],dataset:{},style:{},value:'',
+  append(...items){this.children.push(...items);},prepend(...items){this.children.unshift(...items);},before(...items){this.siblings=(this.siblings||[]).concat(items);},
+  setAttribute(){},addEventListener(type,fn){this['on'+type]=fn;},focus(){this.focused=true;},click(){this.clicked=(this.clicked||0)+1;},
+  requestSubmit(){this.submitted=(this.submitted||0)+1;},close(){},showModal(){},querySelector(){return element('div');}};return made;};
+ const ids={},$=id=>ids[id]||(ids[id]=element('div')),sent=[],buttons=[];
+ ids['message-input']=element('textarea');
+ const sandbox={$,node:element,template:()=>element('dialog'),state:null,console,MetaPresentation:p,
+  document:{addEventListener(){},querySelector:()=>element('nav'),body:element('body')},
+  centralButton:(label,fn)=>{const b=element('button','button',label);b.click=fn;buttons.push(b);return b;},
+  sendChat:(value,photos)=>{sent.push([value,photos]);},toggleAssistant(){},showView(){}};
+ vm.createContext(sandbox);
+ vm.runInContext(fs.readFileSync(path.join(__dirname,'../static/assistant.js'),'utf8'),sandbox);
+ sandbox.initializeAssistant();
+ return {input:ids['message-input'],form:$('chat-form'),photo:$('photo-input'),sent,button:label=>buttons.find(b=>b.textContent===label)};
+}
+test('atalho que envia nao troca o rascunho digitado e nao envia as fotos anexadas',()=>{
+ const panel=assistantPanel();
+ panel.input.value='recebi 180 do bar ex';
+ for(const [label,text] of [['Fazer um registro','fazer um registro'],['Quanto falta?','quanto falta?'],['A receber','o que tenho a receber?'],['Cancelar último','cancela o último lançamento']]){
+  panel.sent.length=0;panel.button(label).click();
+  assert.equal(panel.sent.length,1,label);assert.equal(panel.sent[0][0],text,label);
+  assert.equal(panel.sent[0][1],undefined,'sem as fotos anexadas ao rascunho');
+  assert.equal(panel.input.value,'recebi 180 do bar ex',label+' preserva o rascunho');
+ }
+ assert.equal(panel.form.submitted,undefined,'o formulário do rascunho não é enviado');
+ panel.button('Lançar recebimento').click();assert.equal(panel.input.value,'Recebi R$ … de … em …','o atalho de preencher continua preenchendo');
+ assert.equal(panel.sent.length,1);
 });

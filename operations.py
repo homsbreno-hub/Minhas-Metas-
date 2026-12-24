@@ -1,6 +1,7 @@
 """Comandos auditáveis da central, preservando integralmente o esquema financeiro original."""
 import hashlib
 import json
+import re
 import unicodedata
 import uuid
 from datetime import datetime, timedelta
@@ -235,6 +236,19 @@ class Operations:
             raise ActionValidationError('As notas devem ser um texto de até 3.000 caracteres.')
         return value.strip()
 
+    @staticmethod
+    def _legacy_request(old,a,key):
+        """Evento gravado pela versão anterior para esta mesma ação do painel, sem a impressão do pedido (meta action_request:).
+
+        Só chaves do painel: as do sistema têm prefixo com dois-pontos ou são ids de proposta (hexadecimais). E só a mesma
+        entidade e o mesmo registro (na criação de agenda, um evento de criação; no desfazer, um desfazer).
+        """
+        if not old or ':' in key or key.startswith('undo-') or re.fullmatch(r'[0-9a-f]{32}|[0-9a-f]{64}',key): return False
+        kind=a.get('action')
+        if kind=='undo': return old['entity'] in ('ledger','agenda')
+        if old['entity']!=a.get('entity','ledger'): return False
+        return old['entity_id']==a.get('id') or (kind=='create' and old['before_json'] is None and a.get('id') is None)
+
     def command(self, a):
         from domain import TZ, today, iso_day, money, local_time
         from calculations import shift_amounts, commission_divisor
@@ -253,6 +267,10 @@ class Operations:
                 # Repetição só vale para a mesma solicitação. Chave vista com outro conteúdo, ou que
                 # pertence a um evento gerado pelo sistema (agenda-ledger:, linked:, undo-..., proposta),
                 # não pode responder como sucesso: a ação pedida agora não foi executada.
+                # Exceção: ação aplicada antes da 3.4.0, que não gravava a impressão do pedido. A aba aberta durante a
+                # publicação reenvia a mesma chave em "Tentar de novo"; se a chave é do painel e o evento é da mesma
+                # entidade e registro, é a mesma ação e vale como repetição, como na versão anterior.
+                if not known and self._legacy_request(old,a,key): known={'value':fingerprint}
                 if not known or known['value']!=fingerprint: raise ActionValidationError(REUSED_KEY)
                 # A revisão separa o reenvio do pedido original (mesma revisão) de um pedido novo feito
                 # sobre o registro já atualizado. O pedido novo só é repetição enquanto o efeito do
