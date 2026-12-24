@@ -1,0 +1,32 @@
+# Termos que não podem aparecer nas imagens da demonstração nem nas páginas públicas (/ e /entrar).
+# Lidos por scripts/landing_demo/capture.cjs e por tests/test_landing.py. Um termo por linha; comparação sem acento,
+# sem maiúsculas e com espaços normalizados. Linhas começando com # são comentários.
+#
+# Aqui só entram termos que já estão no código do repositório: nomes do proprietário (static/public.js, HOSPEDAGEM.md),
+# locais e empresas reais (domain.py, calculations.py, server.py), o fornecedor de IA opcional e textos das bases de teste.
+# Valores financeiros reais do proprietário NÃO entram aqui: ficam em termos-privados.txt, fora do Git (ver o README).
+breno
+homs
+behoms
+felhen
+rt166
+rt 166
+cervejaria
+gastronomia
+a+ gastronomia
+aplus
+neteasy
+net easy
+leao30k
+leao 30
+30 mil
+30.000,00
+openai
+codex
+pythonanywhere
+pessoa de teste
+pessoa ficticia
+exemplo com nome
+sob consulta
+comiss
+faca seu acesso
