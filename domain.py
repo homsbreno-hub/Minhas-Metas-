@@ -837,7 +837,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                     minutes = hours_minutes(a['hours'])
                     value = shift_amounts(minutes, terms_place['amount_cents'], 0, 0, None)['total_cents']
                     if edited_amounts is not None and (not isinstance(edited_amounts, list) or len(edited_amounts) != 1 or money(edited_amounts[0]) != value):
-                        raise ValueError(f"Este lançamento é por horas ({minutes // 60}h{minutes % 60:02} = {brl(value)}). Para mudar o valor, edite as horas no cartão.")
+                        raise ValueError(f"Este lançamento é por horas ({minutes // 60}h{minutes % 60:02} = {brl(value)}). Para mudar o valor, toque em Editar no cartão e corrija as horas ou o valor.")
                 else:
                     amounts = edited_amounts if edited_amounts is not None else a.get("amounts", [])
                     if not isinstance(amounts, list) or len(amounts) != 1:
@@ -975,7 +975,12 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 if rate is None: raise ValueError('Horas só valem para cliente que paga por hora.')
                 cents=shift_amounts(minutes,rate,0,0,None)['total_cents'];draft['amounts']=[f'{cents//100}.{cents%100:02d}']
             elif 'amounts' in changes and draft.get('hours'):
-                draft.pop('hours')  # valor digitado no cartão: o lançamento deixa de ser por horas
+                # Valor digitado no cartão: o lançamento deixa de ser por horas. O editor sempre manda o valor, mesmo sem
+                # mudança (só a descrição foi editada, por exemplo): valor igual ao do cartão mantém as horas.
+                try: same=[money(v) for v in changes['amounts']]==[money(v) for v in payload.get('amounts') or []]
+                except ValueError: same=False
+                if same: draft['amounts']=payload['amounts']
+                else: draft.pop('hours')
             if draft.get('guided') and draft['kind'] in ('payment','pending','scheduled'):
                 # A descrição automática ("Freelance a receber") acompanha o tipo de renda corrigido no cartão; a digitada fica como está.
                 draft['label']=chat_rules.relabel_after_edit(payload,draft)

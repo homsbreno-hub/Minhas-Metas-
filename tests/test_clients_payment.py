@@ -377,6 +377,22 @@ class ManualLaunchTest(ClientCase):
         entry = self.ledger()[0]
         self.assertEqual((entry['amount_cents'], self.terms(entry['id'])['minutes']), (20000, None))
 
+    def test_editing_only_the_description_keeps_the_hours(self):
+        # Revisão: o editor do cartão sempre manda o valor; com ele igual, as horas eram apagadas e entry_terms ficava sem minutos.
+        project = self.store.add_workplace({'name': 'Cliente Exemplo', 'category': 'project', 'mode': 'hourly', 'amount': '80'})
+        ident = self.store.proposal({'kind': 'pending', 'date': DAY, 'income_category': 'project', 'source': 'Cliente Exemplo', 'hours': '3:30',
+                                     'amounts': ['280.00'], 'label': 'Projeto a receber', 'guided': True})
+        self.store.edit_proposal(ident, {'amounts': ['280,00'], 'source': 'Cliente Exemplo', 'label': 'Etapa 1', 'income_category': 'project', 'date': DAY}, 0)
+        card = self.store.snapshot(DAY)['pending_proposals'][0]
+        self.assertEqual((card['hours'], card['amounts'], card['label']), ('3:30', ['280.00'], 'Etapa 1'))
+        self.assertEqual(self.store.apply(ident, expected_revision=1), 'R$ 280,00 da Cliente Exemplo: a receber registrado.')
+        entry = self.ledger()[0]
+        self.assertEqual({k: self.terms(entry['id'])[k] for k in ('workplace_id', 'rate_cents', 'minutes')}, {'workplace_id': project, 'rate_cents': 8000, 'minutes': 210})
+        # A recusa de um valor diferente diz como corrigir: pelo Editar do cartão, que tem o campo de horas.
+        other = self.store.proposal({'kind': 'pending', 'date': DAY, 'income_category': 'project', 'workplace_id': project, 'hours': '1', 'amounts': ['80.00'], 'label': 'x'})
+        with self.assertRaisesRegex(ValueError, 'toque em Editar no cartão e corrija as horas ou o valor'):
+            self.store.apply(other, ['90'])
+
     def test_existing_records_never_gain_terms(self):
         with self.store.connection() as db:
             db.execute("INSERT INTO ledger VALUES('antigo','NetEasy','Parcela antiga',90000,'pending',NULL,'2026-12-20',NULL,'fixture','k-antigo')")
