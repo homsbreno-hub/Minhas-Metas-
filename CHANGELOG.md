@@ -38,6 +38,16 @@ Reúne tudo o que entrou na `main` depois da última publicação, de 20/11/2026
   - o painel continua rápido com muitos registros (índice no histórico de ações);
   - o redirecionamento para HTTPS não aceita quebra de linha no endereço;
   - uma comanda esquecida ainda entra num turno da RT166 já fechado.
+- **Revisão das skills sobre a 3.4.0:**
+  - editar só o valor de um cartão de salário ou projeto não inventa uma data de trabalho, e a edição envia só o que a pessoa mudou (trocar só a origem não grava o tipo adivinhado pela origem antiga);
+  - os atalhos que enviam ("Quanto falta?", "A receber"...) não apagam o que a pessoa estava digitando;
+  - quando a IA responde mas falta um dado (data, origem), a pergunta dela chega à conversa e a IA não aparece como falha;
+  - a mensagem reenviada enquanto ainda é respondida recebe resposta na hora, sem prender o chat por até 130 s;
+  - recebimento adiantado pelo chat para um trabalho da agenda fica ligado a ele ("pago antes"), e o dia dito errado perto de um agendado gera aviso;
+  - a tela de senha mostra o motivo do servidor (muitas tentativas ao mesmo tempo, bloqueio);
+  - banco de sessões ocupado responde "tente novamente" em vez de mandar o dono para a tela de senha;
+  - "Tentar de novo" numa aba aberta durante a publicação vale como repetição da ação já aplicada;
+  - o resumo do cartão em "Esperando você" reconhece o local escrito sem acento.
 
 ### Manutenção
 
