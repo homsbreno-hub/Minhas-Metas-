@@ -481,6 +481,135 @@ const homeOrderChecks=async(page,check,label,width)=>{
  const again=await places();
  check(without!==before&&!without.includes('undefined')&&again===before,`${label}: "Próximos agendados" must follow the future entries ("${before}" → "${without}" → "${again}")`);
 };
+/* Issue #30, the computer "Início" (sketch approved on 24/12/2026): the overall goal on the left and, stacked on the right, "A receber agora",
+ * the month goal and "Próximos agendados", all on the first screen and clear of the floating "Versão celular" button; the rest below as
+ * before. Read only: the buttons only change the screen, the "no payment due" case, the open chat and the short windows are drawn in memory
+ * or on screen and drawn back. */
+/* Common laptop windows: 1366 x 768 and 1280 x 800 screens leave about 650 px, 1920 x 1080 at 125 % about 730 px. Everything fits from
+ * 650 px high at 1280 px wide or more and from 740 px between 1024 and 1279 px (display-mode.css). Lower than that on a narrow window
+ * ("partial", 1024 x 660) the overall goal still fits whole and each block on the right shows its start: title and first line. */
+const SHORT_WINDOWS={1440:[[1366,657],[1536,730],[1280,720],[1280,650]],1024:[[1024,740],[1024,660,'partial']]};
+const desktopHomeChecks=async(page,check,label,width)=>{
+ const read=()=>page.evaluate(()=>{
+  const {box,visible,within}=__qa,one=selector=>document.querySelector(selector),wrap=one('#desktop-home'),hero=one('.command-room'),side=one('.desktop-home-side');
+  if(!wrap||!side)return {missing:true};
+  scrollTo(0,0);
+  const screen={left:0,top:0,right:innerWidth,bottom:innerHeight},blocks=['#mobile-due','#desktop-month','#mobile-upcoming'].map(one),text=selector=>one(selector)?.textContent.trim()||'';
+  const heroBox=box(hero),sideBox=box(side),pad=parseFloat(getComputedStyle(hero).paddingRight);
+  const facts=['.goal-ring','#hero-guaranteed','#hero-uncovered','#hero-goal-days','#hero-goal-deadline','#hero-pocket','#hero-confirmed'];
+  // The text itself, not its box: an amount on one line can run past the box of its heading.
+  const drawn=element=>{const range=document.createRange();range.selectNodeContents(element);return range.getBoundingClientRect();};
+  const ring=box(one('.goal-ring')),percent=one('#ring-percent'),amount=one('#hero-guaranteed'),total=one('#mobile-due .mobile-due-total'),pay=one('#mobile-due>.button');
+  // Also with a six-digit amount in the hero and in "A receber agora" (written for the measurement only, then put back).
+  const fits=()=>{const number=drawn(percent),sum=total&&visible(total)?drawn(total):null;return drawn(amount).right<=heroBox.right-pad+.5&&number.left>=ring.left&&number.right<=ring.right&&(!sum||sum.right<=box(pay).left-8&&sum.right<=box(one('#mobile-due')).right+.5);};
+  const swap=(element,text)=>{const before=element?.textContent;if(element)element.textContent=text;return ()=>{if(element)element.textContent=before;};};
+  const usual=fits(),undo=[swap(amount,'R$ 123.456,78'),swap(percent,'100,0%'),swap(total,'R$ 123.456,78')],large=fits();undo.forEach(back=>back());
+  return {heroIn:wrap.contains(hero)&&hero.parentElement===wrap,sideRight:sideBox.left>=heroBox.right,level:Math.abs(sideBox.top-heroBox.top),
+   stacked:blocks.every(Boolean)&&blocks.every(block=>block.parentElement===side)&&blocks.slice(1).every((block,index)=>box(block).top>=box(blocks[index]).bottom),
+   firstScreen:blocks.concat([hero]).filter(visible).every(block=>within(box(block),screen)),
+   facts:facts.filter(selector=>!(visible(one(selector))&&within(box(one(selector)),heroBox)&&within(box(one(selector)),screen))),
+   fit:usual&&large,
+   // Text of the first screen under the floating "Versão celular" button.
+   covered:(()=>{const toggle=box(one('#display-mode-toggle'));return [...wrap.querySelectorAll('*')].filter(e=>visible(e)&&[...e.childNodes].some(n=>n.nodeType===3&&n.textContent.trim())&&__qa.overlaps(box(e),toggle)).map(e=>e.textContent.trim().slice(0,30));})(),
+   // The hero whole, on the first screen and clear of the floating button.
+   heroShown:within(heroBox,screen)&&!__qa.overlaps(heroBox,box(one('#display-mode-toggle'))),heroPad:parseFloat(getComputedStyle(hero).paddingTop),
+   // Blocks on the right whose start (title and first line) is cut by the bottom of the screen or sits under the floating button.
+   starts:(()=>{const toggle=box(one('#display-mode-toggle')),first={'mobile-due':'.mobile-due-total','desktop-month':'.command-sprint>div:first-child','mobile-upcoming':'li,.muted-note'};
+    return blocks.filter(block=>block&&visible(block)).filter(block=>{const parts=[block.querySelector('h2'),block.querySelector(first[block.id])];return !parts.every(e=>e&&visible(e)&&within(box(e),screen)&&!__qa.overlaps(box(e),toggle));}).map(block=>block.id);})(),
+   gone:hero.contains(one('.command-sprint')),
+   next:{shown:visible(one('.command-room .next-step')),label:text('#next-action-label'),button:visible(one('#next-action'))?text('#next-action'):'',hasDue:wrap.classList.contains('has-due')},
+   due:{title:text('#mobile-due h2'),count:text('#mobile-due .pill'),total:text('#mobile-due .mobile-due-total'),expected:cash(state.due.reduce((total,row)=>total+row.amount_cents,0)),rows:state.due.length,note:text('#mobile-due .mobile-due-note'),button:text('#mobile-due>.button')},
+   month:{title:text('#desktop-month h2'),inside:one('#desktop-month').contains(one('#hero-sprint-gap'))&&one('#desktop-month').contains(one('#hero-month-received')),gap:text('#hero-sprint-gap'),bar:visible(one('#desktop-month .track')),
+    legend:text('#desktop-month-legend'),cash:text('#month-cash'),pending:text('#month-pending')},
+   upcoming:{title:text('#mobile-upcoming h2'),items:[...document.querySelectorAll('#mobile-upcoming li>span')].map(span=>span.textContent),agenda:text('#mobile-upcoming>.button'),level:Math.abs(box(one('#mobile-upcoming>.button')).top-box(one('#mobile-upcoming h2')).top)<=24},
+   below:!!(wrap.compareDocumentPosition(one('#month-closing'))&Node.DOCUMENT_POSITION_FOLLOWING)&&box(one('.dashboard')).top>=Math.max(heroBox.bottom,sideBox.bottom)&&one('.dashboard').contains(one('.monthly-panel'))&&visible(one('#month-cash')),
+   small:[...side.querySelectorAll('*')].filter(e=>visible(e)&&[...e.childNodes].some(n=>n.nodeType===3&&n.textContent.trim().length>1)&&parseFloat(getComputedStyle(e).fontSize)<12).map(e=>e.textContent.trim().slice(0,30)),
+   page:document.documentElement.scrollWidth,screen:innerWidth};
+ });
+ const home=await read();
+ check(!home.missing,`${label}: the computer home (#desktop-home and its right column) is missing`);
+ if(home.missing)return;
+ check(home.heroIn&&home.sideRight&&home.level<=1&&home.stacked,`${label}: the overall goal must be on the left and "A receber agora", the month goal and "Próximos agendados" stacked on the right (${JSON.stringify({heroIn:home.heroIn,sideRight:home.sideRight,level:home.level,stacked:home.stacked})})`);
+ check(home.firstScreen,`${label}: the overall goal and the three blocks on the right must fit the first screen`);
+ check(home.covered.length===0,`${label}: the floating "Versão celular" button covers text of the first screen (${home.covered.join(' | ')})`);
+ check(home.facts.length===0,`${label}: ring, amount, what is missing, days left, deadline, in the pocket and to receive must show in the hero, on the first screen (missing: ${home.facts.join(', ')})`);
+ check(home.fit,`${label}: the amount and the percentage of the ring must fit the narrower hero, and the total of "A receber agora" must stay clear of its button, also with six digits`);
+ check(!home.gone,`${label}: the month bar must leave the hero`);
+ // With payments due, "A receber agora" does the job of the next action, which leaves the hero.
+ check(home.next.hasDue&&!home.next.shown,`${label}: with payments due the next action must leave the hero (${JSON.stringify(home.next)})`);
+ check(home.due.rows>=2&&home.due.title==='A receber agora'&&home.due.total===home.due.expected&&home.due.count.startsWith(home.due.rows+' ')&&home.due.note.length>0&&home.due.button==='Conferir e confirmar',`${label}: "A receber agora" must sum the payments due (${JSON.stringify(home.due)})`);
+ check(home.month.title==='Meta do mês'&&home.month.inside&&home.month.bar&&home.month.gap.includes('R$')&&home.month.legend.includes(home.month.cash)&&home.month.legend.includes(home.month.pending),`${label}: the month card must show what is missing, the bar, received and to receive (${JSON.stringify(home.month)})`);
+ // The month card follows received and to receive even when only those amounts are written again (no list redrawn). Written on screen only, then put back.
+ const follows=await page.evaluate(async()=>{
+  const tick=()=>new Promise(resolve=>setTimeout(resolve,0)),legend=()=>document.getElementById('desktop-month-legend').textContent,seen={};
+  for(const id of ['month-cash','month-pending']){const element=document.getElementById(id),before=element.textContent;element.textContent='R$ 9.876,54';await tick();seen[id]=legend().includes('R$ 9.876,54');element.textContent=before;await tick();seen[id]=seen[id]&&legend().includes(before);}
+  return seen;
+ });
+ check(follows['month-cash']&&follows['month-pending'],`${label}: the month card must follow received and to receive when only those amounts change (${JSON.stringify(follows)})`);
+ const expected=await page.evaluate(()=>{const active=job=>!['cancelled','worked'].includes(job.state);return [...state.schedule.filter(job=>job.date>=state.date&&active(job)).map(job=>({date:job.date,time:job.start_time||'',place:job.place||'Local a definir'})),...state.ledger.filter(row=>['pending','scheduled'].includes(row.status)&&row.work_on&&row.work_on>=state.date&&!state.schedule.some(job=>job.entry_id===row.id&&active(job))).map(row=>({date:row.work_on,time:'',place:row.source}))].sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time)).slice(0,3).map(job=>job.place);});
+ check(home.upcoming.title==='Próximos agendados'&&home.upcoming.items.join(' | ')===expected.join(' | ')&&home.upcoming.items.length===3&&home.upcoming.agenda==='Ver agenda'&&home.upcoming.level,`${label}: "Próximos agendados" must list the next three jobs, with "Ver agenda" beside the title ("${home.upcoming.items.join(' | ')}", expected "${expected.join(' | ')}")`);
+ check(home.below,`${label}: the histories, the month goal panel and the rest must stay below the first screen blocks`);
+ check(home.small.length===0,`${label}: text under 12 px in the right column (${home.small.join(', ')})`);
+ check(home.page<=home.screen+1,`${label}: horizontal scrolling (page ${home.page} px)`);
+ // The two buttons only change the screen.
+ await page.locator('#mobile-due>.button').click();
+ check(await page.evaluate(()=>document.body.dataset.view)==='confirmations',`${label}: "Conferir e confirmar" must open the confirmations`);
+ await page.locator('.view-nav [data-open-view="home"]').click();
+ await page.locator('#mobile-upcoming>.button').click();
+ check(await page.evaluate(()=>document.body.dataset.view==='agenda'&&!__qa.visible(document.querySelector('#desktop-home'))),`${label}: "Ver agenda" must open the agenda, where the computer home is not shown`);
+ await page.locator('.view-nav [data-open-view="home"]').click();
+ const settle=()=>page.evaluate(()=>new Promise(resolve=>setTimeout(resolve,0)));
+ // With no payment due the block disappears, the month goal goes up to the top of the column and the next action stays in the hero, as
+ // before #30: the fixture still has the assistant's proposal waiting, which only the next action (and the header) points to. Drawn in memory only.
+ const monthTop=await page.evaluate(()=>Math.round(__qa.box(document.querySelector('#desktop-month')).top));
+ const withoutDue=async()=>{await page.evaluate(()=>{window.__due=state.due;state.due=[];render();});await settle();};
+ const withDue=async()=>{await page.evaluate(()=>{state.due=window.__due;delete window.__due;render();});await settle();};
+ await withoutDue();
+ const none=await page.evaluate(()=>({due:__qa.visible(document.querySelector('#mobile-due')),month:Math.round(__qa.box(document.querySelector('#desktop-month')).top),side:Math.round(__qa.box(document.querySelector('.desktop-home-side')).top),waiting:document.querySelector('#due-count').textContent}));
+ const nothingDue=await read();
+ await withDue();
+ check(!none.due&&none.month===none.side&&none.month<monthTop,`${label}: with no payment due "A receber agora" must disappear and the month goal go up (${JSON.stringify(none)})`);
+ check(!nothingDue.next.hasDue&&nothingDue.next.shown&&nothingDue.next.label===none.waiting+' para o próximo passo.'&&nothingDue.next.button==='Conferir',`${label}: with no payment due but "${none.waiting}" waiting, the next action must stay in the hero (${JSON.stringify(nothingDue.next)})`);
+ check(nothingDue.firstScreen&&nothingDue.covered.length===0,`${label}: with no payment due everything must still fit the first screen (covered: ${nothingDue.covered.join(' | ')})`);
+ const back=await read();
+ check(back.due.total===home.due.total&&back.next.hasDue&&!back.next.shown,`${label}: "A receber agora" must come back with the payments due, and the next action leave the hero again (${JSON.stringify(back.next)})`);
+ if(width>=1200){
+  // Chat open beside the page: the hero numbers still fit, nothing is cut.
+  // At 1400 px, the narrowest window where the two columns stay beside the chat, too.
+  await page.locator('#open-assistant').click();await page.waitForTimeout(100);
+  for(const chatWidth of [width,1400]){
+   await page.setViewportSize({width:chatWidth,height:844});await settle();
+   const open=await read();
+   check(open.fit&&open.facts.length===0&&open.page<=open.screen+1,`${label}: with the chat open at ${chatWidth} px the hero must still show everything, uncut (${JSON.stringify({fit:open.fit,facts:open.facts,page:open.page})})`);
+  }
+  // Chat open in a short laptop window (1920 x 1080 at 125 %): the hero keeps the tighter spacing of the short window and fits whole.
+  await page.setViewportSize({width:1536,height:730});await settle();
+  const shortOpen=await read();
+  check(shortOpen.heroPad<=20&&shortOpen.heroShown&&shortOpen.fit&&shortOpen.facts.length===0,`${label}: with the chat open at 1536x730 the hero must keep the short window spacing and fit whole (${JSON.stringify({pad:shortOpen.heroPad,shown:shortOpen.heroShown,fit:shortOpen.fit,facts:shortOpen.facts})})`);
+  await page.setViewportSize({width,height:844});await settle();
+  await page.locator('#close-assistant').click();
+ }
+ // Short laptop windows: the same first screen, tighter, still clear of the floating button; with and without payments due.
+ for(const [shortWidth,shortHeight,partial] of SHORT_WINDOWS[width]||[]){
+  const where=`${label} ${shortWidth}x${shortHeight}`;
+  await page.setViewportSize({width:shortWidth,height:shortHeight});await settle();
+  for(const due of [true,false]){
+   if(!due)await withoutDue();
+   const short=await read();
+   if(!due)await withDue();
+   const what=due?'':' with no payment due';
+   check(!short.missing&&short.heroShown&&short.facts.length===0&&short.fit,`${where}: the overall goal must fit whole on the first screen, clear of the floating button${what} (missing facts: ${short.facts?.join(', ')}, fit ${short.fit})`);
+   check(short.starts?.length===0,`${where}: each block on the right must show its title and first line on the first screen, clear of the floating button${what} (cut: ${short.starts?.join(', ')})`);
+   if(!partial){
+    check(short.firstScreen,`${where}: the overall goal and the three blocks must fit the first screen${what}`);
+    check(short.covered?.length===0,`${where}: the floating "Versão celular" button covers text${what} (${short.covered?.join(' | ')})`);
+   }
+   check(short.upcoming?.items.length===3&&short.small?.length===0&&short.page<=short.screen+1,`${where}: the three next jobs, text of 12 px or more and no horizontal scrolling${what} (${JSON.stringify({items:short.upcoming?.items,small:short.small,page:short.page})})`);
+   check(due?short.next.hasDue&&!short.next.shown:short.next.shown,`${where}: the next action must ${due?'leave':'stay in'} the hero${what}`);
+  }
+ }
+ await page.setViewportSize({width,height:844});await settle();
+};
 /* "Empresas e ajustes": "Sair" and the layout toggle in a block of their own, the first of the screen. */
 const accountChecks=async(page,check,label)=>{
  const block=await page.evaluate(()=>{
@@ -495,7 +624,7 @@ const accountChecks=async(page,check,label)=>{
  check(block.exit&&block.exit.height>=48&&block.exit.width>=48&&block.exit.hit,`${label}: "Sair" must be a 48 px button in the block (${JSON.stringify(block.exit)})`);
  check(block.inside&&block.toggle&&block.exit&&Math.max(block.exit.left-block.toggle.right,block.exit.top-block.toggle.bottom)>=8,`${label}: the two buttons must sit inside the block, at least 8 px apart`);
 };
-/* "Sair" and "Descartar" ask first on the phone. The request that would follow is held by the test page (never reaches the
+/* "Sair" and "Descartar" ask first, on the phone and on the computer. The request that would follow is held by the test page (never reaches the
  * server, so writes stays 0) and counted: none before the confirmation, exactly one after it. */
 const askState=page=>page.evaluate(()=>{
  const dialog=document.querySelector('#mobile-confirm-dialog');if(!dialog)return {open:false,buttons:[],heights:[]};
@@ -520,13 +649,6 @@ const askChecks=async(page,check,label,trigger,count,expected)=>{
  check(count()===before+1,`${label}: the confirmed action must be sent exactly once (${count()-before})`);
 };
 const EXIT_COPY={title:'Sair da sua conta?',yes:'Sair',no:'Continuar no painel'},DISCARD_COPY={title:'Descartar esta proposta?',yes:'Descartar proposta',no:'Manter proposta'};
-/* The computer is unchanged: "Sair" and "Descartar" act at once, with no confirmation. */
-const immediateChecks=async(page,check,label,trigger,count,what)=>{
- const before=count();
- await trigger.click();
- check(await until(()=>count()===before+1)&&await page.evaluate(()=>!document.querySelector('#mobile-confirm-dialog')),`${label}: on the computer ${what} must act at once, with no confirmation (${count()-before} request(s))`);
- await hideNotice(page);
-};
 /* The toggle lives in "Empresas e ajustes" while the phone layout is on; afterwards the test goes back to "Início". */
 const switchMode=async page=>{
  if(await page.evaluate(()=>!!document.querySelector('#mobile-account #display-mode-toggle')))await page.locator('.view-nav [data-open-view="settings"]').click();
@@ -813,6 +935,7 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
     }
    }
    if(view==='records')await menuBehaviourChecks(page,check,`${label} records`,mobile,width);
+   if(!mobile&&view==='home')await desktopHomeChecks(page,check,`${label} home`,width);
   }
   if(mobile){
    // "Esperando você" (confirmations) is not a tab: it opens from the pending count in the header.
@@ -989,7 +1112,9 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
    check(await page.evaluate(()=>document.activeElement?.id)==='message-input',`${label}: tapping the message field must focus it`);
   }else{
    check(focus.field,`${label}: on the computer the chat still focuses the message field`);
-   await immediateChecks(page,check,label,page.locator('#messages .proposal-actions button',{hasText:'Descartar'}),()=>held.discard,'"Descartar"');
+   // Issue #30: "Descartar" asks first on the computer too, with the same words as on the phone.
+   await askChecks(page,check,`${label} "Descartar" in the chat`,page.locator('#messages .proposal-actions button',{hasText:'Descartar'}),()=>held.discard,DISCARD_COPY);
+   check(await page.locator('#messages .proposal-actions button',{hasText:'Descartar'}).count()===1,`${label}: the proposal must still be in the chat after the held request`);
   }
   await page.locator('#message-input').fill('Mensagem fictícia, sem envio');
   if(mobile){
@@ -1002,10 +1127,12 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
   assert.deepEqual(await visibleWidths(page),[],`${label}: assistant fits`);
   await page.locator('#close-assistant').click();
   if(!mobile){
-   // The computer header keeps "Sair" and the layout toggle where they were, and "Sair" acts at once.
-   const place=await page.evaluate(()=>{const exit=[...document.querySelectorAll('.top-actions>button:not([id])')].find(button=>button.textContent.trim()==='Sair'),toggle=document.querySelector('#display-mode-toggle');return {exit:!!exit&&__qa.visible(exit),toggle:toggle.parentElement.className+'|'+getComputedStyle(toggle).position,chat:document.querySelector('#open-assistant').textContent+'|'+(document.querySelector('#open-assistant').getAttribute('aria-label')||''),extra:document.querySelectorAll('[id^="mobile-"],[class*="mobile-home"],[class*="mobile-month"]').length};});
-   check(place.exit&&place.toggle==='topbar|fixed'&&place.chat==='IA sob consulta|'&&place.extra===0,`${label}: the computer header and page must be untouched (${JSON.stringify(place)})`);
-   await immediateChecks(page,check,label,page.locator('.top-actions>button:not([id])',{hasText:'Sair'}),()=>held.exit,'"Sair"');
+   // The computer header keeps "Sair" and the layout toggle where they were; of the phone home only the two blocks the computer reuses exist.
+   const place=await page.evaluate(()=>{const exit=[...document.querySelectorAll('.top-actions>button:not([id])')].find(button=>button.textContent.trim()==='Sair'),toggle=document.querySelector('#display-mode-toggle');return {exit:!!exit&&__qa.visible(exit),toggle:toggle.parentElement.className+'|'+getComputedStyle(toggle).position,chat:document.querySelector('#open-assistant').textContent+'|'+(document.querySelector('#open-assistant').getAttribute('aria-label')||''),extra:[...document.querySelectorAll('[id^="mobile-"],[class*="mobile-home-fold"],[class*="mobile-month"],.mobile-goal-details')].map(e=>e.id||e.className).join(' ')};});
+   check(place.exit&&place.toggle==='topbar|fixed'&&place.chat==='IA sob consulta|'&&place.extra==='mobile-due mobile-due-title mobile-upcoming mobile-upcoming-title',`${label}: the computer header must be untouched and only the computer home blocks must exist (${JSON.stringify(place)})`);
+   // Issue #30: "Sair" asks first on the computer too.
+   await askChecks(page,check,`${label} "Sair"`,page.locator('.top-actions>button:not([id])',{hasText:'Sair'}),()=>held.exit,EXIT_COPY);
+   check(await page.locator('html').getAttribute('data-display-mode')==='desktop',`${label}: the confirmation of "Sair" must leave the computer layout as it was`);
   }
   const original=await page.evaluate(()=>({ledger:state.ledger,received:state.received_cents,pending:state.pending_cents,mapped:state.mapped_cents,monthly:state.monthly_pending_cents}));
   await switchMode(page);
@@ -1020,13 +1147,13 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
   check(swapped.chart===(other==='mobile'?'0 0 320 236':'0 0 760 280'),`${label}: chart after switching to ${other} uses "${swapped.chart}"`);
   // The histories go back to their place after the hero and (M25-23) the pay rule is a bare paragraph again.
   check(swapped.shift===(other==='mobile'?'details.mobile-shift-help':'p.muted-note'),`${label}: shift help after switching to ${other} is "${swapped.shift}"`);
-  check(swapped.histories===(other==='mobile'?'mobile-fold-history>summary mobile-fold-history>month-closing':'main>hero main>month-closing'),`${label}: histories after switching to ${other} are "${swapped.histories}"`);
+  check(swapped.histories===(other==='mobile'?'mobile-fold-history>summary mobile-fold-history>month-closing':'main>desktop-home main>month-closing'),`${label}: histories after switching to ${other} are "${swapped.histories}"`);
   // Decisions of 24/12/2026 undo themselves too: blocks and folds of the phone home, "Sair" and the toggle, the chat label.
-  check(swapped.home===(other==='mobile'?'7|2|mobile-month-more mobile-month-more mobile-fold-achievements mobile-fold-summary mobile-fold-summary mobile-fold-summary':'0|0|monthly-panel monthly-panel dashboard dashboard dashboard dashboard'),`${label}: phone home after switching to ${other} is "${swapped.home}"`);
+  check(swapped.home===(other==='mobile'?'7|2|mobile-month-more mobile-month-more mobile-fold-achievements mobile-fold-summary mobile-fold-summary mobile-fold-summary':'2|0|monthly-panel monthly-panel dashboard dashboard dashboard dashboard'),`${label}: phone home after switching to ${other} is "${swapped.home}"`);
   check(swapped.account===(other==='mobile'?'mobile-account mobile-account':'topbar top-actions'),`${label}: the toggle and "Sair" after switching to ${other} are in "${swapped.account}"`);
   check(swapped.chat===(other==='mobile'?'Chat|Chat · IA sob consulta':'IA sob consulta|'),`${label}: chat button after switching to ${other} is "${swapped.chat}"`);
   check(swapped.tab===(other==='mobile'?'Ajustes|Empresas e ajustes':'Empresas e ajustes|'),`${label}: fifth tab after switching to ${other} is "${swapped.tab}"`);
-  check((other==='mobile'?/command-progress command-sprint next-step mobile-goal-details$/:/command-progress command-sprint next-step$/).test(swapped.hero),`${label}: hero order after switching to ${other} is "${swapped.hero}"`);
+  check((other==='mobile'?/command-progress command-sprint next-step mobile-goal-details$/:/command-progress next-step$/).test(swapped.hero),`${label}: hero order after switching to ${other} is "${swapped.hero}"`);
   await switchMode(page);
   assert.equal(await page.locator('html').getAttribute('data-display-mode'),mode);
   assert.equal(await page.locator('#hero-guaranteed').innerText(),financial);
