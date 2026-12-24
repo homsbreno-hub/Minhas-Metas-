@@ -1381,7 +1381,9 @@ class GuidedReviewTest(unittest.TestCase):
                 # Sem o trabalho dito, a pergunta "Em qual trabalho?" traz os botões dos clientes; o registro continua.
                 asked = interpret('entrei 18h10', make_state(), before['draft'])
                 self.assertEqual((asked['intent'], asked['proposal']), ('shift_start', None))
-                self.assertEqual({k: v for k, v in asked['draft'].items() if k != 'turns'}, {k: v for k, v in before['draft'].items() if k != 'turns'})
+                # O horário fica guardado no rascunho para o nome digitado na resposta seguinte (revisão das skills, 3.5.0).
+                self.assertEqual(asked['draft']['shift_time'], '18:10')
+                self.assertEqual({k: v for k, v in asked['draft'].items() if k not in ('turns', 'shift_time')}, {k: v for k, v in before['draft'].items() if k != 'turns'})
                 self.assertTrue(asked['reply'].startswith('Em qual trabalho você entrou às 18:10? Toque no cliente ou escreva o nome.\nSeu registro continua. '))
                 self.assertEqual(asked['options'], [{'label': 'Bar Exemplo', 'value': 'entrei 18:10 em Bar Exemplo'}])
                 started = interpret(asked['options'][0]['value'], make_state(), before['draft'])

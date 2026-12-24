@@ -2172,7 +2172,7 @@ def _guided_hourly_rate(d, state):
     if not d.get("registered"):
         return None
     place = _guided_place(d, state)
-    # Cliente com comissão (RT166): horas × valor da hora deixariam a comissão de fora. O lançamento manual pede o valor em reais.
+    # Cliente com comissão: horas × valor da hora deixariam a comissão de fora. O lançamento manual pede o valor em reais.
     if place and place.get("commission_divisor"):
         return None
     return place["amount_cents"] if place and place.get("mode") == "hourly" and (place.get("amount_cents") or 0) > 0 else None

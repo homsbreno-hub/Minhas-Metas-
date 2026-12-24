@@ -1,0 +1,147 @@
+"""Gera o pacote de publicação da versão 3.5.0 a partir de um commit, sem tocar em dados nem na hospedagem.
+
+Uso, na raiz do repositório:
+    python3 deploy/versao-3.5.0/gerar_pacote.py --commit-340 <commit da 3.4.0> [--commit main] [--saida dist]
+
+``--commit-340`` é obrigatório: é o commit da main em que o pacote 3.4.0 publicado foi gerado (o do nome
+``minhas-metas-3.4.0-<commit>.zip`` e do ``deploy/versao-3.4.0/publicacao.json``). Dele saem os sha256 do código que
+precisa estar no ar antes da instalação; o instalador compara a hospedagem com eles antes de trocar qualquer arquivo.
+
+O pacote (zip) contém só os arquivos de código da lista explícita em arquivos.py, tirados do commit com git archive, mais
+os scripts de instalação e reversão do mesmo commit (inclusive scripts/reverter_clientes.py) e um manifesto com o sha256
+de cada arquivo. O zip é reprodutível: os mesmos commits geram o mesmo sha256, que é impresso e gravado ao lado do pacote.
+"""
+import argparse
+import ast
+import io
+import json
+import subprocess
+import sys
+import tarfile
+import zipfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from arquivos import FILES, NEW_FILES, PREVIOUS, SCRIPT_SOURCES, VERSION, safe_path, sha256  # noqa: E402
+
+PREVIOUS_LIST = 'deploy/versao-3.4.0/arquivos.py'
+PREVIOUS_RECORD = 'deploy/versao-3.4.0/publicacao.json'
+# Data fixa nas entradas do zip: o conteúdo decide o sha256, não a hora em que o pacote foi gerado.
+ZIP_TIME = (2026, 1, 1, 0, 0, 0)
+
+
+def git(repo, *args, check=True):
+    done = subprocess.run(('git', '-C', str(repo)) + args, capture_output=True)
+    if done.returncode and check:
+        raise SystemExit('git ' + ' '.join(args[:2]) + ' falhou: ' + done.stderr.decode(errors='replace').strip()[:300])
+    return done
+
+
+def tree(repo, commit):
+    return set(git(repo, 'ls-tree', '-r', '--name-only', commit).stdout.decode().splitlines())
+
+
+def read_commit(repo, commit, names):
+    """Lê os arquivos pedidos do commit (git archive). Falta de qualquer um interrompe a geração."""
+    absent = [name for name in names if name not in tree(repo, commit)]
+    if absent:
+        raise SystemExit('Arquivos ausentes no commit ' + commit[:7] + ': ' + ', '.join(absent))
+    raw = git(repo, 'archive', '--format=tar', commit, '--', *names).stdout
+    found = {}
+    with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
+        for member in archive.getmembers():
+            if member.isfile():
+                found[member.name] = archive.extractfile(member).read()
+    missing = [name for name in names if name not in found]
+    if missing:
+        raise SystemExit('Arquivos ausentes no commit ' + commit[:7] + ': ' + ', '.join(missing))
+    return found
+
+
+def previous_list(source):
+    """``VERSION`` e ``FILES`` do arquivos.py da 3.4.0, lidos sem executar o arquivo."""
+    values = {}
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            name = node.targets[0].id
+            if name in ('VERSION', 'PYTHON_FILES'):
+                values[name] = ast.literal_eval(node.value)
+            elif name == 'STATIC_FILES':  # tuple('static/' + name for name in (...))
+                values[name] = tuple('static/' + item for item in ast.literal_eval(node.value.args[0].generators[0].iter))
+    if set(values) != {'VERSION', 'PYTHON_FILES', 'STATIC_FILES'}:
+        raise SystemExit('Não consegui ler a lista da 3.4.0 em ' + PREVIOUS_LIST + '.')
+    return values['VERSION'], values['PYTHON_FILES'] + values['STATIC_FILES']
+
+
+def published_baseline(repo, sha, sha340):
+    """sha256 de cada arquivo do pacote 3.4.0 gerado do commit ``sha340``: o código que precisa estar no ar."""
+    present = tree(repo, sha340)
+    if any(name in present for name in NEW_FILES):
+        raise SystemExit(f'O commit {sha340[:7]} já tem {", ".join(NEW_FILES)}: não é o da 3.4.0. Use o commit do pacote 3.4.0 publicado.')
+    if PREVIOUS_LIST not in present:
+        raise SystemExit(f'O commit {sha340[:7]} não tem {PREVIOUS_LIST}: não é o da 3.4.0.')
+    version, names = previous_list(read_commit(repo, sha340, [PREVIOUS_LIST])[PREVIOUS_LIST].decode())
+    if version != PREVIOUS:
+        raise SystemExit(f'A lista do commit {sha340[:7]} é da versão {version}, não da {PREVIOUS}.')
+    if git(repo, 'merge-base', '--is-ancestor', sha340, sha, check=False).returncode:
+        raise SystemExit(f'O commit {sha[:7]} não contém o commit da {PREVIOUS} ({sha340[:7]}). A {VERSION} precisa partir da {PREVIOUS} publicada.')
+    if PREVIOUS_RECORD in tree(repo, sha):
+        # Registro da publicação da 3.4.0 (feito depois dela): o commit informado tem de ser o mesmo.
+        record = json.loads(read_commit(repo, sha, [PREVIOUS_RECORD])[PREVIOUS_RECORD])
+        registered = str(record.get('commit') or '')
+        if len(registered) < 7 or not sha340.startswith(registered.lower()):
+            raise SystemExit(f'{PREVIOUS_RECORD} registra o commit {registered[:12] or "(vazio)"} e foi informado {sha340[:12]}. '
+                             'Use o commit do pacote 3.4.0 publicado.')
+    code = read_commit(repo, sha340, list(names))
+    return dict(sorted((name, sha256(code[name])) for name in names))
+
+
+def build(repo, commit, commit340):
+    """Devolve (nome do pacote, bytes do zip, manifesto)."""
+    sha = git(repo, 'rev-parse', '--verify', commit + '^{commit}').stdout.decode().strip()
+    sha340 = git(repo, 'rev-parse', '--verify', commit340 + '^{commit}').stdout.decode().strip()
+    when = git(repo, 'show', '-s', '--format=%cI', sha).stdout.decode().strip()
+    if not all(safe_path(name) for name in FILES):
+        raise SystemExit('A lista do pacote tem um caminho proibido.')
+    baseline = published_baseline(repo, sha, sha340)
+    code = read_commit(repo, sha, list(FILES))
+    scripts = read_commit(repo, sha, list(SCRIPT_SOURCES.values()))
+    manifest = {'versao': VERSION, 'commit': sha, 'data_do_commit': when,
+                'arquivos': {name: {'sha256': sha256(code[name]), 'bytes': len(code[name])} for name in FILES},
+                'scripts': {name: sha256(scripts[source]) for name, source in SCRIPT_SOURCES.items()},
+                'versao_anterior': {'versao': PREVIOUS, 'commit': sha340, 'arquivos': len(baseline)},
+                'base_publicada': baseline}
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, 'w', zipfile.ZIP_DEFLATED) as package:
+        entries = [('manifest.json', (json.dumps(manifest, indent=2, ensure_ascii=False) + '\n').encode())]
+        entries += [('payload/' + name, code[name]) for name in FILES]
+        entries += [('scripts/' + name, scripts[source]) for name, source in SCRIPT_SOURCES.items()]
+        for name, data in sorted(entries):
+            info = zipfile.ZipInfo(name, ZIP_TIME)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            package.writestr(info, data)
+    return f'minhas-metas-{VERSION}-{sha[:7]}.zip', output.getvalue(), manifest
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='Gera o pacote da versão ' + VERSION + ' a partir de um commit.')
+    parser.add_argument('--commit-340', required=True, dest='commit340',
+                        help='commit da main em que o pacote 3.4.0 publicado foi gerado (obrigatório)')
+    parser.add_argument('--commit', default='HEAD', help='commit, branch ou tag da 3.5.0 (padrão: HEAD)')
+    parser.add_argument('--saida', type=Path, default=Path('dist'), help='pasta do pacote (padrão: dist, fora do Git)')
+    parser.add_argument('--repo', type=Path, default=Path(__file__).resolve().parents[2], help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    name, data, manifest = build(args.repo, args.commit, args.commit340)
+    args.saida.mkdir(parents=True, exist_ok=True)
+    target = args.saida / name
+    target.write_bytes(data)
+    digest = sha256(data)
+    (args.saida / (name + '.sha256')).write_text(f'{digest}  {name}\n')
+    print(json.dumps({'pacote': str(target), 'sha256': digest, 'commit': manifest['commit'], 'arquivos': len(manifest['arquivos']),
+                      'versao_anterior': manifest['versao_anterior']}, ensure_ascii=False))
+    return target
+
+
+if __name__ == '__main__':
+    main()

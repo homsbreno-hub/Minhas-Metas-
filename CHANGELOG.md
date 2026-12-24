@@ -1,9 +1,18 @@
 # Histórico de versões
 
-## Próxima versão, depois da 3.4.0 (não publicada)
+## 3.5.0 (não publicada; sai depois da 3.4.0)
 
-- **#34 Forma de pagamento por cliente.** Cada cliente de freelance ou projeto tem tipo e forma de pagamento (por hora ou valor fixo). O contador vale para projeto por hora, o lançamento manual aceita horas e cadastra o cliente novo junto, e o chat guiado pergunta como o projeto paga. Na primeira abertura, o banco ganha a coluna `category` em `workplaces` e a tabela `entry_terms`, com backup conferido antes (`data/backups/antes-clientes-*`). Nenhum lançamento existente muda. Para voltar à versão anterior sem perder lançamentos: `scripts/reverter_clientes.py` (passo a passo em `HOSPEDAGEM.md`).
-- **Publicação:** precisa de pacote e roteiro próprios. O instalador da 3.4.0 recusa esta versão no ensaio sobre uma base ainda não migrada, porque compara `workplaces` inteira e a coluna nova muda o hash. A lista de `deploy/versao-3.4.0/arquivos.py` inclui `clients.py` só para continuar cobrindo todo módulo que a aplicação carrega; a 3.4.0 deve ser gerada de um commit da `main` anterior a esta mudança.
+Parte da 3.4.0 publicada e traz uma migração de banco. Como publicar e como voltar atrás: `deploy/versao-3.5.0/ROTEIRO.md`. Pré-requisito: a 3.4.0 no ar e conferida.
+
+- **#34 Forma de pagamento por cliente.** Cada cliente de freelance ou projeto tem tipo e forma de pagamento (por hora ou valor fixo). O contador vale para projeto por hora, o lançamento manual aceita horas e cadastra o cliente novo junto, e o chat guiado pergunta como o projeto paga. Na primeira abertura, o banco ganha a coluna `category` em `workplaces` (todo cliente existente fica como freelance) e a tabela `entry_terms` (vazia; só lançamentos novos ganham linha), com backup conferido antes (`data/backups/antes-clientes-*`). Nenhum lançamento existente muda.
+- **Revisão das skills sobre a 3.5.0:**
+  - depois de "entrei 18h10" sem o cliente, só o nome do cliente vira o cartão de início; "recebi 200 do bar", "o bar me pagou 200" e "vou receber 300 do bar amanhã" seguem como lançamentos;
+  - no passo a passo, o nome do cliente digitado depois de "entrei 18h10" gera o cartão de início e o registro continua de onde parou;
+  - trocar o cliente num cartão por horas recalcula o valor com o valor da hora do novo cliente (o cartão mostra o que a confirmação grava); cliente que não cobra por hora pede o valor corrigido;
+  - cliente com comissão (RT166) não é lançado por horas no formulário, no chat guiado nem no servidor: horas × valor da hora deixariam a comissão de fora, então o valor vai em reais, com a comissão;
+  - o gerador do pacote 3.4.0 recusa um commit que já traz a 3.5.0, e a lista da 3.4.0 voltou a não ter `clients.py`.
+- **Publicação:** pacote próprio em `deploy/versao-3.5.0/` (43 arquivos, com `clients.py`). O instalador confere que o código no ar é o do pacote 3.4.0 (pelo commit em que ele foi gerado), ensaia a migração numa cópia do banco e compara as tabelas financeiras tratando a coluna e a tabela novas. O pacote leva `scripts/reverter_clientes.py`: numa reversão, o código da 3.4.0 não abre a base migrada (grava `workplaces` sem nomear as colunas), então o roteiro de volta desfaz o esquema depois de restaurar o código, mantendo todos os lançamentos.
+- **Testes:** os pacotes 3.4.0 e 3.5.0 são testados com o código da 3.4.0 lido do commit da `main` (`tests/versao_340.py`). O CI passa a buscar o histórico inteiro do Git.
 
 ## 3.4.0 (não publicada)
 
