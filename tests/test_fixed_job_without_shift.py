@@ -101,10 +101,10 @@ class ReviewFindingsTest(Scenario):
         with self.assertRaisesRegex(ValueError, 'valor fixo'):
             self.store.apply(self.store.proposal({'kind': 'start', 'date': WORK, 'start_time': '10:00', 'workplace_id': self.place, 'agenda_id': self.job_id}))
         self.store.apply(self.store.proposal({'kind': 'start', 'date': WORK, 'start_time': '10:00', 'workplace_id': self.place}))
-        self.close()
+        with self.assertRaisesRegex(ValueError, 'lançado com valor fixo'):
+            self.close()
         state = self.store.snapshot()
-        rows = sorted((r['id'] == entry['id'], r['status'], r['amount_cents'], r['due_on']) for r in state['ledger'])
-        self.assertEqual(rows, [(False, 'pending', 10000, '2026-12-15'), (True, 'scheduled', 20000, DUE)])
+        self.assertEqual([(r['id'], r['status'], r['amount_cents'], r['due_on']) for r in state['ledger']], [(entry['id'], 'scheduled', 20000, DUE)])
         job = self.job()
         self.assertEqual((job['state'], job['entry_id'], job['pay_mode']), ('confirmed', entry['id'], 'fixed'))
         # Um trabalho novo, lançado depois da troca, já segue a forma nova.

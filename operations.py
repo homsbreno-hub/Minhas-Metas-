@@ -101,12 +101,31 @@ class Operations:
             # Bases antigas podem ter mais de uma agenda no mesmo lançamento: uma chave por agenda.
             self._record_change(db,'agenda',row['id'],payload,after,row['revision']+1,key+':'+row['id'])
 
-    def _job_pay_mode(self, db, payload):
-        """Forma de pagamento com que o trabalho da agenda foi lançado (issue #45): 'hourly', 'fixed' ou None.
+    def _entry_terms_mode(self, db, entry_id):
+        """Forma gravada nas condições do lançamento (``entry_terms``), ou None (lançamento antigo, ou base sem a tabela)."""
+        if not entry_id or not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entry_terms'").fetchone():
+            return None
+        row = db.execute('SELECT mode FROM entry_terms WHERE entry_id=?', (entry_id,)).fetchone()
+        return row['mode'] if row else None
 
-        Vale a do cliente quando o lançamento ligado nasceu. Se a forma do cliente mudou depois (``workplace-edit``), vale a de
-        antes da primeira mudança: trocar a forma do cliente não muda o que já foi lançado. Sem lançamento ligado, a do cliente agora.
+    @staticmethod
+    def _other_mode_refusal(source, job_mode, shift_mode, cents):
+        from domain import brl
+        name = {'fixed': 'com valor fixo', 'hourly': 'por hora'}
+        return (f"{source} tem neste dia um trabalho lançado {name[job_mode]} ({brl(cents)}), e este turno é {name[shift_mode]}. "
+                "O turno não troca esse lançamento: cancele o trabalho (“Não trabalhei”) ou ajuste o lançamento antes de encerrar. Nada foi alterado.")
+
+    def _job_pay_mode(self, db, payload):
+        """Regra única da forma de pagamento de um trabalho da agenda (issue #45): 'hourly', 'fixed' ou None.
+
+        A forma vem do próprio trabalho já lançado: as condições gravadas do lançamento ligado (``entry_terms``) ou, sem elas, a
+        forma do cliente quando o lançamento ligado nasceu (se a forma do cliente mudou depois, vale a de antes da primeira
+        mudança). O cadastro atual do cliente só vale para o trabalho sem lançamento. Trocar a forma do cliente não muda o que
+        já foi lançado. A tela recebe esta forma em ``pay_mode``; o início e o encerramento do turno usam a mesma regra.
         """
+        recorded = self._entry_terms_mode(db, payload.get('entry_id'))
+        if recorded:
+            return recorded
         place = db.execute('SELECT mode FROM workplaces WHERE id=?', (payload.get('workplace_id'),)).fetchone() if payload.get('workplace_id') else None
         if not place:
             return None

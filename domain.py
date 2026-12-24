@@ -199,8 +199,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             schedule = [{**json.loads(r["payload"]),"id":r["id"],"revision":r["revision"],"awaiting_shift":self._paid_before_work(db,r["id"],json.loads(r["payload"]))} for r in db.execute("SELECT * FROM agenda").fetchall()]
             # pay_mode (issue #45): a forma com que o trabalho foi lançado. A tela decide turno e "Aguardando recebimento" por ela, não pelo cadastro atual.
             for job in schedule:
-                if job.get("entry_id"):
-                    job["pay_mode"] = self._job_pay_mode(db, job)
+                job["pay_mode"] = self._job_pay_mode(db, job)
             proposal_versions={r['proposal_id']:r['revision'] for r in db.execute('SELECT * FROM proposal_versions')}
             pending_proposals = [{**json.loads(r["payload"]),"id":r["id"],"status":r["status"],"revision":proposal_versions.get(r['id'],0)} for r in db.execute("SELECT * FROM proposals WHERE status='pending'")]
             seed_rows = {f"seed:{i}": row for i, row in enumerate(self.config["seed"])}
@@ -602,8 +601,9 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                     job=db.execute('SELECT payload FROM agenda WHERE id=?',(a['agenda_id'],)).fetchone()
                     job=json.loads(job['payload']) if job else None
                     # Agenda já paga antes do trabalho consta como concluída, mas ainda espera este turno.
+                    # Regra única da forma do trabalho (issue #45): lançado com valor fixo, ele aguarda o recebimento, em qualquer dia.
+                    if job and self._job_pay_mode(db, job) == 'fixed': raise ValueError("Este trabalho foi lançado com valor fixo e aguarda o recebimento, sem turno. Nada foi iniciado.")
                     if not job or not (job['state']=='confirmed' or self._paid_before_work(db,a['agenda_id'],job)) or job.get('workplace_id')!=place['id'] or job['date']!=day: raise ValueError('Confira o local e a data do trabalho agendado.')
-                    if self._job_pay_mode(db, job) == 'fixed': raise ValueError("Este trabalho foi lançado com valor fixo e aguarda o recebimento, sem turno. Nada foi iniciado.")
                     db.execute('INSERT INTO shift_agenda VALUES(?,?)',(shift_id,a['agenda_id']))
                 # Valor fixo (issue #45): o tempo só fica registrado; não há estimativa correndo.
                 result = (f"Contador do projeto {place['name']} iniciado às {started:%H:%M}. As horas só entram nas metas como a receber ao encerrar." if project else
@@ -727,10 +727,14 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                     agenda_id=link['agenda_id'] if link else None
                     jobs=[(job['id'],json.loads(job['payload'])) for job in db.execute('SELECT * FROM agenda').fetchall()]
                     jobs=[(ident,payload) for ident,payload in jobs if place_key(payload.get('place'))==place_key(summary['source']) and payload.get('date')==started.date().isoformat() and (not agenda_id or ident==agenda_id)]
-                    # Só o trabalho lançado na mesma forma do turno recebe o fechamento (issue #45): um valor fixo já lançado nunca é
-                    # trocado por horas (nem o contrário) só porque a forma do cliente mudou depois.
+                    # Regra única da forma do trabalho (_job_pay_mode, issue #45): um lançamento de outra forma nunca recebe este
+                    # fechamento. R$ 200 de valor fixo não viram horas, nem o contrário; o servidor recusa e nada muda.
                     shift_mode='fixed' if fixed_shift else 'hourly'
-                    jobs=[(ident,payload) for ident,payload in jobs if not payload.get('entry_id') or self._job_pay_mode(db,payload) in (None,shift_mode)]
+                    for ident,payload in jobs:
+                        if not payload.get('entry_id') or not (payload.get('state')=='confirmed' or self._paid_before_work(db,ident,payload)): continue
+                        row=db.execute('SELECT * FROM ledger WHERE id=?',(payload['entry_id'],)).fetchone()
+                        if row and self._effective_entry(db,row)['status']!='cancelled' and self._job_pay_mode(db,payload) not in (None,shift_mode):
+                            raise ValueError(self._other_mode_refusal(summary['source'],self._job_pay_mode(db,payload),shift_mode,row['amount_cents']))
                     # Primeiro a agenda que ainda espera o trabalho; sem ela, a que foi paga antes de o trabalho ser
                     # registrado: o lançamento recebido é reaproveitado em vez de nascer outro a receber.
                     # Em bases antigas, mais de uma agenda pode apontar para o mesmo lançamento: conta como um destino só.
@@ -755,6 +759,9 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                         # (agendado ou a receber). Ele é reaproveitado, como o da agenda, para não contar duas vezes.
                         existing=self._shift_twin(db,summary,started.date().isoformat(),'freelance')
                         twin=bool(existing)
+                        recorded=self._entry_terms_mode(db,existing['id']) if existing else None
+                        if recorded and recorded!=shift_mode:
+                            raise ValueError(self._other_mode_refusal(summary['source'],recorded,shift_mode,existing['amount_cents']))
                     due=iso_day(a.get('payment_date') or (existing['due_on'] if existing else None) or ended.date().isoformat())
                     label=f"Turno de {started:%d/%m} — {summary['minutes']//60}h{summary['minutes']%60:02}"
                     if existing:
@@ -762,6 +769,9 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                         if effective['status']=='received' and existing['amount_cents']!=summary['total_cents']:
                             way_out='Se o recebimento está certo, corrija o valor combinado do turno ao encerrar; se o valor do turno está certo, edite o recebimento antes de encerrar.' if fixed_shift else 'Confira e edite o recebimento antes de encerrar.'
                             raise ValueError(f"O valor recebido antecipadamente ({brl(existing['amount_cents'])}) difere do fechamento ({brl(summary['total_cents'])}). {way_out}")
+                        # Valor fixo já lançado só muda com pedido explícito (o valor combinado informado ao encerrar).
+                        if fixed_shift and effective['status']!='received' and existing['amount_cents']!=summary['total_cents'] and a.get('agreed_amount') in (None,''):
+                            raise ValueError(f"O valor combinado deste turno ({brl(summary['total_cents'])}) é diferente do valor lançado para este trabalho ({brl(existing['amount_cents'])}). Para manter o lançado, informe {brl(existing['amount_cents'])} como valor combinado ao encerrar; para mudar, informe o valor novo. Nada foi alterado.")
                         entry_id=existing['id'];prepaid=effective['status']=='received'
                         # No recebido, a previsão original fica como estava: a data pedida no fechamento vale para o que ainda vai entrar.
                         self._ledger_change(db,existing,{'amount_cents':summary['total_cents'],'status':'received' if prepaid else 'pending','due_on':existing['due_on'] if prepaid else due,'shift_id':opened['id'],'label':label},'close:'+proposal_id)

@@ -1,0 +1,253 @@
+"""Issue #45, de ponta a ponta no servidor: matriz de estados do trabalho × antes, no dia e depois do dia.
+
+Estados: valor fixo com e sem lançamento, por hora com e sem lançamento, pago antes do trabalho, turno de valor fixo aberto pela
+agenda na versão anterior (o caso real do dono) e troca da forma do cliente com trabalhos já lançados. Para cada um, a forma do
+trabalho (``pay_mode``, regra única do servidor), o turno pela agenda (permitido só por hora e só no dia), a lista "Esperando você"
+e os lançamentos (valor, situação e data prevista) são conferidos. Os valores esperados foram somados à mão. Dados fictícios.
+"""
+import copy
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from domain import Store
+
+CONFIG = json.loads((Path(__file__).parents[1] / 'config.example.json').read_text())
+CONFIG.update(owner='Pessoa fictícia', seed=[], schedule=[], monthly_goals={'2026-12': 500000})
+BOOK, BEFORE, WORK, AFTER, DUE, PAID = '2026-12-05', '2026-12-09', '2026-12-10', '2026-12-11', '2026-12-15', '2026-12-08'
+PHASES = {'antes': BEFORE, 'no dia': WORK, 'depois': AFTER}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = Store(self.tmp.name, copy.deepcopy(CONFIG))
+        clock = patch('domain.today', return_value=BOOK)
+        self.clock = clock.start()
+        self.addCleanup(clock.stop)
+        self.fixed = self.store.add_workplace({'name': 'Central Fixa', 'mode': 'fixed', 'amount': '250'})
+        self.hourly = self.store.add_workplace({'name': 'Bar Hora', 'mode': 'hourly', 'amount': '30'})
+        self.keys = 0
+
+    def key(self, name):
+        self.keys += 1
+        return f'{name}-{self.keys}'
+
+    def book(self, place, amount=None, day=WORK):
+        known = {job['id'] for job in self.store.snapshot()['schedule']}
+        self.store.command({'entity': 'agenda', 'action': 'create', 'request_key': self.key('agendar'), 'state': 'confirmed', 'workplace_id': place,
+                            'date': day, **({'amount': amount, 'payment_date': DUE} if amount else {})})
+        return next(job['id'] for job in self.store.snapshot()['schedule'] if job['id'] not in known)
+
+    def job(self, ident):
+        return next(job for job in self.store.snapshot()['schedule'] if job['id'] == ident)
+
+    def ledger(self):
+        return sorted((r['source'], r['status'], r['amount_cents'], r['due_on'], r.get('received_on')) for r in self.store.snapshot()['ledger'])
+
+    def start(self, place, agenda=None, day=WORK, fixed=None):
+        payload = {'kind': 'start', 'date': day, 'start_time': '10:00', 'workplace_id': place}
+        if fixed:
+            payload['fixed_amount'] = fixed
+        if agenda:
+            payload['agenda_id'] = agenda
+        return self.store.apply(self.store.proposal(payload))
+
+    def close(self, day=WORK, **extra):
+        return self.store.apply(self.store.proposal({'kind': 'close', 'date': day, 'end_time': '15:00', **extra}))
+
+    def refused_start(self, place, agenda, pattern, day=WORK):
+        before = self.ledger()
+        with self.assertRaisesRegex(ValueError, pattern):
+            self.start(place, agenda, day, fixed='250' if place == self.fixed else None)
+        self.assertIsNone(self.store.snapshot()['active_shift'])
+        self.assertEqual(self.ledger(), before)
+
+
+class MatrixTest(Base):
+    """Cada estado em cada fase: a forma do trabalho, o turno pela agenda e os lançamentos."""
+
+    def build(self, state):
+        """Monta o estado; devolve o trabalho da agenda e o lançamento esperado depois de montado."""
+        if state == 'fixo com lançamento':
+            return self.book(self.fixed, '250'), [('Central Fixa', 'scheduled', 25000, DUE, None)]
+        if state == 'fixo sem lançamento':
+            return self.book(self.fixed), []
+        if state == 'por hora com lançamento':
+            return self.book(self.hourly, '180'), [('Bar Hora', 'scheduled', 18000, DUE, None)]
+        if state == 'por hora sem lançamento':
+            return self.book(self.hourly), []
+        if state == 'pago antes':
+            job = self.book(self.fixed, '250')
+            self.clock.return_value = PAID
+            entry = next(r for r in self.store.snapshot()['ledger'])
+            self.store.command({'action': 'receive', 'id': entry['id'], 'revision': entry['revision'], 'date': PAID, 'request_key': self.key('receber')})
+            return job, [('Central Fixa', 'received', 25000, DUE, PAID)]
+        if state == 'troca de forma':
+            job = self.book(self.fixed, '250')
+            self.store.edit_workplace({'request_key': self.key('troca'), 'id': self.fixed, 'mode': 'hourly', 'amount': '20',
+                                       'expected': {'mode': 'fixed', 'amount_cents': 25000}})
+            return job, [('Central Fixa', 'scheduled', 25000, DUE, None)]
+        raise AssertionError(state)
+
+    EXPECTED_MODE = {'fixo com lançamento': 'fixed', 'fixo sem lançamento': 'fixed', 'por hora com lançamento': 'hourly',
+                     'por hora sem lançamento': 'hourly', 'pago antes': 'fixed', 'troca de forma': 'fixed'}
+
+    def test_matrix(self):
+        for state, mode in self.EXPECTED_MODE.items():
+            for phase, day in PHASES.items():
+                with self.subTest(estado=state, fase=phase):
+                    self.setUp()
+                    job, rows = self.build(state)
+                    self.clock.return_value = day
+                    snap = self.store.snapshot()
+                    current = self.job(job)
+                    self.assertEqual(current['pay_mode'], mode)
+                    self.assertEqual(self.ledger(), rows, 'montar o estado e mudar o dia não mexe em nenhum lançamento')
+                    self.assertEqual(snap['due'], [], 'nada vence antes da previsão (15/12)')
+                    place = self.hourly if state.startswith('por hora') else self.fixed
+                    if mode == 'fixed':
+                        # Valor fixo nunca usa turno pela agenda, em nenhum dia (inclusive depois da troca de forma do cliente).
+                        self.refused_start(place, job, 'valor fixo', day)
+                    elif phase != 'no dia':
+                        self.refused_start(place, job, 'Confira o local e a data', day)
+                    else:
+                        self.start(place, job, day)
+                        self.close(day, payment_date=DUE)
+                        # 10h às 15h = 5h × R$ 30,00 = R$ 150,00, no lançamento do trabalho (o agendado de R$ 180 vira R$ 150).
+                        self.assertEqual(self.ledger(), [('Bar Hora', 'pending', 15000, DUE, None)])
+                        self.assertEqual(self.job(job)['state'], 'worked')
+                    # A previsão chega: o lançamento em aberto aparece em "Esperando você" uma vez só.
+                    self.clock.return_value = DUE
+                    open_rows = [r for r in self.ledger() if r[1] in ('scheduled', 'pending')]
+                    self.assertEqual(len(self.store.snapshot()['due']), len(open_rows))
+
+
+class ValuesTest(Base):
+    """Somas conferidas à mão."""
+
+    def test_fixed_shift_closes_on_the_booked_job_with_its_value_and_forecast(self):
+        job = self.book(self.fixed, '250')
+        self.clock.return_value = WORK
+        self.assertEqual(self.start(self.fixed, fixed='250'), 'Chegada na Central Fixa registrada às 10:00. Valor combinado: R$ 250,00.')
+        message = self.close()  # sem previsão informada: fica a do lançamento
+        self.assertTrue(message.startswith('Saída registrada: R$ 250,00 pelo valor combinado a receber.'), message)
+        self.assertEqual(self.ledger(), [('Central Fixa', 'pending', 25000, DUE, None)])
+        self.assertEqual(self.job(job)['state'], 'worked')
+
+    def test_hourly_shift_with_commission_rt166(self):
+        # RT166: R$ 22,00/h; comissão = comandas ÷ 33 desde 13/11/2026. 10h às 15h = 5h × 22 = R$ 110,00; comandas R$ 330 → R$ 10,00.
+        job = self.book('rt166', '180')
+        self.clock.return_value = WORK
+        self.start('rt166', job)
+        self.store.apply(self.store.proposal({'kind': 'tickets', 'amounts': ['330'], 'date': WORK}))
+        self.close(payment_date=DUE)
+        self.assertEqual(self.ledger(), [('RT166', 'pending', 12000, DUE, None)])
+
+    def test_paid_before_fixed_job_keeps_the_received_value_and_date(self):
+        job = self.book(self.fixed, '250')
+        self.clock.return_value = PAID
+        entry = next(r for r in self.store.snapshot()['ledger'])
+        self.store.command({'action': 'receive', 'id': entry['id'], 'revision': entry['revision'], 'date': PAID, 'request_key': 'receber'})
+        self.assertTrue(self.job(job)['awaiting_shift'])
+        self.clock.return_value = WORK
+        self.refused_start(self.fixed, job, 'valor fixo')
+        self.start(self.fixed, fixed='250')
+        self.assertIn('já estava recebido', self.close(payment_date=AFTER))
+        self.assertEqual(self.ledger(), [('Central Fixa', 'received', 25000, DUE, PAID)])
+        state = self.store.snapshot()
+        self.assertEqual((state['received_cents'], state['pending_cents']), (25000, 0))
+
+    def test_changing_the_client_keeps_old_jobs_value_date_and_mode(self):
+        old_before = self.book(self.fixed, '250', day=BEFORE)
+        old_day = self.book(self.fixed, '200', day=WORK)
+        self.store.edit_workplace({'request_key': 'troca', 'id': self.fixed, 'mode': 'hourly', 'amount': '20', 'expected': {'mode': 'fixed', 'amount_cents': 25000}})
+        new_after = self.book(self.fixed, day=AFTER)
+        self.assertEqual([self.job(j)['pay_mode'] for j in (old_before, old_day, new_after)], ['fixed', 'fixed', 'hourly'])
+        rows = [('Central Fixa', 'scheduled', 20000, DUE, None), ('Central Fixa', 'scheduled', 25000, DUE, None)]
+        self.assertEqual(self.ledger(), rows)
+        # No dia do trabalho de R$ 200 já lançado, um turno por hora não troca o valor: o servidor recusa e nada muda.
+        self.clock.return_value = WORK
+        self.refused_start(self.fixed, old_day, 'valor fixo')
+        self.start(self.fixed)
+        with self.assertRaisesRegex(ValueError, r'Central Fixa tem neste dia um trabalho lançado com valor fixo \(R\$ 200,00\), e este turno é por hora\. .*Nada foi alterado\.'):
+            self.close()
+        self.assertEqual(self.ledger(), rows)
+        self.assertIsNotNone(self.store.snapshot()['active_shift'])
+        # O trabalho novo, lançado depois da troca, segue por hora: no dia dele, o turno pela agenda vale. 5h × R$ 20 = R$ 100.
+        job = self.job(old_day)
+        self.store.command({'entity': 'agenda', 'action': 'cancel', 'id': job['id'], 'revision': job['revision'], 'request_key': 'nao-trabalhei'})
+        self.close(payment_date=DUE)
+        self.assertEqual(self.ledger(), [('Central Fixa', 'cancelled', 20000, DUE, None), ('Central Fixa', 'pending', 10000, DUE, None),
+                                         ('Central Fixa', 'scheduled', 25000, DUE, None)])
+        self.clock.return_value = AFTER
+        self.start(self.fixed, new_after, day=AFTER)
+        self.close(day=AFTER, payment_date=DUE)
+        self.assertEqual(self.job(new_after)['state'], 'worked')
+        self.assertIn(('Central Fixa', 'scheduled', 25000, DUE, None), self.ledger(), 'o trabalho antigo de R$ 250 continua igual')
+
+
+class ServerRefusalsTest(Base):
+    """O servidor é a última barreira: cada recusa com mensagem clara, sem mudar nada."""
+
+    def test_fixed_value_of_a_reused_entry_changes_only_when_asked(self):
+        self.book(self.fixed, '250')
+        self.clock.return_value = WORK
+        self.start(self.fixed, fixed='300')  # valor errado no início
+        with self.assertRaisesRegex(ValueError, r'O valor combinado deste turno \(R\$ 300,00\) é diferente do valor lançado para este trabalho \(R\$ 250,00\)\. .*Nada foi alterado\.'):
+            self.close()
+        self.assertEqual(self.ledger(), [('Central Fixa', 'scheduled', 25000, DUE, None)])
+        # Pedido explícito: o valor combinado informado ao encerrar vale.
+        self.close(agreed_amount='280')
+        self.assertEqual(self.ledger(), [('Central Fixa', 'pending', 28000, DUE, None)])
+
+    def test_forecast_of_a_reused_entry_changes_only_when_asked(self):
+        self.book(self.fixed, '250')
+        self.clock.return_value = WORK
+        self.start(self.fixed, fixed='250')
+        self.close()
+        self.assertEqual(self.ledger(), [('Central Fixa', 'pending', 25000, DUE, None)])
+
+    def test_entry_recorded_with_another_mode_is_not_reused(self):
+        # Lançamento manual por horas (condições gravadas: por hora) e depois o cliente vira valor fixo: o turno fixo não o reaproveita.
+        self.clock.return_value = WORK
+        self.store.apply(self.store.proposal({'kind': 'scheduled', 'source': 'Bar Hora', 'workplace_id': self.hourly, 'hours': '3', 'amounts': ['90'],
+                                              'date': DUE, 'work_date': WORK, 'label': 'Horas', 'income_category': 'freelance'}))
+        self.store.edit_workplace({'request_key': 'troca', 'id': self.hourly, 'mode': 'fixed', 'amount': '100', 'expected': {'mode': 'hourly', 'amount_cents': 3000}})
+        self.start(self.hourly, fixed='100')
+        with self.assertRaisesRegex(ValueError, 'lançado por hora'):
+            self.close()
+        self.assertEqual(self.ledger(), [('Bar Hora', 'scheduled', 9000, DUE, None)])
+
+
+class LegacyOpenShiftTest(Base):
+    """O caso real do dono: turno de valor fixo aberto pela agenda na versão anterior (com vínculo gravado)."""
+
+    def test_closing_keeps_value_and_forecast_in_every_phase(self):
+        for phase, day in (('no dia', WORK), ('depois', AFTER)):
+            with self.subTest(fase=phase):
+                self.setUp()
+                job = self.book(self.fixed, '250')
+                self.clock.return_value = WORK
+                self.start(self.fixed, fixed='250')
+                shift = self.store.snapshot()['active_shift']
+                with self.store.connection() as db:
+                    db.execute('INSERT INTO shift_agenda VALUES(?,?)', (shift['id'], job))
+                snap = self.store.snapshot()
+                self.assertEqual((snap['active_shift']['agenda_id'], self.job(job)['pay_mode']), (job, 'fixed'))
+                self.clock.return_value = day
+                self.close(day=WORK)
+                self.assertEqual(self.ledger(), [('Central Fixa', 'pending', 25000, DUE, None)])
+                self.assertEqual(self.job(job)['state'], 'worked')
+
+    def test_before_the_day_there_is_no_shift_for_the_job(self):
+        job = self.book(self.fixed, '250')
+        self.clock.return_value = BEFORE
+        self.refused_start(self.fixed, job, 'valor fixo', BEFORE)
+
+
+if __name__ == '__main__':
+    unittest.main()
