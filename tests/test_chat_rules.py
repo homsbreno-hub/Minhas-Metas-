@@ -1167,6 +1167,8 @@ class GuidedFlowTest(unittest.TestCase):
         self.assertIn('Esse trabalho já está agendado', twin['reply'])
         repeated = talk(START, 'Freelance', 'Bar Exemplo', 'Já recebi', '180', '18/12', 'Sem descrição')
         self.assertEqual(repeated['reply'], 'Resumo: Freelance recebido · Bar Exemplo · R$ 180,00 · em 18/12.\n'
+                                            'Atenção: há R$ 250,00 a receber de Bar Exemplo com trabalho em 13/12. Se este recebimento for desse trabalho, '
+                                            'descarte este cartão e escreva “recebi R$ 180,00 de Bar Exemplo pelo freela do dia 13/12”.\n'
                                             'Atenção: já existe um recebimento igual em 18/12. Confirme só se for outro pagamento.')
         state = make_state()
         state['pending_proposals'] = [{'id': 'p1', 'kind': 'payment', 'source': 'Restaurante Delta', 'amounts': ['180.00'], 'date': '2026-12-22', 'status': 'pending'}]
@@ -1265,7 +1267,10 @@ class GuidedReviewTest(unittest.TestCase):
                 self.assertEqual((result['intent'], result['draft']), ('register_received', None))
                 self.assertEqual(result['proposal'], {'kind': 'payment', 'source': 'Evento Alfa', 'amounts': ['180.00'], 'income_category': 'freelance', 'date': '2026-12-22',
                                                       'label': 'Recebimento informado no chat'})
-                self.assertEqual(result['reply'], 'Deixei de lado o registro anterior, que estava incompleto.\nConfira esse novo recebimento antes de atualizar as metas.')
+                # Sem o dia do trabalho, o agendado de outro valor da mesma empresa vira aviso: pode ser o mesmo trabalho pago antes.
+                self.assertEqual(result['reply'], 'Deixei de lado o registro anterior, que estava incompleto.\nConfira esse novo recebimento antes de atualizar as metas.\n'
+                                                  'Atenção: há R$ 280,00 agendado de Evento Alfa com trabalho em 25/12. Se este recebimento for desse trabalho, '
+                                                  'descarte este cartão e escreva “recebi R$ 180,00 de Evento Alfa pelo freela do dia 25/12”.')
         # Outra empresa, ou outra situação dita com verbo claro e dois dados, também é outro lançamento.
         other = interpret('agendar 300 do Buffet Gama para 10/01', make_state(), talk(*self.STEPS['received_date'])['draft'])
         self.assertEqual((other['proposal']['kind'], other['proposal']['source'], other['proposal']['amounts']), ('scheduled', 'Buffet Gama', ['300.00']))

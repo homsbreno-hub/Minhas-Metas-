@@ -1379,8 +1379,7 @@ def _apply_dates(d, msg, weak=False, filling=False):
         iso = day.isoformat()
         d.pop("bad_date", None)
         if intent == "received" and field == "work_date":
-            if iso <= ref:
-                d["work_date"] = iso
+            d["work_date"] = iso  # trabalho ainda por vir é pagamento antecipado: o dia acha o lançamento agendado desse trabalho
             continue
         d.pop("vague", None)
         if intent == "received" and iso > ref:
@@ -1653,8 +1652,8 @@ def _evaluate(d, msg):
     intent = d["intent"]
     if d.get("pay_same_day") and d.get("work_date") and not d.get("date"):
         d["date"] = d["work_date"]
-    if intent == "received" and d.get("work_date") and d.get("date") and d["work_date"] > d["date"]:
-        d["work_date"] = None
+    # Recebido antes do dia do trabalho (pagamento antecipado): o dia do trabalho continua valendo para achar o lançamento
+    # agendado desse trabalho; ele só não vai para um recebimento novo, que não pode ter trabalho depois do pagamento.
     missing = _missing_fields(d, category)
     if d.get("bad_date"):
         # Data impossível (31/02): avisa e mantém o rascunho, em vez de supor um dia.
@@ -1700,6 +1699,22 @@ def _evaluate(d, msg):
             # Mesmo valor em aberto, mas de outro dia de trabalho: pode ser outro serviço ou o dia dito errado. A pessoa decide.
             notes.append(f"Atenção: há {_brl(cents)} a receber de {other_job['source']} com trabalho em {_day(other_job.get('work_on'), ref)}. "
                          f"Se for esse, descarte este cartão e escreva “recebi {_brl(cents)} de {other_job['source']}”.")
+        elif not d.get("work_date"):
+            # Sem o dia do trabalho não dá para saber se quita um lançamento em aberto com outro valor (pagamento a mais, a menos
+            # ou adiantado). Sem aviso, o cartão somaria um segundo valor ao do trabalho que já está nas metas.
+            open_rows = [r for r in _rows(state, ("pending", "scheduled")) if _key(r.get("source")) == _key(d["source"])]
+            if len(open_rows) == 1:
+                row = open_rows[0]
+                where = ("agendado" if row.get("status") == "scheduled" else "a receber") + f" de {row['source']}"
+                if row.get("work_on"):
+                    notes.append(f"Atenção: há {_brl(row['amount_cents'])} {where} com trabalho em {_day(row['work_on'], ref)}. Se este recebimento for desse trabalho, "
+                                 f"descarte este cartão e escreva “recebi {_brl(cents)} de {row['source']} pelo freela do dia {_day(row['work_on'], ref)}”.")
+                else:
+                    notes.append(f"Atenção: há {_brl(row['amount_cents'])} {where}. Se este recebimento for desse lançamento, descarte este cartão "
+                                 "e marque o lançamento como recebido na lista, corrigindo o valor.")
+            elif open_rows:
+                notes.append(f"Atenção: há {len(open_rows)} lançamentos em aberto de {open_rows[0]['source']}. Se este recebimento for de um deles, "
+                             f"descarte este cartão e escreva o dia do trabalho, como “recebi {_brl(cents)} de {open_rows[0]['source']} pelo freela do dia 20/12”.")
         if any(_key(r.get("source")) == _key(d["source"]) and r["amount_cents"] == cents and r.get("received_on") == day for r in _rows(state, ("received",))):
             notes.append(f"Atenção: já existe um recebimento igual em {_day(day, ref)}. Confirme só se for outro pagamento.")
         return _propose("Confira esse novo recebimento antes de atualizar as metas.", notes, proposal, d, msg, "register_received")

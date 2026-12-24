@@ -844,6 +844,27 @@ class ChatAndAgendaReviewRouteTest(RouteCase):
         self.say('recebi 90 do bar exemplo hoje')
         self.assertEqual(self.last_card()['kind'], 'payment')
 
+    def test_early_payment_with_another_amount_settles_the_future_job_instead_of_adding_a_second_value(self):
+        job = self.book(amount='100', payment_date='2026-12-30', date='2026-12-28')
+        self.say('recebi 120 do Bar Exemplo hoje pelo freela do dia 28/12')
+        card = self.last_card()
+        self.assertEqual((card['kind'], card.get('entry_id'), card.get('amounts')), ('receive', job['entry_id'], ['120.00']), card)
+        self.assertIn('Esse trabalho estava lançado com R$ 100,00; o recebimento fica com R$ 120,00.', self.last_reply())
+        state = self.confirm(card)['body']['state']
+        self.assertEqual([(r['id'], r['status'], r['amount_cents']) for r in state['ledger']], [(job['entry_id'], 'received', 12000)])
+        self.assertEqual((state['received_cents'], state['pending_cents']), (12000, 0))
+        self.assertEqual(self.jobs(state), [('worked', job['entry_id'], True)])  # pago antes: o turno do dia 28 ainda é esperado
+
+    def test_payment_without_work_day_warns_about_an_open_job_of_the_same_place_with_another_amount(self):
+        job = self.book(amount='100', payment_date='2026-12-30', date='2026-12-28')
+        self.say('recebi 120 do Bar Exemplo hoje')
+        self.assertEqual(self.last_card()['kind'], 'payment')
+        self.assertIn('Atenção: há R$ 100,00 agendado de Bar Exemplo com trabalho em 28/12. Se este recebimento for desse trabalho, descarte este cartão '
+                      'e escreva “recebi R$ 120,00 de Bar Exemplo pelo freela do dia 28/12”.', self.last_reply())
+        self.request('/api/discard', {'id': self.last_card()['id']})
+        self.say('recebi R$ 120,00 de Bar Exemplo pelo freela do dia 28/12')
+        self.assertEqual((self.last_card()['kind'], self.last_card()['entry_id']), ('receive', job['entry_id']))
+
     def test_cancel_through_chat_cancels_jobs_paid_before_and_undo_restores_them(self):
         job = self.book(amount='200', payment_date='2026-12-30', date=TODAY)  # pago no dia, antes do turno
         self.duplicate(job['id'])
