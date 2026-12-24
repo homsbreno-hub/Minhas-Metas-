@@ -4,6 +4,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from datetime import date, timedelta
 from unittest.mock import patch
 
 from domain import Store
@@ -244,6 +245,39 @@ class GeneralGoalsTest(unittest.TestCase):
         with self.assertRaisesRegex(GeneralGoalError, 'ao criar'):
             self.store.manage_general_goal('update', goal['id'], amount='1', start='2027-01-01', months=3, request_key='plan-on-update',
                 expected={k: goal[k] for k in ('goal_cents', 'goal_start', 'deadline')}, monthly={'2027-02': '10'})
+
+    def test_next_step_saves_start_month_goal_with_short_durations(self):
+        # Passo seguinte da tela (issue #26): durações de 1, 2 e 3 meses e a meta de freelance do primeiro mês
+        # enviada no campo monthly da criação, inclusive quando a meta geral começa no mês seguinte.
+        for months, deadline in ((1, '2027-01-31'), (2, '2027-02-28'), (3, '2027-03-31')):
+            with self.subTest(months=months), tempfile.TemporaryDirectory() as folder:
+                self.store = Store(folder, copy.deepcopy(CONFIG))
+                self.clock.return_value = '2026-12-12'
+                self.add('scheduled', '700', '2027-01-20')
+                before = self.financial_rows()
+                # Pela rota da meta mensal, janeiro só pode ser criado a partir de 31/12; o passo não contorna essa regra.
+                with self.assertRaisesRegex(MonthlyGoalError, 'prazo|vigente'):
+                    self.store.manage_monthly_goal('create', '2027-01', '800', request_key='early-%d' % months)
+                self.create(key='short-%d' % months, months=months, monthly={'2027-01': '800'})
+                state = self.store.snapshot()
+                goal = state['general_goals'][-1]
+                self.assertEqual((goal['goal_start'], goal['deadline']), ('2027-01-01', deadline))
+                self.assertEqual(state['monthly_goals']['2027-01'], 80000)
+                self.assertEqual(self.financial_rows(), before)
+                self.assertEqual(state['received_cents'], 0)
+                # A meta seguinte continua contígua: começa no dia seguinte ao prazo da nova.
+                self.clock.return_value = '2027-01-02'
+                self.assertEqual(self.store.snapshot()['general_next_start'], (date.fromisoformat(deadline) + timedelta(days=1)).isoformat())
+
+    def test_skipping_the_next_step_leaves_month_open_for_the_monthly_panel(self):
+        self.close()
+        self.clock.return_value = '2027-01-03'
+        self.create(months=1)
+        state = self.store.snapshot()
+        self.assertNotIn('2027-01', state['monthly_goals'])
+        self.assertIn('2027-01', state['monthly_available_months'])
+        self.store.manage_monthly_goal('create', '2027-01', '600', request_key='later-january')
+        self.assertEqual(self.store.snapshot()['monthly_target_cents'], 60000)
 
     def test_no_gap_means_no_receipt_outside_every_goal(self):
         self.close()

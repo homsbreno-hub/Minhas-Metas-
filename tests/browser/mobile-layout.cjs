@@ -107,6 +107,45 @@ const visibleWidths=async page=>page.evaluate(()=>{
    assert.deepEqual(await visibleWidths(page),[],`${engine} ${width} ${shortcut}: fields fit`);
    await page.locator('dialog[open] .close-dialog').click();
   }
+  if(width===390||width===1440){
+   // Issue #26: durações curtas como botões diretos e o passo seguinte "Agora a meta..." antes de salvar (sem envio).
+   await page.locator('#general-actions button',{hasText:'Criar metas de 2027'}).click();
+   assert(await page.locator('#general-goal-dialog').isVisible());
+   assert.deepEqual(await page.locator('#general-goal-durations .duration-option span').allInnerTexts(),['1 mês','2 meses','3 meses','6 meses','12 meses','Outra duração','Escolher data final']);
+   for(const [value,end]of[['1','31 de janeiro de 2027'],['2','28 de fevereiro de 2027'],['3','31 de março de 2027']]){
+    await page.locator(`#general-goal-durations input[value="${value}"]`).click();
+    assert.match(await page.locator('#general-goal-preview').innerText(),new RegExp(end));
+   }
+   // Valor inválido fica no passo 1, com o campo à vista, em vez de aparecer só no passo seguinte.
+   await page.locator('#general-goal-amount').fill('abc');
+   await page.locator('#general-goal-submit').click();
+   assert.match(await page.locator('#general-goal-error').innerText(),/Confira o valor da meta geral/);
+   assert(await page.locator('#general-goal-amount').isVisible(),'amount stays visible');
+   assert.equal(await page.locator('#general-goal-next').isVisible(),false);
+   await page.locator('#general-goal-amount').fill('30.000');
+   assert.equal(await page.locator('#general-goal-submit').innerText(),'Continuar');
+   assert.deepEqual(await visibleWidths(page),[],`${engine} ${width}: general goal fits`);
+   await page.locator('#general-goal-submit').click();
+   assert(await page.locator('#general-goal-next').isVisible(),'next step visible');
+   assert.equal(await page.locator('#general-goal-heading').innerText(),'Agora a meta de janeiro');
+   assert.equal(await page.locator('#general-goal-main').isVisible(),false);
+   assert(await page.locator('#general-goal-skip').isVisible());
+   assert.equal(await page.locator('#general-goal-submit').innerText(),'Criar meta de janeiro');
+   assert.match(await page.locator('#general-goal-next-skip').innerText(),/31\/12\/2026/);
+   assert.deepEqual(await visibleWidths(page),[],`${engine} ${width}: next step fits`);
+   assert(await page.locator('#general-goal-next-actions').evaluate(e=>[...e.children].every(b=>{const r=b.getBoundingClientRect();return r.width>0&&r.right<=innerWidth+1;})),`${engine} ${width}: next step buttons fit`);
+   await page.locator('#general-goal-submit').click();
+   assert.match(await page.locator('#general-goal-error').innerText(),/Agora não/);
+   await page.screenshot({path:path.join(output,`next-step-${engine}-${width}.png`)});
+   await page.locator('#general-goal-back').click();
+   assert(await page.locator('#general-goal-main').isVisible());
+   assert.equal(await page.locator('#general-goal-heading').innerText(),'Nova meta');
+   // Mês planejado na seção recolhida: o passo não se repete e o botão volta a confirmar.
+   await page.locator('#general-goal-monthly summary').click();
+   await page.locator('#general-goal-monthly-list input[data-month="2027-01"]').fill('800');
+   assert.equal(await page.locator('#general-goal-submit').innerText(),'Confirmar meta');
+   await page.locator('#general-goal-dialog .close-dialog').click();
+  }
   await page.locator('#open-assistant').click();assert(await page.locator('#message-input').isVisible());
   await page.locator('#message-input').fill('Mensagem fictícia, sem envio');
   if(width<=1023){
