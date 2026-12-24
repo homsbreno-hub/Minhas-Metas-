@@ -16,8 +16,8 @@ import versao_350
 
 REPO = Path(__file__).resolve().parents[1]
 RECORD_360 = REPO / 'deploy' / 'versao-3.6.0' / 'publicacao.json'
-# main de 24/12/2026 com o pacote da 3.6.0 (merge do PR #44), antes da issue #29.
-MAIN_BEFORE_29 = 'e231392a275c3565d0b7fd19d73d58d29059ff35'
+# main de 24/12/2026 com o pacote da 3.6.0 (PR #44) e a issue #30 (PR #50), antes da issue #29.
+MAIN_BEFORE_29 = 'fd4f749eea8fd0fdabac28575565e809ccc39b47'
 
 
 def _commit():
