@@ -18,6 +18,7 @@ import chat_rules
 TZ = ZoneInfo("America/Sao_Paulo")
 OPENING_VISIBLE = timedelta(hours=10)  # por quanto tempo a conversa de abertura do dia aparece no chat
 DRAFT_IDLE = timedelta(minutes=30)  # rascunho da conversa (lançamento incompleto, passo a passo) parado há mais tempo deixa de valer
+CHAT_RESERVATION = timedelta(minutes=2)  # mensagem do chat em processamento em outro processo; a consulta à IA expira em 60 s
 
 
 def today():
@@ -205,6 +206,13 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 row['notes'] = notes.get(row['id'],'')
                 row["status"] = version.get("status_override") or row["status"]
                 row["received_date_exact"] = bool(version["exact_date"]) if version.get("exact_date") is not None else not (seed.get("status") == "received")
+            # Agenda que ainda espera o trabalho mostra o valor e a previsão do lançamento agendado dela: editados ou
+            # remarcados pela lista, são esses que valem, e é deles que a edição da agenda parte.
+            booked = {row["id"]: row for row in ledger if row["status"] == "scheduled"}
+            for job in schedule:
+                linked = booked.get(job.get("entry_id"))
+                if linked and job.get("state") in ("possible", "confirmed"):
+                    job["agreed_cents"], job["due_on"] = linked["amount_cents"], linked["due_on"]
             messages = [dict(r) for r in db.execute("SELECT * FROM messages ORDER BY id DESC LIMIT 50")][::-1]
             # Abertura do dia: aparece por 10 horas e depois deixa de ser exibida. As demais mensagens e os lançamentos não mudam.
             opening = {int(r["key"].split(":", 1)[1]) for r in db.execute("SELECT key FROM meta WHERE key LIKE 'opening_message:%'") if r["key"].split(":", 1)[1].isdigit()}
@@ -340,6 +348,34 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             done = db.execute("INSERT OR IGNORE INTO messages(role,text,photo_ids,proposal_id,created_at,request_key) VALUES(?,?,?,?,?,?)",
                               (role, text, json.dumps(photo_ids or []), proposal_id, now().isoformat(), request_key))
             return done.lastrowid if done.rowcount else None
+
+    def reserve_chat_request(self, key):
+        """Reserva a chave de uma mensagem do chat no banco, antes de processá-la.
+
+        Devolve "done" quando a mensagem já foi gravada, "busy" quando outro processo está com ela agora e
+        "reserved" quando esta requisição pode processar. A trava em memória da rota vale só dentro de um processo;
+        com vários processos, o reenvio da mesma mensagem passava pelos dois e gerava dois cartões.
+        Uma reserva mais velha que CHAT_RESERVATION (processo que morreu no meio) deixa de valer.
+        """
+        name = "chat_request:" + key
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM messages WHERE request_key=?", (key,)).fetchone():
+                return "done"
+            row = db.execute("SELECT value FROM meta WHERE key=?", (name,)).fetchone()
+            try:
+                busy = bool(row) and now() - datetime.fromisoformat(row["value"]) < CHAT_RESERVATION
+            except (ValueError, TypeError):
+                busy = False
+            if busy:
+                return "busy"
+            db.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (name, now().isoformat()))
+        return "reserved"
+
+    def release_chat_request(self, key):
+        """Devolve a reserva da mensagem, com ou sem sucesso. Gravada, a própria mensagem passa a barrar o reenvio."""
+        with self.connection() as db:
+            db.execute("DELETE FROM meta WHERE key=?", ("chat_request:" + key,))
 
     @staticmethod
     def _clean_options(options):
@@ -614,7 +650,11 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                     if opened['workplace_id']!='rt166': raise ValueError('Comandas e comissão são exclusivas da RT166.')
                     raw=str(a['closed_total']).strip()
                     closed_total=0 if raw in ('0','0,00','0.00','') else money(raw)
-                    db.execute('INSERT INTO shift_settlements VALUES(?,?,?,?)',(opened['id'],closed_total,now,proposal_id))
+                    # O diálogo do turno sempre manda o total (campo só de leitura, preenchido com a soma das comandas).
+                    # Igual à soma, não há o que consolidar: sem o registro, uma comanda esquecida ainda pode entrar depois.
+                    registered=db.execute('SELECT COALESCE(SUM(total_cents),0) FROM tickets WHERE shift_id=? AND id NOT IN (SELECT ticket_id FROM ticket_cancellations)',(opened['id'],)).fetchone()[0]
+                    if closed_total!=registered:
+                        db.execute('INSERT INTO shift_settlements VALUES(?,?,?,?)',(opened['id'],closed_total,now,proposal_id))
                 db.execute("UPDATE shifts SET ended_at=?,status='closed' WHERE id=?", (ended.isoformat(), opened["id"]))
                 closed = db.execute("SELECT * FROM shifts WHERE id=?", (opened["id"],)).fetchone()
                 summary = self.shift_summary(db, closed)
@@ -637,10 +677,21 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                         if not matches:
                             way_out='Corrija o valor combinado do turno ao encerrar ou edite o recebimento correspondente.' if fixed_shift else 'Edite o recebimento correspondente antes de encerrar.'
                             raise ValueError(f"Há mais de um trabalho já pago neste local e dia ({' e '.join(brl(cents) for payload,cents in paid)}) e nenhum tem o valor deste fechamento ({brl(summary['total_cents'])}). {way_out}")
-                existing=None;prepaid=False
+                existing=None;prepaid=False;twin=False
                 if len(matches)==1 and matches[0].get('entry_id'):
                     row=db.execute('SELECT * FROM ledger WHERE id=?',(matches[0]['entry_id'],)).fetchone()
                     if row and self._effective_entry(db,row)['status']!='cancelled': existing=row
+                if not existing:
+                    # Sem lançamento pela agenda: o mesmo trabalho pode ter sido lançado antes pelo chat ou pelo formulário
+                    # (agendado ou a receber). Ele é reaproveitado, como o da agenda, para não contar duas vezes.
+                    twins=self._shift_twins(db,summary['source'],started.date().isoformat())
+                    if len(twins)>1:
+                        # Mais de um lançamento desse local e dia: vale o de valor igual ao fechamento (o primeiro, se houver vários).
+                        same=[row for row in twins if row['amount_cents']==summary['total_cents']][:1]
+                        if not same:
+                            raise ValueError(f"Há mais de um lançamento deste local para este dia ({' e '.join(brl(row['amount_cents']) for row in twins)}) e nenhum tem o valor deste fechamento ({brl(summary['total_cents'])}). Para não contar o trabalho duas vezes, edite ou cancele na lista o lançamento que corresponde a este turno antes de encerrar.")
+                        twins=same
+                    if twins: existing,twin=twins[0],True
                 due=iso_day(a.get('payment_date') or (existing['due_on'] if existing else None) or ended.date().isoformat())
                 label=f"Turno de {started:%d/%m} — {summary['minutes']//60}h{summary['minutes']%60:02}"
                 if existing:
@@ -656,7 +707,9 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                     db.execute("INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)", (entry_id, summary["source"],label, summary["total_cents"], "pending", None,due, opened["id"], now, proposal_id))
                 self._link_agenda(db, summary["source"], started.date().isoformat(), entry_id,agenda_id)
                 result = f"Turno encerrado: {brl(summary['hourly_cents'] + summary['fixed_cents'])} pelo trabalho + {brl(summary['commission_cents'])} de comissão = {brl(summary['total_cents'])}"
-                result += ". Esse valor já estava recebido antecipadamente; nenhum lançamento novo foi criado." if prepaid else " a receber. Quando o pagamento entrar, marque como recebido."
+                if prepaid: result += ". Esse valor já estava recebido antecipadamente; nenhum lançamento novo foi criado."
+                elif twin: result += " a receber. O lançamento que já existia para este trabalho foi atualizado; nenhum outro foi criado. Quando o pagamento entrar, marque como recebido."
+                else: result += " a receber. Quando o pagamento entrar, marque como recebido."
             elif kind == "receive":
                 row = db.execute("SELECT * FROM ledger WHERE id=?", (a.get("entry_id"),)).fetchone()
                 if not row:
@@ -718,8 +771,9 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 status = "received" if kind == "payment" else ("scheduled" if kind == "scheduled" else "pending")
                 if status == "received" and day > today():
                     raise ValueError("A data de recebimento não pode estar no futuro.")
-                if a.get("work_date") and status != "scheduled" and category == 'freelance':
-                    # O trabalho pago antes já está nas metas e ainda espera o turno: outro lançamento contaria o valor duas vezes.
+                if a.get("work_date") and category == 'freelance':
+                    # O trabalho pago antes já está nas metas e ainda espera o turno: outro lançamento, inclusive agendado,
+                    # contaria o valor duas vezes.
                     for job in db.execute('SELECT * FROM agenda').fetchall():
                         waiting = json.loads(job['payload'])
                         if place_key(waiting.get('place')) == place_key(source) and waiting.get('date') == iso_day(a["work_date"]) and self._paid_before_work(db, job['id'], waiting):
@@ -734,7 +788,9 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 self._record_change(db, "ledger", entry_id, None, {**dict(created),'income_category':category}, 0, proposal_id)
                 if a.get("work_date"):
                     db.execute("INSERT INTO job_dates VALUES(?,?)", (entry_id, iso_day(a["work_date"])))
-                    if status != "scheduled" and category == 'freelance' and not self._link_agenda(db, source, a["work_date"], entry_id):
+                    # Agendado não conclui a agenda (o trabalho ainda vai acontecer), mas também não pode repetir o lançamento
+                    # que a agenda desse local e dia já tem: a conferência é a mesma, sem gravar o vínculo.
+                    if category == 'freelance' and not self._link_agenda(db, source, a["work_date"], entry_id, dry=status == "scheduled"):
                         # A agenda desse dia já tem um lançamento ativo: a recusa desfaz tudo, e o mesmo trabalho não conta duas vezes.
                         raise ValueError("Este trabalho já está agendado nesta data. Confirme o trabalho pela agenda ou marque o recebimento do lançamento que já existe. Nada foi duplicado.")
                 result = f"{brl(value)} da {source}: {dict(received='recebido', pending='a receber', scheduled='agendado')[status]} registrado."

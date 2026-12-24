@@ -16,8 +16,11 @@ from http import HTTPStatus
 from http.cookies import SimpleCookie
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from domain import Store
+from general_goals import GeneralGoalError
+from monthly_goals import MonthlyGoalError
+from operations import ActionValidationError
 from public_server import PublicHandler, ReadOnlyStore
 from server import Handler, ROOT
 
@@ -204,7 +207,8 @@ class CloudApplication:
             if environ.get('HTTP_HOST','').lower()!=self.host:
                 request.respond({'error':'Endereço não permitido.'},403)
             elif not self.insecure and environ.get('wsgi.url_scheme')!='https' and environ.get('HTTP_X_FORWARDED_PROTO')!='https':
-                request.respond(b'',308,extra={'Location':self.origin+path})
+                # O caminho chega decodificado (pode trazer \r\n de um %0d%0a): vai codificado para não abrir outro cabeçalho.
+                request.respond(b'',308,extra={'Location':self.origin+quote(path.encode('latin-1','replace'),safe="/-._~!$&'()*+,;=:@%")})
             elif method in ('GET','HEAD'):
                 if path=='/entrar' or (path=='/' and not owner):
                     if owner:request.respond(b'',303,extra={'Location':'/'})
@@ -244,7 +248,8 @@ class CloudApplication:
             # As validações do domínio são escritas para quem usa o painel: o motivo precisa chegar à tela.
             message=str(error)
             # Subclasses (base64, datas, conversões) e textos sem pontuação final são erros técnicos: mensagem genérica.
-            shown=type(error) is ValueError and message[-1:] in ('.','?','!')
+            # As validações das regras (central, metas) são escritas para a tela, como as do domínio.
+            shown=(type(error) is ValueError or isinstance(error,(ActionValidationError,MonthlyGoalError,GeneralGoalError))) and message[-1:] in ('.','?','!')
             request.respond({'error':message[:300] if shown else 'Não foi possível concluir. Confira os dados e tente novamente.'},400)
         except sqlite3.IntegrityError:
             request.respond({'error':'O registro já existe ou foi atualizado. Recarregue antes de repetir.'},409)

@@ -10,6 +10,7 @@ import os
 import re
 import sqlite3
 import threading
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -103,6 +104,8 @@ def offline(text, state, photo_ids):
 
 AI_FAILED_NOTE = "A IA não respondeu agora; respondi só com as regras."
 STALE_DRAFT_NOTE = "Deixei de lado o registro incompleto que estava parado há mais de 30 minutos."
+# Reenvio da mesma mensagem enquanto outro processo ainda a responde: espera até a reserva dele expirar (domain.CHAT_RESERVATION).
+CHAT_WAIT_SECONDS = 130
 
 
 class ChatAnswer(tuple):
@@ -268,6 +271,42 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             self.respond({"error": "Não foi possível concluir. Seus registros anteriores foram preservados."}, 500)
 
+    def chat_reply(self, store, text, photos, request_key):
+        """Responde uma mensagem do chat já reservada: resposta, cartão, botões e rascunho."""
+        before = store.snapshot()
+        draft = store.chat_draft()
+        # Rascunho parado há mais de 30 minutos: a mensagem é lida do zero e o chat avisa, uma vez, que o registro antigo ficou de lado.
+        expired = draft is None and store.drop_stale_chat_draft()
+        answer = ask_model(text, before, photos, store, self.server.agent, draft)
+        reply, proposal, mode, new_draft = answer
+        if expired:
+            lines = reply.split("\n")
+            while len(lines) > 1 and len(STALE_DRAFT_NOTE) + 1 + len("\n".join(lines)) > chat_rules.REPLY_LIMIT:
+                lines.pop()  # a resposta perde as últimas linhas inteiras para o aviso caber
+            if len(STALE_DRAFT_NOTE) + 1 + len("\n".join(lines)) <= chat_rules.REPLY_LIMIT:
+                reply = STALE_DRAFT_NOTE + "\n" + "\n".join(lines)
+        options = store._clean_options(getattr(answer, "options", None))
+        # A proposta vem antes das mensagens: se for recusada, nada é gravado e o rascunho antigo continua.
+        proposal_id = store.proposal(proposal) if proposal else None
+        asked = store.message("user", text or "Fotos das comandas", photos, request_key=request_key)
+        discard = getattr(answer, "discard", None)
+        if discard and not store.discard(discard, announce=False):
+            # "cancelar" escrito com o cartão do passo a passo aberto descarta esse cartão; se ele já não esperava nada, o chat diz.
+            reply = "Esse registro já tinha sido confirmado ou descartado. Nada mudou."
+        answered = store.message("assistant", reply, proposal_id=proposal_id)
+        # Os botões de resposta valem para esta resposta; sem botões, os da resposta anterior deixam de existir.
+        store.set_chat_options(answered, options)
+        if getattr(answer, "intent", None) == "day_browse":
+            store.mark_opening_messages([asked, answered])  # "só vim conferir" faz parte da abertura do dia: some com ela
+        if new_draft != draft:
+            store.set_chat_draft(new_draft)
+        body = {"ok": True, "mode": mode}
+        if options:
+            body["options"] = options
+        if getattr(answer, "close", False):
+            body["close"] = True
+        return self.respond(body)
+
     def route_post(self, path, a):
         store = self.server.store
         if path == "/api/monthly-goal":
@@ -322,42 +361,17 @@ class Handler(BaseHTTPRequestHandler):
             if not request_key or not (text or photos) or not isinstance(photos, list) or len(photos) > 5:
                 raise ValueError("Envie uma mensagem ou até cinco fotos.")
             with self.server.chat_lock:
-                with store.connection() as db:
-                    if db.execute("SELECT id FROM messages WHERE request_key=?", (request_key,)).fetchone():
-                        return self.respond({"ok": True, "repeated": True})
-                before = store.snapshot()
-                draft = store.chat_draft()
-                # Rascunho parado há mais de 30 minutos: a mensagem é lida do zero e o chat avisa, uma vez, que o registro antigo ficou de lado.
-                expired = draft is None and store.drop_stale_chat_draft()
-                answer = ask_model(text, before, photos, store, self.server.agent, draft)
-                reply, proposal, mode, new_draft = answer
-                if expired:
-                    lines = reply.split("\n")
-                    while len(lines) > 1 and len(STALE_DRAFT_NOTE) + 1 + len("\n".join(lines)) > chat_rules.REPLY_LIMIT:
-                        lines.pop()  # a resposta perde as últimas linhas inteiras para o aviso caber
-                    if len(STALE_DRAFT_NOTE) + 1 + len("\n".join(lines)) <= chat_rules.REPLY_LIMIT:
-                        reply = STALE_DRAFT_NOTE + "\n" + "\n".join(lines)
-                options = store._clean_options(getattr(answer, "options", None))
-                # A proposta vem antes das mensagens: se for recusada, nada é gravado e o rascunho antigo continua.
-                proposal_id = store.proposal(proposal) if proposal else None
-                asked = store.message("user", text or "Fotos das comandas", photos, request_key=request_key)
-                discard = getattr(answer, "discard", None)
-                if discard and not store.discard(discard, announce=False):
-                    # "cancelar" escrito com o cartão do passo a passo aberto descarta esse cartão; se ele já não esperava nada, o chat diz.
-                    reply = "Esse registro já tinha sido confirmado ou descartado. Nada mudou."
-                answered = store.message("assistant", reply, proposal_id=proposal_id)
-                # Os botões de resposta valem para esta resposta; sem botões, os da resposta anterior deixam de existir.
-                store.set_chat_options(answered, options)
-                if getattr(answer, "intent", None) == "day_browse":
-                    store.mark_opening_messages([asked, answered])  # "só vim conferir" faz parte da abertura do dia: some com ela
-                if new_draft != draft:
-                    store.set_chat_draft(new_draft)
-                body = {"ok": True, "mode": mode}
-                if options:
-                    body["options"] = options
-                if getattr(answer, "close", False):
-                    body["close"] = True
-                return self.respond(body)
+                # A trava em memória vale só neste processo. A reserva no banco cobre o reenvio que cai em outro processo:
+                # ele espera o primeiro terminar e responde como repetição, sem gerar outro cartão.
+                waited = time.monotonic() + CHAT_WAIT_SECONDS
+                while (reserved := store.reserve_chat_request(request_key)) == "busy" and time.monotonic() < waited:
+                    time.sleep(0.25)
+                if reserved != "reserved":
+                    return self.respond({"ok": True, "repeated": True})
+                try:
+                    return self.chat_reply(store, text, photos, request_key)
+                finally:
+                    store.release_chat_request(request_key)
         if path == "/api/photos":
             data_url = str(a.get("data", ""))
             match = re.fullmatch(r"data:(image/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)", data_url)
