@@ -489,7 +489,7 @@ class ManualEntryForThePaidJobTest(Scenario):
             with self.subTest(kind=kind):
                 proposal = self.register(kind)
                 before = self.tables()
-                with self.assertRaisesRegex(ValueError, r'já foi pago antes \(R\$ 200,00 em 04/12/2026\).*Inicie o turno'):
+                with self.assertRaisesRegex(ValueError, r'já foi pago antes \(R\$ 200,00 em 04/12/2026\) e já está registrado; trabalho de valor fixo não tem turno'):
                     self.store.apply(proposal)
                 self.assertEqual(self.tables(), before)
                 self.store.discard(proposal)
@@ -534,7 +534,7 @@ class PlaceTypedWithAnotherCaseTest(Scenario):
                 with self.subTest(typed=typed, kind=kind):
                     proposal = self.register(kind, source=typed)
                     before = self.tables()
-                    with self.assertRaisesRegex(ValueError, r'já foi pago antes \(R\$ 200,00 em 04/12/2026\).*Inicie o turno'):
+                    with self.assertRaisesRegex(ValueError, r'já foi pago antes \(R\$ 200,00 em 04/12/2026\) e já está registrado; trabalho de valor fixo não tem turno'):
                         self.store.apply(proposal)
                     self.assertEqual(self.tables(), before)
                     self.store.discard(proposal)
