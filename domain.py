@@ -1033,6 +1033,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
         key, mode, expected = a.get("request_key"), a.get("mode"), a.get("expected")
         if not isinstance(key, str) or not 1 <= len(key) <= 100:
             raise ValueError("Atualize a página antes de alterar a forma de pagamento.")
+        if not isinstance(a.get("id"), str) or not isinstance(expected, dict):
+            raise ValueError("Cliente não encontrado. Atualize a página.")
         if mode not in ("hourly", "fixed"):
             raise ValueError("Escolha como esse cliente paga: por hora ou valor fixo.")
         amount = self._client_amount(mode, a.get("amount"))

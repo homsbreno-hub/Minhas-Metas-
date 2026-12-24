@@ -247,6 +247,16 @@ class ClientRegistrationTest(ClientCase):
                          [('Cliente Exemplo', 'project', 'fixed', 150000)])
         status, error = post('/api/workplace-edit', {'id': created['id'], 'mode': 'fixed', 'amount': '10', 'expected': {'mode': 'hourly', 'amount_cents': 8000}, 'request_key': 'http-2'})
         self.assertEqual((status, error['error'][:42]), (400, 'A forma de pagamento deste cliente mudou e'))
+        # Revisão: id ou forma esperada fora do formato davam erro 500 (InterfaceError do sqlite3); agora é 400 com a mensagem.
+        for bad in ({'id': ['x']}, {'id': {'a': 1}}, {'id': None}, {'expected': 'hourly'}, {'expected': ['hourly', 8000]}):
+            with self.subTest(bad=bad):
+                payload = {'id': created['id'], 'mode': 'hourly', 'amount': '90', 'expected': {'mode': 'fixed', 'amount_cents': 150000},
+                           'request_key': 'http-' + uuid.uuid4().hex, **bad}
+                status, error = post('/api/workplace-edit', payload)
+                self.assertEqual((status, error['error']), (400, 'Cliente não encontrado. Atualize a página.'))
+        # Nada foi gravado: a forma de pagamento continua a de antes (a edição com ela como esperada passa).
+        status, edited = post('/api/workplace-edit', {'id': created['id'], 'mode': 'hourly', 'amount': '90', 'expected': {'mode': 'fixed', 'amount_cents': 150000}, 'request_key': 'http-3'})
+        self.assertEqual((status, edited['changed']), (200, True))
 
 
 class ManualLaunchTest(ClientCase):
