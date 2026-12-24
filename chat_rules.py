@@ -18,6 +18,7 @@ MAX_TURNS = 8
 GUIDED_MAX_TURNS = 40  # o passo a passo tem mais etapas do que um lançamento escrito de uma vez
 PICK_LIMIT = 3  # "cancelar o último": a pessoa escolhe entre os três últimos lançamentos
 MAX_OPTIONS = 8
+NEAR_WORK_DAYS = 3  # pagamento adiantado com o dia do trabalho: trabalho em aberto da mesma empresa até 3 dias antes ou depois gera aviso
 MAX_TEXT = 600  # mensagens maiores não são um lançamento escrito à mão: ficam para a ajuda (ou para a IA, se houver)
 PROPOSAL_KINDS = ("payment", "pending", "scheduled", "receive", "start", "close", "tickets", "cancel_entry")
 _FALLBACK = "Não entendi. Para lançar, escreva a empresa, o valor e a data, por exemplo “recebi 180 de uma empresa ontem”. Nada foi gravado."
@@ -1623,6 +1624,14 @@ def _paid_before_work(d, state, category):
     return None
 
 
+def _agenda_waiting(d, state, category):
+    """Há na agenda um trabalho confirmado desse local e dia: o recebimento adiantado é ligado a ele na confirmação."""
+    if category != "freelance" or not d.get("work_date"):
+        return False
+    return any(job.get("state") == "confirmed" and job.get("date") == d["work_date"] and _key(job.get("place")) == _key(d["source"])
+               for job in state.get("schedule") or [])
+
+
 def _paid_before_reply(paid, ref):
     """Resposta sem cartão para o trabalho pago antes: diz o que já está registrado e o próximo passo."""
     detail = f" ({_brl(paid['amount_cents'])} em {_day(paid['received_on'], ref)})" if paid.get("amount_cents") and paid.get("received_on") else ""
@@ -1689,16 +1698,38 @@ def _evaluate(d, msg):
             return _propose("Encontrei esse trabalho na lista de pagamentos a receber. Confira para confirmar a entrada sem duplicar a receita.", notes,
                             {"kind": "receive", "entry_id": same_job[0]["id"], "date": day, "amounts": [d["amount"]]}, d, msg, "register_received")
         proposal = {"kind": "payment", **base, "date": day, "label": "Recebimento informado no chat"}
-        if d.get("work_date") and d["work_date"] <= day:
+        if d.get("work_date"):
+            # Trabalho da agenda já pago antes, com o dia no passado ou ainda por vir: outro recebimento contaria em dobro.
             paid = _paid_before_work(d, state, category)
             if paid is not None:
                 return _paid_before_reply(paid, ref)
-            proposal["work_date"] = d["work_date"]
+            if d["work_date"] <= day:
+                proposal["work_date"] = d["work_date"]
+            elif _agenda_waiting(d, state, category):
+                # Pago antes de um trabalho que está na agenda: o dia vai no cartão para a confirmação ligar a agenda ("pago
+                # antes · falta o turno"), e o turno desse dia reaproveita este valor em vez de lançar o trabalho de novo.
+                proposal["work_date"] = d["work_date"]
+                notes.append(f"Fica ligado ao trabalho de {_day(d['work_date'], ref)} da agenda, como pago antes. No dia, inicie o turno pela agenda.")
         other_job = next((r for r in _rows(state, ("pending", "scheduled")) if _key(r.get("source")) == _key(d["source"]) and r["amount_cents"] == cents), None)
         if other_job:
             # Mesmo valor em aberto, mas de outro dia de trabalho: pode ser outro serviço ou o dia dito errado. A pessoa decide.
             notes.append(f"Atenção: há {_brl(cents)} a receber de {other_job['source']} com trabalho em {_day(other_job.get('work_on'), ref)}. "
                          f"Se for esse, descarte este cartão e escreva “recebi {_brl(cents)} de {other_job['source']}”.")
+        elif d.get("work_date"):
+            # Pagamento adiantado com o dia dito errado: o dia dito, ou o de um trabalho em aberto da mesma empresa a poucos
+            # dias, ainda está por vir. Pode ser o mesmo trabalho; sem aviso, o cartão somaria um segundo valor ao dele.
+            # Dois dias que já passaram, com valores diferentes, são dois trabalhos: aí não há aviso.
+            said = date.fromisoformat(d["work_date"])
+            near = [r for r in _rows(state, ("pending", "scheduled")) if _key(r.get("source")) == _key(d["source"]) and r.get("work_on")
+                    and (d["work_date"] > ref or r["work_on"] > ref) and abs((date.fromisoformat(r["work_on"]) - said).days) <= NEAR_WORK_DAYS]
+            if len(near) == 1:
+                row = near[0]
+                where = ("agendado" if row.get("status") == "scheduled" else "a receber") + f" de {row['source']}"
+                notes.append(f"Atenção: há {_brl(row['amount_cents'])} {where} com trabalho em {_day(row['work_on'], ref)}, não em {_day(d['work_date'], ref)}. "
+                             f"Se este recebimento for desse trabalho, descarte este cartão e escreva “recebi {_brl(cents)} de {row['source']} pelo freela do dia {_day(row['work_on'], ref)}”.")
+            elif near:
+                notes.append(f"Atenção: há {len(near)} lançamentos em aberto de {near[0]['source']} com trabalho perto de {_day(d['work_date'], ref)}. "
+                             "Se este recebimento for de um deles, descarte este cartão e escreva o dia certo do trabalho.")
         elif not d.get("work_date"):
             # Sem o dia do trabalho não dá para saber se quita um lançamento em aberto com outro valor (pagamento a mais, a menos
             # ou adiantado). Sem aviso, o cartão somaria um segundo valor ao do trabalho que já está nas metas.

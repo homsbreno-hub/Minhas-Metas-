@@ -71,6 +71,23 @@ def memory(root, store, state, text):
     )
 
 
+class AnswerRefused(ValueError):
+    """A IA respondeu, mas a resposta não passou na conferência (falta a data, a origem, o dia do trabalho...).
+
+    A integração funcionou: o motivo é escrito para quem usa o painel e não é uma falha da IA.
+    """
+
+
+def checked_answer(answer, state, photo_ids):
+    """validate_answer com a recusa separada das falhas de leitura: a recusa vira AnswerRefused, com o mesmo texto."""
+    try:
+        return validate_answer(answer, state, photo_ids)
+    except (KeyError, TypeError):
+        raise ValueError("Não consegui interpretar a resposta da IA. Nenhum lançamento foi criado; tente novamente.") from None
+    except ValueError as error:
+        raise AnswerRefused(str(error)) from None
+
+
 def validate_answer(answer, state, photo_ids):
     if not isinstance(answer, dict) or set(answer) != set(PROPERTIES):
         raise ValueError("A resposta veio incompleta. Nenhum lançamento foi criado; tente novamente.")
