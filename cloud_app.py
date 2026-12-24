@@ -160,7 +160,7 @@ class WSGIResponse:
     def end_headers(self):pass
     def allowed(self):return True  # Host, HTTPS and authentication are checked before dispatch.
     def respond(self,data,status=200,content_type='application/json; charset=utf-8',extra=None):
-        if isinstance(data,bytes) and content_type.startswith('text/html'):
+        if isinstance(data,bytes) and content_type.startswith('text/html') and isinstance(self,OwnerRequest):  # a landing do visitante não usa os recursos do painel
             data=data.replace(b'</head>',b'<link rel="stylesheet" href="/cloud.css"><script src="/cloud.js" defer></script></head>')
         if isinstance(data,dict) and self.path=='/api/state' and isinstance(self,OwnerRequest):
             data={**data,'access':'owner_cloud'}
@@ -209,7 +209,7 @@ class CloudApplication:
                     else:request.respond(LOGIN_HTML.encode(),content_type='text/html; charset=utf-8')
                 elif not owner and path.startswith('/api/'):
                     request.respond({'error':'Digite sua senha para acessar seus dados.'},401)
-                elif not owner and path not in ('/landing.css','/login.js','/tokens.css','/style.css','/cloud.css','/lion-real.png','/health'):
+                elif not owner and path not in ('/landing.css','/login.js','/lion-real.png','/health'):
                     request.respond(b'',303,extra={'Location':'/entrar'})
                 elif path in CLOUD_ASSETS:
                     name=CLOUD_ASSETS[path];request.respond((ROOT/'static'/name).read_bytes(),content_type='text/css; charset=utf-8' if name.endswith('.css') else 'text/javascript; charset=utf-8')
