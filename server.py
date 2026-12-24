@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 from monthly_goals import MonthlyGoalError
 from general_goals import GeneralGoalError
 from domain import Store, TZ, brl, money, today
-from operations import ActionValidationError
+from operations import ActionValidationError, place_key
 from calculations import income_category
 from ai_agent import LocalAgent, SCHEMA, memory, photo_paths, validate_answer
 import chat_rules
@@ -55,7 +55,8 @@ Sempre diferencie quanto falta só com o recebido e quanto falta incluindo o pro
 Se faltar origem, valor ou data decisiva, pergunte em reply com kind none. Nunca invente um acordo.
 Em scheduled, date é a data prevista de recebimento. Para freelance, exija também work_date (data do trabalho).
 Para salário e projeto, work_date é opcional; nunca invente uma data de trabalho.
-Em start, selecione workplace_id do cadastro; na A+ peça fixed_amount combinado e nunca presuma RT.
+Em start, selecione workplace_id do cadastro: cliente de freelance ou projeto pago por hora. Projeto de valor fixo não usa contador;
+cada entrega é um lançamento. Sem o trabalho claro, pergunte em qual trabalho; nunca presuma RT. Na A+ peça fixed_amount combinado.
 Para saída, use o turno aberto e a data real; datas relativas partem de date do ESTADO ATUAL.
 Use not_received para informar que um pagamento previsto ainda não entrou.
 Não use ferramentas, não leia arquivos, não execute comandos. Sua única saída é o JSON do esquema.
@@ -69,7 +70,13 @@ def offline(text, state, photo_ids):
         return "Podemos conversar sobre esse exemplo sem registrar uma receita. Para lançar um valor real, use Novo freelance ou envie a descrição do recebimento.", None
     clock = re.search(r"\b(\d{1,2})\s*[:h]\s*(\d{2})?\b", low)
     if clock and re.search(r"\b(entrei|comecei|iniciar|início)\b", low):
-        return "Confira o horário de início remunerado do turno.", {"kind": "start", "date": today(), "start_time": f"{int(clock[1]):02}:{int(clock[2] or 0):02}"}
+        # Sem o trabalho dito, nenhum local é presumido. Projeto de valor fixo não usa contador.
+        said = place_key(text)
+        place = next((p for p in state.get("workplaces") or [] if (p.get("category") or "freelance") == "freelance" or p.get("mode") == "hourly"
+                      if re.search(r"(?<!\w)" + re.escape(place_key(p["name"])) + r"(?!\w)", said)), None)
+        if not place:
+            return "Em qual trabalho? Escreva o horário e o cliente, por exemplo “entrei 18h10 no Bar Exemplo”.", None
+        return "Confira o horário de início remunerado do turno.", {"kind": "start", "date": today(), "start_time": f"{int(clock[1]):02}:{int(clock[2] or 0):02}", "workplace_id": place["id"]}
     if clock and re.search(r"\b(sa[ií]|encerrar|encerrei|fechei o turno)\b", low):
         return "Vou encerrar o turno com as comandas registradas e deixar o total a receber. Confira a saída.", {"kind": "close", "date": today(), "end_time": f"{int(clock[1]):02}:{int(clock[2] or 0):02}"}
     cleaned = re.sub(r"(?i)comandas?|reais|r\$|fechadas?|[:;]", " ", text).strip()

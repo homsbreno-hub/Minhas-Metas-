@@ -449,14 +449,15 @@ def _sources(state):
         if not key:
             return None
         entry = entries.setdefault(key, {"key": key, "name": str(name).strip(), "category": None, "has_rows": False, "workplace_id": None,
-                                         "cancelled_category": None})
+                                         "cancelled_category": None, "place_category": None, "place_mode": None})
         for field, value in extra.items():
             if value and not entry[field]:
                 entry[field] = value
         return entry
 
     for place in state.get("workplaces") or []:
-        add(place.get("name"), workplace_id=place.get("id"))
+        # Cadastro de cliente: tipo (freelance ou projeto) e forma de pagamento. Retrato antigo, sem tipo, é freelance.
+        add(place.get("name"), workplace_id=place.get("id"), place_category=place.get("category") or "freelance", place_mode=place.get("mode"))
     for row in state.get("ledger") or []:
         entry = add(row.get("source"))
         if entry and row.get("status") != "cancelled":
@@ -1093,12 +1094,11 @@ def _shift(msg):
     start = re.search(r"\b(?:entrei|comecei|cheguei|iniciar|iniciei|inicio)\b", text)
     close = re.search(r"\b(?:sai|encerrar|encerrei|fechei o turno)\b", text)
     if clocks and start:
-        proposal = {"kind": "start", "date": msg.state["date"], "start_time": clocks[0][1]}
         place = next((entry for entry in ([s[2] for s in msg.known] + _token_matches(msg.norm, msg.index)) if entry["workplace_id"]), None)
-        if place:
-            proposal["workplace_id"] = place["workplace_id"]
-        reply = "Confira o horário de início remunerado do turno." + (" Depois de confirmar, envie a saída." if close and len(clocks) > 1 else "")
-        return _result(reply, proposal, intent="shift_start")
+        if not place:
+            # Sem o trabalho dito, nenhum local é presumido: o chat pergunta e mostra os clientes que usam o contador.
+            return _shift_pick(msg.state, clocks[0][1])
+        return _shift_proposal(msg.state, place, clocks[0][1], close and len(clocks) > 1)
     if clocks and close:
         return _result("Vou encerrar o turno com as comandas registradas e deixar o total a receber. Confira a saída.",
                        {"kind": "close", "date": msg.state["date"], "end_time": clocks[0][1]}, intent="shift_close")
@@ -1109,6 +1109,34 @@ def _shift(msg):
     if re.search(r"\b(?:encerr\w+|fech\w+|termin\w+)\s+(?:o |meu )?turno\b", text) or re.fullmatch(r"sai(?: agora)?[.!]*", msg.plain):
         return _result("Que horas você saiu? Escreva, por exemplo, “saí 02h30”.", intent="shift_close")
     return None
+
+
+def _counter_places(state):
+    """Clientes que usam o contador: freelance (por hora ou valor fixo por turno) e projeto por hora. Os usados por último primeiro."""
+    recent = {}
+    for index, row in enumerate(state.get("ledger") or []):
+        recent.setdefault(_key(row.get("source")), index)
+    places = [p for p in state.get("workplaces") or [] if p.get("name") and ((p.get("category") or "freelance") == "freelance" or p.get("mode") == "hourly")]
+    return sorted(places, key=lambda p: (recent.get(_key(p["name"]), len(recent)), _key(p["name"])))
+
+
+def _shift_proposal(state, place, time, more=False):
+    """Cartão de início do contador num cliente cadastrado; projeto de valor fixo não usa contador."""
+    if place.get("place_category") == "project" and place.get("place_mode") == "fixed":
+        return _result(f"{place['name']} é projeto de valor fixo: cada entrega é um lançamento, sem contador. Para lançar, toque em “Fazer um registro”.",
+                       intent="shift_start", options=_START_OPTIONS[:1])
+    reply = "Confira o horário de início remunerado do turno." + (" Depois de confirmar, envie a saída." if more else "")
+    return _result(reply, {"kind": "start", "date": state["date"], "start_time": time, "workplace_id": place["workplace_id"]}, intent="shift_start")
+
+
+def _shift_pick(state, time):
+    """Pergunta "Em qual trabalho?" com um botão por cliente; o horário fica guardado para a resposta digitada."""
+    places = _counter_places(state)
+    if not places:
+        return _result("Para usar o contador, cadastre o cliente em Empresas e ajustes, dizendo como ele paga.", intent="shift_start")
+    draft = {"v": DRAFT_VERSION, "intent": "shift_pick", "time": time, "day": state["date"], "turns": 0, "misses": 0}
+    options = [_option(place["name"], f"entrei {time} em {place['name']}") for place in places[:MAX_OPTIONS]]
+    return _result(f"Em qual trabalho você entrou às {time}? Toque no cliente ou escreva o nome.", draft=draft, intent="shift_start", options=options)
 
 
 def _tickets(msg):
@@ -1446,14 +1474,14 @@ def _apply_message(d, msg, weak=False, filling=False):
 def _category_of(d, index):
     """Tipo de renda: o que foi dito, depois o histórico ativo da empresa. Sem isso, o chat pergunta.
 
-    Local cadastrado vale como freelance. Empresa nova, só com lançamentos cancelados ou só da agenda não tem tipo
+    Cliente cadastrado vale pelo tipo do cadastro. Empresa nova, só com lançamentos cancelados ou só da agenda não tem tipo
     presumido: uma pista ("adiantamento", o tipo do lançamento cancelado) entra apenas como sugestão na pergunta.
     """
     if d.get("category"):
         return d["category"]
     entry = _entry_for(d["source"], index) if d.get("source") else None
     if entry:
-        return entry["category"] or ("freelance" if entry["workplace_id"] else None)
+        return entry["category"] or (entry["place_category"] if entry["workplace_id"] else None)
     return None
 
 
@@ -1907,6 +1935,14 @@ def _with_draft(d, msg):
             row = next((r for r in msg.state.get("ledger") or [] if r["id"] == d["candidates"][int(answer) - 1] and r.get("status") != "cancelled"), None)
             return _cancel_proposal(row, msg.state) if row else _result("Esse lançamento mudou. Peça o cancelamento de novo.", intent="cancel")
         return None
+    if d["intent"] == "shift_pick":
+        # Resposta a "Em qual trabalho?": só o nome do cliente. Qualquer outra coisa segue o caminho normal, sem o rascunho.
+        if msg.times or not isinstance(d.get("time"), str):
+            return None
+        place = next((entry for entry in ([s[2] for s in msg.known] + _token_matches(msg.norm, msg.index)) if entry["workplace_id"]), None)
+        if place:
+            return _shift_proposal(msg.state, place, d["time"])
+        return None
     if d["intent"] == "cancel_confirm":
         if re.fullmatch(r"(?:sim|s|ss|isso|pode|quero|claro|confirmo|isso mesmo|pode sim)", answer):
             return _cancel_last(msg.state)
@@ -2340,9 +2376,11 @@ def _guided_free_text(d, msg):
     return None
 
 
-def _guided_remind(d, msg, result):
+def _guided_remind(d, msg, result, keep_options=False):
     """Acrescenta à resposta de um pedido feito no meio do passo a passo o lembrete da etapa em aberto, com os botões dela."""
     question, options = _guided_question(d, msg)
+    if keep_options:
+        options = result["options"]
     reminder = "Seu registro continua. " + (question.split("?")[0] + "?" if "?" in question else question)
     lines, room = result["reply"].split("\n"), REPLY_LIMIT - len(reminder) - 1
     while len(lines) > 1 and len("\n".join(lines)) > room:
@@ -2383,7 +2421,9 @@ def _guided_detour(d, msg):
     if not result and ("comanda" in msg.norm or (msg.state.get("active_shift") and "\n" in msg.text.strip())):
         result = _tickets(msg)
     if result:
-        return _guided_remind(d, msg, result)  # o turno e as comandas seguem o caminho de sempre; o registro continua de onde parou
+        # O turno e as comandas seguem o caminho de sempre; o registro continua de onde parou. Na pergunta "Em qual trabalho?",
+        # os botões são os dos clientes (cada um já traz o horário), e não os da etapa.
+        return _guided_remind(d, msg, result, keep_options=result["intent"] == "shift_start" and not result["proposal"] and bool(result["options"]))
     if _guided_other_launch(d, msg):
         result = _register(msg)
         if result:

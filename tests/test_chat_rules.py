@@ -208,12 +208,12 @@ CASES = [
     (124, 'recebi 2 mensagens do bar exemplo', 'unknown', None, None),
     (125, 'o evento alfa tem 300 convidados sabado', 'unknown', None, None),
     # M. Turno e comandas
-    (126, 'entrei 18h10', 'shift_start', {'kind': 'start', 'date': TODAY, 'start_time': '18:10', 'workplace_id': None}, None),
+    (126, 'entrei 18h10', 'shift_start', None, None),  # sem o trabalho dito, o chat pergunta qual (issue #34)
     (127, 'cheguei no bar exemplo 18h', 'shift_start', {'kind': 'start', 'date': TODAY, 'start_time': '18:00', 'workplace_id': 'bar-exemplo'}, None),
     (128, 'começando o turno agora', 'shift_start', None, None),
     (129, 'sai 02h30', 'shift_close', {'kind': 'close', 'date': TODAY, 'end_time': '02:30'}, None),
     (130, 'encerrei o turno', 'shift_close', None, None),
-    (131, 'entrei as 19:00 e sai 01:15', 'shift_start', {'kind': 'start', 'date': TODAY, 'start_time': '19:00'}, None),
+    (131, 'entrei as 19:00 no bar exemplo e sai 01:15', 'shift_start', {'kind': 'start', 'date': TODAY, 'start_time': '19:00', 'workplace_id': 'bar-exemplo'}, None),
     (132, 'comanda 152', 'tickets', None, None),
     (133, 'comandas 101, 102 e 110', 'tickets', None, None),
     (134, 'fechei a comanda 87 de 240', 'tickets', None, None),
@@ -284,7 +284,7 @@ class PhraseTableTest(unittest.TestCase):
                         else:
                             self.assertEqual(result['proposal'].get(key), value, key)
                 if missing is None:
-                    if intent not in ('cancel_confirm', 'cancel_pick', 'guided'):
+                    if intent not in ('cancel_confirm', 'cancel_pick', 'guided', 'shift_start'):
                         self.assertIsNone(result['draft'])
                 else:
                     self.assertEqual(result['draft']['missing'], missing)
@@ -877,9 +877,33 @@ class ShiftAndTicketsTest(unittest.TestCase):
     def test_shift_needs_a_written_time(self):
         self.assertIn('Que horas você entrou?', run('começando o turno agora')['reply'])
         self.assertIn('Que horas você saiu?', run('encerrei o turno')['reply'])
-        both = run('entrei as 19:00 e sai 01:15')
+        both = run('entrei as 19:00 no Bar Exemplo e sai 01:15')
         self.assertIn('Depois de confirmar, envie a saída.', both['reply'])
-        self.assertNotIn('workplace_id', run('entrei 18h10')['proposal'])
+
+    def test_start_without_the_job_asks_which_one_instead_of_assuming_a_place(self):
+        state = make_state()
+        state['workplaces'] += [{'id': 'proj-hora', 'name': 'Cliente Exemplo', 'mode': 'hourly', 'amount_cents': 8000, 'commission_divisor': None, 'category': 'project'},
+                                {'id': 'proj-fixo', 'name': 'Estudio Fixo', 'mode': 'fixed', 'amount_cents': 50000, 'commission_divisor': None, 'category': 'project'}]
+        asked = run('entrei 18h10', state)
+        self.assertEqual((asked['intent'], asked['proposal']), ('shift_start', None))
+        self.assertEqual(asked['reply'], 'Em qual trabalho você entrou às 18:10? Toque no cliente ou escreva o nome.')
+        # Freelance (qualquer forma) e projeto por hora usam o contador; projeto de valor fixo não aparece.
+        self.assertEqual(asked['options'], [{'label': 'Bar Exemplo', 'value': 'entrei 18:10 em Bar Exemplo'},
+                                            {'label': 'Cliente Exemplo', 'value': 'entrei 18:10 em Cliente Exemplo'}])
+        self.assertEqual((asked['draft']['intent'], asked['draft']['time']), ('shift_pick', '18:10'))
+        for answer, place in (('Cliente Exemplo', 'proj-hora'), ('bar exemplo', 'bar-exemplo'), (asked['options'][1]['value'], 'proj-hora')):
+            with self.subTest(answer=answer):
+                picked = run(answer, state, asked['draft'])
+                self.assertEqual((picked['intent'], picked['proposal'], picked['draft']),
+                                 ('shift_start', {'kind': 'start', 'date': TODAY, 'start_time': '18:10', 'workplace_id': place}, None))
+        fixed = run('Estudio Fixo', state, asked['draft'])
+        self.assertEqual((fixed['proposal'], fixed['reply'].split(':')[0]), (None, 'Estudio Fixo é projeto de valor fixo'))
+        self.assertIsNone(run('entrei 9h no estudio fixo', state)['proposal'])
+        other = run('quanto falta?', state, asked['draft'])  # outra pergunta segue o caminho de sempre
+        self.assertEqual((other['intent'], other['proposal']), ('q_month_gap', None))
+        nobody = run('entrei 18h10', {**make_state(), 'workplaces': []})
+        self.assertEqual((nobody['proposal'], nobody['options'], nobody['draft']), (None, [], None))
+        self.assertIn('cadastre o cliente', nobody['reply'])
 
     def test_tickets_need_an_open_shift_with_commission(self):
         table = [('comanda 152', ['152.00'], []), ('comandas 101, 102 e 110', ['101.00', '102.00', '110.00'], []),
@@ -1300,8 +1324,14 @@ class GuidedReviewTest(unittest.TestCase):
         for name, path in self.STEPS.items():
             before = talk(*path)
             with self.subTest(step=name):
-                started = interpret('entrei 18h10', make_state(), before['draft'])
-                self.assertEqual((started['intent'], started['proposal']), ('shift_start', {'kind': 'start', 'date': TODAY, 'start_time': '18:10'}))
+                # Sem o trabalho dito, a pergunta "Em qual trabalho?" traz os botões dos clientes; o registro continua.
+                asked = interpret('entrei 18h10', make_state(), before['draft'])
+                self.assertEqual((asked['intent'], asked['proposal']), ('shift_start', None))
+                self.assertEqual({k: v for k, v in asked['draft'].items() if k != 'turns'}, {k: v for k, v in before['draft'].items() if k != 'turns'})
+                self.assertTrue(asked['reply'].startswith('Em qual trabalho você entrou às 18:10? Toque no cliente ou escreva o nome.\nSeu registro continua. '))
+                self.assertEqual(asked['options'], [{'label': 'Bar Exemplo', 'value': 'entrei 18:10 em Bar Exemplo'}])
+                started = interpret(asked['options'][0]['value'], make_state(), before['draft'])
+                self.assertEqual((started['intent'], started['proposal']), ('shift_start', {'kind': 'start', 'date': TODAY, 'start_time': '18:10', 'workplace_id': 'bar-exemplo'}))
                 self.assertEqual({k: v for k, v in started['draft'].items() if k != 'turns'}, {k: v for k, v in before['draft'].items() if k != 'turns'})
                 self.assertTrue(started['reply'].startswith('Confira o horário de início remunerado do turno.\nSeu registro continua. '))
                 self.assertEqual(started['options'], before['options'])
@@ -1888,7 +1918,8 @@ class ReviewIntentTest(unittest.TestCase):
         receipt = run('recebi 300 do Bar Exemplo hoje, caiu 14:30 quando saí do banco')
         self.assertEqual((receipt['proposal']['kind'], receipt['proposal']['amounts']), ('payment', ['300.00']))
         self.assertEqual(run('cheguei no bar exemplo 18h')['proposal']['kind'], 'start')  # o turno de hoje continua igual
-        self.assertEqual(run('trabalhei hoje, entrei 18h')['proposal'], {'kind': 'start', 'date': TODAY, 'start_time': '18:00'})
+        self.assertEqual(run('trabalhei hoje no Bar Exemplo, entrei 18h')['proposal'], {'kind': 'start', 'date': TODAY, 'start_time': '18:00', 'workplace_id': 'bar-exemplo'})
+        self.assertEqual((run('trabalhei hoje, entrei 18h')['proposal'], run('trabalhei hoje, entrei 18h')['intent']), (None, 'shift_start'))
 
     def test_ticket_lines_without_a_shift_explain_what_to_do(self):
         result = run('152,00\n98,50\n210')

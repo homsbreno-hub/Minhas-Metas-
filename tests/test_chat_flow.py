@@ -1210,7 +1210,7 @@ class GuidedReviewRouteTest(RouteCase):
         self.assertEqual((self.store.chat_draft(), self.state()['chat_options']), (None, []))
         self.request('/api/discard', {'id': card['id']})
         self.walk(self.RECEIVED[:6])  # parou na pergunta da descrição
-        self.say('entrei 18h10')
+        self.say('entrei 18h10 no Bar Exemplo')
         shift = self.last_card()
         self.assertEqual((shift['kind'], shift['start_time'], 'label' in shift), ('start', '18:10', False))
         self.assertEqual(self.last_reply(), 'Confira o horário de início remunerado do turno.\nSeu registro continua. Quer acrescentar uma descrição?')
