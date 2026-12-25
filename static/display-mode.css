@@ -666,12 +666,16 @@ html[data-display-mode="desktop"] .mobile-confirm-yes:hover{background:var(--col
  * celular deitado ou com a versão computador escolhida): o botão mantém pelo menos 44 pt de toque na tela. */
 html[data-display-mode="desktop"] .topbar>.display-mode-toggle{position:static;flex-shrink:0;transform:none;box-shadow:none;min-height:calc(44px * var(--toggle-scale,1));padding:calc(8px * var(--toggle-scale,1)) calc(14px * var(--toggle-scale,1));gap:calc(8px * var(--toggle-scale,1));font-size:calc(14px * var(--toggle-scale,1))}
 html[data-display-mode="desktop"] .topbar>.display-mode-toggle svg{width:calc(18px * var(--toggle-scale,1));height:calc(18px * var(--toggle-scale,1))}
-html[data-display-mode="desktop"] .topbar>.top-actions{margin-left:auto;flex-wrap:nowrap;flex-shrink:0}
-/* Nome longo do dono: é ele que encolhe, com reticências, e os botões continuam numa linha só (antes, de 1280 a 1440 px, "Sair"
- * caía para uma segunda linha com nomes de 32 a 35 letras, e em 1024 px já caía na main). */
-html[data-display-mode="desktop"] .topbar>.brand{min-width:0;flex:0 1 auto}
+html[data-display-mode="desktop"] .topbar{flex-wrap:wrap;justify-content:flex-end}
+html[data-display-mode="desktop"] .topbar>.top-actions{margin-left:auto;flex-shrink:0;flex-wrap:nowrap}
+/* Nome longo do dono: é ele que encolhe, com reticências, e os botões continuam numa linha só (antes, de 1280 a 1440 px, "Sair" caía
+ * para uma segunda linha com nomes de 32 a 35 letras, e em 1024 px já caía na main). A marca conta 150 px na hora de montar a linha
+ * e depois cresce até o tamanho do nome; assim o que passa para a linha de baixo é só o botão "Versão celular", e só quando nem
+ * assim ele cabe (página de 1024 px reduzida num celular, com o botão ampliado ao zoom), alinhado à direita. O espaço à direita do
+ * nome não corta a ponta do "!" em itálico. */
+html[data-display-mode="desktop"] .topbar>.brand{flex:1 1 150px;min-width:0;max-width:max-content}
 html[data-display-mode="desktop"] .topbar>.brand>.brand-greeting{min-width:0}
-html[data-display-mode="desktop"] .topbar>.brand>.brand-greeting strong{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+html[data-display-mode="desktop"] .topbar>.brand>.brand-greeting strong{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-right:.15em}
 /* Janela de menos de 1280 px (inclusive a página de 1024 px reduzida num tablet ou celular): com o nome, o botão empurraria os botões
  * do cabeçalho para uma segunda linha e o Início deixaria de caber na primeira tela (#30). Fica só o ícone (o nome continua no
  * aria-label), com 48 pt na tela. */
