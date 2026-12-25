@@ -168,8 +168,12 @@ class CloudAuth:
             db.executescript('CREATE TABLE IF NOT EXISTS sessions(digest TEXT PRIMARY KEY,expires REAL NOT NULL); CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,count INTEGER NOT NULL,expires REAL NOT NULL); CREATE TABLE IF NOT EXISTS checking(id TEXT PRIMARY KEY,bucket TEXT NOT NULL,started REAL NOT NULL); CREATE TABLE IF NOT EXISTS devices(digest TEXT PRIMARY KEY,expires REAL NOT NULL,session TEXT);')
             # devices.session: sha256 da sessão que gravou o aparelho, para "Sair e esquecer" apagar também o que outra aba
             # gravou para a mesma sessão. Base de antes dessa coluna (só testes e cópias locais; nada publicado): acrescenta.
+            # Conferência e acréscimo na mesma transação de escrita: vários processos da hospedagem abrem a base juntos, e
+            # sem a trava dois deles viam a coluna faltando e o segundo ALTER falhava com "duplicate column name".
+            db.execute('BEGIN IMMEDIATE')
             if 'session' not in {row[1] for row in db.execute('PRAGMA table_info(devices)')}:
                 db.execute('ALTER TABLE devices ADD COLUMN session TEXT')
+            db.commit()
         self.path.chmod(0o600)
     @contextmanager
     def db(self):

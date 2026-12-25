@@ -875,6 +875,44 @@ class OlderAccessBaseTest(unittest.TestCase):
             CloudAuth(folder, credentials())  # abrir de novo não tenta acrescentar a coluna outra vez
 
 
+def _open_old_access_base(folder, start, results):
+    """Processo filho: abre a base antiga ao mesmo tempo que os outros (como os processos da hospedagem)."""
+    import cloud_app as module
+    module.hashlib.pbkdf2_hmac = quick_hash
+    start.wait(10)
+    try:
+        module.CloudAuth(folder, credentials())
+        results.put('ok')
+    except Exception as error:
+        results.put('%s: %s' % (type(error).__name__, error))
+
+
+class OlderAccessBaseConcurrencyTest(unittest.TestCase):
+    def test_several_processes_open_the_old_base_at_the_same_time(self):
+        """Antes, dois processos viam a coluna session faltando e o segundo ALTER falhava com "duplicate column name"."""
+        import multiprocessing
+        context = multiprocessing.get_context('spawn')
+        errors = []
+        for _ in range(8):
+            tmp = tempfile.TemporaryDirectory()
+            self.addCleanup(tmp.cleanup)
+            folder = Path(tmp.name)
+            with closing(sqlite3.connect(folder / 'access.sqlite3')) as db, db:  # base inteira do commit anterior, sem session
+                db.executescript('CREATE TABLE sessions(digest TEXT PRIMARY KEY,expires REAL NOT NULL); CREATE TABLE attempts(bucket TEXT PRIMARY KEY,count INTEGER NOT NULL,expires REAL NOT NULL); '
+                                 'CREATE TABLE checking(id TEXT PRIMARY KEY,bucket TEXT NOT NULL,started REAL NOT NULL); CREATE TABLE devices(digest TEXT PRIMARY KEY,expires REAL NOT NULL);')
+            start, results = context.Barrier(6), context.Queue()
+            workers = [context.Process(target=_open_old_access_base, args=(str(folder), start, results)) for _ in range(6)]
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join(30)
+            answers = [results.get(timeout=5) for _ in workers]
+            errors.extend(answer for answer in answers if answer != 'ok')
+            with closing(sqlite3.connect(folder / 'access.sqlite3')) as db:
+                self.assertEqual([row[1] for row in db.execute('PRAGMA table_info(devices)')].count('session'), 1)
+        self.assertEqual(errors, [])
+
+
 class LocalModeTest(HttpLoginCase):
     """Fora da hospedagem nada muda: REMOTE_ADDR, mesmo que alguém escreva os cabeçalhos."""
 
