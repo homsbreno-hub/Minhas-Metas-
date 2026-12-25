@@ -667,10 +667,15 @@ html[data-display-mode="desktop"] .mobile-confirm-yes:hover{background:var(--col
 html[data-display-mode="desktop"] .topbar>.display-mode-toggle{position:static;flex-shrink:0;transform:none;box-shadow:none;min-height:calc(44px * var(--toggle-scale,1));padding:calc(8px * var(--toggle-scale,1)) calc(14px * var(--toggle-scale,1));gap:calc(8px * var(--toggle-scale,1));font-size:calc(14px * var(--toggle-scale,1))}
 html[data-display-mode="desktop"] .topbar>.display-mode-toggle svg{width:calc(18px * var(--toggle-scale,1));height:calc(18px * var(--toggle-scale,1))}
 html[data-display-mode="desktop"] .topbar>.top-actions{margin-left:auto}
-/* Celular em pé com a versão computador (tela de menos de 700 px): a página aparece muito reduzida e o nome não cabe no cabeçalho
- * nesse tamanho. Fica só o ícone (o nome continua no aria-label), com 48 pt na tela. */
-@media (max-device-width:699px){
+/* Janela de menos de 1280 px (inclusive a página de 1024 px reduzida num tablet ou celular): com o nome, o botão empurraria os botões
+ * do cabeçalho para uma segunda linha e o Início deixaria de caber na primeira tela (#30). Fica só o ícone (o nome continua no
+ * aria-label), com 48 pt na tela. */
+@media (max-width:1279px){
 html[data-display-mode="desktop"] .topbar>.display-mode-toggle{justify-content:center;width:calc(48px * var(--toggle-scale,1));min-width:0;height:calc(48px * var(--toggle-scale,1));min-height:0;padding:0;border-radius:calc(12px * var(--toggle-scale,1))}
 html[data-display-mode="desktop"] .topbar>.display-mode-toggle span{display:none}
 html[data-display-mode="desktop"] .topbar>.display-mode-toggle svg{width:calc(22px * var(--toggle-scale,1));height:calc(22px * var(--toggle-scale,1))}
+/* Espaço para o ícone na mesma linha dos outros botões do cabeçalho. */
+html[data-display-mode="desktop"] .topbar{gap:12px}
+html[data-display-mode="desktop"] .topbar>.top-actions{gap:8px}
+html[data-display-mode="desktop"] .topbar>.top-actions>.button{padding-left:10px;padding-right:10px}
 }
