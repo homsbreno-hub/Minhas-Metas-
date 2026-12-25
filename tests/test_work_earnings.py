@@ -509,8 +509,15 @@ class ReportTest(Scenario):
         history = self.report(period='all')
         self.assertEqual(len(history['rows']), 9)
         self.assertEqual(history['totals']['received_cents'], 183000)
+        # Auditoria (issue #59): pela data do trabalho, os dois projetos sem dia trabalhado entram pelo mês conhecido deles
+        # (dezembro: o recebido em 03/12 e o previsto para 30/12), não em qualquer período. À mão: 1.200,00 + 280,00.
         by_work = self.report(basis='work')
-        self.assertEqual(by_work['outside']['count'], 2, 'projetos sem dia do trabalho: fora do período, avisados')
+        self.assertEqual((by_work['undated'], by_work['outside']['count']), ({'count': 2, 'cents': 148000}, 0))
+        self.assertEqual(sum(r['amount_cents'] for r in by_work['rows'] if r['status'] != 'cancelled'), by_work['totals']['total_cents'])
+        self.assertEqual(self.report(basis='work', include_undated=False)['outside'], {'count': 2, 'cents': 148000})
+        november_work = self.report(basis='work', period='previous')
+        self.assertEqual(([r['id'] for r in november_work['rows']], november_work['undated']['count'], november_work['outside']['count']),
+                         ([self.e_nov], 0, 0), 'mês de outro período: nem conta nem avisa')
         january = self.store.earnings_report({'period': 'previous'}, '2027-01-15')
         self.assertEqual(january['labels']['period'], 'Dezembro de 2026')
 
@@ -613,15 +620,16 @@ class ImportedAndSalaryTest(Base):
         left_out = self.report(include_undated=False)
         self.assertEqual((left_out['totals']['received_cents'], left_out['outside'], left_out['rows']), (0, {'count': 1, 'cents': 50000}, []))
         self.assertTrue(earnings.caption(left_out).endswith(' · Valores sem data exata fora do total'))
-        self.assertEqual(earnings.caption(self.report(basis='work', include_undated=False)).count('sem data exata'), 0, 'sem efeito, sem legenda')
+        self.assertTrue(earnings.caption(self.report(basis='work', include_undated=False)).endswith(' · Valores sem data exata fora do total'))
+        self.assertEqual(earnings.caption(self.report(period='all', include_undated=False)).count('sem data exata'), 0, 'sem efeito, sem legenda')
         self.assertEqual(self.report(period='all')['totals']['received_cents'], 50000)
         with self.assertRaisesRegex(ValueError, 'opção válida'):
             self.report(include_undated='sim')
         _, data, _ = self.store.earnings_spreadsheet({}, DAY)
         book = read_xlsx(data)
         summary = {row[0]: row[1:] for row in book['Resumo'] if row}
-        self.assertEqual(summary['Valores sem data exata'], ['Incluídos pelo mês do recebimento'])
-        self.assertEqual(summary['Valores sem data exata, incluídos pelo mês do recebimento'], [500.0, 1.0])
+        self.assertEqual(summary['Valores sem data exata'], ['Incluídos pelo mês conhecido'])
+        self.assertEqual(summary['Valores sem data exata, incluídos pelo mês conhecido'], [500.0, 1.0])
         self.assertEqual(summary['Recebido'], [500.0])
         self.assertEqual(book['Lançamentos'][1][0], '12/2026 (sem dia)')
         self.assertEqual(book['Lançamentos'][0][10], 'Recebido em')
@@ -709,11 +717,11 @@ class UndatedManualSumTest(UndatedData):
                 self.assertEqual(round((summary['A receber'][0] + summary['Agendado'][0]) * 100), to_receive)
                 self.assertEqual(round(sum(row[6] for row in rows) * 100), received + to_receive, 'planilha: linhas somam o total')
                 limited = filters.get('period') != 'all'
-                self.assertEqual(summary['Valores sem data exata'][0], ('Incluídos pelo mês do recebimento' if filters.get('include_undated', True) else 'Fora do total') if limited else 'Não se aplica')
+                self.assertEqual(summary['Valores sem data exata'][0], ('Incluídos pelo mês conhecido' if filters.get('include_undated', True) else 'Fora do total') if limited else 'Não se aplica')
                 if included[0]:
-                    self.assertEqual(summary['Valores sem data exata, incluídos pelo mês do recebimento'], [included[1] / 100, float(included[0])])
+                    self.assertEqual(summary['Valores sem data exata, incluídos pelo mês conhecido'], [included[1] / 100, float(included[0])])
                 else:
-                    self.assertNotIn('Valores sem data exata, incluídos pelo mês do recebimento', summary)
+                    self.assertNotIn('Valores sem data exata, incluídos pelo mês conhecido', summary)
 
     def test_client_name_with_extra_space_can_be_filtered(self):
         # Revisão: o filtro tirava os espaços do nome escolhido e não achava o cliente antigo gravado com espaço sobrando.

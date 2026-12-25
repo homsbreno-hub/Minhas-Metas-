@@ -165,12 +165,15 @@
     const mp=active.filter(r=>r.due_on?.slice(0,7)===state.month&&isFreelance(r)).reduce((s,r)=>s+r.amount_cents,0);
     return {...state,received_cents:received,pending_cents:pending,mapped_cents:received+pending,gap_cents:Math.max(0,state.goal_cents-received-pending),cash_gap_cents:Math.max(0,state.goal_cents-received),monthly_received_cents:mr,monthly_pending_cents:mp,monthly_gap_cents:state.monthly_target_cents?Math.max(0,state.monthly_target_cents-mr-mp):null,due:active.filter(r=>r.due_on&&r.due_on<=state.date)};
   };
+  // Mês conhecido (AAAA-MM) de um lançamento sem a data do critério: pelo recebimento, só o recebido tem (o do recebimento);
+  // pelo trabalho, o do recebimento ou, se ainda não entrou, o da previsão. Sem mês, não entra em período nenhum.
+  const undatedMonth=(row,basis,wasReceived)=>{const known=String((basis==='work'?(wasReceived?row.received_on:row.due_on):(wasReceived?row.received_on:null))||'').slice(0,7);return /^\d{4}-(0[1-9]|1[0-2])$/.test(known)?known:null;};
   const report=(state,filters)=>{
     const f={from:state.goal_start,to:state.deadline,basis:'payment',status:'all',source:'',income_category:'',...filters};
     if(f.income_category&&!['salary','project','freelance'].includes(f.income_category))throw Error('Escolha um tipo de renda válido.');
     if(f.from>f.to)throw Error('A data inicial precisa ser anterior à final.');
     if(f.include_undated===undefined)f.include_undated=f.from===state.goal_start&&f.to===state.deadline;
-    const rows=[],unknown=[];
+    const rows=[],unknown=[],noMonth=[];
     for(const row of state.ledger){
       if(f.income_category&&incomeCategory(row)!==f.income_category)continue;
       if(f.source&&row.source!==f.source||f.status!=='all'&&row.status!==f.status)continue;
@@ -178,10 +181,11 @@
       const when=f.basis==='work'?row.work_on:wasReceived?(row.received_date_exact?row.received_on:null):row.due_on;
       const item={...row,report_date:when};
       if(!when){
-        if(f.basis==='payment'&&wasReceived&&row.received_on){
-          const month=row.received_on.slice(0,7),last=new Date(Number(month.slice(0,4)),Number(month.slice(5)),0).getDate();
-          if(f.to<month+'-01'||f.from>month+'-'+last)continue;
-        }
+        // Regra do dono: valor sem dia exato entra no período pelo mês dele (igual a earnings.undated_month no servidor).
+        const month=undatedMonth(row,f.basis,wasReceived);
+        if(!month){noMonth.push(item);continue;}
+        const last=new Date(Number(month.slice(0,4)),Number(month.slice(5)),0).getDate();
+        if(f.to<month+'-01'||f.from>month+'-'+String(last).padStart(2,'0'))continue;
         unknown.push(item);if(f.include_undated)rows.push(item);
       }else if(when>=f.from&&when<=f.to)rows.push(item);
     }
@@ -189,9 +193,9 @@
     const totals=items=>({received_cents:items.filter(r=>r.status==='received').reduce((s,r)=>s+r.amount_cents,0),pending_cents:items.filter(r=>r.status==='pending').reduce((s,r)=>s+r.amount_cents,0),scheduled_cents:items.filter(r=>r.status==='scheduled').reduce((s,r)=>s+r.amount_cents,0),mapped_cents:items.filter(r=>r.status!=='cancelled').reduce((s,r)=>s+r.amount_cents,0),count:items.length,undated_cents:items.filter(r=>!r.report_date&&r.status!=='cancelled').reduce((s,r)=>s+r.amount_cents,0)});
     const sources=[...new Set([...state.ledger.map(r=>r.source),...state.workplaces.map(r=>r.name)])].sort();
     const companies=sources.filter(s=>rows.some(r=>r.source===s)).map(source=>({source,...totals(rows.filter(r=>r.source===source))})).sort((a,b)=>b.received_cents-a.received_cents||b.mapped_cents-a.mapped_cents||a.source.localeCompare(b.source));
-    return {filters:f,sources,rows,totals:totals(rows),undated:totals(unknown),companies};
+    return {filters:f,sources,rows,totals:totals(rows),undated:totals(unknown),no_month:totals(noMonth),companies};
   };
-  const api={isoAddDays,agreementDueDate,agreementLabel,durationLabel,hourlyRateLabel,earningsCaption,clientCategory,clientPayLabel,usesCounter,hoursMinutes,hoursLabel,hourlyCents,moneyCents,placeKey,sourceCategory,isFixedIncome,incomeCategory,isFreelance,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,agendaAwaitsShift,agendaListed,shiftJob,shiftJobCents,cancelProposalView,quickReplies,dayOpeningPlan,dayOpeningDue,chatSignature,guidedSummary,recalculate,report};
+  const api={undatedMonth,isoAddDays,agreementDueDate,agreementLabel,durationLabel,hourlyRateLabel,earningsCaption,clientCategory,clientPayLabel,usesCounter,hoursMinutes,hoursLabel,hourlyCents,moneyCents,placeKey,sourceCategory,isFixedIncome,incomeCategory,isFreelance,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,agendaAwaitsShift,agendaListed,shiftJob,shiftJobCents,cancelProposalView,quickReplies,dayOpeningPlan,dayOpeningDue,chatSignature,guidedSummary,recalculate,report};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   else root.MetaPresentation=Object.freeze(api);
 })(typeof window!=='undefined'?window:this);

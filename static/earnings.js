@@ -20,8 +20,8 @@ async function loadEarnings(){
  clearTimeout(earningsTimer);earningsScheduled=false;
  const filters=earningsFilters(),sequence=++earningsSequence;
  $('earnings-range').hidden=filters.period!=='range';
- // Valores sem data exata (recebido importado só com o mês): a opção só muda algo com período limitado e data de recebimento.
- $('earnings-undated-field').hidden=filters.period==='all'||filters.basis==='work';
+ // Valores sem data exata: entram pelo mês conhecido deles (earnings.undated_month); a opção só muda algo com período limitado.
+ $('earnings-undated-field').hidden=filters.period==='all';
  // Enquanto a tela não mostra o resultado destes filtros, nada é exportado: os arquivos sempre batem com a tela.
  earningsExportReady(false);$('earnings-error').hidden=true;
  if(filters.period==='range'&&(!filters.from||!filters.to)){earningsReport=null;clearEarnings();text('earnings-caption','Escolha o início e o fim do período.');return;}
@@ -125,7 +125,7 @@ function renderEarnings(){
  text('earnings-received',cash(t.received_cents));text('earnings-to-receive',cash(t.to_receive_cents));text('earnings-total',cash(t.total_cents));
  const notes=[];
  if(t.cancelled_count)notes.push(t.cancelled_count+(t.cancelled_count===1?' lançamento cancelado':' lançamentos cancelados')+' ('+cash(t.cancelled_cents)+') ficam fora dos totais e continuam na lista.');
- if(report.undated.count)notes.push(report.undated.count+(report.undated.count===1?' valor sem data exata':' valores sem data exata')+' ('+cash(report.undated.cents)+') '+(report.undated.count===1?'entra':'entram')+' pelo mês do recebimento. Desmarque "Incluir valores sem data exata" para deixá-los fora.');
+ if(report.undated.count)notes.push(report.undated.count+(report.undated.count===1?' valor sem data exata':' valores sem data exata')+' ('+cash(report.undated.cents)+') '+(report.undated.count===1?'entra':'entram')+' pelo mês conhecido. Desmarque "Incluir valores sem data exata" para deixá-los fora.');
  if(report.outside.count)notes.push(report.outside.count+(report.outside.count===1?' lançamento sem a data usada':' lançamentos sem a data usada')+' ('+cash(report.outside.cents)+') ficaram fora deste período. Escolha "Todo o histórico" para vê-los.');
  $('earnings-notes').hidden=!notes.length;text('earnings-notes',notes.join(' '));
  earningsStats(t);

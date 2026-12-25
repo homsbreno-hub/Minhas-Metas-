@@ -192,6 +192,9 @@ async function run(engine,width){
    hidden:['.topbar','.view-nav','#earnings-filters','.earnings-export','#earnings-agreements'].map(s=>getComputedStyle(document.querySelector(s)).display),
    entries:document.querySelectorAll('#earnings-rows .company-result').length}));
   assert.deepEqual(printed,{head:'flex',caption:'Filtros: '+caption,hidden:['none','none','none','none','none'],entries:screen.rows});
+  // Auditoria (issue #59): a folha impressa (PDF) traz os mesmos totais da tela e da planilha.
+  const printedTotals=await page.evaluate(()=>['#earnings-received','#earnings-to-receive'].map(s=>{const e=document.querySelector(s);return getComputedStyle(e).display!=='none'&&e.getClientRects().length?e.textContent.replace(/\s+/g,' ').trim():null;}));
+  assert.deepEqual(printedTotals,[screen.received,screen.toReceive],'PDF com os totais da tela');
   if(engine==='chromium'){
    const pdf=await page.pdf({format:'A4',printBackground:true});const pdfFile=path.join(output,`${engine}-${width}-consulta.pdf`);fs.writeFileSync(pdfFile,pdf);
    const text=pdf.toString('latin1');

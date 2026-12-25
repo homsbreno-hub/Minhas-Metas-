@@ -15,6 +15,7 @@ issue #34, ``clients.migrate``) e sem ler, recalcular ou alterar nenhuma linha e
 """
 import calendar
 import json
+import re
 import uuid
 from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
@@ -177,6 +178,26 @@ def _day(value, message='Informe uma data válida.'):
         raise ValueError(message) from None
 
 
+def undated_month(row, basis, was_received):
+    """Mês conhecido de um lançamento sem a data do critério (AAAA-MM), ou None.
+
+    Regra do dono: um valor sem dia exato entra no período pelo mês dele. Pela data de recebimento, só o recebido importado
+    tem mês (o do recebimento). Pela data do trabalho, sem o dia trabalhado, vale o mês do recebimento ou, se ainda não
+    entrou, o da previsão. Sem nenhum mês, o lançamento não entra em período nenhum (só em "Todo o histórico").
+    """
+    if basis == 'work':
+        known = row.get('received_on') if was_received else row.get('due_on')
+    else:
+        known = row.get('received_on') if was_received else None
+    known = str(known or '')
+    return known[:7] if re.fullmatch(r'\d{4}-(0[1-9]|1[0-2])', known[:7]) else None
+
+
+def month_overlaps(month, start, end):
+    first, last = month_bounds(int(month[:4]), int(month[5:7]))
+    return not (end < first or start > last)
+
+
 def month_bounds(year, month):
     return f'{year:04}-{month:02}-01', f'{year:04}-{month:02}-{calendar.monthrange(year, month)[1]:02}'
 
@@ -325,16 +346,15 @@ def build_report(state, filters=None, generated_at=None):
         if period == 'all':
             selected.append(item)
         elif when is None:
-            # Sem a data do critério: fica fora do período e é avisado. O recebido antigo sem dia exato só é considerado
-            # quando o mês conhecido dele encosta no período; aí entra no total, se a pessoa mantém a opção marcada.
-            if basis == 'payment' and was_received and row.get('received_on'):
-                first, last = month_bounds(int(row['received_on'][:4]), int(row['received_on'][5:7]))
-                if end < first or start > last:
-                    continue
-                if include_undated:
-                    selected.append(item)
-                    undated.append(item)
-                    continue
+            # Sem a data do critério: entra pelo mês conhecido dele (undated_month), se a pessoa mantém a opção marcada e o
+            # mês encosta no período; mês de outro período não conta nem é avisado. Sem mês nenhum, fica fora e é avisado.
+            month = undated_month(row, basis, was_received)
+            if month and not month_overlaps(month, start, end):
+                continue
+            if month and include_undated:
+                selected.append(item)
+                undated.append(item)
+                continue
             outside.append(item)
         elif start <= when <= end:
             selected.append(item)
@@ -350,7 +370,7 @@ def build_report(state, filters=None, generated_at=None):
                              'count': found['count'] if found else 0, 'received_cents': found['received_cents'] if found else 0,
                              'to_receive_cents': found['to_receive_cents'] if found else 0})
     # A opção só muda alguma coisa com período limitado e data de recebimento: fora disso, não aparece na legenda.
-    undated_applies = period != 'all' and basis == 'payment'
+    undated_applies = period != 'all'
     labels = {'period': period_label, 'basis': 'Dia do trabalho' if basis == 'work' else 'Recebimento ou previsão',
               'undated': '' if include_undated or not undated_applies else 'Valores sem data exata fora do total',
               'source': source or 'Todos os clientes', 'service': UNCLASSIFIED if service == NO_SERVICE else service or 'Todos os serviços e projetos',
@@ -393,7 +413,7 @@ def spreadsheet(report, owner=''):
         ['Período', labels['period']], ['Cliente ou local', labels['source']], ['Serviço ou projeto', labels['service']],
         ['Situação', labels['status']], ['Tipo de renda', labels['income_category']], ['Data usada', labels['basis']],
         ['Valores sem data exata', 'Fora do total' if labels['undated'] else
-         'Incluídos pelo mês do recebimento' if report['filters']['period'] != 'all' and report['filters']['basis'] == 'payment' else 'Não se aplica'],
+         'Incluídos pelo mês conhecido' if report['filters']['period'] != 'all' else 'Não se aplica'],
         [],
         [xlsx.Bold('Totais'), xlsx.Bold('Valor'), xlsx.Bold('Lançamentos')],
         ['Recebido', xlsx.Money(t['received_cents'])],
@@ -412,7 +432,7 @@ def spreadsheet(report, owner=''):
          'Salário fica fora do tempo e da média por hora.'],
     ]
     if report['undated']['count']:
-        summary.append(['Valores sem data exata, incluídos pelo mês do recebimento', xlsx.Money(report['undated']['cents']), report['undated']['count']])
+        summary.append(['Valores sem data exata, incluídos pelo mês conhecido', xlsx.Money(report['undated']['cents']), report['undated']['count']])
     if report['outside']['count']:
         summary.append(['Fora do período por falta de data', xlsx.Money(report['outside']['cents']), report['outside']['count']])
     summary = [row for row in summary if row is not None]
@@ -425,7 +445,8 @@ def spreadsheet(report, owner=''):
     entries = [[xlsx.Bold(name) for name in ('Data', 'Cliente ou local', 'Serviço ou projeto', 'Descrição', 'Tipo de renda', 'Situação', 'Valor',
                                               'Duração (horas)', 'Tempo', 'Dia do trabalho', 'Recebido em', 'Previsão')]]
     for row in report['rows']:
-        month = report['filters']['basis'] == 'payment' and row['received_on'] and not row['received_date_exact'] and month_text(row['received_on'])
+        known = undated_month(row, report['filters']['basis'], row['status'] == 'received' or row['status'] == 'cancelled' and bool(row['received_on']))
+        month = not row['date'] and known and month_text(known + '-01')
         entries.append([date_cell(row['date']) or month or 'Sem data', row['source'], row['service'] or UNCLASSIFIED, row['label'],
                         CATEGORY_LABELS.get(row['income_category'], ''), STATUS_LABELS.get(row['status'], row['status']), xlsx.Money(row['amount_cents']),
                         xlsx.Hours(row['duration_minutes']) if row['duration_minutes'] else None,

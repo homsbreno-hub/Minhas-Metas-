@@ -325,7 +325,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
         include_unknown = filters.get("include_undated", start == state["goal_start"] and end == state["deadline"])
         if not isinstance(include_unknown, bool):
             raise ValueError("Informe se deseja incluir valores sem data exata.")
-        selected, unknown = [], []
+        selected, unknown, no_month = [], [], []
         for row in state["ledger"]:
             if category and row['income_category'] != category:
                 continue
@@ -335,13 +335,14 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
             when = row["work_on"] if basis == "work" else row["received_on"] if was_received and row["received_date_exact"] else row["due_on"] if not was_received else None
             item = {**row, "report_date": when}
             if when is None:
-                if basis == "payment" and was_received and row["received_on"]:
-                    known_month = row["received_on"][:7]
-                    month_start = known_month + "-01"
-                    month_last = calendar.monthrange(int(known_month[:4]), int(known_month[5:7]))[1]
-                    month_end = f"{known_month}-{month_last:02}"
-                    if end < month_start or start > month_end:
-                        continue
+                # Regra do dono: valor sem dia exato entra no período pelo mês dele (o mesmo de earnings.undated_month, para
+                # as duas datas). Mês de outro período não conta; sem mês nenhum, não entra em período nenhum e é avisado.
+                known_month = earnings.undated_month(row, basis, was_received)
+                if not known_month:
+                    no_month.append(item)
+                    continue
+                if not earnings.month_overlaps(known_month, start, end):
+                    continue
                 unknown.append(item)
                 if include_unknown:
                     selected.append(item)
@@ -358,7 +359,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
         companies = [{"source": company, **totals([r for r in selected if r["source"] == company])} for company in sources if any(r["source"] == company for r in selected)]
         companies.sort(key=lambda row: (-row["received_cents"], -row["mapped_cents"], row["source"]))
         return {"filters": {"from": start, "to": end, "basis": basis, "status": status, "source": source, "income_category":category, "include_undated": include_unknown},
-                "sources": sources, "totals": totals(selected), "undated": totals(unknown), "companies": companies, "rows": selected}
+                "sources": sources, "totals": totals(selected), "undated": totals(unknown), "no_month": totals(no_month), "companies": companies, "rows": selected}
 
     def message(self, role, text, photo_ids=None, proposal_id=None, request_key=None):
         """Grava uma mensagem da conversa. Devolve o id dela, ou None quando a chave já existia e nada foi gravado."""
