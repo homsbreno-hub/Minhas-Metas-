@@ -3,3 +3,5 @@
 
 .cloud-bot-entry{position:fixed;right:20px;bottom:20px;z-index:40;background:var(--color-forest);color:var(--color-inverse);border:1px solid var(--color-control-border);border-radius:var(--radius-pill);padding:12px 18px;min-height:48px;display:flex;align-items:center;gap:8px;text-decoration:none;font-size:12px;font-weight:700;box-shadow:var(--shadow-floating)}.cloud-bot-entry:before{content:"✦";color:var(--color-inverse)}@media(max-width:600px){.cloud-bot-entry{right:16px;bottom:calc(78px + env(safe-area-inset-bottom))}.public-access .top-actions .cloud-login{font-size:10px}}
 .cloud-device h2{margin:4px 0 8px}.cloud-device p{margin:0 0 12px}.cloud-device .button{min-height:48px;font-size:14px}.cloud-device-confirm:not([hidden]){display:flex;flex-wrap:wrap;gap:8px}
+/* No celular, display-mode.css ordena as seções de Ajustes (order 1 e 2): o bloco "Computador emprestado?" fica depois de todas. */
+html[data-display-mode="mobile"] .dashboard>.cloud-device{order:3}

@@ -6,7 +6,8 @@
  * - com a sessão válida, "Sair" encerra a sessão e leva à apresentação, como antes, e mantém o aparelho conhecido;
  * - com a sessão já vencida no servidor, "Sair" leva à tela de senha, limpa o cookie e não mostra "Não foi possível sair";
  * - depois de sair, a senha correta entra de novo;
- * - "Sair e esquecer este aparelho", no fim de "Empresas e ajustes", pede confirmação, sai e apaga o cookie do aparelho.
+ * - "Sair e esquecer este aparelho", no fim de "Empresas e ajustes" (também no celular, onde display-mode.css reordena as
+ *   seções), pede confirmação, sai e apaga o cookie do aparelho.
  */
 const {webkit,chromium}=require('playwright');
 const {spawn,execFileSync}=require('node:child_process');
@@ -60,7 +61,7 @@ function startServer(){
 // Vence todas as sessões no banco de acesso, como se as 12 horas tivessem passado.
 const expireSessions=folder=>execFileSync('python3',['-c','import sqlite3,sys\nwith sqlite3.connect(sys.argv[1]) as db:db.execute("UPDATE sessions SET expires=0")',path.join(folder,'access.sqlite3')]);
 
-const cases=[['webkit',390,844],['webkit',1440,900],['chromium',390,844],['chromium',1440,900]];
+const cases=[['webkit',390,844],['webkit',1440,900],['chromium',360,780],['chromium',390,844],['chromium',1440,900]];
 
 (async()=>{
  const {child,port,folder}=await startServer();
@@ -123,6 +124,10 @@ const cases=[['webkit',390,844],['webkit',1440,900],['chromium',390,844],['chrom
 
     // 4. Sair e esquecer este aparelho: em "Empresas e ajustes", com confirmação no próprio bloco.
     await page.locator('.view-nav [data-open-view="settings"]').click();
+    // O bloco é o último de Ajustes na ordem em que aparece na tela, no celular e no computador.
+    const order=await page.evaluate(()=>[...document.querySelectorAll('.dashboard>*')].filter(e=>!e.hidden&&e.getClientRects().length&&getComputedStyle(e).display!=='none')
+     .sort((a,b)=>a.getBoundingClientRect().top-b.getBoundingClientRect().top).map(e=>e.id||e.className));
+    assert.equal(order[order.length-1],'cloud-device',`${label}: "Computador emprestado?" deveria ser o último bloco de Ajustes (${order.join(' | ')})`);
     const forget=page.locator('#forget-device');
     await forget.scrollIntoViewIfNeeded();
     const size=await forget.evaluate(button=>{const box=button.getBoundingClientRect();return {height:box.height,font:parseFloat(getComputedStyle(button).fontSize),overflow:document.documentElement.scrollWidth>innerWidth+1};});

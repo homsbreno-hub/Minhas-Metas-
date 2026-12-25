@@ -44,8 +44,8 @@ LOGIN_BLOCK_SECONDS=15*60
 # Vaga de cálculo deixada por um processo que morreu no meio: depois deste prazo deixa de contar.
 LOGIN_CHECK_SECONDS=60
 # Limites somados de todos os endereços, para quem entra sem aparelho conhecido. Protegem contra quem troca de endereço
-# (ou forja o cabeçalho do proxy) a cada tentativa: 50 senhas erradas em sequência, sem 15 minutos de pausa entre elas,
-# ou 10 cálculos de senha ao mesmo tempo. O aparelho em que o dono já entrou não depende deles (ver CloudAuth.enter).
+# (ou forja o cabeçalho do proxy) a cada tentativa: 50 senhas erradas numa janela fixa de 15 minutos aberta na primeira
+# falha, ou 10 cálculos de senha ao mesmo tempo. O aparelho em que o dono já entrou não depende deles (ver CloudAuth.enter).
 LOGIN_GLOBAL_ATTEMPTS=50
 LOGIN_GLOBAL_CHECKS=10
 GLOBAL_BUCKET='todos-os-enderecos'  # os demais são sha256 em hexadecimal: não há colisão
@@ -191,7 +191,11 @@ class CloudAuth:
         # A falha que completa o limite grava o fim do bloqueio. Quem está bloqueado não chega aqui, então esse prazo não é mais alterado.
         old=self._attempts(db,bucket)
         count=old[0]+1 if old and old[1]>moment else 1
-        db.execute('INSERT INTO attempts VALUES(?,?,?) ON CONFLICT(bucket) DO UPDATE SET count=excluded.count,expires=excluded.expires',(bucket,count,moment+LOGIN_BLOCK_SECONDS))
+        expires=moment+LOGIN_BLOCK_SECONDS
+        # Contagem global: janela FIXA de 15 minutos aberta na primeira falha; só a 50ª (que inicia o bloqueio) muda o prazo.
+        # Se cada falha renovasse o prazo, duas redes errando defasadas manteriam a soma viva até chegar a 50.
+        if bucket==GLOBAL_BUCKET and count>1 and count<LOGIN_GLOBAL_ATTEMPTS:expires=old[1]
+        db.execute('INSERT INTO attempts VALUES(?,?,?) ON CONFLICT(bucket) DO UPDATE SET count=excluded.count,expires=excluded.expires',(bucket,count,expires))
     @staticmethod
     def _device_digest(device):
         if not device or not isinstance(device,str) or len(device)>128:return None
@@ -277,17 +281,22 @@ class CloudAuth:
         now=time.time() if now is None else now
         with self.db() as db:
             return db.execute('SELECT 1 FROM sessions WHERE digest=? AND expires>?',(hashlib.sha256(token.encode()).hexdigest(),now)).fetchone() is not None
-    def ensure_device(self,device,now=None):
+    def ensure_device(self,device,token,now=None):
         """Dono com sessão válida e sem aparelho conhecido (por exemplo, sessão aberta antes desta versão): devolve um
-        cookie de aparelho novo. Aparelho já conhecido: None, nada é gravado."""
+        cookie de aparelho novo. Aparelho já conhecido, ou sessão que deixou de existir: None, nada é gravado.
+
+        A sessão é conferida de novo na própria gravação: outra aba pode ter usado "Sair e esquecer este aparelho" depois
+        de esta requisição passar por valid(); sem isso, o aparelho esquecido voltava a ser conhecido."""
         moment=time.time() if now is None else now
         digest=self._device_digest(device)
+        if not token or not isinstance(token,str) or len(token)>128:return None
         with self.db() as db:
             if digest and db.execute('SELECT 1 FROM devices WHERE digest=? AND expires>?',(digest,moment)).fetchone():return None
             db.execute('DELETE FROM devices WHERE expires<=?',(moment,))
             device=secrets.token_urlsafe(32)
-            db.execute('INSERT INTO devices VALUES(?,?)',(hashlib.sha256(device.encode()).hexdigest(),moment+DEVICE_SECONDS))
-        return device
+            written=db.execute('INSERT INTO devices SELECT ?,? WHERE EXISTS(SELECT 1 FROM sessions WHERE digest=? AND expires>?)',
+                               (hashlib.sha256(device.encode()).hexdigest(),moment+DEVICE_SECONDS,hashlib.sha256(token.encode()).hexdigest(),moment)).rowcount
+        return device if written else None
     def logout(self,token,device=None,forget=False):
         """Encerra a sessão. O aparelho continua conhecido, a não ser em "Sair e esquecer este aparelho" (``forget``),
         para computador emprestado."""
@@ -393,7 +402,7 @@ class CloudApplication:
                     # Sessão aberta sem aparelho conhecido (por exemplo, antes desta versão): o painel e o estado gravam um.
                     # Banco de acesso ocupado: o painel abre do mesmo jeito e o aparelho fica para o próximo carregamento.
                     if owner and path in ('/','/api/state'):
-                        try:new_device=self.auth.ensure_device(device)
+                        try:new_device=self.auth.ensure_device(device,token)
                         except sqlite3.Error:new_device=None
                         if new_device:request.send_header('Set-Cookie',self.device_cookie(new_device))
                     request.do_GET()

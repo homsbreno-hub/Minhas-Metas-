@@ -305,6 +305,41 @@ class FixedBlockDurationTest(LoginCase):
         self.assertEqual(self.attempts(), [(5, 940.0)])
 
 
+class GlobalWindowTest(LoginCase):
+    """A soma de todos os endereços conta numa janela fixa de 15 minutos, aberta na primeira falha."""
+
+    def test_two_networks_failing_out_of_step_never_reach_the_global_limit(self):
+        """Antes, cada falha renovava o prazo da soma: duas redes alternando chegavam a 50 em cerca de 76 minutos."""
+        home, phone = '2001:db8:aa::/56', '198.51.100.40'
+        moment, evaluated = 0.0, 0
+        for turn in range(10):
+            who = (home, phone)[turn % 2]
+            for index in range(5):
+                if self.attempt(WRONG, moment + index, who) == ('recusado', WRONG_MESSAGE):
+                    evaluated += 1
+            moment += 14 * 60 if turn % 2 == 0 else 1.5 * 60 + 5
+        self.assertEqual(evaluated, 50, 'cada rede volta a errar quando o bloqueio dela acaba')
+        self.assertLess(self.global_attempts()[0][0], cloud_app.LOGIN_GLOBAL_ATTEMPTS)
+        status, token = self.attempt(PASSWORD, moment, '203.0.113.99')
+        self.assertEqual(status, 'ok', 'o dono entra num aparelho novo')
+
+    def test_window_is_fixed_from_the_first_failure_and_the_fiftieth_starts_the_block(self):
+        for index in range(cloud_app.LOGIN_GLOBAL_ATTEMPTS - 1):
+            self.assertEqual(self.attempt(WRONG, 10.0 + index * 10, '203.0.113.%d' % (index + 1)), ('recusado', WRONG_MESSAGE))
+        self.assertEqual(self.global_attempts(), [(49, 10.0 + cloud_app.LOGIN_BLOCK_SECONDS)], 'o prazo é o da primeira falha')
+        last = 10.0 + 49 * 10
+        self.assertEqual(self.attempt(WRONG, last, '203.0.113.200'), ('recusado', WRONG_MESSAGE))
+        self.assertEqual(self.global_attempts(), [(50, last + cloud_app.LOGIN_BLOCK_SECONDS)], 'a 50ª inicia 15 minutos de bloqueio')
+        self.assertEqual(self.attempt(PASSWORD, last + 1, '203.0.113.201'), ('recusado', BLOCKED_MESSAGE))
+        self.assertEqual(self.attempt(PASSWORD, last + cloud_app.LOGIN_BLOCK_SECONDS, '203.0.113.201')[0], 'ok')
+
+    def test_window_that_ends_before_fifty_starts_a_new_count(self):
+        for index in range(30):
+            self.attempt(WRONG, float(index), '203.0.113.%d' % (index + 1))
+        self.attempt(WRONG, cloud_app.LOGIN_BLOCK_SECONDS + 1.0, '198.51.100.9')
+        self.assertEqual(self.global_attempts(), [(1, 2 * cloud_app.LOGIN_BLOCK_SECONDS + 1.0)])
+
+
 class MessagesTest(LoginCase):
     def test_malformed_passwords_get_the_usual_message_without_counting_or_hashing(self):
         for password in (None, 12345678901234, '', 'curta', 'x' * 513, ['senha-ficticia-apenas-teste']):
@@ -630,6 +665,74 @@ class BehindBalancerTest(HttpLoginCase):
         for index in range(cloud_app.LOGIN_GLOBAL_ATTEMPTS):
             self.enter_from(WRONG, '203.0.113.%d' % index)
         self.assertEqual(self.enter_from(PASSWORD, OWNER_REAL, HTTP_COOKIE='%s=%s' % (DEVICE_COOKIE, device))['status'], 200)
+
+    def test_forget_in_another_tab_while_the_state_loads_does_not_bring_the_device_back(self):
+        """A aba B já passou por valid() quando a aba A usa "Sair e esquecer"; B não pode gravar um aparelho novo."""
+        entered = self.enter_from(PASSWORD, OWNER_REAL)
+        both = '%s=%s; %s=%s' % (SESSION_COOKIE, cookie_value(entered, SESSION_COOKIE)[0], DEVICE_COOKIE, cookie_value(entered, DEVICE_COOKIE)[0])
+        checked, forgotten, answers = threading.Event(), threading.Event(), {}
+        original = self.auth.valid
+
+        def valid(token, now=None):
+            result = original(token, now)
+            if threading.current_thread().name == 'aba-b':
+                checked.set()
+                forgotten.wait(5)
+            return result
+        self.auth.valid = valid
+        tab_b = threading.Thread(name='aba-b', target=lambda: answers.setdefault('b', self.request('GET', '/api/state', both)))
+        tab_b.start()
+        self.assertTrue(checked.wait(5))
+        answers['a'] = self.request('POST', '/sair-e-esquecer', both)
+        forgotten.set()
+        tab_b.join(10)
+        self.auth.valid = original
+        self.assertEqual(answers['a']['status'], 200)
+        self.assertEqual(answers['b']['status'], 200)
+        self.assertEqual([cookie for cookie in answers['b']['cookies'] if cookie.startswith(DEVICE_COOKIE)], [])
+        with closing(sqlite3.connect(self.auth.path)) as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM devices').fetchone()[0], 0)
+
+    def test_forget_while_another_tab_keeps_loading_the_state(self):
+        """Sem gancho: a aba B pede /api/state em laço enquanto a aba A usa "Sair e esquecer" (antes, cerca de 8% das rodadas no ataque a9)."""
+        for _ in range(150):
+            with closing(sqlite3.connect(self.auth.path)) as db, db:
+                db.execute('DELETE FROM devices')
+            entered = self.enter_from(PASSWORD, OWNER_REAL)
+            both = '%s=%s; %s=%s' % (SESSION_COOKIE, cookie_value(entered, SESSION_COOKIE)[0], DEVICE_COOKIE, cookie_value(entered, DEVICE_COOKIE)[0])
+            stop, running, got = threading.Event(), threading.Event(), []
+
+            def tab_b():
+                while not stop.is_set():
+                    got.extend(cookie for cookie in self.request('GET', '/api/state', both)['cookies'] if cookie.startswith(DEVICE_COOKIE))
+                    running.set()
+            loader = threading.Thread(target=tab_b)
+            loader.start()
+            self.assertTrue(running.wait(5))
+            self.assertEqual(self.request('POST', '/sair-e-esquecer', both)['status'], 200)
+            stop.set()
+            loader.join(10)
+            with closing(sqlite3.connect(self.auth.path)) as db:
+                self.assertEqual((got, db.execute('SELECT COUNT(*) FROM devices').fetchone()[0]), ([], 0))
+
+    def request(self, method, path, cookie):
+        out = {}
+        body = b'{}' if method == 'POST' else b''
+        env = {'PATH_INFO': path, 'REQUEST_METHOD': method, 'HTTP_HOST': 'example.test', 'wsgi.url_scheme': 'https', 'HTTP_COOKIE': cookie,
+               'wsgi.input': io.BytesIO(body), 'CONTENT_LENGTH': str(len(body)), 'HTTP_ORIGIN': 'https://example.test',
+               'CONTENT_TYPE': 'application/json', 'HTTP_X_META_REQUEST': '1', 'REMOTE_ADDR': BALANCER, **behind(OWNER_REAL)}
+        b''.join(self.app(env, lambda status, headers: out.update(status=int(status.split()[0]), cookies=[v for k, v in headers if k == 'Set-Cookie'])))
+        return out
+
+    def test_ensure_device_needs_a_live_session(self):
+        token = cookie_value(self.enter_from(PASSWORD, OWNER_REAL), SESSION_COOKIE)[0]
+        with closing(sqlite3.connect(self.auth.path)) as db, db:
+            db.execute('DELETE FROM devices')
+        self.assertIsNone(self.auth.ensure_device(None, 'sessao-inexistente'))
+        self.assertIsNone(self.auth.ensure_device(None, ''))
+        self.assertTrue(self.auth.ensure_device(None, token))
+        self.auth.logout(token)
+        self.assertIsNone(self.auth.ensure_device(None, token))
 
     def test_login_still_sends_the_session_cookie_last(self):
         entered = self.enter_from(PASSWORD, OWNER_REAL)
