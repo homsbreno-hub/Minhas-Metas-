@@ -248,3 +248,13 @@ test('revisao #45: lancamento recusado com troca de forma: a tela continua mostr
  assert.deepEqual(calls().map(c=>c[0]),['lançamento','aviso','lançamento']);
  assert.deepEqual(calls()[2][1],calls()[0][1],'o mesmo pedido, com a mesma troca');
 });
+test('revisao #45: trocar o cliente no Agendar freelance nao apaga o valor combinado digitado',()=>{
+ const ui=screen(clientState()),checked=withRadios(ui,'agenda-mode');ui.run("fillAgendaPlaces('')");
+ const select=ui.elements['agenda-place'];select.value='b2';ui.run('updateAgendaPay(true)');
+ ui.run("$('agenda-amount').value='180'");
+ const other={id:'b4',name:'Buffet Dois',category:'freelance',mode:'fixed',amount_cents:15000};ui.run('state.workplaces.push('+JSON.stringify(other)+')');
+ select.value='b4';ui.run('updateAgendaPay(true)');
+ assert.deepEqual([checked('agenda-mode'),ui.elements['agenda-amount'].value],['fixed','180']);
+ select.value='b1';ui.run('updateAgendaPay(true)');  // por hora não tem valor fechado
+ assert.equal(ui.elements['agenda-amount'].value,'');
+});

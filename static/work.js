@@ -43,7 +43,7 @@ function pickAgendaMode(mode){
 }
 function updateAgendaPay(reset=false){
  const place=agendaPlaceRow();
- if(reset){setRadio('agenda-mode',place?place.mode:'');$('agenda-rate').value=place?.mode==='hourly'?centsText(place.amount_cents):'';$('agenda-amount').value='';}
+ if(reset){setRadio('agenda-mode',place?place.mode:'');$('agenda-rate').value=place?.mode==='hourly'?centsText(place.amount_cents):'';}
  // O valor do cadastro fica só como sugestão: com valor, a previsão de recebimento passa a ser obrigatória.
  $('agenda-amount').placeholder=place?.mode==='fixed'&&place.amount_cents?'Ex.: '+centsText(place.amount_cents)+' (valor do cadastro)':'Ex.: 180,00';
  const mode=place?radioValue('agenda-mode'):'',hourly=mode==='hourly',change=agendaPayChange(),note=$('agenda-pay-note');

@@ -410,3 +410,54 @@ class RegisteredThenShiftTest(Base):
         with self.assertRaisesRegex(ValueError, r'O valor combinado deste turno \(R\$ 300,00\) é diferente do valor lançado para este trabalho \(R\$ 200,00\)'):
             self.close()
         self.assertEqual(self.ledger(), [('Central Fixa', 'pending', 20000, DUE, None)])
+
+
+class ThirdReviewTest(Base):
+    """Code-review do PR #47 depois da transação única: um teste por achado."""
+
+    def place(self, ident):
+        return next((p['mode'], p['amount_cents']) for p in self.store.snapshot()['workplaces'] if p['id'] == ident)
+
+    def test_second_shift_with_another_value_does_not_overwrite_the_registered_job(self):
+        # Manhã registrada pela agenda: 10h às 15h × R$ 30 = R$ 150. Turno à noite, 2h = R$ 60: recusado, os R$ 150 ficam.
+        job = self.book(self.hourly)
+        self.clock.return_value = WORK
+        current = self.job(job)
+        self.store.command({'entity': 'agenda', 'action': 'complete', 'id': job, 'revision': current['revision'], 'start_time': '10:00', 'end_time': '15:00',
+                            'date': DUE, 'request_key': 'ganhos'})
+        self.store.apply(self.store.proposal({'kind': 'start', 'date': WORK, 'start_time': '16:00', 'workplace_id': self.hourly}))
+        with self.assertRaisesRegex(ValueError, r'^Bar Hora já tem um trabalho registrado neste dia \(R\$ 150,00, .*\), e este turno dá R\$ 60,00\. Para não contar duas vezes, nada foi gravado'):
+            self.store.apply(self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '18:00'}))
+        self.assertEqual(self.ledger(), [('Bar Hora', 'pending', 15000, DUE, None)])
+
+    def test_undo_of_a_booking_with_a_change_also_undoes_the_change(self):
+        event = self.store.command({'entity': 'agenda', 'action': 'create', 'request_key': 'agendar-troca', 'state': 'confirmed', 'workplace_id': self.fixed,
+                                    'date': WORK, 'workplace_change': {'id': self.fixed, 'mode': 'hourly', 'amount': '30', 'expected': {'mode': 'fixed', 'amount_cents': 25000}}})
+        self.assertEqual(self.place(self.fixed), ('hourly', 3000))
+        self.store.command({'action': 'undo', 'event_id': event['event_id'], 'request_key': 'desfazer-agenda'})
+        self.assertEqual((self.place(self.fixed), self.store.snapshot()['schedule'][0]['state']), (('fixed', 25000), 'cancelled'))
+
+    def test_undo_of_an_entry_with_a_change_also_undoes_the_change(self):
+        self.clock.return_value = WORK
+        card = self.store.proposal({'kind': 'pending', 'source': 'Central Fixa', 'workplace_id': self.fixed, 'hours': '2', 'amounts': ['60'], 'date': DUE,
+                                    'work_date': WORK, 'label': 'Horas', 'income_category': 'freelance',
+                                    'workplace_change': {'id': self.fixed, 'mode': 'hourly', 'amount': '30', 'expected': {'mode': 'fixed', 'amount_cents': 25000}}})
+        self.store.apply(card)
+        event = next(e for e in self.store.export()['tables']['action_events'] if e['entity'] == 'ledger' and e['before_json'] is None)
+        self.store.command({'action': 'undo', 'event_id': event['id'], 'request_key': 'desfazer-lancamento'})
+        self.assertEqual((self.place(self.fixed), self.ledger()), (('fixed', 25000), [('Central Fixa', 'cancelled', 6000, DUE, None)]))
+
+    def test_editing_the_card_keeps_the_change_rules(self):
+        self.clock.return_value = WORK
+        card = self.store.proposal({'kind': 'pending', 'source': 'Central Fixa', 'workplace_id': self.fixed, 'hours': '5', 'amounts': ['100'], 'date': DUE,
+                                    'work_date': WORK, 'label': 'Horas', 'income_category': 'freelance',
+                                    'workplace_change': {'id': self.fixed, 'mode': 'hourly', 'amount': '20', 'expected': {'mode': 'fixed', 'amount_cents': 25000}}})
+        # Horas editadas: a conta usa o valor da hora novo do cartão (6h × R$ 20 = R$ 120), como a confirmação grava.
+        self.store.edit_proposal(card, {'hours': '6'})
+        self.assertEqual(next(p for p in self.store.snapshot()['pending_proposals'] if p['id'] == card)['amounts'], ['120.00'])
+        # Cliente trocado no cartão: a troca era do cliente anterior e sai do cartão; o cadastro dele não muda.
+        self.store.edit_proposal(card, {'source': 'Bar Hora', 'workplace_id': self.hourly, 'hours': '2'})
+        edited = next(p for p in self.store.snapshot()['pending_proposals'] if p['id'] == card)
+        self.assertNotIn('workplace_change', edited)
+        self.store.apply(card)
+        self.assertEqual((self.place(self.fixed), self.ledger()), (('fixed', 25000), [('Bar Hora', 'pending', 6000, DUE, None)]))

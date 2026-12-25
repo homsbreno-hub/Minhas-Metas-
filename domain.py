@@ -581,6 +581,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             kind = a["kind"]
             if a.get("workplace_change"):
                 # Mesma transação do lançamento: recusado o lançamento, a forma do cliente fica como estava.
+                if a["workplace_change"].get("id") != a.get("workplace_id"): raise ValueError("Confira o cliente do lançamento antes de mudar a forma de pagamento.")
                 self._change_workplace(db, a["workplace_change"], "proposal:" + proposal_id)
             opened = db.execute("SELECT * FROM shifts WHERE status='open'").fetchone()
             now = datetime.now(TZ).isoformat()
@@ -763,12 +764,12 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                         # Trabalho já registrado pela agenda ("Registrar ganhos") e o turno do mesmo local e dia encerrado depois: é o
                         # mesmo trabalho. O lançamento dele é reaproveitado; nada conta duas vezes (issue #45).
                         matches=destinations([job for job in jobs if self._registered_without_shift(db,*job)])[:1]
-                    existing=None;prepaid=False;twin=False
+                    existing=None;prepaid=False;twin=False;registered_job=False
                     if len(matches)==1 and matches[0].get('entry_id'):
                         row=db.execute('SELECT * FROM ledger WHERE id=?',(matches[0]['entry_id'],)).fetchone()
                         if row and self._effective_entry(db,row)['status']!='cancelled': existing=row
                         # Trabalho já concluído (registrado ou pago antes): a mensagem diz que o lançamento existente foi reaproveitado.
-                        twin=bool(existing) and matches[0].get('state')=='worked'
+                        twin=registered_job=bool(existing) and matches[0].get('state')=='worked'
                     if not existing:
                         # Sem lançamento pela agenda: o mesmo trabalho pode ter sido lançado antes pelo chat ou pelo formulário
                         # (agendado ou a receber). Ele é reaproveitado, como o da agenda, para não contar duas vezes.
@@ -784,6 +785,10 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                         if effective['status']=='received' and existing['amount_cents']!=summary['total_cents']:
                             way_out='Se o recebimento está certo, corrija o valor combinado do turno ao encerrar; se o valor do turno está certo, edite o recebimento antes de encerrar.' if fixed_shift else 'Confira e edite o recebimento antes de encerrar.'
                             raise ValueError(f"O valor recebido antecipadamente ({brl(existing['amount_cents'])}) difere do fechamento ({brl(summary['total_cents'])}). {way_out}")
+                        # Trabalho já registrado pela agenda, sem turno: o turno só fica com ele quando dá o mesmo valor. Com outro valor,
+                        # pode ser outro trabalho do mesmo dia; nada é sobrescrito nem duplicado, e a recusa diz como seguir (issue #45).
+                        if registered_job and effective['status']!='received' and existing['amount_cents']!=summary['total_cents'] and not fixed_shift:
+                            raise ValueError(f"{summary['source']} já tem um trabalho registrado neste dia ({brl(existing['amount_cents'])}, “{existing['label']}”), e este turno dá {brl(summary['total_cents'])}. Para não contar duas vezes, nada foi gravado: se é o mesmo trabalho, ajuste o valor desse lançamento em Registros e encerre de novo; se é outro trabalho, junte os dois valores nesse lançamento antes de encerrar.")
                         # Valor fixo já lançado só muda com pedido explícito (o valor combinado informado ao encerrar).
                         # A comissão do turno se soma ao valor; é o valor combinado (fixed_cents) que não pode mudar sozinho.
                         if fixed_shift and effective['status']!='received' and existing['amount_cents']!=summary['fixed_cents'] and a.get('agreed_amount') in (None,''):
@@ -975,6 +980,10 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
     @staticmethod
     def _hourly_rate(db, payload):
         """Valor da hora de um cartão: do cliente novo ou do cadastro (por id ou nome). None quando o cliente não paga por hora."""
+        change = payload.get('workplace_change')
+        if isinstance(change, dict) and change.get('id') == payload.get('workplace_id'):
+            # Troca da forma no próprio cartão (issue #45): vale a forma nova, que a confirmação grava antes da conta.
+            return money(change['amount']) if change.get('mode') == 'hourly' and change.get('amount') not in (None, '0.00') else None
         new = payload.get('new_workplace')
         if isinstance(new, dict) and Store._registers_place(db, payload):
             return money(new['amount']) if new.get('mode') == 'hourly' and new.get('amount') not in (None, '0.00') else None
@@ -1024,6 +1033,10 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 # Origem corrigida para outro nome: o cliente que estava no cartão deixa de valer (vale a origem digitada).
                 kept=db.execute('SELECT name FROM workplaces WHERE id=?',(draft['workplace_id'],)).fetchone() if isinstance(draft['workplace_id'],str) else None
                 if not kept or place_key(kept['name'])!=place_key(draft['source']): draft.pop('workplace_id')
+            change=draft.get('workplace_change')
+            if isinstance(change,dict) and (draft.get('workplace_id')!=change.get('id') or draft.get('income_category') not in (None,'freelance','project')):
+                # Cliente trocado no cartão: a troca da forma era do cliente anterior e deixa de valer (issue #45).
+                draft.pop('workplace_change')
             for field in ('date','work_date'):
                 if changes.get(field): draft[field]=iso_day(changes[field])
             if changes.get('workplace_id') and not db.execute('SELECT id FROM workplaces WHERE id=?',(changes['workplace_id'],)).fetchone(): raise ValueError('Selecione uma empresa cadastrada.')

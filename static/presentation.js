@@ -169,7 +169,7 @@
     const open=id=>id?ledger.find(r=>r.id===id&&['scheduled','pending'].includes(r.status)):null;
     const jobs=schedule.filter(j=>s.agenda_id?j.id===s.agenda_id:j.state==='confirmed'&&j.date===day&&placeKey(j.place)===placeKey(s.source)&&(!j.entry_id||(jobPayMode(j,state)||mode)===mode));
     for(const job of jobs){const entry=open(job.entry_id);if(entry)return entry;}
-    if(jobs.length)return null;
+    // Trabalho do dia sem lançamento: o servidor segue para o lançamento do mesmo local e dia, como abaixo.
     // Trabalho do mesmo local e dia já registrado pela agenda ("Registrar ganhos"), sem turno: o servidor reaproveita esse lançamento.
     const registered=s.agenda_id?null:schedule.find(j=>j.state==='worked'&&j.date===day&&placeKey(j.place)===placeKey(s.source)&&open(j.entry_id)&&!open(j.entry_id).shift_id);
     if(registered)return open(registered.entry_id);

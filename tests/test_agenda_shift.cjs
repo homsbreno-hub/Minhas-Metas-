@@ -342,3 +342,11 @@ test('revisao #45: Editar da agenda pergunta Por hora / Valor fixo e a troca vai
  assert.match(ui.elements['central-preview'].textContent,/Este trabalho já tem lançamento e mantém a forma com que foi lançado\./);
  ui.run('centralDialogAction()');assert.equal('workplace_change' in ui.run('sent')[0],false);
 });
+test('revisao #45: trabalho do dia sem lancamento nao esconde o lancamento do mesmo local e dia no encerramento',()=>{
+ const job={id:'sem-valor',state:'confirmed',date:DAY,place:place.name,workplace_id:place.id,revision:1};
+ const twin={...agendaEntry('fixed-entry'),id:'chat',work_on:DAY,due_on:'2027-01-10',amount_cents:20000,shift_id:null};
+ const ui=screen(baseState([job],{ledger:[twin],active_shift:liveShift({started_at:DAY+'T10:00:00-03:00',fixed_cents:20000})}));
+ ui.run('openProductShift()');
+ assert.deepEqual([ui.elements['shift-payment-date'].value,ui.elements['shift-agreed'].value],['2027-01-10','200,00']);
+ assert.equal(ui.run('shiftPayload()').agreed_amount,'200,00');
+});

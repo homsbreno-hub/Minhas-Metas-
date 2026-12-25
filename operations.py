@@ -483,6 +483,7 @@ class Operations:
             if before is None: self._restore_agendas(db,'linked:'+row['id']+':',exact='linked:'+row['id'])
             result=self._ledger_change(db,row,before if before is not None else {'status':'cancelled'},a['request_key'])
             removed=self._remove_created_workplace(db,row['id']) if before is None else None
+            if before is None: self._undo_workplace_change(db,'proposal:'+event['request_key'])
         else:
             removed=None
             row=db.execute('SELECT * FROM agenda WHERE id=?',(event['entity_id'],)).fetchone()
@@ -501,12 +502,25 @@ class Operations:
                 current=self._effective_entry(db,ledger)
                 if current['revision'] or current['status'] not in ('pending','scheduled'): raise ActionValidationError('O pagamento deste trabalho já mudou. Confira os registros.')
                 self._ledger_change(db,ledger,{'status':'cancelled'},'undo-entry:'+a['request_key'])
+            self._undo_workplace_change(db,'agenda:'+event['request_key'])
             restored=before if before is not None else {**after,'state':'cancelled'}
             db.execute('UPDATE agenda SET payload=?,revision=revision+1 WHERE id=?',(json.dumps(restored),row['id']))
             result=self._record_change(db,'agenda',row['id'],after,restored,row['revision']+1,a['request_key'])
         db.execute('UPDATE action_events SET undone=1 WHERE id IN (?,?)',(event['id'],result['event_id']))
         # O cliente criado junto sai com o lançamento, ou fica (já em uso) e a resposta diz qual dos dois.
         return {'undone':True,**({removed[0]+'_workplace':removed[1]} if removed else {})}
+
+    def _undo_workplace_change(self, db, key):
+        """Desfazer o lançamento ou o agendamento também desfaz a troca da forma do cliente feita junto (issue #45), se o cadastro
+        ainda está como ela deixou; se mudou depois, o desfazer é recusado, para não apagar a mudança mais nova."""
+        event=db.execute("SELECT * FROM action_events WHERE request_key=? AND entity='workplace' AND undone=0",('workplace-edit:'+key,)).fetchone()
+        if not event: return
+        place=db.execute('SELECT * FROM workplaces WHERE id=?',(event['entity_id'],)).fetchone()
+        after,before=json.loads(event['after_json']),json.loads(event['before_json'])
+        if not place or {'mode':place['mode'],'amount_cents':place['amount_cents']}!=after:
+            raise ActionValidationError('A forma de pagamento do cliente mudou depois. Confira o cadastro antes de desfazer.')
+        db.execute('UPDATE workplaces SET mode=?,amount_cents=? WHERE id=?',(before['mode'],before['amount_cents'],place['id']))
+        db.execute('UPDATE action_events SET undone=1 WHERE id=?',(event['id'],))
 
     def _remove_created_workplace(self, db, entry_id):
         """Desfazer um lançamento do passo a passo (ou do formulário) também tira o cliente cadastrado junto com ele, se nada mais o usa.
