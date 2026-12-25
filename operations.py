@@ -495,9 +495,8 @@ class Operations:
         from domain import brl
         if self._account_of(db,[row['id']]): return ''
         ids=self._family(db,[row['id']])-{row['id']}
-        # O que o trabalho valia: o valor da primeira linha antes do primeiro recebimento parcial (o maior gravado na família).
-        marks=[int(r['value']) for r in db.execute('SELECT value FROM meta WHERE key IN (%s)'%','.join('?'*(len(ids)+1)),tuple('partial_value:'+i for i in ids|{row['id']}))]
-        mark={'value':max(marks)} if marks else None
+        worth_mark=self._job_worth(db,ids|{row['id']})
+        mark={'value':worth_mark} if worth_mark is not None else None
         if not ids and not mark: return ''
         rests=[self._effective_entry(db,r) for r in db.execute('SELECT * FROM ledger WHERE id IN (%s)'%','.join('?'*len(ids)),tuple(ids)).fetchall()] if ids else []
         open_rows=[r for r in rests if r['status'] in ('pending','scheduled')]
@@ -565,8 +564,50 @@ class Operations:
                 due=row['due_on'] or (into and db.execute('SELECT due_on FROM ledger WHERE id=?',(into,)).fetchone()['due_on'])
                 when=f", previstos para {due[8:10]}/{due[5:7]}" if due else ''
                 return f" {brl(settled['changed'])} voltam a receber deste trabalho{when} (o a receber passa a {brl(settled['open_total'])})."
+            if settled is None:
+                return self._restore_partial(db,row,key)
             return self._account_note(settled)
         return ''
+
+    @staticmethod
+    def _job_worth(db, ids):
+        """O que o trabalho sem turno valia: o valor da primeira linha (a que não é restante de outra) antes do primeiro recebimento
+        parcial. Os restantes têm a própria marca, mas ela já inclui o que o dono corrigiu neles (não conta de novo). None sem marca."""
+        ids=list(ids)
+        if not ids: return None
+        children={r['key'][len('partial_of:'):] for r in db.execute('SELECT key FROM meta WHERE key IN (%s)'%','.join('?'*len(ids)),tuple('partial_of:'+i for i in ids))}
+        roots=[i for i in ids if i not in children]
+        marks=[int(r['value']) for r in db.execute('SELECT value FROM meta WHERE key IN (%s)'%','.join('?'*len(roots)),tuple('partial_value:'+i for i in roots))] if roots else []
+        return max(marks) if marks else None
+
+    def _restore_partial(self, db, row, key):
+        """Decisão 12 do dono: num trabalho sem turno com recebimento parcial (família ``partial_of``), o recebido cancelado (o dinheiro
+        não entrou) volta a receber na hora, com aviso e "Desfazer" (chaves ``balance:<key>:v<n>``). O restante volta até o que o trabalho
+        valia, menos o que já foi recebido em outras partes e o que o dono tirou. Previsão em níveis: a do próprio cancelado; sem ela, a de
+        outro lançamento do trabalho; sem nenhuma, hoje."""
+        from domain import brl, today
+        ids=self._family(db,[row['id']])
+        root_worth=self._job_worth(db,ids)
+        if len(ids)<2 and root_worth is None: return ''
+        members=[self._effective_entry(db,r) for r in db.execute('SELECT * FROM ledger WHERE id IN (%s)'%','.join('?'*len(ids)),tuple(ids)).fetchall()]
+        open_rows=[m for m in members if m['status'] in ('pending','scheduled')]
+        order=self._ledger_order(db,[m['id'] for m in open_rows])
+        open_rows.sort(key=lambda m:(m['created_at'],order[m['id']]))
+        current=sum(m['amount_cents'] for m in open_rows)
+        worth=root_worth if root_worth is not None else row['amount_cents']+current
+        received=sum(m['amount_cents'] for m in members if m['status']=='received')
+        owner,_=self._owner_adjustments(db,list(ids),None)
+        change=max(0,worth-received-owner)-current
+        if change<=0: return ''
+        due=row['due_on'] or next((m['due_on'] for m in members if m['id']!=row['id'] and m.get('due_on')),None) or today()
+        same=next((m for m in reversed(open_rows) if m['due_on']==due),None)
+        if same:
+            self._ledger_change(db,db.execute('SELECT * FROM ledger WHERE id=?',(same['id'],)).fetchone(),{'amount_cents':same['amount_cents']+change},f'balance:{key}:v1')
+        else:
+            parent={**self._effective_entry(db,db.execute('SELECT * FROM ledger WHERE id=?',(row['id'],)).fetchone()),'due_on':due}
+            self._create_rest(db,parent,change,f'balance:{key}:v1')
+        return f" {brl(change)} voltam a receber deste trabalho, previstos para {due[8:10]}/{due[5:7]} (o a receber passa a {brl(current+change)})."
+
 
     @staticmethod
     def _keep_work_day(db, entry_id, shift_id):

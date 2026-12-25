@@ -11,7 +11,8 @@ diferença ou restante, recebido a menos gravado pela 3.5.0). A regra é uma só
 o recebido fora da soma dos ajustes: um acréscimo do dono que já foi recebido não conta duas vezes (o recebido já o inclui).
 
 Depois de cada passo de uma sequência aleatória de 10 a 20, o teste compara com o banco: a soma, o recebido, o tipo de renda de cada
-lançamento (projeto nunca vira freelance), a previsão de cada a receber (só datas combinadas do trabalho), a regra da linha
+lançamento (projeto nunca vira freelance), a previsão de cada a receber (só datas combinadas do trabalho; o que volta a receber, em níveis: a do cancelado, a de outro
+lançamento do trabalho, hoje), a regra da linha
 ("Recebi"/"Outro valor") e o "Desfazer" (o imediato volta exatamente ao estado de antes; o antigo, depois de outra mudança, é
 recusado e nada muda). Pontos de partida: turno por hora com e sem base, base recebida, base paga em parte, turno de valor fixo de
 versão anterior, contador de projeto, parcial sem turno, turnos criados como a 3.5.0 grava (com e sem desconto e recebido a menos) e
@@ -218,12 +219,21 @@ class Fuzz(Base):
                 else:
                     self.assertEqual(got['amount_cents'], row['amount_cents'] if others else value)
             return f'{kind} {value} em “{row["label"]}”', result.get('event_id'), line
-        if kind == 'cancelar_recebido' and received and m['kind'] != 'parcial':
+        if kind == 'cancelar_recebido' and received:
+            # Decisões 10, 11 (turno) e 12 (parcial sem turno): o recebido cancelado volta a receber na hora. Previsão em níveis: a do
+            # próprio cancelado; sem ela, a de outro lançamento do trabalho; sem nenhuma, hoje.
             row = rng.choice(received)
             result = command({'action': 'cancel', 'id': row['id'], 'revision': row['revision']})
             m['rec'] -= row['amount_cents']
             m['short'].pop(row['id'], None)
-            return f'cancelar recebido {row["amount_cents"]} “{row["label"]}”', result.get('event_id'), None
+            others = {r['due_on'] for r in rows.values() if r['id'] != row['id'] and r.get('due_on')}
+            def levels(after, row=row, others=others):
+                grown = [r for i, r in after.items() if r['status'] in ('pending', 'scheduled')
+                         and (i not in rows or r['amount_cents'] > rows[i]['amount_cents'] or rows[i]['status'] not in ('pending', 'scheduled'))]
+                allowed = {row['due_on']} if row.get('due_on') else (others or {PAID})
+                for r in grown:
+                    self.assertIn(r['due_on'], allowed, f'previsão do que voltou a receber (“{r["label"]}”)')
+            return f'cancelar recebido {row["amount_cents"]} “{row["label"]}”', result.get('event_id'), levels
         if kind == 'cancelar_a_receber' and open_rows and len(active) > 1:
             row = rng.choice(open_rows)
             result = command({'action': 'cancel', 'id': row['id'], 'revision': row['revision']})

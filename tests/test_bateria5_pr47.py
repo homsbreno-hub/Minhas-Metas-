@@ -278,5 +278,49 @@ class OwnerAdjustmentTest(LineHelpers):
         self.assertEqual(self.totals(), (14000, 1000))
 
 
+class Decision12Test(LineHelpers):
+    def partial(self):
+        # A+ 200 a receber (previsão 20/12); "Outro valor" 150 → 150 recebidos + 50 a receber.
+        self.store.apply(self.card('pending', '200', source='A+ Gastronomia'))
+        self.receive(self.pending()[0], '150')
+        return next(r for r in self.store.snapshot()['ledger'] if r['status'] == 'received')
+
+    def test_cancelled_received_of_a_partial_comes_back_at_once(self):
+        # Cancelar os 150 (o dinheiro não entrou) dá 200 a receber na hora, previstos para 20/12, com o aviso; o "Desfazer" volta 150 + 50.
+        received = self.partial()
+        key, result = self.cancel(received)
+        self.assertEqual(self.totals(), (0, 20000))
+        self.assertEqual({r['due_on'] for r in self.pending()}, {DUE})
+        self.assertIn('R$ 150,00 voltam a receber deste trabalho, previstos para 20/12', result['message'])
+        self.undo(key)
+        self.assertEqual(self.totals(), (15000, 5000))
+
+    def test_forecast_levels(self):
+        # Nível 1: o restante foi remarcado para 30/12; os 150 voltam com a previsão do próprio cancelado (20/12), à parte.
+        received = self.partial()
+        rest = self.pending()[0]
+        self.store.command({'action': 'reschedule', 'id': rest['id'], 'revision': rest['revision'], 'date': '2026-12-30', 'request_key': 'remarcar'})
+        self.cancel(self.row(received['id']))
+        self.assertEqual(sorted((r['amount_cents'], r['due_on']) for r in self.pending()), [(5000, '2026-12-30'), (15000, DUE)])
+        # Nível 2: o recebido sem previsão (registro antigo): vale a de outro lançamento do trabalho (30/12).
+        self.setUp()
+        received = self.partial()
+        rest = self.pending()[0]
+        self.store.command({'action': 'reschedule', 'id': rest['id'], 'revision': rest['revision'], 'date': '2026-12-30', 'request_key': 'remarcar'})
+        with self.store.connection() as db:
+            db.execute('UPDATE ledger SET due_on=NULL WHERE id=?', (received['id'],))
+        self.cancel(self.row(received['id']))
+        self.assertEqual(sorted((r['amount_cents'], r['due_on']) for r in self.pending()), [(20000, '2026-12-30')])
+        # Nível 3: nenhum lançamento do trabalho com previsão: hoje (12/12).
+        self.setUp()
+        received = self.partial()
+        rest = self.pending()[0]
+        with self.store.connection() as db:
+            db.execute('UPDATE ledger SET due_on=NULL WHERE id IN (?,?)', (received['id'], rest['id']))
+        self.cancel(self.row(received['id']))
+        self.assertIn((15000, PAID), [(r['amount_cents'], r['due_on']) for r in self.pending()])
+        self.assertEqual(self.totals(), (0, 20000))
+
+
 if __name__ == '__main__':
     unittest.main()
