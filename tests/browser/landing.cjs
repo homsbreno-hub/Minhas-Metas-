@@ -24,10 +24,15 @@ const SMALL_LABELS='.state-tag,.fictional-tag,.soon-tag';
 const SERVER=`
 import copy,hashlib,json,sys,tempfile,threading
 from pathlib import Path
-from wsgiref.simple_server import make_server,WSGIRequestHandler
+from socketserver import ThreadingMixIn
+from wsgiref.simple_server import make_server,WSGIRequestHandler,WSGIServer
 sys.path.insert(0,${JSON.stringify(root)})
 from domain import Store
 from cloud_app import CloudApplication
+# Um pedido por linha de execução: uma conexão aberta e ociosa do navegador (pré-conexão) não trava a navegação seguinte,
+# como acontecia com o servidor de uma linha só (Entrar esperando 30 s no runner Linux).
+class Threaded(ThreadingMixIn,WSGIServer):
+    daemon_threads=True
 class Quiet(WSGIRequestHandler):
     def log_message(self,*args):pass
 config=json.loads(Path(${JSON.stringify(path.join(root,'config.example.json'))}).read_text());config.update(owner='Pessoa fictícia',seed=[],schedule=[])
@@ -36,7 +41,7 @@ Store(folder,copy.deepcopy(config));(folder/'config.json').write_text(json.dumps
 salt=bytes(range(16));password='senha-apenas-ficticia-123'
 (folder/'owner-auth.json').write_text(json.dumps({'salt':salt.hex(),'iterations':600000,'password_hash':hashlib.pbkdf2_hmac('sha256',password.encode(),salt,600000).hex()}))
 holder={}
-server=make_server('127.0.0.1',0,lambda env,start:holder['app'](env,start),handler_class=Quiet)
+server=make_server('127.0.0.1',0,lambda env,start:holder['app'](env,start),server_class=Threaded,handler_class=Quiet)
 holder['app']=CloudApplication(folder,f'http://127.0.0.1:{server.server_port}',allow_insecure_local=True)
 print(server.server_port,flush=True)
 server.serve_forever()

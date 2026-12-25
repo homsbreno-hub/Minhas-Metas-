@@ -70,13 +70,23 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/metas-browser" --no-save --no-audit --no-fund "playwright@$PLAYWRIGHT_VERSION"
           cd "$RUNNER_TEMP/metas-browser"
           npx playwright install --with-deps chromium webkit
-      # A tela usa "Inter, -apple-system, ..., sans-serif". No iPhone e no Mac do dono vale a fonte do sistema (SF), que não
-      # existe no Linux; sem a Inter, o WebKit do Linux cai na DejaVu Sans, bem mais larga, e quebra linhas que no aparelho
-      # cabem. Com a Inter (a primeira da lista, de medidas próximas às da SF), os dois navegadores medem como no aparelho.
-      - name: Fonte da interface (Inter)
+      # A tela usa "Inter, -apple-system, ..., sans-serif" e a apresentação, "-apple-system, ..., Arial, sans-serif". No iPhone e
+      # no Mac do dono vale a fonte do sistema (SF), que não existe no Linux. Sem ajuste, o WebKit do Linux cai na DejaVu Sans,
+      # bem mais larga que a SF, e quebra linhas que no aparelho cabem; a Inter também é mais larga (2 achados falsos em 390 px).
+      # A Liberation Sans (medidas da Arial, cerca de 2,5% mais estreita que a SF) é a que o Chromium do Linux já usa: os dois
+      # navegadores passam a medir igual. A conferência com a fonte do aparelho continua sendo a rodada no Mac (docs/revisor.md).
+      - name: Fonte sem serifa do runner (Liberation Sans)
         run: |
-          sudo apt-get install -y --no-install-recommends fonts-inter
+          mkdir -p ~/.config/fontconfig
+          cat > ~/.config/fontconfig/fonts.conf <<'XML'
+          <?xml version="1.0"?>
+          <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+          <fontconfig>
+            <alias binding="strong"><family>sans-serif</family><prefer><family>Liberation Sans</family></prefer></alias>
+          </fontconfig>
+          XML
           fc-cache -f
+          fc-match sans-serif
           fc-match Inter
       - name: Rodar ${{ matrix.arquivo }} (WebKit e Chromium, celular e computador)
         env:
