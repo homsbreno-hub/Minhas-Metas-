@@ -293,7 +293,7 @@ window.addEventListener('pageshow',event=>{if(event.persisted&&panelIdle())refre
 // Selo de pendências (#59): o número e o resto do texto ficam em partes separadas, para o celular de menos de 360 px mostrar só o
 // número com um ícone (display-mode.css). O texto do selo não muda (quem o escreve continua lendo e gravando textContent), e o
 // texto completo fica também no aria-label e no title.
-(()=>{const badge=$('pending-badge');if(!badge)return;
+(()=>{const badge=$('pending-badge');if(!badge||typeof MutationObserver!=='function')return; // sem DOM de verdade (testes em Node), não há selo a separar
  const split=()=>{
   const text=badge.textContent,match=/^(\s*\d+)(.*)$/s.exec(text);
   const done=badge.children.length===2&&badge.firstElementChild.className==='badge-count'&&badge.lastElementChild.className==='badge-word'&&badge.childNodes.length===2;
