@@ -119,6 +119,22 @@ class Decision11Test(LineHelpers):
         self.assertEqual(self.totals(), (0, 11000))
 
 
+class LegacyFixedShiftDecision11Test(LineHelpers):
+    def test_received_base_of_a_legacy_fixed_shift_comes_back(self):
+        # Turno de valor fixo aberto por versão anterior (R$ 150 combinados), ligado com "Sim" a R$ 100 recebidos antes: o trabalho vale
+        # 100. O dono cancela os 100 (o Pix não caiu): 100 voltam a receber (decisão 11; antes: nada voltava, o trabalho ficava em 0).
+        from same_job_answer import legacy_fixed_shift
+        self.store.apply(self.card('payment', '100', source='Central Fixa', date=BOOK))
+        base = self.store.snapshot()['ledger'][0]
+        legacy_fixed_shift(self.store, self.fixed, WORK, '10:00', 15000)
+        self.clock.return_value = WORK
+        self.close()
+        self.assertEqual(self.active(), [('received', 10000)])
+        _, result = self.cancel(self.row(base['id']))
+        self.assertEqual(self.active(), [('pending', 10000)])
+        self.assertIn('R$ 100,00 voltam a receber', result['message'])
+
+
 class DatesTest(LineHelpers):
     def test_what_comes_back_keeps_the_cancelled_entry_forecast(self):
         # Turno de R$ 110 encerrado com previsão 05/01/2027; "Recebi" em 12/12 e cancelamento: 110 a receber previstos para 05/01 (antes:

@@ -325,7 +325,10 @@ class Operations:
         fixed_shift=bool(shift['fixed_cents']) and not shift['rate_cents']
         has_base=base_id or db.execute('SELECT 1 FROM meta WHERE key=?',('shift_base:'+shift['id'],)).fetchone()
         if fixed_shift and has_base:
-            return {**self._account(db,shift['id'],total,base_id),'changed':0,'created':None,'adjusted':None}
+            # Turno de valor fixo de versão anterior ligado a um lançamento ("Sim"): o trabalho vale o que a base valia (o combinado do
+            # turno não entra). Assim nada é acertado por recebimento ou comanda, mas o recebido cancelado volta (decisão 11).
+            if base_id: return {**self._account(db,shift['id'],total,base_id),'changed':0,'created':None,'adjusted':None,'removed':[]}
+            total=self._account(db,shift['id'],total)['base_value']
         acc=self._account(db,shift['id'],total,base_id)
         change=acc['needed']-acc['current']
         made=adjusted=None;step=0;removed=[]
