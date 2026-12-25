@@ -168,22 +168,52 @@ class StaleMarkAfterUndoTest(LineHelpers):
 
 
 class ReceivedBaseWithHoursDiffTest(LineHelpers):
-    """Bloqueio 4: base recebida inteira com a diferença das horas ligada; corrigir o recebido corrige o que a base vale."""
+    """Decisão 13 do dono: as horas registradas definem o valor do trabalho, como o turno; corrigir o recebido só diz quanto entrou."""
 
-    def test_correcting_a_fully_received_base_corrects_its_value(self):
-        # Bar Hora 80 + 70 ("Sim"); "Recebi" nos 80; turno 10h–13h = 3h × 30 = 90, "Sim": o trabalho vale 150. Recebido 80 → 70 (sem
-        # parcial nenhum): a base passa a valer 140 → 70 + 70 (e527e12: 70 + 80).
+    def hours_job(self):
         self.store.apply(self.card('pending', '80', source='Bar Hora'))
         card = self.store.proposal({'kind': 'pending', 'source': 'Bar Hora', 'workplace_id': self.hourly, 'hours': '5', 'amounts': ['150'], 'date': DUE,
                                     'work_date': WORK, 'label': 'Horas', 'income_category': 'freelance'})
         answer(self.store, card, same_job=True)
-        base = next(r for r in self.pending() if r['amount_cents'] == 8000)
+        return next(r for r in self.pending() if r['amount_cents'] == 8000)
+
+    def test_correcting_the_received_base_keeps_the_hours_value(self):
+        # Bar Hora 80 + 70 (5h × 30 = 150, "Sim"); "Recebi" nos 80; turno 10h–13h = 3h × 30 = 90, "Sim": o trabalho vale max(90, 150) =
+        # 150. O recebido 80 → 70 (o Pix foi de 70): 70 recebidos + 80 a receber = 150, como sem turno (12f1b0f: 70 + 70).
+        base = self.hours_job()
         self.receive(base)
         self.start(self.hourly)
         self.close(end='13:00', entry=base['id'])
         self.assertEqual(self.totals(), (8000, 7000))
         self.edit(self.row(base['id']), '70')
-        self.assertEqual(self.totals(), (7000, 7000))
+        self.assertEqual(self.totals(), (7000, 8000))
+
+    def test_same_without_shift(self):
+        # O mesmo sem turno: 70 + 80 = 150.
+        base = self.hours_job()
+        self.receive(base)
+        self.edit(self.row(base['id']), '70')
+        self.assertEqual(self.totals(), (7000, 8000))
+
+    def test_shift_longer_than_the_hours(self):
+        # Turno 10h–17h = 7h × 30 = 210 > 150 das horas: o trabalho vale 210 → 80 recebidos + 130; corrigido para 70: 70 + 140.
+        base = self.hours_job()
+        self.receive(base)
+        self.start(self.hourly)
+        self.close(end='17:00', entry=base['id'])
+        self.assertEqual(self.totals(), (8000, 13000))
+        self.edit(self.row(base['id']), '70')
+        self.assertEqual(self.totals(), (7000, 14000))
+
+    def test_base_without_hours_still_corrects_its_value(self):
+        # Guarda (base só com valor lançado, sem horas): base de 150 recebida, turno de 90 "Sim"; o recebido 150 → 140 dá 140.
+        self.store.apply(self.card('pending', '150', source='Bar Hora'))
+        base = self.pending()[0]
+        self.receive(base)
+        self.start(self.hourly)
+        self.close(end='13:00')
+        self.edit(self.row(base['id']), '140')
+        self.assertEqual(self.totals(), (14000, 0))
 
     def test_base_paid_in_part_keeps_its_value(self):
         # Guarda: base de 80 com "Outro valor" 50 (parcial: 50 + 30), turno de 90 "Sim": o trabalho vale 90 (50 + 40). O recebido 50 → 40

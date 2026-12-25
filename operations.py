@@ -274,6 +274,12 @@ class Operations:
             # Turno encerrado por uma versão anterior (3.5.0), sem a conta gravada e sem base: o marco é o evento que ligou o lançamento ao
             # turno no encerramento (pela ordem dos eventos); sem ele, o horário de saída. Contam as mudanças do dono feitas depois dele.
             legacy=db.execute("SELECT ended_at FROM shifts WHERE id=? AND status='closed'",(shift_id,)).fetchone()
+        # Decisão 13 do dono: as horas registradas (formulário ou "Registrar ganhos", com a diferença ligada) valem como o turno: o
+        # trabalho vale max(turno, horas, base). A base é só o lançado; a diferença das horas fica fora dela, e corrigir o recebido (da
+        # base ou da diferença) só diz quanto entrou.
+        hours=self._hours_part(db,family) if info and 'hours' in info and family else None
+        hours_ids=hours['ids'] if hours else set()
+        adj_base=hours['root'] if hours and base_id in hours_ids else base_id
         if info:
             base_value,since=info.get('base_value',0),info['seq'] if isinstance(info.get('seq'),int) else info.get('at')
         elif legacy:
@@ -281,9 +287,10 @@ class Operations:
         else:
             # Antes do encerramento: o que o trabalho da base vale agora.
             base_value,since=sum(r['amount_cents'] for r in active if r['id'] in family),None
-        adjusted,corrected=self._owner_adjustments(db,[r['id'] for r in rows],since,family,base_id,{r['id']:r for r in rows},bool(legacy)) \
+        adjusted,corrected=self._owner_adjustments(db,[r['id'] for r in rows],since,family,adj_base,{r['id']:r for r in rows},bool(legacy)) \
             if rows and (info or since) else (0,{})
-        base_value-=sum(v for k,v in corrected.items() if k in family)
+        base_value-=sum(v for k,v in corrected.items() if k in family and k not in hours_ids)
+        if hours: base_value=max(base_value,info['hours'])
         received=sum(r['amount_cents'] for r in active if r['status']=='received')
         # O que o dono tirou ou pôs (desconto, acréscimo, cancelamento) vale sobre o que o trabalho valia; o recebido nunca é desfeito:
         # recebido acima disso vale o que entrou (decisão 4), sem somar de novo um acréscimo que já entrou no recebido.
@@ -322,9 +329,37 @@ class Operations:
         from domain import TZ
         family=self._family(db,[base_id]) if base_id else set()
         rows=[self._effective_entry(db,r) for r in db.execute('SELECT * FROM ledger WHERE id IN (%s)'%','.join('?'*len(family)),tuple(family)).fetchall()] if family else []
-        value=sum(r['amount_cents'] for r in rows if r['status']!='cancelled')
+        hours=self._hours_part(db,family) if family else None
+        value=sum(r['amount_cents'] for r in rows if r['status']!='cancelled' and not (hours and r['id'] in hours['ids']))
         seq=db.execute('SELECT COALESCE(MAX(rowid),0) FROM action_events').fetchone()[0]
-        db.execute('INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)',('shift_account:'+shift_id,json.dumps({'base_value':value,'at':datetime.now(TZ).isoformat(),'seq':seq})))
+        info={'base_value':value,'at':datetime.now(TZ).isoformat(),'seq':seq}
+        if hours:
+            # Decisão 13: as horas registradas valem como o turno (o valor delas, menos o que o dono tirou depois que foram registradas).
+            owner,_=self._owner_adjustments(db,list(family),hours['seq'],family,hours['root'])
+            info['hours']=hours['worth']-owner
+        db.execute('INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)',('shift_account:'+shift_id,json.dumps(info)))
+
+    def _hours_part(self, db, family):
+        """A diferença das horas ligada ao trabalho (marca ``partial=False``): o valor das horas, a posição, a diferença e os restantes
+        dela (``ids``) e o lançamento de que ela é diferença (``root``). None sem horas registradas."""
+        family=list(family)
+        for r in db.execute('SELECT key,value FROM meta WHERE key IN (%s)'%','.join('?'*len(family)),tuple('partial_value:'+i for i in family)).fetchall():
+            try: info=json.loads(r['value'])
+            except (TypeError,ValueError): continue
+            if not isinstance(info,dict) or info.get('partial',True) or not isinstance(info.get('worth'),int): continue
+            diff=r['key'][len('partial_value:'):]
+            ids,todo={diff},[diff]
+            while todo:
+                for c in db.execute("SELECT key FROM meta WHERE key LIKE 'partial_of:%' AND value=?",(todo.pop(),)).fetchall():
+                    child=c['key'][len('partial_of:'):]
+                    if child not in ids: ids.add(child);todo.append(child)
+            root=diff
+            while True:
+                up=db.execute('SELECT value FROM meta WHERE key=?',('partial_of:'+root,)).fetchone()
+                if not up or up['value'] in ids: break
+                root=up['value']
+            return {'worth':info['worth'],'seq':info.get('seq') or 0,'ids':ids,'root':root}
+        return None
 
     def _settle(self, db, shift, total, key, base_id=None, label=None, due=None, category=None, prefer_due=None, returning=False):
         """Aplica a conta: ajusta o "a receber que equilibra" (o mais novo dos a receber do trabalho), cria um só quando não há nenhum

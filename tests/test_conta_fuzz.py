@@ -45,7 +45,7 @@ SEQUENCES = int(os.environ.get('FUZZ_SEQUENCES', '60'))
 FIRST_SEED = int(os.environ.get('FUZZ_SEED', '4700'))
 STARTS = ('hora_sem_base', 'hora_base_nao', 'hora_base_a_receber', 'hora_base_recebida', 'base_paga_em_parte', 'valor_fixo_antigo', 'projeto', 'projeto_com_base',
           'parcial_sem_turno', 'legado_350', 'legado_350_desconto', 'legado_350_recebido_a_menos', 'meia_noite',
-          'parcial_corrigido_antes', 'horas_sem_turno', 'horas_parcial_na_base', 'parcial_desfeito', 'agenda_fixa', 'agenda_parcial')
+          'parcial_corrigido_antes', 'horas_sem_turno', 'horas_parcial_na_base', 'parcial_desfeito', 'agenda_fixa', 'agenda_parcial', 'horas_com_turno')
 AGENDA_DAY, AGENDA_DUE = '2026-12-26', '2026-12-30'
 NEW_DUES = ('2026-12-28', '2027-01-05')
 
@@ -82,7 +82,8 @@ class Fuzz(Base):
             return m['V']
         hourly = half_up(Decimal(m['minutes']) * m['rate'] / 60)
         commission = half_up(Decimal(m['sales']) / m['divisor']) if m['divisor'] else 0
-        return hourly + commission
+        # Decisão 13: as horas registradas no formulário valem como o turno (entram em W, não no valor da base).
+        return max(hourly + commission, m.get('hours', 0))
 
     def expected(self, m, rows):
         short = sum(before - rows[i]['amount_cents'] for i, before in m['short'].items() if rows.get(i, {}).get('status') == 'received')
@@ -112,6 +113,10 @@ class Fuzz(Base):
                 self.assertIn(job['entry_id'], rows, f'{where}: a agenda aponta para um lançamento do trabalho')
                 if active:
                     self.assertIn(job['entry_id'], {r['id'] for r in active}, f'{where}: a agenda aponta para um lançamento ativo')
+                    # Concluída pelo pagamento antecipado enquanto aponta para um recebido; com o valor de volta a receber, volta a
+                    # confirmada (aguardando o recebimento), aprovado pelo dono.
+                    linked = rows[job['entry_id']]['status']
+                    self.assertEqual(job['state'], 'worked' if linked == 'received' else 'confirmed', f'{where}: situação da agenda')
             else:
                 self.assertFalse(active, f'{where}: agenda cancelada com o trabalho ainda ativo')
 
@@ -196,6 +201,21 @@ class Fuzz(Base):
                 self.clock.return_value = PAID
                 self.store.command({'action': 'receive', 'id': base['id'], 'revision': base['revision'], 'amount': '60', 'date': PAID, 'request_key': self.key('inicio')})
                 m['rec'] = 6000
+            return m
+        if name == 'horas_com_turno':
+            # Bar Hora 80 + 70 (5h × 30 = 150 pelo formulário, "Sim"), com os 80 recebidos ou não; turno de 3h (90) ou 7h (210), "Sim".
+            base = self.hours_job()
+            if rng.random() < 0.5:
+                self.clock.return_value = PAID
+                self.store.command({'action': 'receive', 'id': base['id'], 'revision': base['revision'], 'date': PAID, 'request_key': self.key('inicio')})
+                rec = 8000
+            else:
+                rec = 0
+            minutes = rng.choice((180, 420))
+            shift = self.start(self.hourly)
+            self.close(end=f'{10 + minutes // 60}:00', entry=base['id'])
+            m = self.shift_model(shift, rate=3000, divisor=None, minutes=minutes)
+            m.update(bv=8000, base=base['id'], rec=rec, hours=15000, source='Bar Hora', ids={r['id'] for r in self.store.snapshot()['ledger']})
             return m
         if name in ('agenda_fixa', 'agenda_parcial'):
             agenda, line = self.agenda_job()
