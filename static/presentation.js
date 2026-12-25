@@ -160,24 +160,6 @@
     const today=waiting.filter(job=>job.date===state.date);
     return today.find(job=>job.state==='confirmed')||today[0]||null;
   };
-  // Lançamento que o encerramento do turno aberto reaproveita (e a previsão dele) (revisão da issue #45): o da agenda ligada ao turno ou, sem
-  // vínculo, o do trabalho confirmado do mesmo local e dia lançado na mesma forma; sem agenda, o lançamento em aberto do mesmo local e
-  // dia. Sem nenhum, null (a tela usa hoje). Assim, encerrar não antecipa para hoje um valor previsto para outra data.
-  const shiftReuseEntry=state=>{
-    const s=state.active_shift;if(!s||!s.started_at)return null;
-    const day=s.started_at.slice(0,10),mode=s.fixed_cents>0&&!s.rate_cents?'fixed':'hourly',ledger=state.ledger||[],schedule=state.schedule||[];
-    const open=id=>id?ledger.find(r=>r.id===id&&['scheduled','pending'].includes(r.status)):null;
-    const jobs=schedule.filter(j=>s.agenda_id?j.id===s.agenda_id:j.state==='confirmed'&&j.date===day&&placeKey(j.place)===placeKey(s.source)&&(!j.entry_id||(jobPayMode(j,state)||mode)===mode));
-    for(const job of jobs){const entry=open(job.entry_id);if(entry)return entry;}
-    // Trabalho do dia sem lançamento: o servidor segue para o lançamento do mesmo local e dia, como abaixo.
-    // Trabalho do mesmo local e dia já registrado pela agenda ("Registrar ganhos"), sem turno: o servidor reaproveita esse lançamento.
-    const registered=s.agenda_id?null:schedule.find(j=>j.state==='worked'&&j.date===day&&placeKey(j.place)===placeKey(s.source)&&open(j.entry_id)&&!open(j.entry_id).shift_id);
-    if(registered)return open(registered.entry_id);
-    const linked=new Set(schedule.map(j=>j.entry_id).filter(Boolean));
-    const twin=ledger.find(r=>!r.shift_id&&['scheduled','pending'].includes(r.status)&&r.work_on===day&&placeKey(r.source)===placeKey(s.source)&&!linked.has(r.id));
-    return twin||null;
-  };
-  const shiftReuseDue=state=>{const entry=shiftReuseEntry(state);return entry&&entry.due_on||null;};
   // No trabalho já pago vale o que foi recebido: o fechamento só reaproveita o lançamento se o valor do turno for igual.
   const shiftJobCents=(job,ledger)=>{
     const paid=job.awaiting_shift?ledger.find(row=>row.id===job.entry_id):null;
@@ -241,7 +223,7 @@
     const companies=sources.filter(s=>rows.some(r=>r.source===s)).map(source=>({source,...totals(rows.filter(r=>r.source===source))})).sort((a,b)=>b.received_cents-a.received_cents||b.mapped_cents-a.mapped_cents||a.source.localeCompare(b.source));
     return {filters:f,sources,rows,totals:totals(rows),undated:totals(unknown),companies};
   };
-  const api={clientCategory,clientPayLabel,usesCounter,hoursMinutes,hoursLabel,hourlyCents,moneyCents,placeKey,sourceCategory,isFixedIncome,incomeCategory,isFreelance,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,agendaAwaitsShift,agendaPlace,jobPayMode,shiftConflict,agendaHourly,agendaUsesShift,agendaAwaitsPayment,agendaShiftLabel,agendaListed,shiftJob,shiftJobCents,shiftReuseEntry,shiftReuseDue,cancelProposalView,quickReplies,dayOpeningPlan,dayOpeningDue,chatSignature,guidedSummary,recalculate,report};
+  const api={clientCategory,clientPayLabel,usesCounter,hoursMinutes,hoursLabel,hourlyCents,moneyCents,placeKey,sourceCategory,isFixedIncome,incomeCategory,isFreelance,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,agendaAwaitsShift,agendaPlace,jobPayMode,shiftConflict,agendaHourly,agendaUsesShift,agendaAwaitsPayment,agendaShiftLabel,agendaListed,shiftJob,shiftJobCents,cancelProposalView,quickReplies,dayOpeningPlan,dayOpeningDue,chatSignature,guidedSummary,recalculate,report};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   else root.MetaPresentation=Object.freeze(api);
 })(typeof window!=='undefined'?window:this);

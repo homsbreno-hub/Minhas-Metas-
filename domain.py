@@ -890,7 +890,16 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 # agenda), o registro só segue com a resposta "é o mesmo trabalho?". "Sim" não lança nada; "Não" registra um trabalho novo.
                 work_on = iso_day(a["work_date"]) if a.get("work_date") else None
                 same = self._same_job(db, a, self._same_day_entries(db, source, work_on, category=category), source, work_on) if work_on else None
-                if same:
+                if same and a.get('workplace_change'):
+                    raise ValueError("Este lançamento muda a forma de pagamento do cliente, mas é o mesmo trabalho de um lançamento que já existe: nada foi alterado. "
+                                     "Para mudar só a forma, use Ajustes; para lançar um trabalho novo, responda “Não”.")
+                if same and status == 'received' and same['status'] in ('pending', 'scheduled'):
+                    # "Já recebi" do mesmo trabalho que estava a receber: o lançamento existente fica recebido nesta data, com o valor dele.
+                    self._ledger_change(db, db.execute("SELECT * FROM ledger WHERE id=?", (same['id'],)).fetchone(), {'status': 'received', 'received_on': day}, 'same-job:' + proposal_id)
+                    self._sync_agenda(db, same['id'], 'worked', 'ledger-agenda:same-job:' + proposal_id)
+                    result = (f"É o mesmo trabalho: {brl(same['amount_cents'])} da {same['source']} marcado como recebido em {day[8:10]}/{day[5:7]}. "
+                              "Nada novo foi lançado.")
+                elif same:
                     situation = {'received': 'recebido', 'pending': 'a receber', 'scheduled': 'programado'}.get(same['status'], same['status'])
                     result = (f"É o mesmo trabalho: nada novo foi lançado. Continua {brl(same['amount_cents'])} da {same['source']}, {situation}. "
                               "Para mudar o valor, a data ou a situação, edite esse lançamento em Registros.")
@@ -948,6 +957,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
         "a receber", porque o trabalho aconteceu. A descrição fica a mesma.
         """
         raw = db.execute("SELECT * FROM ledger WHERE id=?", (entry["id"],)).fetchone()
+        # Lançamento que já tem outro turno fica com ele: este turno fecha sem vínculo (o tempo fica no turno).
         changes = {} if raw["shift_id"] else {"shift_id": opened["id"]}
         if self._effective_entry(db, raw)["status"] == "scheduled":
             changes["status"] = "pending"

@@ -106,10 +106,10 @@ class CounterByClientTest(ClientCase):
         with self.assertRaisesRegex(ValueError, 'É o mesmo trabalho'):
             self.act(kind='close', date='2026-12-11', end_time='09:00', same_job=True)
         self.assertEqual(self.financial(), before)
-        # Lançamento de outro tipo não é reaproveitado.
+        # Só lançamentos do mesmo tipo são candidatos a "mesmo trabalho".
         with self.store.connection() as db:
-            self.assertEqual(self.store._shift_twins(db, 'Cliente Exemplo', '2026-12-11', 'freelance'), [])
-            self.assertEqual(len(self.store._shift_twins(db, 'Cliente Exemplo', '2026-12-11', 'project')), 2)
+            self.assertEqual(self.store._same_day_entries(db, 'Cliente Exemplo', '2026-12-11', category='freelance'), [])
+            self.assertEqual(len(self.store._same_day_entries(db, 'Cliente Exemplo', '2026-12-11', category='project')), 2)
 
     def test_project_with_a_fixed_value_is_launched_per_delivery_without_counter(self):
         fixed = self.client('Estudio Fixo', 'project', 'fixed', 50000)

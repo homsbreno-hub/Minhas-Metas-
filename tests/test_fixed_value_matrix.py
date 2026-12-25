@@ -525,10 +525,11 @@ class Issue58VariantsTest(Base):
                 self.close(payment_date=DUE)
                 with self.assertRaisesRegex(ValueError, r'^Já existe R\$ 200,00 da Central Fixa para 10/12\. É o mesmo trabalho\?$'):
                     self.entry(kind, '200')
-                self.assertIn('nada novo foi lançado', self.entry(kind, '200', same_job=True))
-                self.assertEqual(self.totals(), (0, 20000))
+                self.assertIn('nada novo foi lançado', self.entry(kind, '200', same_job=True).lower())
+                # "Já recebi" do mesmo trabalho marca o a receber como recebido (R$ 200); os outros mantêm R$ 200 a receber.
+                self.assertEqual(self.totals(), (20000, 0) if kind == 'payment' else (0, 20000))
                 self.entry(kind, '90', same_job=False)  # outro trabalho do dia
-                self.assertEqual(self.totals(), (9000, 20000) if kind == 'payment' else (0, 29000))
+                self.assertEqual(self.totals(), (29000, 0) if kind == 'payment' else (0, 29000))
 
     def test_4_register_earnings_with_the_linked_shift_still_open(self):
         job = self.book(self.hourly)
@@ -619,3 +620,56 @@ class UndoCloseTest(Base):
 
 def json_state(row):
     return json.loads(row['payload'])['state']
+
+
+class FourthReviewTest(Base):
+    """Code-review depois da pergunta "É o mesmo trabalho?": um teste por achado."""
+
+    def entry(self, kind, amount, place='Central Fixa', **extra):
+        card = self.store.proposal({'kind': kind, 'source': place, 'amounts': [amount], 'date': WORK if kind == 'payment' else DUE,
+                                    'work_date': WORK, 'label': 'Lançamento fictício', 'income_category': 'freelance', **extra})
+        return card
+
+    def test_undo_of_register_earnings_answered_same_job_keeps_the_existing_entry(self):
+        self.clock.return_value = WORK
+        self.store.apply(self.entry('scheduled', '200'))
+        job = self.book(self.fixed)
+        current = self.job(job)
+        event = self.store.command({'entity': 'agenda', 'action': 'complete', 'id': job, 'revision': current['revision'], 'amount': '250',
+                                    'date': DUE, 'request_key': 'ganhos', 'same_job': True})
+        self.assertEqual(self.ledger(), [('Central Fixa', 'pending', 20000, DUE, None)])  # programado → a receber; valor fica
+        self.store.command({'action': 'undo', 'event_id': event['event_id'], 'request_key': 'desfazer'})
+        self.assertEqual(self.ledger(), [('Central Fixa', 'scheduled', 20000, DUE, None)])  # nada cancelado; volta como estava
+        self.assertEqual(self.job(job)['state'], 'confirmed')
+
+    def test_undo_of_a_second_shift_keeps_the_first_shift_link(self):
+        self.clock.return_value = WORK
+        self.start(self.hourly)
+        self.close(payment_date=DUE)  # turno A: 5h × R$ 30 = R$ 150
+        first = self.store.snapshot()['ledger'][0]
+        self.store.apply(self.store.proposal({'kind': 'start', 'date': WORK, 'start_time': '16:00', 'workplace_id': self.hourly}))
+        self.store.apply(self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '18:00'}), same_job=True)
+        self.assertEqual(self.store.snapshot()['ledger'][0]['shift_id'], first['shift_id'])
+        event = next(e for e in self.store.export()['tables']['action_events'] if e['entity'] == 'shift' and not e['undone'] and e['entity_id'] != first['shift_id'])
+        self.store.command({'action': 'undo', 'event_id': event['id'], 'request_key': 'desfazer'})
+        self.assertEqual(self.store.snapshot()['ledger'][0]['shift_id'], first['shift_id'])
+        self.assertEqual(self.ledger(), [('Bar Hora', 'pending', 15000, DUE, None)])
+
+    def test_receipt_answered_same_job_marks_the_entry_received(self):
+        self.clock.return_value = WORK
+        self.store.apply(self.entry('pending', '200'))
+        message = self.store.apply(self.entry('payment', '200'), same_job=True)
+        self.assertEqual(message, 'É o mesmo trabalho: R$ 200,00 da Central Fixa marcado como recebido em 10/12. Nada novo foi lançado.')
+        self.assertEqual(self.ledger(), [('Central Fixa', 'received', 20000, DUE, WORK)])
+        state = self.store.snapshot()
+        self.assertEqual((state['received_cents'], state['pending_cents']), (20000, 0))
+
+    def test_same_job_with_a_change_of_form_is_refused_and_changes_nothing(self):
+        self.clock.return_value = WORK
+        self.store.apply(self.entry('pending', '200'))
+        card = self.entry('pending', '150', workplace_id=self.fixed,
+                          workplace_change={'id': self.fixed, 'mode': 'hourly', 'amount': '50', 'expected': {'mode': 'fixed', 'amount_cents': 25000}})
+        with self.assertRaisesRegex(ValueError, 'muda a forma de pagamento do cliente, mas é o mesmo trabalho'):
+            self.store.apply(card, same_job=True)
+        place = next(p for p in self.store.snapshot()['workplaces'] if p['id'] == self.fixed)
+        self.assertEqual(((place['mode'], place['amount_cents']), self.ledger()), (('fixed', 25000), [('Central Fixa', 'pending', 20000, DUE, None)]))

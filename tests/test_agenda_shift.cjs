@@ -228,18 +228,6 @@ test('cliente por hora com lancamento ligado nao muda: turno no dia e ganhos dep
  assert.equal(ui.run('selectedAgendaId'),'hourly');assert.equal(ui.elements['shift-place'].value,'bar-ficticio');assert.equal(ui.elements['shift-dialog'].open,true);
 });
 
-test('revisao #45: encerrar o turno fixo mantem a previsao do lancamento reaproveitado; hoje so sem lancamento',()=>{
- const open=extra=>liveShift({started_at:DAY+'T10:00:00-03:00',...extra});
- const due=(schedule,ledger,shift)=>{const ui=screen(baseState(schedule,{ledger,active_shift:shift}));ui.run('openProductShift()');return ui.elements['shift-payment-date'].value;};
- const job=agendaJob('fixed-entry',DAY),entry=agendaEntry('fixed-entry');
- assert.equal(due([job],[entry],open()),'2026-12-10','trabalho do mesmo local e dia');
- assert.equal(due([job],[entry],open({agenda_id:'fixed-entry'})),'2026-12-10','agenda ligada ao turno');
- assert.equal(due([],[{...entry,id:'sem-agenda',work_on:DAY,due_on:'2026-12-12'}],open()),'2026-12-12','lançamento do mesmo local e dia, sem agenda');
- assert.equal(due([],[],open()),DAY,'sem lançamento, hoje');
- assert.equal(due([{...job,date:'2026-12-04'}],[entry],open()),DAY,'trabalho de outro dia não conta');
- // Lançado por hora (pay_mode) e turno fixo: o fechamento não reaproveita esse lançamento, então a previsão dele não vale.
- assert.equal(due([{...job,pay_mode:'hourly'}],[entry],open()),DAY);
-});
 test('revisao #45: o trabalho ja lancado segue a forma com que foi lancado, nao o cadastro atual',()=>{
  // Lançado como valor fixo; depois o cliente passou a cobrar por hora: continua aguardando o recebimento, sem turno.
  const nowHourly=baseState([{...agendaJob('fixed-entry',DAY),pay_mode:'fixed'}],{ledger:[agendaEntry('fixed-entry')],workplaces:[{...place,mode:'hourly',amount_cents:2000},{id:'bar-ficticio',name:'Bar fictício',mode:'hourly',amount_cents:3000}]});
@@ -280,19 +268,6 @@ test('revisao #45: o editor da agenda segue a forma com que o trabalho foi lanca
  assert.equal(field(ui,'central-amount').closest('label').hidden,false);
  assert.match(ui.elements['central-preview'].textContent,/^Lançado com valor fixo, antes da troca da forma do cliente\. Este trabalho já tem lançamento e mantém a forma com que foi lançado\. Para mudar, descarte o trabalho \(ou marque “Não trabalhei”\) e agende de novo\.$/);
 });
-test('revisao #45: encerrar o turno fixo vem com o valor do lancamento reaproveitado e o envia como pedido explicito',()=>{
- const job=agendaJob('fixed-entry',DAY),entry=agendaEntry('fixed-entry');
- const ui=screen(baseState([job],{ledger:[entry],active_shift:liveShift({started_at:DAY+'T10:00:00-03:00',fixed_cents:30000})}));
- ui.run('openProductShift()');
- assert.equal(ui.elements['shift-agreed'].value,'200,00');
- assert.equal(ui.elements['shift-payment-date'].value,'2026-12-10');
- const payload=ui.run('shiftPayload()');
- assert.deepEqual([payload.kind,payload.agreed_amount,payload.payment_date],['close','200,00','2026-12-10']);
- // Sem lançamento a reaproveitar, vale o valor do turno e nada extra é enviado.
- const alone=screen(baseState([],{ledger:[],active_shift:liveShift({started_at:DAY+'T10:00:00-03:00'})}));
- alone.run('openProductShift()');
- assert.equal(alone.elements['shift-agreed'].value,'150,00');assert.equal('agreed_amount' in alone.run('shiftPayload()'),false);
-});
 test('revisao #45: turno aberto em outra forma no dia do trabalho lancado deixa "Nao trabalhei" a mao',()=>{
  // Trabalho lançado com valor fixo; o cliente virou por hora e o turno por hora está aberto: o servidor recusa encerrar até o trabalho
  // ser cancelado, então "Não trabalhei" aparece.
@@ -309,11 +284,6 @@ test('revisao #45: turno aberto em outra forma no dia do trabalho lancado deixa 
  assert.deepEqual(root.children.filter(n=>n.tag==='button').map(n=>n.textContent),['Confirmar horário','Editar','Não trabalhei']);
  // Mesma forma: o turno é o destino do trabalho e "Não trabalhei" continua escondido.
  assert.equal(p.shiftConflict({...fixedJob},baseState([fixedJob],{ledger:[agendaEntry('fixed-entry')],active_shift:liveShift()})),false);
-});
-test('revisao #45: com lancamento a reaproveitar, encerrar o turno fixo sempre envia o valor combinado',()=>{
- const ui=screen(baseState([agendaJob('fixed-entry',DAY)],{ledger:[{...agendaEntry('fixed-entry'),amount_cents:15000}],active_shift:liveShift({started_at:DAY+'T10:00:00-03:00'})}));
- ui.run('openProductShift()');
- assert.equal(ui.run('shiftPayload()').agreed_amount,'150,00');
 });
 test('revisao #45: Editar da agenda pergunta Por hora / Valor fixo e a troca vai na propria edicao',()=>{
  const fields=ui=>ui.elements['central-fields'].children;
@@ -342,14 +312,6 @@ test('revisao #45: Editar da agenda pergunta Por hora / Valor fixo e a troca vai
  assert.match(ui.elements['central-preview'].textContent,/Este trabalho já tem lançamento e mantém a forma com que foi lançado\./);
  ui.run('centralDialogAction()');assert.equal('workplace_change' in ui.run('sent')[0],false);
 });
-test('revisao #45: trabalho do dia sem lancamento nao esconde o lancamento do mesmo local e dia no encerramento',()=>{
- const job={id:'sem-valor',state:'confirmed',date:DAY,place:place.name,workplace_id:place.id,revision:1};
- const twin={...agendaEntry('fixed-entry'),id:'chat',work_on:DAY,due_on:'2027-01-10',amount_cents:20000,shift_id:null};
- const ui=screen(baseState([job],{ledger:[twin],active_shift:liveShift({started_at:DAY+'T10:00:00-03:00',fixed_cents:20000})}));
- ui.run('openProductShift()');
- assert.deepEqual([ui.elements['shift-payment-date'].value,ui.elements['shift-agreed'].value],['2027-01-10','200,00']);
- assert.equal(ui.run('shiftPayload()').agreed_amount,'200,00');
-});
 test('issue #58: o botao geral do turno nao escolhe trabalho sozinho; o vinculo so vale no local e na data do trabalho',()=>{
  // Botão geral: nada vem escolhido, qualquer cliente e data; o encerramento pergunta se é o mesmo trabalho.
  let ui=screen(baseState([hourlyPaidJob()]));
@@ -364,4 +326,16 @@ test('issue #58: o botao geral do turno nao escolhe trabalho sozinho; o vinculo 
  assert.equal('agenda_id' in ui.run('shiftPayload()'),false);
  ui.elements['shift-place'].value='bar-ficticio';ui.elements['shift-date'].value='2026-12-06';
  assert.equal('agenda_id' in ui.run('shiftPayload()'),false);
+});
+test('issue #58: encerrar o turno vem com o valor do turno e hoje; o valor combinado so vai quando a pessoa o muda',()=>{
+ // Com lançamento do mesmo cliente e dia, quem decide é a resposta "É o mesmo trabalho?" no servidor ("Sim" mantém valor e previsão
+ // do lançamento existente; "Não" usa o que está no diálogo). A tela não adivinha qual lançamento será usado.
+ const job=agendaJob('fixed-entry',DAY),entry=agendaEntry('fixed-entry');
+ const ui=screen(baseState([job],{ledger:[entry],active_shift:liveShift({started_at:DAY+'T10:00:00-03:00',fixed_cents:30000})}));
+ ui.run('openProductShift()');
+ assert.deepEqual([ui.elements['shift-agreed'].value,ui.elements['shift-payment-date'].value],['300,00',DAY]);
+ let payload=ui.run('shiftPayload()');
+ assert.deepEqual([payload.kind,'agreed_amount' in payload,payload.payment_date],['close',false,DAY]);
+ ui.elements['shift-agreed'].value='280,00';
+ assert.equal(ui.run('shiftPayload()').agreed_amount,'280,00');
 });

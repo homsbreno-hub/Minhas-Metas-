@@ -154,7 +154,7 @@ async function legacyShift(engine,width){
   assert.match(live,/Valor combinado \(fixo\): R\$ 250,00/);assert.doesNotMatch(live,/por minuto|Horas:/);
   await page.evaluate(()=>showView('agenda'));await page.locator('#shift-button').click();
   assert.equal(await page.locator('#shift-agreed').inputValue(),'250,00');
-  assert.equal(await page.locator('#shift-payment-date').inputValue(),base.due,'a previsão do lançamento, não hoje');
+  assert.equal(await page.locator('#shift-payment-date').inputValue(),base.today,'o diálogo vem com hoje; o lançamento do trabalho mantém a previsão dele');
   await page.locator('#shift-submit').click();
   await until(page,()=>!state.active_shift&&!centralBusy);
   const after=await page.evaluate(()=>fetch('/api/state').then(r=>r.json()));

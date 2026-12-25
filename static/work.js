@@ -94,8 +94,7 @@ function shiftPayload(){
  }
  payload.payment_date=$('shift-payment-date').value;if(active.workplace_id==='rt166')payload.closed_total=$('shift-closed-total').value||'0';
  // O valor combinado só segue quando foi corrigido no fechamento; sem mudança, o turno fica como foi iniciado.
- // Com um lançamento a reaproveitar, o valor combinado vai sempre (pedido explícito: o servidor não muda um fixo lançado sem ele).
- if(fixedShift(active)&&(centralMoney($('shift-agreed').value)!==active.fixed_cents||MetaPresentation.shiftReuseEntry(state)))payload.agreed_amount=$('shift-agreed').value;
+ if(fixedShift(active)&&centralMoney($('shift-agreed').value)!==active.fixed_cents)payload.agreed_amount=$('shift-agreed').value;
  return payload;
 }
 function openProductShift(fromAgenda=false){
@@ -110,11 +109,9 @@ function openProductShift(fromAgenda=false){
  const agreed=job?MetaPresentation.shiftJobCents(job,state.ledger):null;
  if(agreed){$('shift-fixed').value=(agreed/100).toFixed(2).replace('.',',');}
  if(job?.awaiting_shift&&selectedAgendaId)text('shift-rule','Este trabalho já foi pago ('+cash(agreed)+'). Ao encerrar o turno, o valor recebido é reaproveitado e nada novo entra a receber.');
- $('shift-agreed').closest('label').hidden=!fixedShift(active);// Encerrar mantém o valor do lançamento reaproveitado: o servidor só troca o valor de um fixo lançado com pedido explícito.
- const reused=fixedShift(active)?MetaPresentation.shiftReuseEntry(state):null;$('shift-agreed').value=fixedShift(active)?((reused?reused.amount_cents:active.fixed_cents)/100).toFixed(2).replace('.',','):'';
- $('shift-payment-date').closest('label').hidden=!active;$('shift-payment-date').required=!!active;
- // Encerrar mantém a previsão do lançamento reaproveitado; hoje só quando não há lançamento (revisão da issue #45).
- $('shift-payment-date').value=(active&&MetaPresentation.shiftReuseDue(state))||state.date;
+ $('shift-agreed').closest('label').hidden=!fixedShift(active);// O valor do turno e hoje: se já houver lançamento do mesmo cliente e dia, a pergunta "É o mesmo trabalho?" decide (issue #58).
+ $('shift-agreed').value=fixedShift(active)?((active.fixed_cents)/100).toFixed(2).replace('.',','):'';
+ $('shift-payment-date').closest('label').hidden=!active;$('shift-payment-date').required=!!active;$('shift-payment-date').value=state.date;
  const rt=active?.workplace_id==='rt166';$('shift-closed-total').closest('label').hidden=!rt;$('shift-photo').hidden=!rt;$('shift-closed-total').value=rt?(active.sales_cents/100).toFixed(2).replace('.',','):'';previewProductShift();$('shift-dialog').showModal();
 }
 function previewProductShift(){
