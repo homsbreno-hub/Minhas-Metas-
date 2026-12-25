@@ -29,6 +29,13 @@
       "regra": "turnos_abertos",
       "decisao": "#58 (contagem dupla na produção)",
       "o_que_muda": "Quando a publicada encerra o turno errado (conta duas vezes o pago antes do trabalho ou recusa o pago durante o turno), o encerramento da candidata é conferido só contra o valor calculado da base, sem comparação com a publicada."
+    },
+    {
+      "id": "58-formulario-pergunta-mesmo-trabalho",
+      "tipo": "formulario.pergunta_mesmo_trabalho",
+      "regra": "gravacao",
+      "decisao": "#58, decisão 3 do dono em 25/12/2026 (pergunta antes de qualquer registro)",
+      "o_que_muda": "Lançar pelo formulário um trabalho do mesmo cliente e dia de um lançamento que já existe (inclusive o do turno encerrado) pergunta \"É o mesmo trabalho?\" antes de gravar: com \"Sim\", nada novo é lançado; com \"Não\", um lançamento novo. A homologação exige a pergunta."
     }
   ]
 }

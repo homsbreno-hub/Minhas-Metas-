@@ -71,7 +71,9 @@ O que ele faz:
   - lançar e desfazer;
   - receber um a receber inteiro, pela lista;
   - receber um programado em parte, pelo chat;
-  - exportar.
+  - exportar;
+  - criar ou ajustar a meta mensal pela tela (o mês mais adiante que a tela oferece) duas vezes: com a pasta de backups normal, a meta só muda depois de **um** backup novo, íntegro (`integrity_check`) e com todos os lançamentos; com a pasta de backups sem escrita, a meta é recusada e nada muda;
+  - lançar pelo **formulário** (Lançar trabalho, como a tela) o mesmo trabalho do mesmo cliente e dia, depois de encerrar o turno aberto (o mesmo pedido da sonda de encerrar) e também sobre o último turno já encerrado da base. É a duplicidade da #58 na ordem inversa. Uma sonda responde "Sim" e outra "Não" à pergunta "É o mesmo trabalho?".
 
   As gravações rodam três vezes: pela candidata sobre o banco depois dela; pela publicada sobre a cópia de antes da candidata, que é a referência; e pela publicada sobre o banco depois da candidata, que é a reversão e precisa continuar gravando igual;
 - **apaga a cópia no fim**, inclusive em erro, Ctrl+C ou console fechado. Desde o primeiro sinal, ignora os seguintes. A linha "Cópia de trabalho apagada." só aparece quando a pasta sumiu de fato. Se uma execução anterior morreu e deixou uma cópia, a seguinte apaga essa cópia e avisa.
@@ -104,7 +106,7 @@ A saída tem uma linha por regra, `[OK]` ou `[REPROVADA]`, com contagens. Ela **
   - horas, comissão e total batem com o calculado da base (1 h × valor da hora + valor combinado + comandas ÷ divisor, arredondando meio para cima);
   - o resultado é igual ao do mesmo encerramento pela publicada.
   A pergunta "É o mesmo trabalho?", a diferença a receber e a falta de referência da publicada só passam declaradas |
-| `gravacao` | **Candidata:** as sondas de gravação dão o resultado esperado (valor lançado, valor recebido, situação, data, desfazer, exportação com todas as linhas) e o mesmo da publicada. **Publicada depois da candidata (reversão):** as mesmas gravações, inclusive o encerramento, dão o mesmo que ela dá antes da candidata. Assim, uma coluna, um gatilho ou uma restrição trocada pela migração aparecem aqui |
+| `gravacao` | **Candidata:** as sondas de gravação dão o resultado esperado (valor lançado, valor recebido, situação, data, desfazer, exportação com todas as linhas) e o mesmo da publicada. **Meta mensal:** um backup novo e íntegro antes da meta; sem escrita nos backups, recusa sem mudar nada (a publicada faz o mesmo). **Formulário depois do turno:** com a mudança `formulario.pergunta_mesmo_trabalho` declarada (a 3.6.0), a candidata **tem de** perguntar "É o mesmo trabalho?", com o lançamento do turno entre os candidatos; com "Sim", nenhum lançamento novo e a soma igual; com "Não", exatamente um novo, recebido, com o valor lançado; nenhum outro lançamento muda. Sem a declaração, ela faz o mesmo que a publicada. **Publicada depois da candidata (reversão):** as mesmas gravações, inclusive o encerramento, dão o mesmo que ela dá antes da candidata. Assim, uma coluna, um gatilho ou uma restrição trocada pela migração aparecem aqui |
 
 **Migração.** Uma migração que só acrescenta é aceita:
 
@@ -138,6 +140,7 @@ Uma mudança de comportamento que o dono aprovou não pode reprovar a versão, e
 | `encerramento.programado_vira_a_receber` | O programado reaproveitado passar a "a receber" |
 | `encerramento.diferenca_a_receber` | Lançar a diferença a receber quando o pago durante o turno é menor que o turno |
 | `encerramento.publicada_sem_referencia` | Encerrar sem comparação com a publicada, quando ela encerra errado |
+| `formulario.pergunta_mesmo_trabalho` | O formulário perguntar "É o mesmo trabalho?" antes de gravar o mesmo trabalho (a publicada não pergunta). **Exige** a pergunta: sem ela, reprova |
 | `esquema.gatilho`, `esquema.visao`, `esquema.indice_financeiro` | Criar o gatilho, a visão ou o índice nomeado em `objeto` |
 
 - **Validação:** tipo desconhecido, regra errada para o tipo, decisão sem issue ou entrada repetida interrompem a homologação.
@@ -148,7 +151,7 @@ Uma mudança de comportamento que o dono aprovou não pode reprovar a versão, e
 - **`RESULTADO: REPROVADO (...)`** (saída 1): **não instale**. Copie a saída inteira para quem cuida do código; ela não tem dados privados. Uma regra reprovada é um erro da candidata, ou da base, a corrigir antes do deploy.
 - **`Homologação interrompida: ...`**: o verificador não chegou a comparar, por exemplo por uma pasta errada ou falta de espaço. Nada foi instalado. A mesma linha diz se a cópia foi apagada. Corrija a causa e rode de novo.
 
-Na `main` de 24/12/2026, sem o PR #47, a regra `regra_45` reprova: o código no ar oferece turno para trabalho de valor fixo. Esse é o erro da #45 que está na produção. A regra passa a aprovar quando o #47 entrar. Na variação "pago antes do trabalho, sem agenda", a `main` também reprova `turnos_abertos`: ela conta duas vezes o mesmo trabalho, o erro tratado pela #58, que está no branch do #47.
+Na `main` de 24/12/2026, sem o PR #47, a regra `regra_45` reprova: o código no ar oferece turno para trabalho de valor fixo. Esse é o erro da #45 que está na produção. A regra passa a aprovar quando o #47 entrar. Na variação "pago antes do trabalho, sem agenda", a `main` também reprova `turnos_abertos`: ela conta duas vezes o mesmo trabalho, o erro tratado pela #58, que está no branch do #47. Com as mudanças da 3.6.0, a `main` reprova ainda `gravacao`: o formulário lança de novo o trabalho do turno encerrado, sem perguntar.
 
 ## 4. Depois
 
