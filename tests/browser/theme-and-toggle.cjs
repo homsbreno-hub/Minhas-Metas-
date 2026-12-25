@@ -2,10 +2,10 @@
  *  - tema escuro com prefers-color-scheme: dark, no celular (390 px) e no computador (1440 e 1024 px): todo texto do rodapé
  *    ("SEU OBJETIVO", o valor e a frase) e do cabeçalho tem contraste de pelo menos 4,5:1 com o fundo que está atrás dele;
  *    o tema claro continua passando na mesma conta;
- *  - computador: o botão "Versão celular" não cobre texto ao abrir a Agenda, os Registros, a Análise, Empresas e ajustes e
- *    "Esperando você", nem no fim da página, em janelas de 1440x900, 1366x657, 1280x720 e 1024x660, e continua funcionando;
- *  - toque na versão computador (tablets de 1024x768, 1180x820 e 1366x1024, tablet em pé de 820x1180 e celulares de 360, 390 e
- *    430 px com ela escolhida): o botão tem 44 pt na tela e não cobre texto em nenhuma tela, inclusive no Início;
+ *  - computador: o botão "Versão celular" fica no cabeçalho e não cobre texto em nenhuma tela (o Início inclusive), ao abrir e no
+ *    fim da página, em 1440x900, 1366x657, 1280x720, 1024x660 e 1024x900 e com zoom de 125%; o cabeçalho continua alinhado;
+ *  - toque na versão computador (tablets de 1024x768, 1180x820 e 1366x1024; com ela escolhida, tablets em pé de 744, 768 e 820 px,
+ *    celulares deitados de 844, 915 e 932 px e em pé de 360, 390 e 430 px): o botão tem 44 pt na tela e não cobre texto em nenhuma tela, inclusive no Início;
  *  - celular: a pré-mensagem da abertura do dia ("Bom dia, …") tem área de toque de pelo menos 44 px.
  * Uso: NODE_PATH="$HOME/Library/Caches/metas-browser/node_modules" node tests/browser/theme-and-toggle.cjs
  * Só leitura: o servidor de mentira responde 405 a qualquer escrita, e uma escrita reprova o teste.
@@ -48,8 +48,8 @@ const helpers=()=>{
 (async()=>{
  const state=buildState(),server=await startServer(state),failures=[];let checked=0;
  const check=(ok,message)=>{checked++;if(!ok)failures.push(message);};
- const open=async(browser,{width,height,dark,mobile})=>{
-  const context=await browser.newContext({viewport:{width,height},isMobile:mobile,hasTouch:mobile,reducedMotion:'reduce',colorScheme:dark?'dark':'light'});
+ const open=async(browser,{width,height,dark,mobile,zoom=1})=>{
+  const context=await browser.newContext({viewport:{width,height},deviceScaleFactor:zoom,isMobile:mobile,hasTouch:mobile,reducedMotion:'reduce',colorScheme:dark?'dark':'light'});
   await context.addInitScript(helpers);
   // O tema escuro é a preferência "Tema escuro" de Empresas e ajustes, guardada no navegador.
   if(dark)await context.addInitScript(()=>localStorage.setItem('meta-ui:theme','dark'));
@@ -90,11 +90,12 @@ const helpers=()=>{
      }
     }
     // Computador: o botão "Versão celular" não cobre texto ao abrir as telas nem no fim delas, e continua trocando a versão.
-    for(const [width,height] of [[1440,900],[1366,657],[1280,720],[1024,660]]){
-     const label=`${engine} ${width}x${height}`;
-     const {context,page,errors}=await open(browser,{width,height,dark:false,mobile:false});
+    // Janelas de notebook e computador, e o zoom de 125% do navegador (a janela em px CSS encolhe; a tela continua a mesma).
+    for(const [width,height,zoom=1,name] of [[1440,900],[1366,657],[1280,720],[1024,660],[1024,900],[1093,526,1.25,'1366x657 com zoom de 125%'],[1024,576,1.25,'1280x720 com zoom de 125%'],[1152,720,1.25,'1440x900 com zoom de 125%']]){
+     const label=`${engine} ${name||width+'x'+height}`;
+     const {context,page,errors}=await open(browser,{width,height,dark:false,mobile:false,zoom});
      check(await page.locator('html').getAttribute('data-display-mode')==='desktop',`${label}: precisa abrir a versão do computador`);
-     for(const name of ['agenda','records','analysis','settings','confirmations']){
+     for(const name of ['home','agenda','records','analysis','settings','confirmations']){
       await view(page,name);
       const result=await page.evaluate(async()=>{
        const at=async y=>{scrollTo(0,y);await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));return __theme.covered();};
@@ -102,11 +103,18 @@ const helpers=()=>{
        // No cabeçalho, os botões continuam encostados à direita, logo antes do botão (não pulam para o meio da barra).
        const actions=document.querySelector('.topbar>.top-actions').getBoundingClientRect(),toggle=document.querySelector('#display-mode-toggle').getBoundingClientRect();
        const sameRow=toggle.top<actions.bottom&&toggle.bottom>actions.top;
-       return {top,end,shown:__theme.visible(document.querySelector('#display-mode-toggle')),gap:sameRow?Math.round(toggle.left-actions.right):null};
+       // O cabeçalho continua alinhado: nada transborda, o botão termina dentro da janela e nenhum texto dele cobre outro.
+       // Linhas de texto de elementos diferentes (nós de texto, não caixas: a caixa de um elemento contém a dos filhos).
+       const header=document.querySelector('.topbar'),texts=[];
+       for(const e of header.querySelectorAll('*'))if(__theme.visible(e))for(const n of e.childNodes)if(n.nodeType===3&&n.textContent.trim()){const range=document.createRange();range.selectNodeContents(n);for(const r of range.getClientRects())if(r.width>0)texts.push({e,r});}
+       const crossed=texts.some((a,index)=>texts.slice(index+1).some(b=>a.e!==b.e&&a.r.left<b.r.right-1&&a.r.right>b.r.left+1&&a.r.top<b.r.bottom-1&&a.r.bottom>b.r.top+1));
+       return {top,end,shown:__theme.visible(document.querySelector('#display-mode-toggle')),gap:sameRow?Math.round(toggle.left-actions.right):null,
+        header:{overflow:header.scrollWidth>header.clientWidth+1||document.documentElement.scrollWidth>innerWidth+1,inside:toggle.right<=innerWidth+.5&&toggle.left>=0,crossed,position:getComputedStyle(document.querySelector('#display-mode-toggle')).position}};
       });
       check(result.shown,`${label} ${name}: o botão "Versão celular" precisa continuar visível`);
       check(result.top.length===0,`${label} ${name}: o botão "Versão celular" cobre texto ao abrir a tela (${result.top.join(' | ')})`);
       check(result.gap===null||result.gap>=0&&result.gap<=48,`${label} ${name}: os botões do cabeçalho precisam ficar junto do "Versão celular", à direita (distância de ${result.gap} px)`);
+      check(!result.header.overflow&&result.header.inside&&!result.header.crossed&&result.header.position==='static',`${label} ${name}: o cabeçalho precisa ficar alinhado, com o botão nele e nada transbordando (${JSON.stringify(result.header)})`);
       check(result.end.length===0,`${label} ${name}: o botão "Versão celular" cobre texto no fim da página (${result.end.join(' | ')})`);
      }
      await view(page,'settings');
@@ -121,7 +129,7 @@ const helpers=()=>{
     // Aparelhos de toque na versão computador (#59): tablets deitados (abrem nela sozinhos), tablet em pé e celulares com ela
     // escolhida (página de 1024 px reduzida ao zoom). Em todas as telas, inclusive o Início, o botão "Versão celular" tem 44 pt de
     // toque na tela e não cobre texto, ao abrir a tela e no fim da página.
-    for(const [width,height,forced] of [[1024,768,false],[1180,820,false],[1366,1024,false],[820,1180,true],[360,780,true],[390,844,true],[430,932,true]]){
+    for(const [width,height,forced] of [[1024,768,false],[1180,820,false],[1366,1024,false],[820,1180,true],[768,1024,true],[744,1133,true],[844,390,true],[915,412,true],[932,430,true],[360,780,true],[390,844,true],[430,932,true]]){
      const label=`${engine} toque ${width}x${height}${forced?' com versão computador escolhida':''}`;
      const context=await browser.newContext({viewport:{width,height},isMobile:true,hasTouch:true,reducedMotion:'reduce'});
      await context.addInitScript(helpers);

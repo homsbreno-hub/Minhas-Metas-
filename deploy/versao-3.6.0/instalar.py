@@ -134,15 +134,25 @@ def discard_attempt(backup):
     return not backup.exists()
 
 
+def database_copies(folder):
+    """Cópias do banco (``metas.sqlite3`` e auxiliares do SQLite) que existem agora em ``folder``, em qualquer subpasta."""
+    try:
+        return sorted(path for path in folder.rglob('metas.sqlite3*') if path.is_file()) if folder.is_dir() else []
+    except OSError:
+        return []
+
+
 def discard_stale_attempts(backups):
     """Pastas de tentativas mortas antes da troca dos arquivos (console fechado no backup, no ensaio ou logo depois dele): sem
     ``troca-iniciada.json`` e sem o marcador. Nada mudou no ar por elas, e a maioria guarda uma cópia do banco. Só roda com a
     trava da instalação: não há outra instalação em curso. Uma pasta com ``recibo.json`` é de instalação concluída e nunca sai.
-    Devolve (pasta, tinha cópia do banco, saiu inteira) de cada pasta: a que não saiu inteira é avisada, nunca dada como apagada."""
+    Devolve (pasta, tinha cópia do banco antes, saiu inteira, cópias que restaram) de cada pasta: a que não saiu inteira é
+    avisada com o que de fato ficou nela, nunca dada como apagada."""
     stale = [attempt for attempt in sorted(backups.glob(f'antes-{VERSION}-*')) if attempt.is_dir()
              and not any((attempt / name).exists() for name in (SWAP_STARTED, INSTALL_MARKER, 'recibo.json'))] if backups.is_dir() else []
-    found = [(attempt, any((attempt / name).exists() for name in ('metas.sqlite3', 'conferencia'))) for attempt in stale]
-    return [(attempt, copied, discard_attempt(attempt)) for attempt, copied in found]
+    found = [(attempt, bool(database_copies(attempt))) for attempt in stale]
+    return [(attempt, copied, gone, [] if gone else database_copies(attempt)) for attempt, copied, gone in
+            ((attempt, copied, discard_attempt(attempt)) for attempt, copied in found)]
 
 
 class AppBusy(RuntimeError):
@@ -429,13 +439,13 @@ def install(archive, root=DEFAULT_ROOT, backups=None, accept_divergence=False, p
 def install_locked(archive, root, backups, accept_divergence, python, out, manifest, payload, package_sha):
     data = root / 'data'
     database = data / 'metas.sqlite3'
-    for attempt, copied, gone in discard_stale_attempts(backups):
+    for attempt, copied, gone, left in discard_stale_attempts(backups):
         if gone:
             out(f'Tentativa interrompida antes da troca dos arquivos apagada' + (', com a cópia do banco dela' if copied else '') + f': {attempt}')
         else:
             # Nada mudou no ar por ela: a instalação segue, mas a pasta que ficou é dita, com o caminho.
             out(f'Não consegui apagar a pasta {attempt} de uma tentativa interrompida antes da troca'
-                + (' (cópia do banco, dados privados)' if copied else '') + ': apague-a à mão.')
+                + (' (ainda com cópia do banco, dados privados)' if left else '') + ': apague-a à mão.')
     attempts = install_backups(backups)
     if all((root / name).is_file() and (root / name).read_bytes() == content for name, content in payload.items()):
         if attempts and (attempts[-1] / INSTALL_MARKER).is_file():
@@ -499,10 +509,12 @@ def install_locked(archive, root, backups, accept_divergence, python, out, manif
     except BaseException as error:
         # Antes da troca (até a gravação de troca-iniciada.json) nada mudou no ar: a cópia do banco desta tentativa não fica
         # órfã. A mensagem diz o que aconteceu com ela.
-        copied = any((backup / name).exists() for name in ('metas.sqlite3', 'conferencia'))
+        copied = bool(database_copies(backup))
         gone = discard_attempt(backup)
+        left = [] if gone else database_copies(backup)  # o que de fato ficou, depois da tentativa de apagar
         note = ('' if gone and not copied else 'A cópia do banco feita para esta tentativa foi apagada.' if gone else
-                f'Não consegui apagar a pasta {backup} desta tentativa' + (' (cópia do banco, dados privados)' if copied else '') + ': apague-a à mão.')
+                f'Não consegui apagar a pasta {backup} desta tentativa' + (' (ainda com cópia do banco, dados privados)' if left else
+                                                                          ' (a cópia do banco já saiu)' if copied else '') + ': apague-a à mão.')
         if note and isinstance(error, InstallError):
             raise InstallError(f'{error} {note}') from error
         if note:

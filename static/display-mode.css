@@ -660,22 +660,17 @@ html[data-display-mode="desktop"] .mobile-confirm-actions{display:flex;flex-wrap
 html[data-display-mode="desktop"] .mobile-confirm-actions .button{flex:1 1 160px;min-height:48px;font-size:15px}
 html[data-display-mode="desktop"] .mobile-confirm-yes{background:var(--color-attention-text);border-color:var(--color-attention-text);color:var(--color-surface)}
 html[data-display-mode="desktop"] .mobile-confirm-yes:hover{background:var(--color-attention-text)}
-/* Versão computador, fora do Início (#59): o botão "Versão celular" não flutua sobre a Agenda, os Registros, a Análise, Empresas e
- * ajustes nem "Esperando você", onde cobria valores ao abrir a tela. Ele fica no fim do cabeçalho, ao lado de "Exportar registros",
- * em computador e tablet, com mouse ou toque. No Início continua flutuando, com a primeira tela planejada para ele (#30).
- * --toggle-scale (display-mode.js) é 1 sem zoom e cresce quando a página aparece reduzida (por exemplo, um tablet de 820 px em pé
- * mostrando a página de 1024 px): o botão mantém 44 pt de toque na tela. */
-@media (min-device-width:700px){
-html[data-display-mode="desktop"] body:is([data-view="agenda"],[data-view="records"],[data-view="analysis"],[data-view="settings"],[data-view="confirmations"]) .topbar>.display-mode-toggle{position:static;flex-shrink:0;transform:none;box-shadow:none;min-height:calc(44px * var(--toggle-scale,1));padding:calc(8px * var(--toggle-scale,1)) calc(14px * var(--toggle-scale,1));gap:calc(8px * var(--toggle-scale,1));font-size:calc(14px * var(--toggle-scale,1))}
-html[data-display-mode="desktop"] body:is([data-view="agenda"],[data-view="records"],[data-view="analysis"],[data-view="settings"],[data-view="confirmations"]) .topbar>.display-mode-toggle svg{width:calc(18px * var(--toggle-scale,1));height:calc(18px * var(--toggle-scale,1))}
-html[data-display-mode="desktop"] body:is([data-view="agenda"],[data-view="records"],[data-view="analysis"],[data-view="settings"],[data-view="confirmations"]) .topbar>.top-actions{margin-left:auto}
-}
-/* Celular em "Versão computador" (tela de menos de 700 px): a página de 1024 px aparece reduzida, e o botão flutuante cobria valores
- * em todas as telas, inclusive no Início ("Conquistado", "R$ 910,00"). Ali ele fica no cabeçalho em todas as telas, só com o ícone
- * (o nome continua no aria-label), com 48 pt na tela graças ao --toggle-scale. */
+/* Versão computador (#59): o botão "Versão celular" mora no fim do cabeçalho, em todas as telas (o Início inclusive) e em todo
+ * aparelho, com mouse ou toque. Flutuando no canto, ele cobria valores, o "Ver agenda" e alvos de toque em várias janelas, zooms e
+ * aparelhos. --toggle-scale (display-mode.js) é 1 sem zoom e cresce quando a página de 1024 px aparece reduzida (tablet em pé,
+ * celular deitado ou com a versão computador escolhida): o botão mantém pelo menos 44 pt de toque na tela. */
+html[data-display-mode="desktop"] .topbar>.display-mode-toggle{position:static;flex-shrink:0;transform:none;box-shadow:none;min-height:calc(44px * var(--toggle-scale,1));padding:calc(8px * var(--toggle-scale,1)) calc(14px * var(--toggle-scale,1));gap:calc(8px * var(--toggle-scale,1));font-size:calc(14px * var(--toggle-scale,1))}
+html[data-display-mode="desktop"] .topbar>.display-mode-toggle svg{width:calc(18px * var(--toggle-scale,1));height:calc(18px * var(--toggle-scale,1))}
+html[data-display-mode="desktop"] .topbar>.top-actions{margin-left:auto}
+/* Celular em pé com a versão computador (tela de menos de 700 px): a página aparece muito reduzida e o nome não cabe no cabeçalho
+ * nesse tamanho. Fica só o ícone (o nome continua no aria-label), com 48 pt na tela. */
 @media (max-device-width:699px){
-html[data-display-mode="desktop"] .topbar>.display-mode-toggle{position:static;flex-shrink:0;transform:none;box-shadow:none;justify-content:center;width:calc(48px * var(--toggle-scale,1));min-width:0;height:calc(48px * var(--toggle-scale,1));min-height:0;padding:0;border-radius:calc(12px * var(--toggle-scale,1))}
+html[data-display-mode="desktop"] .topbar>.display-mode-toggle{justify-content:center;width:calc(48px * var(--toggle-scale,1));min-width:0;height:calc(48px * var(--toggle-scale,1));min-height:0;padding:0;border-radius:calc(12px * var(--toggle-scale,1))}
 html[data-display-mode="desktop"] .topbar>.display-mode-toggle span{display:none}
 html[data-display-mode="desktop"] .topbar>.display-mode-toggle svg{width:calc(22px * var(--toggle-scale,1));height:calc(22px * var(--toggle-scale,1))}
-html[data-display-mode="desktop"] .topbar>.top-actions{margin-left:auto}
 }

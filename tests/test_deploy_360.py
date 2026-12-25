@@ -769,9 +769,38 @@ class InstallTest(Base):
         self.assertEqual(receipt['status'], 'instalado_aguardando_reload')
         self.assertTrue((locked / 'metas.sqlite3').exists())
         self.assertIn(f'Não consegui apagar a pasta {stuck.resolve()} de uma tentativa interrompida antes da troca '
-                      '(cópia do banco, dados privados): apague-a à mão.', self.lines)
+                      '(ainda com cópia do banco, dados privados): apague-a à mão.', self.lines)
         self.assertFalse(any(line.startswith('Tentativa interrompida antes da troca dos arquivos apagada') for line in self.lines))
         self.assertTrue((done / 'recibo.json').is_file())
+
+    def test_stale_attempt_message_says_what_is_left_after_the_removal(self):
+        """A frase dizia "cópia do banco" sobre uma pasta que, depois da tentativa de apagar, já não tinha a cópia."""
+        stuck = self.backups / 'antes-3.6.0-20261224T200000000000Z'
+        locked = stuck / 'sem-permissao'
+        locked.mkdir(parents=True)
+        (locked / 'nota.txt').write_text('arquivo que não sai')
+        shutil.copy2(self.database, stuck / 'metas.sqlite3')  # esta sai: a pasta dela aceita apagar
+        locked.chmod(0o500)
+        self.addCleanup(locked.chmod, 0o700)
+        self.assertEqual(self.install()['status'], 'instalado_aguardando_reload')
+        self.assertFalse((stuck / 'metas.sqlite3').exists())
+        self.assertIn(f'Não consegui apagar a pasta {stuck.resolve()} de uma tentativa interrompida antes da troca: apague-a à mão.', self.lines)
+
+    def test_failure_before_the_swap_message_says_what_is_left(self):
+        """Na falha da própria execução, a frase também diz o que ficou depois de apagar, não o que havia antes."""
+        real = instalar.discard_attempt
+
+        def partial(backup):
+            (backup / 'metas.sqlite3').unlink()  # a cópia sai; o resto da pasta fica
+            return False
+        archive = self.package(append('domain.py', '\nraise RuntimeError("falha simulada na abertura")\n'), 'repo-quebrado')[0]
+        with patch.object(instalar, 'discard_attempt', side_effect=partial):
+            with self.assertRaises(instalar.InstallError) as stopped:
+                self.install(archive)
+        self.assertIn('desta tentativa (a cópia do banco já saiu): apague-a à mão.', str(stopped.exception))
+        self.assertNotIn('ainda com cópia do banco', str(stopped.exception))
+        for leftover in self.backups.iterdir():
+            real(leftover)
 
     def test_failure_writing_the_marker_leaves_no_orphan_copy(self):
         """Falha entre o fim do ensaio e a troca (gravação do marcador): nada mudou no ar e a cópia do banco sai junto."""
