@@ -70,6 +70,14 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/metas-browser" --no-save --no-audit --no-fund "playwright@$PLAYWRIGHT_VERSION"
           cd "$RUNNER_TEMP/metas-browser"
           npx playwright install --with-deps chromium webkit
+      # A tela usa "Inter, -apple-system, ..., sans-serif". No iPhone e no Mac do dono vale a fonte do sistema (SF), que não
+      # existe no Linux; sem a Inter, o WebKit do Linux cai na DejaVu Sans, bem mais larga, e quebra linhas que no aparelho
+      # cabem. Com a Inter (a primeira da lista, de medidas próximas às da SF), os dois navegadores medem como no aparelho.
+      - name: Fonte da interface (Inter)
+        run: |
+          sudo apt-get install -y --no-install-recommends fonts-inter
+          fc-cache -f
+          fc-match Inter
       - name: Rodar ${{ matrix.arquivo }} (WebKit e Chromium, celular e computador)
         env:
           NODE_PATH: ${{ runner.temp }}/metas-browser/node_modules
