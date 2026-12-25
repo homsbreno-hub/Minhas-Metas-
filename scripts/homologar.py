@@ -1624,7 +1624,9 @@ def plan_scenario_probes(facts, closing, day):
         origin = place.get('name') or shift.get('source')
         tickets = [{'acao': 'comanda', 'valor': LATE_TICKET}, {'acao': 'cancelar_comanda'}] if shift['workplace_id'] == 'rt166' else []
         close = {'acao': 'encerrar', 'pedido': probe['pedido']}
-        common = {'tipo': 'cenario', 'turno': probe['turno'], 'origem': origin, 'dia': probe['esperado']['dia'], 'relogio': probe['relogio']}
+        # Relógio no dia seguinte ao fim do turno: "hoje" (a previsão quando nada do trabalho tem uma) fica diferente do dia do turno.
+        next_day = (date.fromisoformat(probe['esperado']['fim'][:10]) + timedelta(days=1)).isoformat() + 'T09:00:00'
+        common = {'tipo': 'cenario', 'turno': probe['turno'], 'origem': origin, 'dia': probe['esperado']['dia'], 'relogio': next_day}
         probes.append(dict(common, nome='turno, parcial e comanda', passos=[close, {'acao': 'receber_valor', 'menos': 1000}] + tickets))
         # Decisão 10: o recebido do trabalho do turno (não a base), cancelado pelo dono, volta a receber na hora.
         probes.append(dict(common, nome='recebido cancelado', passos=[close, {'acao': 'receber_valor', 'menos': 1000},
@@ -2071,6 +2073,17 @@ def _settlement_problem(before_work, after_work, sent, day, line=None):
     return found != sorted(expected) or any(r['recebido_em'] != day for r in fresh)
 
 
+def returning_due(cancelled, work_before, cancelled_id, day, cancelled_rows=None):
+    """Previsão do que volta a receber pelas decisões 10 e 11 (decisão do responsável técnico, "data combinada mantida"): a do
+    próprio lançamento cancelado; sem ela, a de outro lançamento do mesmo trabalho (a mais cedo dos ativos; sem ativo com previsão, a
+    dos cancelados do trabalho, que guardam a data combinada); sem nenhuma, hoje."""
+    if cancelled.get('prevista'):
+        return cancelled['prevista']
+    others = sorted(r['prevista'] for i, r in work_before.items() if i != cancelled_id and r.get('prevista'))
+    others = others or sorted(r['prevista'] for i, r in (cancelled_rows or {}).items() if i != cancelled_id and r.get('prevista'))
+    return others[0] if others else day
+
+
 def scenario_problems(probe, answer):
     """Conferência própria de um cenário do trabalho ligado ao turno (decisões 1, 5, 6, 7, 8, 9 e 10 da #58, e as regras do
     coordenador do #47 que as seguem), passo a passo, contra a conta da base. Depois de cada passo (e de refazê-lo), com o turno
@@ -2091,8 +2104,10 @@ def scenario_problems(probe, answer):
     base_ids = {i for i, r in start.items() if r['turno'] != probe['turno']}
     base_value = sum(start[i]['valor'] for i in base_ids)
     owner_cancelled = {}  # o que o dono cancelou e sai da conta (a base, ou o que não estava recebido), com o valor de antes
-    for step in steps:
+    for index, step in enumerate(steps):
         before, day = step['antes'], probe['relogio'][:10]
+        if index < len(probe.get('passos') or ()):
+            step = dict(step, pedido=probe['passos'][index].get('pedido'))
         if step.get('nao_aplicavel'):
             break
         if step['acao'] == 'comanda' and owner_cancelled and not _work_entries(before, probe):
@@ -2127,13 +2142,17 @@ def scenario_problems(probe, answer):
             if step['acao'] == 'cancelar' and old_target.get('situacao') != 'received':
                 problems['recriado'] += any(i not in before['lancamentos'] and r['situacao'] != 'cancelled' for i, r in after['lancamentos'].items())
             if step['acao'] == 'cancelar' and old_target.get('situacao') == 'received':
-                # O que volta a receber fica com a previsão do próprio lançamento cancelado.
                 grown = [r for i, r in work.items() if r['situacao'] in ('pending', 'scheduled')
                          and (i not in work_before or r['valor'] > work_before[i]['valor'])]
-                problems['previsao_errada'] += not grown or any(r['prevista'] != old_target.get('prevista') for r in grown)
+                dropped = {i: r for i, r in before['lancamentos'].items() if r['situacao'] == 'cancelled' and r['trabalho'] == probe['dia']
+                           and place_key((before.get('origens') or {}).get(i)) == place_key(probe['origem'])}
+                expected_due = returning_due(old_target, work_before, target, day, dropped)
+                problems['previsao_errada'] += not grown or any(r['prevista'] != expected_due for r in grown)
             if step['acao'] == 'encerrar' and base_ids:
-                # A diferença criada no encerramento com "Sim" fica com a previsão do lançamento que já existia.
-                due = {before['lancamentos'][i]['prevista'] for i in base_ids if i in before['lancamentos']}
+                # A diferença criada no encerramento com "Sim" fica com a previsão do lançamento que já existia; sem ela, a do diálogo
+                # (a sonda não manda data de pagamento: o dia do fim).
+                due = {before['lancamentos'][i]['prevista'] for i in base_ids if (before['lancamentos'].get(i) or {}).get('prevista')}
+                due = due or {(step.get('pedido') or {}).get('date')}
                 problems['previsao_errada'] += any(r['prevista'] not in due for i, r in work.items()
                                                    if i not in work_before and r['situacao'] in ('pending', 'scheduled'))
             for ident, row in before['lancamentos'].items():

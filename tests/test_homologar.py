@@ -828,6 +828,11 @@ class DecisionMutationTest(Base):
         ('volta-com-outra-previsao', "_p.get('kind') == 'acao:cancel' and _antes.get(_p.get('id'), (0, ''))[1] == 'received'",
          "_db.executemany(\"UPDATE ledger SET due_on=date(due_on,'+1 day') WHERE id=?\", [(i,) for i, v in _db.execute(\"SELECT id,amount_cents FROM ledger WHERE status='pending'\").fetchall() if i in _novos or (i in _antes and _antes[i][0] < v)])",
          'hora', 'gravacao', r'(\d+) com a previsão errada no que volta a receber'),
+        # Datas, nível 2: o recebido sem previsão, cancelado, volta com a previsão de outro lançamento do trabalho; aqui, com hoje.
+        ('volta-nivel-2-trocado-por-hoje', "_p.get('kind') == 'acao:cancel' and _antes.get(_p.get('id'), (0, ''))[1] == 'received' "
+                                           "and _db.execute('SELECT due_on FROM ledger WHERE id=?', (_p.get('id'),)).fetchone()[0] is None",
+         "_db.executemany('UPDATE ledger SET due_on=? WHERE id=?', [(_hoje, i) for i, v in _db.execute(\"SELECT id,amount_cents FROM ledger WHERE status='pending'\").fetchall() if i in _novos or (i in _antes and _antes[i][0] < v)])",
+         'hora-pago-parcial', 'gravacao', r'(\d+) com a previsão errada no que volta a receber'),
         ('desfazer-ressuscita', "_p.get('kind') == 'acao:undo'",
          "_db.executemany('UPDATE entry_versions SET status_override=NULL WHERE entry_id=?', [(i,) for i, v in _db.execute(\"SELECT entry_id,status_override FROM entry_versions\").fetchall() if i in _antes and _antes[i][1] != 'cancelled' and v == 'cancelled'])",
          'hora', 'gravacao', r'(\d+) com o Desfazer sem voltar ao estado de antes'),
@@ -1333,6 +1338,61 @@ class ProbeRuleTest(unittest.TestCase):
         other = self.facts({'b': (8000, 'cancelled', None, self.DAY), 'd': (3000, 'pending', 's1', None), 'v': (8000, 'pending', None, None)},
                            tickets=[290400])
         self.assertEqual(homologar.scenario_problems(probe, {'passos': [dict(cancel, depois=other, refeito=other)]})['previsao_errada'], 2)
+
+
+class DueDateRuleTest(unittest.TestCase):
+    """Previsões (decisão do responsável técnico do #47, "data combinada mantida"): o que volta a receber (decisões 10 e 11) e a
+    diferença criada no encerramento com "Sim"."""
+
+    DAY = '2026-12-25'
+
+    def row(self, valor, situacao, prevista, turno=None):
+        return {'valor': valor, 'prevista': prevista, 'tipo': 'freelance', 'forma': None, 'situacao': situacao, 'recebido_em': None,
+                'trabalho': '2026-12-24', 'turno': turno, 'criado': '1'}
+
+    def facts(self, rows):
+        return {'lancamentos': rows, 'origens': {i: 'RT166' for i in rows}, 'agenda': {},
+                'turnos': {'s1': {'inicio': '2026-12-24T18:00:00-03:00', 'fim': '2026-12-24T19:00:00-03:00', 'situacao': 'closed', 'fixo': 0, 'hora': 2200}},
+                'comandas': {}, 'consolidados': {}, 'divisores': {'s1': 33}}
+
+    def test_returning_due_has_three_levels(self):
+        work = {'c': self.row(2000, 'received', '2026-12-28'), 'o': self.row(200, 'pending', '2026-12-26', 's1')}
+        # 1) a previsão do próprio lançamento cancelado;
+        self.assertEqual(homologar.returning_due(work['c'], work, 'c', self.DAY), '2026-12-28')
+        # 2) sem ela, a de outro lançamento do mesmo trabalho (a data combinada);
+        work['c']['prevista'] = None
+        self.assertEqual(homologar.returning_due(work['c'], work, 'c', self.DAY), '2026-12-26')
+        # 2b) sem ativo com previsão, a de um cancelado do mesmo trabalho (a data combinada continua a mesma);
+        work['o']['prevista'] = None
+        self.assertEqual(homologar.returning_due(work['c'], work, 'c', self.DAY, {'x': self.row(200, 'cancelled', '2026-12-24', 's1')}), '2026-12-24')
+        # 3) sem nenhuma, hoje.
+        self.assertEqual(homologar.returning_due(work['c'], work, 'c', self.DAY), self.DAY)
+
+    def test_scenario_checks_the_returning_due(self):
+        # Turno de R$ 22; R$ 20 recebidos durante o turno (sem previsão) + diferença de R$ 2 prevista para 24/12. O dono cancela os 20:
+        # voltam a receber na previsão da diferença (nível 2), não em "hoje" (25/12).
+        probe = {'tipo': 'cenario', 'turno': 's1', 'origem': 'RT166', 'dia': '2026-12-24', 'relogio': self.DAY + 'T09:00:00'}
+        closed = self.facts({'b': self.row(2000, 'received', None), 'd': self.row(200, 'pending', '2026-12-24', 's1')})
+        for due, wrong in (('2026-12-24', 0), (self.DAY, 2)):
+            with self.subTest(previsao=due):
+                back = self.facts({'b': self.row(2000, 'cancelled', None), 'd': self.row(200, 'pending', '2026-12-24', 's1'),
+                                   'v': self.row(2000, 'pending', due)})
+                step = {'acao': 'cancelar', 'status': 200, 'evento': True, 'antes': closed, 'depois': back, 'desfazer': 200, 'desfeito': closed,
+                        'refazer': 200, 'refeito': back, 'cancelado': 'b', 'qual': 'base'}
+                self.assertEqual(homologar.scenario_problems(probe, {'passos': [step]})['previsao_errada'], wrong)
+
+    def test_closing_difference_uses_the_existing_due_or_the_dialog(self):
+        # Encerramento com "Sim": a diferença fica com a previsão do lançamento existente (1); sem ela, a do diálogo (2: o dia do fim).
+        probe = {'tipo': 'cenario', 'turno': 's1', 'origem': 'RT166', 'dia': '2026-12-24', 'relogio': self.DAY + 'T09:00:00',
+                 'passos': [{'acao': 'encerrar', 'pedido': {'kind': 'close', 'date': '2026-12-24'}}]}
+        for base_due, rest_due, wrong in (('2026-12-28', '2026-12-28', 0), ('2026-12-28', '2026-12-24', 2), (None, '2026-12-24', 0), (None, '2026-12-28', 2)):
+            with self.subTest(base=base_due, diferenca=rest_due):
+                before = self.facts({'b': self.row(2000, 'scheduled', base_due)})
+                before['turnos']['s1'].update(fim=None, situacao='open')
+                after = self.facts({'b': self.row(2000, 'pending', base_due), 'd': self.row(200, 'pending', rest_due, 's1')})
+                step = {'acao': 'encerrar', 'status': 200, 'evento': True, 'antes': before, 'depois': after, 'desfazer': 200, 'desfeito': before,
+                        'refazer': 200, 'refeito': after}
+                self.assertEqual(homologar.scenario_problems(probe, {'passos': [step]})['previsao_errada'], wrong)
 
 
 class RuleTest(unittest.TestCase):
