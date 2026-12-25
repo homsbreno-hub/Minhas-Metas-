@@ -137,6 +137,12 @@ function scheduleControls(job){
 function openAgendaEditor(job,complete=false){
  const fields=$('central-fields');fields.replaceChildren();text('central-dialog-title',complete?'Como foi o turno?':'Detalhes do trabalho');
  const select=centralField(fields,'Local','select','','central-place');const empty=node('option','','Selecione o local');empty.value='';select.append(empty);for(const p of state.workplaces.filter(p=>MetaPresentation.clientCategory(p)==='freelance')){const option=node('option','',p.name);option.value=p.id;select.append(option);}select.value=job.workplace_id||'';select.required=true;
+ // "Por hora / Valor fixo" depois do cliente, como no agendamento (issue #45). Trabalho que já tem lançamento mantém a forma com que foi
+ // lançado (o servidor recusa mudar); sem lançamento, trocar a forma muda o cadastro do cliente na mesma transação da edição.
+ const launched=!!job.entry_id,radio={},pay=node('fieldset','choice-field');pay.append(node('legend','','Como paga?'));const choices=node('div','choice-row');
+ for(const [value,label] of [['hourly','Por hora'],['fixed','Valor fixo']]){const wrap=node('label','choice'),input=node('input');input.type='radio';input.name='edit-mode';input.value=value;input.disabled=launched;input.addEventListener('change',()=>pickMode(value));wrap.append(input,node('span','',label));choices.append(wrap);radio[value]=input;}
+ pay.append(choices);pay.hidden=complete;fields.append(pay);
+ const rate=centralField(fields,'Valor da hora (R$)','text','','central-rate');rate.inputMode='decimal';
  const date=centralField(fields,complete?'Previsão de recebimento':'Data do trabalho','date',complete?state.date:job.date,'central-date');date.required=true;
  const start=centralField(fields,'Chegada'+(complete?'':' (opcional)'),'time',job.start_time||'','central-start');
  const end=centralField(fields,'Saída','time','','central-end');end.closest('label').hidden=!complete;
@@ -145,19 +151,34 @@ function openAgendaEditor(job,complete=false){
  const tickets=centralField(fields,'Total das comandas fechadas (R$)','text','','central-tickets');tickets.inputMode='decimal';
  // Mesma regra da forma do trabalho (MetaPresentation.jobPayMode): no cliente do trabalho, a forma com que ele foi lançado; em outro cliente, a dele.
  function preview(){const p=state.workplaces.find(r=>r.id===select.value),hourly=(select.value===job.workplace_id?MetaPresentation.jobPayMode(job,state):p?.mode)==='hourly'&&p?.mode==='hourly';start.closest('label').hidden=complete&&!hourly;end.closest('label').hidden=!complete||!hourly;amount.closest('label').hidden=complete&&hourly;tickets.closest('label').hidden=!complete||p?.id!=='rt166';start.required=complete&&hourly;end.required=complete&&hourly;amount.required=complete&&!hourly;
-  if(complete)text('central-dialog-title',hourly?'Como foi o turno?':'Valor do trabalho');
+  if(complete){text('central-dialog-title',hourly?'Como foi o turno?':'Valor do trabalho');rate.closest('label').hidden=true;}
   if(!complete){
-   // Revisão da issue #45: a edição mostra como o cliente paga. Por hora não tem valor combinado (o valor sai do turno), a não ser
-   // que o trabalho já tenha um; valor fixo pede o valor fechado. A troca da forma do cliente fica em Ajustes.
-   const keep=!!job.agreed_cents,plain=hourly&&!keep;amount.closest('label').hidden=plain;payment.closest('label').hidden=plain;if(plain){amount.value='';payment.value='';}
-   text('central-preview',(p?(p.mode===(hourly?'hourly':'fixed')?MetaPresentation.clientPayLabel(p):(hourly?'Lançado por hora':'Lançado com valor fixo')+', antes da troca da forma do cliente')+'. '+(hourly?'No dia, o turno soma as horas trabalhadas. ':'Com o valor e a previsão de recebimento, o trabalho fica aguardando o recebimento, sem turno. '):'')+'Para mudar a forma de pagamento do cliente, use Ajustes › Alterar forma de pagamento.');
+   // Por hora pede o valor da hora e não tem valor combinado (o valor sai do turno), a não ser que o trabalho já tenha um; valor fixo
+   // pede o valor fechado.
+   const mode=chosenMode(),byHour=mode==='hourly',keep=!!job.agreed_cents,plain=byHour&&!keep,change=termsChangeOf();
+   pay.hidden=!p;rate.closest('label').hidden=!p||!byHour;rate.required=!rate.closest('label').hidden&&!launched;
+   amount.closest('label').hidden=plain;payment.closest('label').hidden=plain;if(plain){amount.value='';payment.value='';}
+   const head=!p?'':p.mode===mode?MetaPresentation.clientPayLabel(p):launched?(byHour?'Lançado por hora':'Lançado com valor fixo')+', antes da troca da forma do cliente':byHour?'Por hora':'Valor fixo';
+   text('central-preview',(head?head+'. ':'')+(change?'Isso muda a forma de pagamento de '+p.name+' daqui em diante: este e os próximos trabalhos seguem a nova forma. O que já foi lançado não muda.':
+    launched?'Este trabalho já tem lançamento e mantém a forma com que foi lançado. Para mudar, descarte o trabalho (ou marque “Não trabalhei”) e agende de novo.':
+    byHour?'No dia, o turno soma as horas trabalhadas.':'Com o valor e a previsão de recebimento, o trabalho fica aguardando o recebimento, sem turno.'));
    return;
   }
   if(hourly&&start.value&&end.value){let minutes=Number(end.value.slice(0,2))*60+Number(end.value.slice(3))-Number(start.value.slice(0,2))*60-Number(start.value.slice(3));if(minutes<=0)minutes+=1440;const wage=Math.round(minutes*p.amount_cents/60),commission=p.id==='rt166'?Math.round(Math.max(0,centralMoney(tickets.value)||0)/MetaPresentation.commissionDivisor(p,job.date)):0;text('central-preview',Math.floor(minutes/60)+'h'+String(minutes%60).padStart(2,'0')+' × '+cash(p.amount_cents)+'/h'+(p.id==='rt166'?' + comandas '+MetaPresentation.commissionFormula(MetaPresentation.commissionDivisor(p,job.date))+' ('+cash(commission)+')':'')+' = '+cash(wage+commission)+' a receber.');}
   else text('central-preview',hourly?'Informe chegada e saída. Se a saída for menor que a chegada, ela será no dia seguinte.':'Valor fechado, sem comissão. Ainda não é dinheiro recebido.');
  }
- for(const input of [select,start,end,amount,tickets])input.addEventListener('input',preview);preview();
- centralDialogAction=()=>centralCommand({entity:'agenda',action:complete?'complete':'edit',id:job.id,revision:job.revision,workplace_id:select.value,date:date.value,payment_date:payment.value,start_time:start.value,end_time:end.value,amount:amount.value,closed_total:tickets.closest('label').hidden?'':tickets.value});text('central-submit',complete?'Registrar a receber':'Salvar detalhes');$('central-dialog').showModal();
+ // Forma marcada: no cliente do trabalho, a do trabalho (jobPayMode); em outro cliente, a do cadastro dele.
+ function chosenMode(){return radio.hourly.checked?'hourly':radio.fixed.checked?'fixed':'';}
+ function resetMode(){const p=state.workplaces.find(r=>r.id===select.value),mode=select.value===job.workplace_id?MetaPresentation.jobPayMode(job,state):p?.mode;radio.hourly.checked=mode==='hourly';radio.fixed.checked=mode==='fixed';rate.value=mode==='hourly'&&p?.mode==='hourly'?(p.amount_cents/100).toFixed(2).replace('.',','):'';}
+ function pickMode(mode){const p=state.workplaces.find(r=>r.id===select.value);radio.hourly.checked=mode==='hourly';radio.fixed.checked=mode==='fixed';rate.value=mode==='hourly'&&p?.mode==='hourly'?(p.amount_cents/100).toFixed(2).replace('.',','):'';preview();}
+ function termsChangeOf(){
+  const p=state.workplaces.find(r=>r.id===select.value),mode=chosenMode();if(complete||launched||!p||!mode)return null;
+  if(mode==='hourly')return mode!==p.mode||MetaPresentation.moneyCents(rate.value)!==p.amount_cents?{mode,amount:rate.value}:null;
+  return mode!==p.mode?{mode,amount:amount.value.trim()||'0'}:null;
+ }
+ select.addEventListener('input',resetMode);resetMode();
+ for(const input of [select,start,end,amount,tickets,rate])input.addEventListener('input',preview);preview();
+ centralDialogAction=()=>centralCommand({...(complete?{}:termsChange(state.workplaces.find(r=>r.id===select.value),termsChangeOf())),entity:'agenda',action:complete?'complete':'edit',id:job.id,revision:job.revision,workplace_id:select.value,date:date.value,payment_date:payment.value,start_time:start.value,end_time:end.value,amount:amount.value,closed_total:tickets.closest('label').hidden?'':tickets.value});text('central-submit',complete?'Registrar a receber':'Salvar detalhes');$('central-dialog').showModal();
 }
 function renderCentral(){
  const list=$('due-list');list.replaceChildren();

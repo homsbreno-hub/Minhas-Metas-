@@ -260,7 +260,7 @@ test('revisao #45: Editar da agenda mostra como o cliente paga; por hora nao ped
  let ui=screen(agendaState('hourly',BEFORE,{schedule:[{...agendaJob('hourly',BEFORE),agreed_cents:undefined,entry_id:undefined,due_on:undefined}],ledger:[]}));
  ui.run('openAgendaEditor(state.schedule[0])');
  assert.deepEqual([field(ui,'central-amount').closest('label').hidden,field(ui,'central-payment').closest('label').hidden],[true,true]);
- assert.equal(ui.elements['central-preview'].textContent,'Por hora: R$ 30,00/h. No dia, o turno soma as horas trabalhadas. Para mudar a forma de pagamento do cliente, use Ajustes › Alterar forma de pagamento.');
+ assert.equal(ui.elements['central-preview'].textContent,'Por hora: R$ 30,00/h. No dia, o turno soma as horas trabalhadas.');
  ui=screen(agendaState('fixed',BEFORE));ui.run('openAgendaEditor(state.schedule[0])');
  assert.deepEqual([field(ui,'central-amount').closest('label').hidden,field(ui,'central-payment').closest('label').hidden],[false,false]);
  assert.match(ui.elements['central-preview'].textContent,/^Valor fixo por turno: R\$ 150,00\. Com o valor e a previsão de recebimento, o trabalho fica aguardando o recebimento, sem turno\./);
@@ -278,7 +278,7 @@ test('revisao #45: o editor da agenda segue a forma com que o trabalho foi lanca
  const s=baseState([{...agendaJob('fixed-entry',BEFORE),pay_mode:'fixed'}],{ledger:[agendaEntry('fixed-entry')],workplaces:[{...place,mode:'hourly',amount_cents:2000}]});
  const ui=screen(s);ui.run('openAgendaEditor(state.schedule[0])');
  assert.equal(field(ui,'central-amount').closest('label').hidden,false);
- assert.match(ui.elements['central-preview'].textContent,/^Lançado com valor fixo, antes da troca da forma do cliente\. Com o valor e a previsão de recebimento, o trabalho fica aguardando o recebimento, sem turno\./);
+ assert.match(ui.elements['central-preview'].textContent,/^Lançado com valor fixo, antes da troca da forma do cliente\. Este trabalho já tem lançamento e mantém a forma com que foi lançado\. Para mudar, descarte o trabalho \(ou marque “Não trabalhei”\) e agende de novo\.$/);
 });
 test('revisao #45: encerrar o turno fixo vem com o valor do lancamento reaproveitado e o envia como pedido explicito',()=>{
  const job=agendaJob('fixed-entry',DAY),entry=agendaEntry('fixed-entry');
@@ -314,4 +314,31 @@ test('revisao #45: com lancamento a reaproveitar, encerrar o turno fixo sempre e
  const ui=screen(baseState([agendaJob('fixed-entry',DAY)],{ledger:[{...agendaEntry('fixed-entry'),amount_cents:15000}],active_shift:liveShift({started_at:DAY+'T10:00:00-03:00'})}));
  ui.run('openProductShift()');
  assert.equal(ui.run('shiftPayload()').agreed_amount,'150,00');
+});
+test('revisao #45: Editar da agenda pergunta Por hora / Valor fixo e a troca vai na propria edicao',()=>{
+ const fields=ui=>ui.elements['central-fields'].children;
+ const radios=ui=>{const set=fields(ui).find(n=>n.tag==='fieldset');return Object.fromEntries(set.children[1].children.map(w=>[w.children[0].value,w.children[0]]));};
+ const field=(ui,id)=>fields(ui).map(w=>w.children[0]).find(i=>i.id===id);
+ // Trabalho sem lançamento de cliente de valor fixo: marcado "Valor fixo"; trocar para por hora pede o valor da hora e avisa.
+ let ui=screen(agendaState('fixed',BEFORE));ui.run("var sent=[];centralCommand=async a=>{sent.push(JSON.parse(JSON.stringify(a)));}");
+ ui.run('openAgendaEditor(state.schedule[0])');
+ let r=radios(ui);assert.deepEqual([r.hourly.checked,r.fixed.checked,r.hourly.disabled],[false,true,false]);
+ assert.equal(field(ui,'central-rate').closest('label').hidden,true);
+ r.hourly.listeners.change();
+ assert.deepEqual([field(ui,'central-rate').closest('label').hidden,field(ui,'central-rate').required,field(ui,'central-amount').closest('label').hidden],[false,true,true]);
+ field(ui,'central-rate').value='35,00';field(ui,'central-rate').listeners.input();
+ assert.equal(ui.elements['central-preview'].textContent,'Por hora. Isso muda a forma de pagamento de Buffet fictício daqui em diante: este e os próximos trabalhos seguem a nova forma. O que já foi lançado não muda.');
+ ui.run('centralDialogAction()');
+ assert.deepEqual(JSON.parse(JSON.stringify(ui.run('sent')[0].workplace_change)),{id:place.id,mode:'hourly',amount:'35,00',expected:{mode:'fixed',amount_cents:15000}});
+ assert.equal(ui.run('sent')[0].action,'edit');
+ // Sem troca, nada de workplace_change.
+ ui=screen(agendaState('fixed',BEFORE));ui.run("var sent=[];centralCommand=async a=>{sent.push(JSON.parse(JSON.stringify(a)));}");
+ ui.run('openAgendaEditor(state.schedule[0]);centralDialogAction()');
+ assert.equal('workplace_change' in ui.run('sent')[0],false);
+ // Trabalho com lançamento: a forma fica travada e nada de troca é enviado.
+ ui=screen(agendaState('fixed-entry',BEFORE));ui.run("var sent=[];centralCommand=async a=>{sent.push(JSON.parse(JSON.stringify(a)));}");
+ ui.run('openAgendaEditor(state.schedule[0])');
+ r=radios(ui);assert.deepEqual([r.fixed.checked,r.hourly.disabled,r.fixed.disabled],[true,true,true]);
+ assert.match(ui.elements['central-preview'].textContent,/Este trabalho já tem lançamento e mantém a forma com que foi lançado\./);
+ ui.run('centralDialogAction()');assert.equal('workplace_change' in ui.run('sent')[0],false);
 });
