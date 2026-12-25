@@ -86,15 +86,22 @@ function fixedShift(shift){return !!shift&&shift.fixed_cents>0&&!shift.rate_cent
 function shiftPayload(){
  const active=state.active_shift;
  const payload={kind:active?'close':'start',date:$('shift-date').value,[active?'end_time':'start_time']:$('shift-time').value,workplace_id:$('shift-place').value,fixed_amount:$('shift-fixed').value,expected_end:active?null:$('shift-expected').value};
- if(!active){if(selectedAgendaId)payload.agenda_id=selectedAgendaId;return payload;}
+ if(!active){
+  // O vínculo com a agenda só vale para o local e a data do trabalho escolhido; trocar o cliente ou a data faz um turno avulso.
+  const job=selectedAgendaId?state.schedule.find(j=>j.id===selectedAgendaId):null;
+  if(job&&job.workplace_id===payload.workplace_id&&job.date===payload.date)payload.agenda_id=selectedAgendaId;
+  return payload;
+ }
  payload.payment_date=$('shift-payment-date').value;if(active.workplace_id==='rt166')payload.closed_total=$('shift-closed-total').value||'0';
  // O valor combinado só segue quando foi corrigido no fechamento; sem mudança, o turno fica como foi iniciado.
  // Com um lançamento a reaproveitar, o valor combinado vai sempre (pedido explícito: o servidor não muda um fixo lançado sem ele).
  if(fixedShift(active)&&(centralMoney($('shift-agreed').value)!==active.fixed_cents||MetaPresentation.shiftReuseEntry(state)))payload.agreed_amount=$('shift-agreed').value;
  return payload;
 }
-function openProductShift(){
- const active=state.active_shift;const job=active?null:MetaPresentation.shiftJob(state,selectedAgendaId);
+function openProductShift(fromAgenda=false){
+ // Botão geral: qualquer cliente e qualquer data, sem trabalho da agenda escolhido sozinho (issue #58). Pela agenda, o trabalho dela.
+ if(fromAgenda!==true)selectedAgendaId=null;
+ const active=state.active_shift;const job=active||!selectedAgendaId?null:MetaPresentation.shiftJob(state,selectedAgendaId);
  // O vínculo só segue para um trabalho que ainda espera o turno e tem local: escolha antiga ou já resolvida é descartada.
  selectedAgendaId=job?.workplace_id?job.id:null;
  if(job?.workplace_id)$('shift-place').value=job.workplace_id;

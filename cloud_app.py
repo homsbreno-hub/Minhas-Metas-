@@ -17,7 +17,7 @@ from http.cookies import SimpleCookie
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import quote, urlsplit
-from domain import Store
+from domain import SameJobQuestion, Store
 from general_goals import GeneralGoalError
 from monthly_goals import MonthlyGoalError
 from operations import ActionValidationError
@@ -269,8 +269,10 @@ class CloudApplication:
             message=str(error)
             # Subclasses (base64, datas, conversões) e textos sem pontuação final são erros técnicos: mensagem genérica.
             # As validações das regras (central, metas) são escritas para a tela, como as do domínio.
-            shown=(type(error) is ValueError or isinstance(error,(ActionValidationError,MonthlyGoalError,GeneralGoalError))) and message[-1:] in ('.','?','!')
-            request.respond({'error':message[:300] if shown else 'Não foi possível concluir. Confira os dados e tente novamente.'},400)
+            shown=(type(error) is ValueError or isinstance(error,(ActionValidationError,MonthlyGoalError,GeneralGoalError,SameJobQuestion))) and message[-1:] in ('.','?','!')
+            # Pergunta "É o mesmo trabalho?" (issue #58): a tela mostra e reenvia o pedido com a resposta.
+            question={'question':error.question} if isinstance(error,SameJobQuestion) else {}
+            request.respond({'error':message[:300] if shown else 'Não foi possível concluir. Confira os dados e tente novamente.',**question},400)
         except sqlite3.IntegrityError:
             request.respond({'error':'O registro já existe ou foi atualizado. Recarregue antes de repetir.'},409)
         except Exception:

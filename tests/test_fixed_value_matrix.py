@@ -56,8 +56,9 @@ class Base(unittest.TestCase):
             payload['agenda_id'] = agenda
         return self.store.apply(self.store.proposal(payload))
 
-    def close(self, day=WORK, **extra):
-        return self.store.apply(self.store.proposal({'kind': 'close', 'date': day, 'end_time': '15:00', **extra}))
+    def close(self, day=WORK, same_job=True, **extra):
+        # Issue #58: quando já existe lançamento do mesmo cliente e dia, a resposta "É o mesmo trabalho?" vai junto.
+        return self.store.apply(self.store.proposal({'kind': 'close', 'date': day, 'end_time': '15:00', **extra}), same_job=same_job)
 
     def refused_start(self, place, agenda, pattern, day=WORK):
         before = self.ledger()
@@ -117,8 +118,10 @@ class MatrixTest(Base):
                     else:
                         self.start(place, job, day)
                         self.close(day, payment_date=DUE)
-                        # 10h às 15h = 5h × R$ 30,00 = R$ 150,00, no lançamento do trabalho (o agendado de R$ 180 vira R$ 150).
-                        self.assertEqual(self.ledger(), [('Bar Hora', 'pending', 15000, DUE, None)])
+                        # Turno começado pelo trabalho da agenda: o lançamento dele é o mesmo trabalho (issue #58). Com lançamento, o
+                        # valor e a previsão ficam (R$ 180, 15/12); sem, o turno lança 10h às 15h = 5h × R$ 30,00 = R$ 150,00.
+                        expected = 18000 if rows else 15000
+                        self.assertEqual(self.ledger(), [('Bar Hora', 'pending', expected, DUE, None)])
                         self.assertEqual(self.job(job)['state'], 'worked')
                     # A previsão chega: o lançamento em aberto aparece em "Esperando você" uma vez só.
                     self.clock.return_value = DUE
@@ -127,25 +130,34 @@ class MatrixTest(Base):
 
 
 class ValuesTest(Base):
-    """Somas conferidas à mão."""
+    """Somas conferidas à mão, com a regra do dono (issue #58): "é o mesmo trabalho" mantém valor, data prevista e situação."""
 
     def test_fixed_shift_closes_on_the_booked_job_with_its_value_and_forecast(self):
         job = self.book(self.fixed, '250')
         self.clock.return_value = WORK
         self.assertEqual(self.start(self.fixed, fixed='250'), 'Chegada na Central Fixa registrada às 10:00. Valor combinado: R$ 250,00.')
-        message = self.close()  # sem previsão informada: fica a do lançamento
-        self.assertTrue(message.startswith('Saída registrada: R$ 250,00 pelo valor combinado a receber.'), message)
+        message = self.close()  # "Sim": o lançamento de R$ 250 com previsão 15/12
+        self.assertEqual(message, 'Turno encerrado e ligado ao trabalho que já existia: R$ 250,00 da Central Fixa, a receber, previsto para 15/12. '
+                                  'Valor, data prevista e situação ficaram iguais; nada novo foi lançado.')
         self.assertEqual(self.ledger(), [('Central Fixa', 'pending', 25000, DUE, None)])
         self.assertEqual(self.job(job)['state'], 'worked')
 
     def test_hourly_shift_with_commission_rt166(self):
-        # RT166: R$ 22,00/h; comissão = comandas ÷ 33 desde 13/11/2026. 10h às 15h = 5h × 22 = R$ 110,00; comandas R$ 330 → R$ 10,00.
-        job = self.book('rt166', '180')
+        # RT166 sem valor combinado: R$ 22,00/h; comissão = comandas ÷ 33 desde 13/11/2026. 10h às 15h = 5h × 22 = R$ 110,00; comandas
+        # R$ 330 → R$ 10,00. Total R$ 120,00, num lançamento novo.
+        job = self.book('rt166')
         self.clock.return_value = WORK
         self.start('rt166', job)
         self.store.apply(self.store.proposal({'kind': 'tickets', 'amounts': ['330'], 'date': WORK}))
         self.close(payment_date=DUE)
         self.assertEqual(self.ledger(), [('RT166', 'pending', 12000, DUE, None)])
+        # Com valor combinado na agenda (R$ 180), o turno pela agenda é o mesmo trabalho: os R$ 180 ficam.
+        self.setUp()
+        job = self.book('rt166', '180')
+        self.clock.return_value = WORK
+        self.start('rt166', job)
+        self.close(payment_date=AFTER)
+        self.assertEqual(self.ledger(), [('RT166', 'pending', 18000, DUE, None)])
 
     def test_paid_before_fixed_job_keeps_the_received_value_and_date(self):
         job = self.book(self.fixed, '250')
@@ -155,8 +167,8 @@ class ValuesTest(Base):
         self.assertTrue(self.job(job)['awaiting_shift'])
         self.clock.return_value = WORK
         self.refused_start(self.fixed, job, 'valor fixo')
-        self.start(self.fixed, fixed='250')
-        self.assertIn('já estava recebido', self.close(payment_date=AFTER))
+        self.start(self.fixed, fixed='300')
+        self.assertIn('recebido em 08/12', self.close(payment_date=AFTER))
         self.assertEqual(self.ledger(), [('Central Fixa', 'received', 25000, DUE, PAID)])
         state = self.store.snapshot()
         self.assertEqual((state['received_cents'], state['pending_cents']), (25000, 0))
@@ -169,58 +181,52 @@ class ValuesTest(Base):
         self.assertEqual([self.job(j)['pay_mode'] for j in (old_before, old_day, new_after)], ['fixed', 'fixed', 'hourly'])
         rows = [('Central Fixa', 'scheduled', 20000, DUE, None), ('Central Fixa', 'scheduled', 25000, DUE, None)]
         self.assertEqual(self.ledger(), rows)
-        # No dia do trabalho de R$ 200 já lançado, um turno por hora não troca o valor: o servidor recusa e nada muda.
+        # No dia do trabalho de R$ 200 já lançado, o turno por hora pergunta; "Sim" mantém os R$ 200 (nada de horas por cima).
         self.clock.return_value = WORK
         self.refused_start(self.fixed, old_day, 'valor fixo')
         self.start(self.fixed)
-        with self.assertRaisesRegex(ValueError, r'Central Fixa tem neste dia um trabalho lançado com valor fixo \(R\$ 200,00\), e este turno é por hora\. .*Nada foi alterado\.'):
-            self.close()
-        self.assertEqual(self.ledger(), rows)
-        self.assertIsNotNone(self.store.snapshot()['active_shift'])
-        # O trabalho novo, lançado depois da troca, segue por hora: no dia dele, o turno pela agenda vale. 5h × R$ 20 = R$ 100.
-        job = self.job(old_day)
-        self.store.command({'entity': 'agenda', 'action': 'cancel', 'id': job['id'], 'revision': job['revision'], 'request_key': 'nao-trabalhei'})
-        self.close(payment_date=DUE)
-        self.assertEqual(self.ledger(), [('Central Fixa', 'cancelled', 20000, DUE, None), ('Central Fixa', 'pending', 10000, DUE, None),
-                                         ('Central Fixa', 'scheduled', 25000, DUE, None)])
+        with self.assertRaisesRegex(ValueError, r'^Já existe R\$ 200,00 da Central Fixa para 10/12\. É o mesmo trabalho\?$'):
+            self.close(same_job=None)
+        self.close()
+        self.assertEqual(self.ledger(), [('Central Fixa', 'pending', 20000, DUE, None), ('Central Fixa', 'scheduled', 25000, DUE, None)])
+        # O trabalho novo, lançado depois da troca, segue por hora: no dia dele, o turno pela agenda lança 5h × R$ 20 = R$ 100.
         self.clock.return_value = AFTER
         self.start(self.fixed, new_after, day=AFTER)
         self.close(day=AFTER, payment_date=DUE)
         self.assertEqual(self.job(new_after)['state'], 'worked')
-        self.assertIn(('Central Fixa', 'scheduled', 25000, DUE, None), self.ledger(), 'o trabalho antigo de R$ 250 continua igual')
+        self.assertEqual(self.ledger(), [('Central Fixa', 'pending', 10000, DUE, None), ('Central Fixa', 'pending', 20000, DUE, None),
+                                         ('Central Fixa', 'scheduled', 25000, DUE, None)])
 
 
 class ServerRefusalsTest(Base):
-    """O servidor é a última barreira: cada recusa com mensagem clara, sem mudar nada."""
+    """O servidor é a última barreira: sem a resposta "É o mesmo trabalho?", nada é gravado; com ela, nada é sobrescrito."""
 
-    def test_fixed_value_of_a_reused_entry_changes_only_when_asked(self):
+    def test_reused_entry_keeps_value_and_another_job_gets_its_own(self):
         self.book(self.fixed, '250')
         self.clock.return_value = WORK
-        self.start(self.fixed, fixed='300')  # valor errado no início
-        with self.assertRaisesRegex(ValueError, r'O valor combinado deste turno \(R\$ 300,00\) é diferente do valor lançado para este trabalho \(R\$ 250,00\)\. .*Nada foi alterado\.'):
-            self.close()
+        self.start(self.fixed, fixed='300')
+        with self.assertRaisesRegex(ValueError, 'É o mesmo trabalho'):
+            self.close(same_job=None)
         self.assertEqual(self.ledger(), [('Central Fixa', 'scheduled', 25000, DUE, None)])
-        # Pedido explícito: o valor combinado informado ao encerrar vale.
-        self.close(agreed_amount='280')
-        self.assertEqual(self.ledger(), [('Central Fixa', 'pending', 28000, DUE, None)])
+        self.close(same_job=False, agreed_amount='280')  # "Não": trabalho novo, com o valor combinado informado
+        self.assertEqual(self.ledger(), [('Central Fixa', 'pending', 28000, WORK, None), ('Central Fixa', 'scheduled', 25000, DUE, None)])
 
     def test_forecast_of_a_reused_entry_changes_only_when_asked(self):
         self.book(self.fixed, '250')
         self.clock.return_value = WORK
         self.start(self.fixed, fixed='250')
-        self.close()
+        self.close(payment_date=AFTER)  # "Sim": a previsão do lançamento (15/12) fica
         self.assertEqual(self.ledger(), [('Central Fixa', 'pending', 25000, DUE, None)])
 
-    def test_entry_recorded_with_another_mode_is_not_reused(self):
-        # Lançamento manual por horas (condições gravadas: por hora) e depois o cliente vira valor fixo: o turno fixo não o reaproveita.
+    def test_entry_of_another_form_is_kept_on_the_same_job(self):
+        # Lançamento manual por horas (3 × R$ 30 = R$ 90) e depois o cliente vira valor fixo: o turno fixo do dia, "Sim", não troca nada.
         self.clock.return_value = WORK
         self.store.apply(self.store.proposal({'kind': 'scheduled', 'source': 'Bar Hora', 'workplace_id': self.hourly, 'hours': '3', 'amounts': ['90'],
                                               'date': DUE, 'work_date': WORK, 'label': 'Horas', 'income_category': 'freelance'}))
         self.store.edit_workplace({'request_key': 'troca', 'id': self.hourly, 'mode': 'fixed', 'amount': '100', 'expected': {'mode': 'hourly', 'amount_cents': 3000}})
         self.start(self.hourly, fixed='100')
-        with self.assertRaisesRegex(ValueError, 'lançado por hora'):
-            self.close()
-        self.assertEqual(self.ledger(), [('Bar Hora', 'scheduled', 9000, DUE, None)])
+        self.close()
+        self.assertEqual(self.ledger(), [('Bar Hora', 'pending', 9000, DUE, None)])
 
 
 class LegacyOpenShiftTest(Base):
@@ -268,26 +274,31 @@ class SecondReviewTest(Base):
                             'amount': '240', 'date': DUE, 'request_key': 'ganhos'})
         self.assertEqual(self.ledger(), [('Bar Hora', 'pending', 24000, DUE, None)])
 
-    def test_fixed_shift_with_commission_keeps_the_agreed_value_and_adds_the_commission(self):
-        # RT166 passa a valor fixo de R$ 200; trabalho lançado depois, de R$ 200. Comandas de R$ 330 ÷ 33 = R$ 10,00 de comissão:
-        # o encerramento sem valor informado fica R$ 200 + R$ 10 = R$ 210, sem recusa.
-        self.store.edit_workplace({'request_key': 'troca', 'id': 'rt166', 'mode': 'fixed', 'amount': '200', 'expected': {'mode': 'hourly', 'amount_cents': 2200}})
-        self.book('rt166', '200')
-        self.clock.return_value = WORK
-        self.start('rt166', fixed='200')
-        self.store.apply(self.store.proposal({'kind': 'tickets', 'amounts': ['330'], 'date': WORK}))
-        self.close()
-        self.assertEqual(self.ledger(), [('RT166', 'pending', 21000, DUE, None)])
+    def test_fixed_shift_with_commission_on_the_same_job_keeps_the_booked_value(self):
+        # RT166 passa a valor fixo de R$ 200; trabalho lançado depois, de R$ 200. "Sim" mantém os R$ 200; "Não" lança R$ 200 + 330 ÷ 33.
+        for same_job, rows in ((True, [('RT166', 'pending', 20000, DUE, None)]), (False, [('RT166', 'pending', 21000, WORK, None), ('RT166', 'scheduled', 20000, DUE, None)])):
+            with self.subTest(same_job=same_job):
+                self.setUp()
+                self.store.edit_workplace({'request_key': 'troca', 'id': 'rt166', 'mode': 'fixed', 'amount': '200', 'expected': {'mode': 'hourly', 'amount_cents': 2200}})
+                self.book('rt166', '200')
+                self.clock.return_value = WORK
+                self.start('rt166', fixed='200')
+                self.store.apply(self.store.proposal({'kind': 'tickets', 'amounts': ['330'], 'date': WORK}))
+                self.close(same_job=same_job)
+                self.assertEqual(self.ledger(), rows)
 
-    def test_registering_again_a_fixed_job_paid_before_does_not_mention_the_shift(self):
+    def test_registering_again_a_fixed_job_paid_before_asks_first(self):
         job = self.book(self.fixed, '250')
         self.clock.return_value = PAID
         entry = next(r for r in self.store.snapshot()['ledger'])
         self.store.command({'action': 'receive', 'id': entry['id'], 'revision': entry['revision'], 'date': PAID, 'request_key': 'receber'})
         self.assertTrue(self.job(job)['awaiting_shift'])
-        with self.assertRaisesRegex(ValueError, r'^Este trabalho já foi pago antes \(R\$ 250,00 em 08/12/2026\) e já está registrado; trabalho de valor fixo não tem turno\. Nenhum lançamento novo foi criado\.$'):
-            self.store.apply(self.store.proposal({'kind': 'pending', 'source': 'Central Fixa', 'amounts': ['250'], 'date': DUE, 'work_date': WORK,
-                                                  'label': 'De novo', 'income_category': 'freelance'}))
+        card = self.store.proposal({'kind': 'pending', 'source': 'Central Fixa', 'amounts': ['250'], 'date': DUE, 'work_date': WORK,
+                                    'label': 'De novo', 'income_category': 'freelance'})
+        with self.assertRaisesRegex(ValueError, r'^Já existe R\$ 250,00 da Central Fixa para 10/12\. É o mesmo trabalho\?$'):
+            self.store.apply(card)
+        self.assertIn('nada novo foi lançado', self.store.apply(card, same_job=True))
+        self.assertEqual(self.ledger(), [('Central Fixa', 'received', 25000, DUE, PAID)])
 
 
 class AtomicChangeTest(Base):
@@ -389,8 +400,9 @@ class RegisteredThenShiftTest(Base):
                 if order == 'ganhos primeiro':
                     self.register(job)
                     self.start(place, fixed='200' if mode == 'fixed' else None)
-                    message = self.close(payment_date=DUE)
-                    self.assertIn('nenhum outro foi criado', message)
+                    with self.assertRaisesRegex(ValueError, 'É o mesmo trabalho'):
+                        self.close(payment_date=DUE, same_job=None)
+                    self.assertIn('nada novo foi lançado', self.close(payment_date=DUE))
                 else:
                     self.start(place, fixed='200' if mode == 'fixed' else None)
                     self.close(payment_date=DUE)
@@ -401,15 +413,18 @@ class RegisteredThenShiftTest(Base):
                 state = self.store.snapshot()
                 self.assertEqual((state['pending_cents'], state['monthly_pending_cents']), (cents, cents))
 
-    def test_registered_fixed_job_and_a_shift_with_another_value_is_refused(self):
-        self.store.edit_workplace({'request_key': 'fixo-200', 'id': self.fixed, 'mode': 'fixed', 'amount': '200', 'expected': {'mode': 'fixed', 'amount_cents': 25000}})
-        job = self.book(self.fixed)
-        self.clock.return_value = WORK
-        self.register(job, '200')
-        self.start(self.fixed, fixed='300')
-        with self.assertRaisesRegex(ValueError, r'O valor combinado deste turno \(R\$ 300,00\) é diferente do valor lançado para este trabalho \(R\$ 200,00\)'):
-            self.close()
-        self.assertEqual(self.ledger(), [('Central Fixa', 'pending', 20000, DUE, None)])
+    def test_registered_job_and_a_shift_with_another_value(self):
+        # Registrado pela agenda: R$ 200. Turno fixo de R$ 300 no mesmo dia: "Sim" mantém os R$ 200; "Não" lança mais R$ 300.
+        for same_job, rows in ((True, [('Central Fixa', 'pending', 20000, DUE, None)]), (False, [('Central Fixa', 'pending', 20000, DUE, None), ('Central Fixa', 'pending', 30000, WORK, None)])):
+            with self.subTest(same_job=same_job):
+                self.setUp()
+                self.store.edit_workplace({'request_key': 'fixo-200', 'id': self.fixed, 'mode': 'fixed', 'amount': '200', 'expected': {'mode': 'fixed', 'amount_cents': 25000}})
+                job = self.book(self.fixed)
+                self.clock.return_value = WORK
+                self.register(job, '200')
+                self.start(self.fixed, fixed='300')
+                self.close(same_job=same_job)
+                self.assertEqual(self.ledger(), rows)
 
 
 class ThirdReviewTest(Base):
@@ -418,17 +433,20 @@ class ThirdReviewTest(Base):
     def place(self, ident):
         return next((p['mode'], p['amount_cents']) for p in self.store.snapshot()['workplaces'] if p['id'] == ident)
 
-    def test_second_shift_with_another_value_does_not_overwrite_the_registered_job(self):
-        # Manhã registrada pela agenda: 10h às 15h × R$ 30 = R$ 150. Turno à noite, 2h = R$ 60: recusado, os R$ 150 ficam.
+    def test_second_shift_of_the_day_asks_and_never_overwrites(self):
+        # Manhã registrada pela agenda: 10h às 15h × R$ 30 = R$ 150. Turno à noite, 2h = R$ 60: pergunta; "Não" lança os R$ 60 à parte.
         job = self.book(self.hourly)
         self.clock.return_value = WORK
         current = self.job(job)
         self.store.command({'entity': 'agenda', 'action': 'complete', 'id': job, 'revision': current['revision'], 'start_time': '10:00', 'end_time': '15:00',
                             'date': DUE, 'request_key': 'ganhos'})
         self.store.apply(self.store.proposal({'kind': 'start', 'date': WORK, 'start_time': '16:00', 'workplace_id': self.hourly}))
-        with self.assertRaisesRegex(ValueError, r'^Bar Hora já tem um trabalho registrado neste dia \(R\$ 150,00, .*\), e este turno dá R\$ 60,00\. Para não contar duas vezes, nada foi gravado'):
-            self.store.apply(self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '18:00'}))
+        card = self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '18:00'})
+        with self.assertRaisesRegex(ValueError, r'^Já existe R\$ 150,00 da Bar Hora para 10/12\. É o mesmo trabalho\?$'):
+            self.store.apply(card)
         self.assertEqual(self.ledger(), [('Bar Hora', 'pending', 15000, DUE, None)])
+        self.store.apply(card, same_job=False)
+        self.assertEqual(self.ledger(), [('Bar Hora', 'pending', 6000, WORK, None), ('Bar Hora', 'pending', 15000, DUE, None)])
 
     def test_undo_of_a_booking_with_a_change_also_undoes_the_change(self):
         event = self.store.command({'entity': 'agenda', 'action': 'create', 'request_key': 'agendar-troca', 'state': 'confirmed', 'workplace_id': self.fixed,
@@ -461,3 +479,143 @@ class ThirdReviewTest(Base):
         self.assertNotIn('workplace_change', edited)
         self.store.apply(card)
         self.assertEqual((self.place(self.fixed), self.ledger()), (('fixed', 25000), [('Bar Hora', 'pending', 6000, DUE, None)]))
+
+
+class Issue58VariantsTest(Base):
+    """Issue #58: as cinco variantes da auditoria. Nada conta duas vezes sem a resposta do dono; somas conferidas à mão."""
+
+    def entry(self, kind, amount, work=WORK, date=None, place='Central Fixa', **answer):
+        card = self.store.proposal({'kind': kind, 'source': place, 'amounts': [amount], 'date': date or (WORK if kind == 'payment' else DUE),
+                                    'work_date': work, 'label': 'Lançamento fictício', 'income_category': 'freelance'})
+        return self.store.apply(card, **answer)
+
+    def totals(self):
+        state = self.store.snapshot()
+        return state['received_cents'], state['pending_cents']
+
+    def test_1_early_payment_without_agenda_then_the_shift(self):
+        # Pago antes (R$ 200, sem agenda) e o turno do dia: "Sim" fica R$ 200 recebidos; "Não" soma mais R$ 250 a receber.
+        for same_job, totals in ((True, (20000, 0)), (False, (20000, 25000))):
+            with self.subTest(same_job=same_job):
+                self.setUp()
+                self.clock.return_value = PAID
+                self.entry('payment', '200', date=PAID)
+                self.clock.return_value = WORK
+                self.start(self.fixed, fixed='250')
+                with self.assertRaisesRegex(ValueError, r'^Já existe R\$ 200,00 da Central Fixa para 10/12\. É o mesmo trabalho\?$'):
+                    self.close(same_job=None)
+                self.close(same_job=same_job)
+                self.assertEqual(self.totals(), totals)
+
+    def test_2_received_after_the_day_then_a_retroactive_shift(self):
+        self.clock.return_value = AFTER
+        self.entry('payment', '200', date=AFTER)
+        self.start(self.fixed, day=WORK, fixed='200')
+        self.close(day=WORK)  # "Sim": o recebido de 11/12 fica, o turno só ganha o vínculo
+        self.assertEqual(self.ledger(), [('Central Fixa', 'received', 20000, None, AFTER)])
+        self.assertEqual(self.totals(), (20000, 0))
+
+    def test_3_shift_closed_then_the_same_job_in_the_form(self):
+        # Turno fixo encerrado (R$ 200 a receber) e o mesmo trabalho pelo formulário: Já recebi, A receber ou Programado.
+        for kind in ('payment', 'pending', 'scheduled'):
+            with self.subTest(kind=kind):
+                self.setUp()
+                self.clock.return_value = WORK
+                self.start(self.fixed, fixed='200')
+                self.close(payment_date=DUE)
+                with self.assertRaisesRegex(ValueError, r'^Já existe R\$ 200,00 da Central Fixa para 10/12\. É o mesmo trabalho\?$'):
+                    self.entry(kind, '200')
+                self.assertIn('nada novo foi lançado', self.entry(kind, '200', same_job=True))
+                self.assertEqual(self.totals(), (0, 20000))
+                self.entry(kind, '90', same_job=False)  # outro trabalho do dia
+                self.assertEqual(self.totals(), (9000, 20000) if kind == 'payment' else (0, 29000))
+
+    def test_4_register_earnings_with_the_linked_shift_still_open(self):
+        job = self.book(self.hourly)
+        self.clock.return_value = WORK
+        self.start(self.hourly, job)
+        current = self.job(job)
+        with self.assertRaisesRegex(ValueError, r'^O turno deste trabalho ainda está aberto\. Encerre o turno: o encerramento registra o trabalho\. Nada foi lançado\.$'):
+            self.store.command({'entity': 'agenda', 'action': 'complete', 'id': job, 'revision': current['revision'], 'start_time': '10:00',
+                                'end_time': '15:00', 'date': DUE, 'request_key': 'ganhos'})
+        self.close(payment_date=DUE)  # 5h × R$ 30 = R$ 150, um lançamento só
+        self.assertEqual(self.ledger(), [('Bar Hora', 'pending', 15000, DUE, None)])
+
+    def test_5_agenda_paid_after_the_day_explains_and_asks(self):
+        job = self.book(self.hourly, '180')
+        self.clock.return_value = AFTER
+        entry = next(r for r in self.store.snapshot()['ledger'])
+        self.store.command({'action': 'receive', 'id': entry['id'], 'revision': entry['revision'], 'date': AFTER, 'request_key': 'receber'})
+        self.assertEqual(self.job(job)['state'], 'worked')
+        self.clock.return_value = WORK
+        with self.assertRaisesRegex(ValueError, r'^Este trabalho já está registrado \(R\$ 180,00, recebido\)\. Para registrar o horário, inicie o turno pelo botão geral'):
+            self.start(self.hourly, job)
+        self.start(self.hourly)
+        with self.assertRaisesRegex(ValueError, 'É o mesmo trabalho'):
+            self.close(same_job=None)
+        self.close()
+        self.assertEqual(self.ledger(), [('Bar Hora', 'received', 18000, DUE, AFTER)])
+
+    def test_hourly_close_keeps_the_forecast_of_the_reused_entry(self):
+        self.book(self.hourly, '180')
+        self.clock.return_value = WORK
+        self.start(self.hourly)
+        self.close(payment_date=WORK)  # a tela mandaria hoje; "Sim" mantém a previsão (15/12) e o valor (R$ 180)
+        self.assertEqual(self.ledger(), [('Bar Hora', 'pending', 18000, DUE, None)])
+
+
+class UndoCloseTest(Base):
+    """Desfazer o encerramento volta exatamente ao estado anterior: turno aberto, lançamento, agenda e vínculo."""
+
+    def tables(self):
+        exported = self.store.export()['tables']
+        return {name: exported[name] for name in ('ledger', 'agenda', 'job_dates', 'shift_agenda')}
+
+    def undo_last_close(self):
+        event = next(e for e in self.store.export()['tables']['action_events'] if e['entity'] == 'shift' and not e['undone'])
+        return self.store.command({'action': 'undo', 'event_id': event['id'], 'request_key': self.key('desfazer')})
+
+    def effective(self):
+        return [(r['status'], r['amount_cents'], r['due_on'], bool(r['shift_id'])) for r in self.store.snapshot()['ledger']]
+
+    def test_undo_of_a_close_that_created_the_entry(self):
+        job = self.book(self.hourly)
+        self.clock.return_value = WORK
+        self.start(self.hourly, job)
+        before = (self.store.snapshot()['active_shift']['id'], self.job(job)['state'])
+        self.close(payment_date=DUE)
+        self.assertEqual((self.effective(), self.job(job)['state']), ([('pending', 15000, DUE, True)], 'worked'))
+        self.undo_last_close()
+        state = self.store.snapshot()
+        self.assertEqual((state['active_shift']['id'], self.job(job)['state']), before)
+        self.assertEqual(self.effective(), [('cancelled', 15000, DUE, False)])  # sai das metas; fica só no histórico
+        self.assertEqual((state['received_cents'], state['pending_cents']), (0, 0))
+        # Encerrar de novo não duplica: um lançamento ativo, o da agenda.
+        self.close(payment_date=DUE)
+        self.assertEqual(sorted(self.effective()), [('cancelled', 15000, DUE, False), ('pending', 15000, DUE, True)])
+        self.assertEqual(self.store.snapshot()['pending_cents'], 15000)
+
+    def test_undo_of_a_close_on_the_same_job(self):
+        job = self.book(self.fixed, '250')
+        self.clock.return_value = WORK
+        self.start(self.fixed, fixed='250')
+        shift = self.store.snapshot()['active_shift']['id']
+        before = self.tables()
+        self.close()
+        self.assertEqual(self.effective(), [('pending', 25000, DUE, True)])
+        self.undo_last_close()
+        self.assertEqual(self.effective(), [('scheduled', 25000, DUE, False)])
+        after = self.tables()
+        self.assertEqual([(r['id'], json_state(r)) for r in after['agenda']], [(r['id'], json_state(r)) for r in before['agenda']])
+        self.assertEqual(self.store.snapshot()['active_shift']['id'], shift)
+        self.assertEqual(self.job(job)['state'], 'confirmed')
+        # Algo mudou depois do encerramento: o desfazer é recusado.
+        self.close()
+        entry = next(r for r in self.store.snapshot()['ledger'])
+        self.store.command({'action': 'edit', 'id': entry['id'], 'revision': entry['revision'], 'amount': '260', 'request_key': 'editar'})
+        with self.assertRaisesRegex(ValueError, 'mudou depois do encerramento'):
+            self.undo_last_close()
+
+
+def json_state(row):
+    return json.loads(row['payload'])['state']

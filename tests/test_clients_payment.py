@@ -36,8 +36,8 @@ class ClientCase(unittest.TestCase):
             db.execute('INSERT INTO workplaces(id,name,mode,amount_cents,commission_divisor,category) VALUES(?,?,?,?,NULL,?)', (ident, name, mode, cents, category))
         return ident
 
-    def act(self, **payload):
-        return self.store.apply(self.store.proposal(payload))
+    def act(self, same_job=None, entry=None, **payload):
+        return self.store.apply(self.store.proposal(payload), same_job=same_job, same_job_entry=entry)
 
     def ledger(self, day=DAY):
         return self.store.snapshot(day)['ledger']
@@ -86,20 +86,25 @@ class CounterByClientTest(ClientCase):
         self.act(kind='scheduled', income_category='project', workplace_id=project, source='Cliente Exemplo', hours='3:30', date='2026-12-20', work_date=DAY, label='Etapa 1')
         booked = self.ledger()[0]
         self.act(kind='start', date=DAY, start_time='08:00', workplace_id=project)
-        closed = self.act(kind='close', date=DAY, end_time='12:00')
-        self.assertIn('O lançamento que já existia para este trabalho foi atualizado; nenhum outro foi criado.', closed)
+        # Issue #58: o mesmo cliente e dia já tem um lançamento (3h30 × R$ 80 = R$ 280). Sem resposta, nada muda; "Sim" liga o contador a
+        # ele e mantém valor, previsão e descrição; o programado passa a "a receber".
+        before = self.financial()
+        with self.assertRaisesRegex(ValueError, r'^Já existe R\$ 280,00 da Cliente Exemplo para 10/12\. É o mesmo trabalho\?$'):
+            self.act(kind='close', date=DAY, end_time='12:00')
+        self.assertEqual(self.financial(), before)
+        closed = self.store.apply(next(p['id'] for p in self.store.snapshot(DAY)['pending_proposals'] if p['kind'] == 'close'), same_job=True)
+        self.assertIn('nada novo foi lançado', closed)
         state = self.store.snapshot(DAY)
-        self.assertEqual([(r['id'], r['label'], r['status'], r['amount_cents'], r['due_on'], r['income_category']) for r in state['ledger']],
-                         [(booked['id'], 'Horas de 10/12 — 4h00', 'pending', 32000, '2026-12-20', 'project')])
-        self.assertEqual(state['pending_cents'], 32000, 'o trabalho conta uma vez só na meta geral')
-        self.assertEqual({k: self.terms(booked['id'])[k] for k in ('mode', 'rate_cents', 'minutes')}, {'mode': 'hourly', 'rate_cents': 8000, 'minutes': 240})
-        # Outro dia, dois lançamentos de valores diferentes e nenhum igual ao fechamento: recusa, sem gravar nada.
+        self.assertEqual([(r['id'], r['label'], r['status'], r['amount_cents'], r['due_on'], r['income_category'], bool(r['shift_id'])) for r in state['ledger']],
+                         [(booked['id'], 'Etapa 1', 'pending', 28000, '2026-12-20', 'project', True)])
+        self.assertEqual(state['pending_cents'], 28000, 'o trabalho conta uma vez só na meta geral')
+        # Outro dia, dois lançamentos: "Sim" precisa dizer qual; sem isso, a pergunta volta e nada é gravado.
         for value in ('100', '150'):
-            self.act(kind='pending', income_category='project', workplace_id=project, source='Cliente Exemplo', amounts=[value], date='2026-12-20', work_date='2026-12-11', label='x')
+            self.act(kind='pending', income_category='project', workplace_id=project, source='Cliente Exemplo', amounts=[value], date='2026-12-20', work_date='2026-12-11', label='x', same_job=False)
         self.act(kind='start', date='2026-12-11', start_time='08:00', workplace_id=project)
         before = self.financial()
-        with self.assertRaisesRegex(ValueError, 'Há mais de um lançamento deste local para este dia'):
-            self.act(kind='close', date='2026-12-11', end_time='09:00')
+        with self.assertRaisesRegex(ValueError, 'É o mesmo trabalho'):
+            self.act(kind='close', date='2026-12-11', end_time='09:00', same_job=True)
         self.assertEqual(self.financial(), before)
         # Lançamento de outro tipo não é reaproveitado.
         with self.store.connection() as db:
@@ -193,16 +198,16 @@ class ClientRegistrationTest(ClientCase):
         project = self.store.add_workplace({'name': 'Cliente Exemplo', 'category': 'project', 'mode': 'hourly', 'amount': '80'})
         self.act(kind='start', date=DAY, start_time='08:00', workplace_id=project)
         self.act(kind='close', date=DAY, end_time='10:00', payment_date=DAY)
-        self.act(kind='start', date=DAY, start_time='11:00', workplace_id=project)  # contador aberto antes da mudança
+        self.act(kind='start', date=DAY, start_time='11:00', workplace_id=project)  # contador aberto antes da mudança (outro trabalho do dia)
         before = self.financial()
         changed = self.store.edit_workplace({'id': project, 'mode': 'hourly', 'amount': '100', 'expected': {'mode': 'hourly', 'amount_cents': 8000}, 'request_key': 'muda-1'})
         self.assertEqual(changed, {'changed': True})
         self.assertEqual(self.financial(), before, 'lançamentos, condições e contador aberto ficam com o valor da época')
         self.assertEqual(self.store.snapshot(DAY)['active_shift']['rate_cents'], 8000)
-        self.act(kind='close', date=DAY, end_time='12:00', payment_date=DAY)
+        self.act(kind='close', date=DAY, end_time='12:00', payment_date=DAY, same_job=False)
         self.assertEqual(self.ledger()[0]['amount_cents'], 8000, 'o contador aberto antes da mudança fecha com R$ 80/h')
         self.act(kind='start', date=DAY, start_time='13:00', workplace_id=project)
-        self.act(kind='close', date=DAY, end_time='14:00', payment_date=DAY)
+        self.act(kind='close', date=DAY, end_time='14:00', payment_date=DAY, same_job=False)
         self.assertEqual(self.ledger()[0]['amount_cents'], 10000, 'o contador novo usa R$ 100/h')
         # Repetir o mesmo pedido não muda nada; a mesma chave com outros dados é recusada; dado desatualizado é recusado.
         self.assertEqual(self.store.edit_workplace({'id': project, 'mode': 'hourly', 'amount': '100', 'expected': {'mode': 'hourly', 'amount_cents': 8000}, 'request_key': 'muda-1'}),

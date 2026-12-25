@@ -58,6 +58,14 @@ class ShiftMessagesTest(Scenario):
         message = self.start(linked=True)
         self.assertEqual(message, 'Chegada na Buffet fictício registrada às 10:00. Valor combinado: R$ 200,00.')
         self.assertNotIn('estimativa', message.lower())
+        message = self.close()  # o trabalho agendado é o mesmo: valor e previsão ficam
+        self.assertEqual(message, 'Turno encerrado e ligado ao trabalho que já existia: R$ 200,00 da Buffet fictício, a receber, previsto para 10/12. '
+                                  'Valor, data prevista e situação ficaram iguais; nada novo foi lançado.')
+        # Sem lançamento no dia, o turno fixo lança o valor combinado.
+        self.restart()
+        job = self.job()
+        self.store.command({'entity': 'agenda', 'action': 'cancel', 'id': job['id'], 'revision': job['revision'], 'request_key': 'sem-agenda'})
+        self.start(linked=False)
         message = self.close()
         self.assertTrue(message.startswith('Saída registrada: R$ 200,00 pelo valor combinado a receber.'), message)
         self.assertNotIn('comissão', message)
@@ -85,7 +93,7 @@ class ReviewFindingsTest(Scenario):
     def test_closing_without_a_forecast_keeps_the_due_date_of_the_reused_entry(self):
         # ALTO 2: sem previsão informada, o lançamento reaproveitado continua com a data prevista dele, não a de hoje.
         self.start(linked=False)
-        self.store.apply(self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '15:00'}))
+        self.store.apply(self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '15:00'}), same_job=True)
         state = self.store.snapshot()
         self.assertEqual([(r['status'], r['amount_cents'], r['due_on']) for r in state['ledger']], [('pending', 20000, DUE)])
         self.assertEqual(state['due'], [])
@@ -101,12 +109,14 @@ class ReviewFindingsTest(Scenario):
         with self.assertRaisesRegex(ValueError, 'valor fixo'):
             self.store.apply(self.store.proposal({'kind': 'start', 'date': WORK, 'start_time': '10:00', 'workplace_id': self.place, 'agenda_id': self.job_id}))
         self.store.apply(self.store.proposal({'kind': 'start', 'date': WORK, 'start_time': '10:00', 'workplace_id': self.place}))
-        with self.assertRaisesRegex(ValueError, 'lançado com valor fixo'):
-            self.close()
+        # Issue #58: o turno por hora do mesmo dia pergunta; "Sim" mantém os R$ 200 (as horas não entram por cima).
+        with self.assertRaisesRegex(ValueError, 'É o mesmo trabalho'):
+            self.close(same_job=None)
+        self.close()
         state = self.store.snapshot()
-        self.assertEqual([(r['id'], r['status'], r['amount_cents'], r['due_on']) for r in state['ledger']], [(entry['id'], 'scheduled', 20000, DUE)])
+        self.assertEqual([(r['id'], r['status'], r['amount_cents'], r['due_on']) for r in state['ledger']], [(entry['id'], 'pending', 20000, DUE)])
         job = self.job()
-        self.assertEqual((job['state'], job['entry_id'], job['pay_mode']), ('confirmed', entry['id'], 'fixed'))
+        self.assertEqual((job['state'], job['entry_id'], job['pay_mode']), ('worked', entry['id'], 'fixed'))
         # Um trabalho novo, lançado depois da troca, já segue a forma nova.
         other = self.book('depois-da-troca', day='2026-12-06')
         self.assertEqual(self.job(other)['pay_mode'], 'hourly')
@@ -119,7 +129,7 @@ class ReviewFindingsTest(Scenario):
         with self.store.connection() as db:
             db.execute('INSERT INTO shift_agenda VALUES(?,?)', (shift['id'], self.job_id))
         self.assertEqual(self.store.snapshot()['active_shift']['agenda_id'], self.job_id)
-        self.store.apply(self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '15:00'}))
+        self.store.apply(self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '15:00'}), same_job=True)
         state = self.store.snapshot()
         self.assertEqual([(r['status'], r['amount_cents'], r['due_on'], bool(r['shift_id'])) for r in state['ledger']], [('pending', 20000, DUE, True)])
         self.assertEqual(self.job()['state'], 'worked')

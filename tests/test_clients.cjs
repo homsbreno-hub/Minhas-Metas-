@@ -258,3 +258,31 @@ test('revisao #45: trocar o cliente no Agendar freelance nao apaga o valor combi
  select.value='b1';ui.run('updateAgendaPay(true)');  // por hora não tem valor fechado
  assert.equal(ui.elements['agenda-amount'].value,'');
 });
+test('issue #58: pergunta "E o mesmo trabalho?" reenvia o mesmo pedido com a resposta; Voltar nao grava nada',async()=>{
+ const ui=screen(clientState());
+ ui.run(`var sent=[];var answer=true;apiOnce=async(path,data)=>{sent.push([path,JSON.parse(JSON.stringify(data))]);
+  if(!('same_job' in data)){const e=Error('Já existe R$ 200,00 da Buffet Teste para 10/12. É o mesmo trabalho?');e.status=400;e.question={entry_id:'e1',amount_cents:20000,source:'Buffet Teste',status:'pending',due_on:'2026-12-15',situation:'a receber'};throw e;}
+  return {message:'ok'};};askSameJob=async()=>answer;`);
+ for(const [value,expected] of [[true,true],[false,false]]){
+  ui.run('sent.length=0;answer='+value);
+  const result=await ui.run("api('/api/apply',{id:'cartao',revision:0})");
+  assert.equal(result.message,'ok');
+  assert.deepEqual(JSON.parse(JSON.stringify(ui.run('sent'))),[['/api/apply',{id:'cartao',revision:0}],['/api/apply',{id:'cartao',revision:0,same_job:expected,same_job_entry:'e1'}]]);
+ }
+ ui.run('sent.length=0;answer=null');
+ await assert.rejects(ui.run("api('/api/action',{action:'complete',id:'j1'})"),/Nada foi gravado/);
+ assert.equal(ui.run('sent.length'),1,'Voltar não reenvia');
+});
+test('issue #58: recusa do servidor na central mostra a mensagem real, sem "precisa de conferencia"',async()=>{
+ const ui=screen(clientState());
+ ui.run(`var avisos=[];toast=(m,e)=>avisos.push([m,!!e]);api=async(path)=>{if(path==='/api/state')return state;const e=Error('Informe a previsão de recebimento do valor combinado.');e.status=400;throw e;};$('central-error').hidden=true;$('central-dialog').open=true;`);
+ await ui.run("centralCommand({entity:'agenda',action:'create',state:'confirmed',workplace_id:'b2',date:'2026-12-12',amount:'200'})");
+ assert.deepEqual(JSON.parse(JSON.stringify(ui.run('avisos'))),[['Informe a previsão de recebimento do valor combinado.',true]]);
+ assert.equal(ui.elements['central-error'].hidden,true);
+ assert.equal(ui.elements['central-preview'].textContent,'Informe a previsão de recebimento do valor combinado.');
+ // Falha de conexão continua com o aviso de conferência.
+ ui.run(`avisos.length=0;api=async(path)=>{if(path==='/api/state')return state;throw Error('Não foi possível confirmar o envio.');};`);
+ await ui.run("centralCommand({entity:'agenda',action:'create',state:'confirmed',workplace_id:'b2',date:'2026-12-12'})");
+ assert.equal(ui.elements['central-error'].hidden,false);
+ assert.match(ui.run('avisos')[0][0],/precisa de conferência/);
+});

@@ -65,9 +65,9 @@ function screen(state){
  return {elements,run:code=>vm.runInContext(code,context),buttons:id=>flat(elements[id]).filter(n=>n.tag==='button'),texts:id=>flat(elements[id]).map(n=>n.textContent).filter(Boolean)};
 }
 
-test('no dia, a tela sugere o trabalho por hora ja pago e envia o vinculo',()=>{
+test('pela agenda, o turno do trabalho por hora ja pago vem com ele e envia o vinculo',()=>{
  const ui=screen(baseState([hourlyPaidJob()]));
- ui.run('openProductShift()');
+ ui.run("selectedAgendaId='agenda-paga-hora';openProductShift(true)");
  assert.equal(ui.elements['shift-place'].value,'bar-ficticio');
  assert.equal(ui.elements['shift-dialog'].open,true);
  assert.match(ui.elements['shift-rule'].textContent,/já foi pago/);
@@ -349,4 +349,19 @@ test('revisao #45: trabalho do dia sem lancamento nao esconde o lancamento do me
  ui.run('openProductShift()');
  assert.deepEqual([ui.elements['shift-payment-date'].value,ui.elements['shift-agreed'].value],['2027-01-10','200,00']);
  assert.equal(ui.run('shiftPayload()').agreed_amount,'200,00');
+});
+test('issue #58: o botao geral do turno nao escolhe trabalho sozinho; o vinculo so vale no local e na data do trabalho',()=>{
+ // Botão geral: nada vem escolhido, qualquer cliente e data; o encerramento pergunta se é o mesmo trabalho.
+ let ui=screen(baseState([hourlyPaidJob()]));
+ ui.run("selectedAgendaId='agenda-paga-hora';openProductShift()");
+ assert.equal(ui.run('selectedAgendaId'),null);
+ assert.equal('agenda_id' in ui.run('shiftPayload()'),false);
+ // Pela agenda, trocar o cliente ou a data faz um turno avulso, sem o vínculo.
+ ui=screen(baseState([hourlyPaidJob()]));
+ ui.run("selectedAgendaId='agenda-paga-hora';openProductShift(true)");
+ assert.equal(ui.run('shiftPayload()').agenda_id,'agenda-paga-hora');
+ ui.elements['shift-place'].value=place.id;
+ assert.equal('agenda_id' in ui.run('shiftPayload()'),false);
+ ui.elements['shift-place'].value='bar-ficticio';ui.elements['shift-date'].value='2026-12-06';
+ assert.equal('agenda_id' in ui.run('shiftPayload()'),false);
 });

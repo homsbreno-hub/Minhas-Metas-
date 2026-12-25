@@ -284,7 +284,8 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(a, dict): raise ValueError("Envio inválido.")
             self.route_post(urlsplit(self.path).path, a)
         except (ValueError, KeyError, TypeError) as error:
-            self.respond({"error": str(error)[:300]}, 400)
+            # Pergunta "É o mesmo trabalho?" (issue #58): a tela mostra e reenvia com same_job.
+            self.respond({"error": str(error)[:300], **({"question": error.question} if getattr(error, "question", None) else {})}, 400)
         except sqlite3.IntegrityError:
             self.respond({"error": "Esse lançamento já existe ou conflita com um registro. Confira antes de repetir."}, 409)
         except Exception:
@@ -364,7 +365,7 @@ class Handler(BaseHTTPRequestHandler):
             with store.connection() as db:
                 version=db.execute('SELECT revision FROM proposal_versions WHERE proposal_id=?',(a['id'],)).fetchone()
             if version and version['revision'] and 'revision' not in a: raise ValueError('Esta proposta foi revisada. Atualize e confira antes de confirmar.')
-            message = store.apply(a["id"], a.get("amounts"),a.get('revision'))
+            message = store.apply(a["id"], a.get("amounts"),a.get('revision'),same_job=a.get('same_job'),same_job_entry=a.get('same_job_entry'))
             with store.connection() as db:
                 event = db.execute("SELECT id,undo_until FROM action_events WHERE request_key=?", (a["id"],)).fetchone()
             return self.respond({"message":message, "state":store.snapshot(), **({"event_id":event["id"],"undo_until":event["undo_until"]} if event else {})})

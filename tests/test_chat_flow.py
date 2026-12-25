@@ -45,11 +45,11 @@ class StoreCase(unittest.TestCase):
         self.store = Store(self.tmp.name, copy.deepcopy(CONFIG))
         self.store.add_workplace({'name': 'Bar Exemplo', 'mode': 'fixed', 'amount': '100'})
 
-    def add(self, kind, source, amount, day, category='freelance', work=None):
+    def add(self, kind, source, amount, day, category='freelance', work=None, same_job=None):
         payload = {'kind': kind, 'source': source, 'amounts': [amount], 'date': day, 'label': 'Registro fictício', 'income_category': category}
         if work:
             payload['work_date'] = work
-        self.store.apply(self.store.proposal(payload))
+        self.store.apply(self.store.proposal(payload), same_job=same_job)
         return self.store.snapshot()['ledger'][0]
 
     def entry(self, ident):
@@ -473,14 +473,15 @@ class AgendaLinkTest(StoreCase):
                             'date': '2026-12-20', **extra})
         return self.store.snapshot()['schedule'][0]
 
-    def test_proposal_for_a_job_already_scheduled_on_the_agenda_is_refused_and_nothing_changes(self):
+    def test_proposal_for_a_job_already_scheduled_on_the_agenda_asks_and_nothing_changes(self):
         job = self.job(amount='200', payment_date='2026-12-30')
         before = self.tables()
         for kind, day in (('pending', '2026-12-30'), ('payment', '2026-12-22')):
             with self.subTest(kind=kind):
                 ident = self.store.proposal({'kind': kind, 'source': 'Bar Exemplo', 'amounts': ['200'], 'date': day, 'work_date': '2026-12-20',
                                              'label': 'Registro fictício', 'income_category': 'freelance'})
-                with self.assertRaisesRegex(ValueError, 'Este trabalho já está agendado nesta data'):
+                # Issue #58: o agendado da agenda é do mesmo cliente e dia: a pergunta volta e nada é gravado sem a resposta.
+                with self.assertRaisesRegex(ValueError, r'^Já existe R\$ 200,00 da Bar Exemplo para 20/12\. É o mesmo trabalho\?$'):
                     self.store.apply(ident)
                 self.assertEqual(self.tables(), before)
         state = self.store.snapshot()
@@ -498,7 +499,7 @@ class AgendaLinkTest(StoreCase):
         self.assertEqual((job['state'], job['entry_id']), ('worked', second['id']))  # a agenda acompanha o lançamento válido
         self.assertEqual({r['id']: r['status'] for r in self.store.snapshot()['ledger']}, {first['id']: 'cancelled', second['id']: 'pending'})
         # Outro lançamento no mesmo dia (segundo turno, pelo formulário) não rouba o vínculo do lançamento ativo.
-        self.add('pending', 'Bar Exemplo', '99', '2027-01-05', work='2026-12-20')
+        self.add('pending', 'Bar Exemplo', '99', '2027-01-05', work='2026-12-20', same_job=False)  # "Não": outro trabalho do dia
         self.assertEqual(self.store.snapshot()['schedule'][0]['entry_id'], second['id'])
 
     def test_snapshot_tells_the_last_action_of_each_entry(self):

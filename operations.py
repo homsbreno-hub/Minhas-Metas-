@@ -137,6 +137,33 @@ class Operations:
                 return json.loads(first['before_json']).get('mode') or place['mode']
         return place['mode']
 
+    def _same_day_entries(self, db, source, work_on, exclude=(), category=None):
+        """Lançamentos ativos (recebidos, a receber ou programados) do mesmo cliente para o mesmo dia de trabalho, com ou sem agenda
+        e com ou sem turno. São os candidatos a "mesmo trabalho" (issue #58)."""
+        rows=db.execute("SELECT l.* FROM ledger l LEFT JOIN job_dates j ON j.entry_id=l.id LEFT JOIN shifts s ON s.id=l.shift_id WHERE j.work_on=? OR substr(s.started_at,1,10)=? ORDER BY l.created_at,l.id",(work_on,work_on)).fetchall()
+        found=[]
+        for raw in rows:
+            if raw['id'] in exclude or place_key(raw['source'])!=place_key(source): continue
+            row=self._effective_entry(db,raw)
+            if row['status']!='cancelled' and (category is None or row['income_category']==category): found.append(row)
+        return found
+
+    def _same_job(self, db, a, candidates, source, work_on):
+        """Decisão do dono (issue #58): com lançamento do mesmo cliente e dia, o novo registro precisa da resposta "É o mesmo trabalho?".
+
+        ``same_job`` true usa o lançamento existente (``same_job_entry`` diz qual); false registra um trabalho novo; sem resposta, a
+        pergunta volta para a tela e nada é gravado. Devolve o lançamento escolhido ou None (trabalho novo).
+        """
+        if not candidates: return None
+        answer=a.get('same_job')
+        if answer is False: return None
+        chosen=next((row for row in candidates if row['id']==a.get('same_job_entry')),None) if answer is True else None
+        if answer is True and chosen is None and len(candidates)==1: chosen=candidates[0]
+        if chosen is None:
+            from domain import SameJobQuestion
+            raise SameJobQuestion(candidates[0] if answer is None else next(iter(candidates)),source,work_on)
+        return chosen
+
     def _registered_without_shift(self, db, agenda_id, payload):
         """Agenda concluída pelo registro do trabalho ("Registrar ganhos" ou lançamento ligado), sem turno: o lançamento existe, não foi
         cancelado e não tem turno. Um turno do mesmo local e dia encerrado depois reaproveita esse lançamento (issue #45)."""
@@ -449,8 +476,20 @@ class Operations:
                     if closed and place['id']!='rt166': raise ActionValidationError('Comissão exclusiva da RT166.')
                     value=shift_amounts(minutes,place['amount_cents'],0,closed,commission_divisor(place['id'],before['date'],place['commission_divisor']))['total_cents']
                 else: value=money(a.get('amount'))
-                duplicate=db.execute("SELECT l.* FROM ledger l LEFT JOIN job_dates j ON j.entry_id=l.id LEFT JOIN shifts s ON s.id=l.shift_id WHERE l.source=? AND l.id!=? AND (j.work_on=? OR substr(s.started_at,1,10)=?)",(place['name'],before.get('entry_id',''),before['date'],before['date'])).fetchall()
-                if any(self._effective_entry(db,r)['status']!='cancelled' for r in duplicate): raise ActionValidationError('Já existe um lançamento deste local nesta data. Confira os registros antes de repetir o turno.')
+                # Turno deste trabalho ainda aberto: o encerramento é que registra o trabalho; registrar agora contaria duas vezes.
+                if db.execute("SELECT 1 FROM shift_agenda sa JOIN shifts s ON s.id=sa.shift_id WHERE sa.agenda_id=? AND s.status='open'",(row['id'],)).fetchone():
+                    raise ActionValidationError('O turno deste trabalho ainda está aberto. Encerre o turno: o encerramento registra o trabalho. Nada foi lançado.')
+                # Issue #58: lançamento do mesmo cliente e dia (fora o desta agenda) só com a resposta "é o mesmo trabalho?".
+                same=self._same_job(db,a,self._same_day_entries(db,place['name'],before['date'],exclude={before.get('entry_id')},category='freelance'),place['name'],before['date'])
+                if same:
+                    # "Sim": a agenda fica com o lançamento existente, que não muda; o agendado próprio desta agenda, se houver, é o mesmo
+                    # trabalho em dobro e sai (cancelado, no histórico).
+                    own=db.execute('SELECT * FROM ledger WHERE id=?',(before['entry_id'],)).fetchone() if before.get('entry_id') else None
+                    if own and self._effective_entry(db,own)['status']=='scheduled': self._ledger_change(db,own,{'status':'cancelled'},'agenda-ledger:'+key)
+                    after.update(state='worked',entry_id=same['id'],place=place['name'],workplace_id=place['id'])
+                    revision=row['revision']+1
+                    db.execute('UPDATE agenda SET payload=?,revision=? WHERE id=?',(json.dumps(after),revision,row['id']))
+                    return self._record_change(db,'agenda',row['id'],before,after,revision,key)
                 due=iso_day(a.get('date'));ident=uuid.uuid4().hex
                 entry=db.execute('SELECT * FROM ledger WHERE id=?',(before['entry_id'],)).fetchone() if before.get('entry_id') else None
                 if entry:
@@ -471,9 +510,10 @@ class Operations:
         event=db.execute('SELECT * FROM action_events WHERE id=?',(a.get('event_id'),)).fetchone()
         if not event: raise ActionValidationError('Ação não encontrada.')
         if event['undone']: return {'repeated':True}
-        if event['entity'] not in ('ledger','agenda'): raise ActionValidationError('Esta alteração não pode ser desfeita. Edite o cadastro de novo, se precisar.')
+        if event['entity'] not in ('ledger','agenda','shift'): raise ActionValidationError('Esta alteração não pode ser desfeita. Edite o cadastro de novo, se precisar.')
         if datetime.now(TZ)>datetime.fromisoformat(event['undo_until']): raise ActionValidationError('O prazo de 10 segundos terminou. Você pode editar o registro.')
         before=json.loads(event['before_json']) if event['before_json'] is not None else None
+        if event['entity']=='shift': return self._undo_close(db,event,a)
         if event['entity']=='ledger':
             v=db.execute('SELECT revision FROM entry_versions WHERE entry_id=?',(event['entity_id'],)).fetchone()
             if (v['revision'] if v else 0)!=event['revision']: raise ActionValidationError('O registro recebeu outra alteração. Confira antes de editar.')
@@ -509,6 +549,36 @@ class Operations:
         db.execute('UPDATE action_events SET undone=1 WHERE id IN (?,?)',(event['id'],result['event_id']))
         # O cliente criado junto sai com o lançamento, ou fica (já em uso) e a resposta diz qual dos dois.
         return {'undone':True,**({removed[0]+'_workplace':removed[1]} if removed else {})}
+
+    def _undo_close(self, db, event, a):
+        """Desfaz o encerramento de um turno: o turno volta aberto, o lançamento criado sai (cancelado, no histórico, sem o vínculo) ou
+        o reaproveitado perde só o vínculo e volta à situação de antes, e a agenda volta como estava. Recusa se algo mudou depois."""
+        info=json.loads(event['before_json'])
+        if db.execute("SELECT 1 FROM shifts WHERE status='open'").fetchone(): raise ActionValidationError('Há um turno aberto. Encerre-o antes de desfazer este encerramento.')
+        shift=db.execute('SELECT * FROM shifts WHERE id=?',(info['shift_id'],)).fetchone()
+        entry=db.execute('SELECT * FROM ledger WHERE id=?',(info['entry_id'],)).fetchone()
+        if not shift or shift['status']!='closed' or not entry or self._effective_entry(db,entry)['revision']!=info['entry_revision']:
+            raise ActionValidationError('O lançamento deste turno mudou depois do encerramento. Confira os registros antes de desfazer.')
+        for ident,old in info['agendas'].items():
+            current=db.execute('SELECT revision FROM agenda WHERE id=?',(ident,)).fetchone()
+            if not current or current['revision']!=old['after']: raise ActionValidationError('A agenda mudou depois do encerramento. Confira antes de desfazer.')
+        db.execute("UPDATE shifts SET status='open',ended_at=NULL,fixed_cents=? WHERE id=?",(info['fixed_cents'],shift['id']))
+        db.execute('DELETE FROM shift_settlements WHERE shift_id=? AND request_key=?',(shift['id'],event['request_key']))
+        if info['created']:
+            self._ledger_change(db,entry,{'status':'cancelled','shift_id':None},'undo-close:'+a['request_key'])
+        else:
+            previous=db.execute("SELECT before_json FROM action_events WHERE entity='ledger' AND entity_id=? AND request_key=?",(entry['id'],'close:'+event['request_key'])).fetchone()
+            restore={'shift_id':None}
+            if previous: restore['status']=json.loads(previous['before_json'])['status']
+            self._ledger_change(db,entry,restore,'undo-close:'+a['request_key'])
+            # A chave do vínculo desfeito também fica livre, para o mesmo turno poder ser encerrado de novo.
+            db.execute("UPDATE action_events SET request_key=request_key||':desfeito:'||id WHERE entity='ledger' AND entity_id=? AND request_key=?",(entry['id'],'close:'+event['request_key']))
+        for ident,old in info['agendas'].items():
+            db.execute('UPDATE agenda SET payload=?,revision=revision+1 WHERE id=?',(json.dumps(old['payload']),ident))
+            # O vínculo desfeito libera a chave: o mesmo lançamento pode ser ligado de novo num próximo encerramento.
+            db.execute("UPDATE action_events SET undone=1,request_key=request_key||':desfeito:'||id WHERE entity='agenda' AND entity_id=? AND undone=0 AND request_key LIKE ?",(ident,'linked:'+entry['id']+'%'))
+        db.execute('UPDATE action_events SET undone=1 WHERE id=?',(event['id'],))
+        return {'undone':True}
 
     def _undo_workplace_change(self, db, key):
         """Desfazer o lançamento ou o agendamento também desfaz a troca da forma do cliente feita junto (issue #45), se o cadastro

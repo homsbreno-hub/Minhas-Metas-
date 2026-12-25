@@ -9,6 +9,35 @@ let state, attached=[], busy=false, toastTimer, incomeReport=null, activeFilters
 function toast(text,error=false){presentToast();const n=$('toast');n.textContent=text;n.className='toast'+(error?' error':'');n.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>n.hidden=true,6500);}
 async function api(path,data){
  const sending=data!==undefined;
+ try{return await apiOnce(path,data);}
+ catch(error){
+  // Issue #58: já existe lançamento do mesmo cliente e dia. A pessoa responde e o mesmo pedido segue com a resposta.
+  if(!sending||!error.question||'same_job' in data)throw error;
+  const answer=await askSameJob(error.message,error.question);
+  if(answer===null)throw Error('Nada foi gravado: o registro ficou para você conferir.');
+  return apiOnce(path,{...data,same_job:answer,same_job_entry:error.question.entry_id});
+ }
+}
+// Pergunta "É o mesmo trabalho?": Sim usa o lançamento existente (valor, data prevista e situação ficam iguais); Não registra um trabalho
+// novo; Voltar não grava nada. Devolve true, false ou null.
+function askSameJob(question,detail){
+ return new Promise(resolve=>{
+  let dialog=document.getElementById('same-job-dialog');if(dialog)dialog.remove();
+  dialog=document.createElement('dialog');dialog.id='same-job-dialog';
+  const box=node('div','same-job');const title=node('h2','',question);title.id='same-job-title';dialog.setAttribute('aria-labelledby','same-job-title');
+  const when=detail.status==='received'&&detail.received_on?' recebido em '+dateLabel(detail.received_on):detail.due_on?' '+detail.situation+', previsto para '+dateLabel(detail.due_on):' '+detail.situation;
+  const note=node('p','muted-note','O que já existe: '+cash(detail.amount_cents)+' da '+detail.source+','+when+'. “Sim” usa esse lançamento e não muda valor, data prevista nem situação. “Não” registra um trabalho novo.');
+  // O aviso (toast) pode ter ido para dentro desta pergunta enquanto ela estava aberta: volta para a página antes de ela sair.
+  const finish=value=>{const toastBox=document.getElementById('toast');if(toastBox&&dialog.contains(toastBox))document.body.append(toastBox);dialog.close();dialog.remove();resolve(value);};
+  const yes=node('button','button primary full','Sim, é o mesmo trabalho');yes.type='button';yes.addEventListener('click',()=>finish(true));
+  const no=node('button','button full','Não, é outro trabalho');no.type='button';no.addEventListener('click',()=>finish(false));
+  const back=node('button','button quiet full','Voltar sem gravar');back.type='button';back.addEventListener('click',()=>finish(null));
+  dialog.addEventListener('cancel',e=>{e.preventDefault();finish(null);});
+  box.append(title,note,yes,no,back);dialog.append(box);document.body.append(dialog);dialog.showModal();yes.focus();
+ });
+}
+async function apiOnce(path,data){
+ const sending=data!==undefined;
  const opts=sending?{method:'POST',headers:{'Content-Type':'application/json','X-Meta-Request':'1'},body:JSON.stringify(data)}:{};
  const uncertain='Não foi possível confirmar o envio. Atualize o painel e confira o registro antes de tentar novamente.';
  let r;
@@ -16,7 +45,7 @@ async function api(path,data){
  let result;
  try{result=await r.json();}catch{throw Error(sending?uncertain:'O servidor retornou uma resposta inesperada. Tente carregar o painel novamente.');}
  if(r.status===401){window.location.replace('/entrar');throw Error('Sua sessão terminou. Entre novamente com sua senha.');}
- if(!r.ok)throw Error(result.error||'Não foi possível concluir.');
+ if(!r.ok){const error=Error(result.error||'Não foi possível concluir.');error.status=r.status;if(result.question)error.question=result.question;throw error;}
  return result;
 }
 function text(id,value){$(id).textContent=value;}

@@ -50,6 +50,8 @@ async function centralCommand(a){
  }catch(error){
   state=before;centralBusy=false;updateEverywhere();
   try{const canonical=await api('/api/state');if(!centralBusy){state=canonical;updateEverywhere();}}catch{}
+  // Recusa do servidor (dados a corrigir): a mensagem real aparece na hora, no diálogo aberto e no aviso, sem "precisa de conferência".
+  if(error.status===400||error.status===409){toast(error.message,true);if($('central-dialog').open)text('central-preview',error.message);return;}
   const box=$('central-error');box.hidden=false;box.replaceChildren(node('span','','Não foi possível confirmar a ação. '+error.message),centralButton('Tentar de novo',()=>centralCommand(a)),centralButton('Atualizar',()=>refresh().then(()=>box.hidden=true).catch(e=>toast(e.message,true))));
   toast('A ação precisa de conferência. Veja o aviso em Esperando você.',true);
  }finally{$('due-section').removeAttribute('aria-busy');}
@@ -112,7 +114,7 @@ function openPaymentEditor(row){
 function scheduleControls(job){
  const root=node('div','payment-actions');const cmd=(action,extra={})=>centralCommand({entity:'agenda',action,id:job.id,revision:job.revision,...extra});
  const shiftLabel=MetaPresentation.agendaShiftLabel(job,state);
- if(shiftLabel){root.append(centralButton(shiftLabel,()=>{if(state.active_shift)showView('agenda');else{selectedAgendaId=job.id;openProductShift();}},true));}
+ if(shiftLabel){root.append(centralButton(shiftLabel,()=>{if(state.active_shift)showView('agenda');else{selectedAgendaId=job.id;openProductShift(true);}},true));}
  // Valor fixo com lançamento ligado (issue #45): não depende de turno e só aguarda o recebimento, que vem pela lista "Esperando você".
  // Ficam a edição e, a partir do dia do trabalho, "Não trabalhei" (cancela o trabalho e o lançamento agendado).
  const waiting=MetaPresentation.agendaAwaitsPayment(job,state.ledger,state.workplaces);

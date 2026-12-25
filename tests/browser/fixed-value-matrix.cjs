@@ -41,6 +41,12 @@ if sys.argv[2] == 'matrix':
                 entry = next(r for r in store.snapshot()['ledger'] if r['work_on'] == iso(n) and r['source'] == 'Pago Antes')
                 store.command({'action': 'receive', 'id': entry['id'], 'revision': entry['revision'], 'date': min(iso(n - 1), iso(0)), 'request_key': f'receber-{next(keys)}'})
     store.edit_workplace({'request_key': 'troca', 'id': ids['troca de forma'], 'mode': 'hourly', 'amount': '20', 'expected': {'mode': 'fixed', 'amount_cents': 25000}})
+elif sys.argv[2] == 'samejob':
+    # Issue #58: pagamento antecipado de R$ 200 lançado sem agenda para hoje e um turno aberto pelo botão geral no mesmo cliente.
+    pid = place('Central Fixa', 'fixed', '250')
+    store.apply(store.proposal({'kind': 'payment', 'source': 'Central Fixa', 'workplace_id': pid, 'amounts': ['200'], 'date': iso(0), 'work_date': iso(0),
+                                'label': 'Pago antes', 'income_category': 'freelance'}))
+    store.apply(store.proposal({'kind': 'start', 'date': iso(0), 'start_time': '00:00', 'workplace_id': pid, 'fixed_amount': '250'}))
 else:
     # Turno de valor fixo aberto pela agenda na versão anterior: o vínculo com a agenda fica gravado, como na base do dono.
     pid = place('Central Fixa', 'fixed', '250')
@@ -127,10 +133,9 @@ async function matrix(engine,width){
   const rows=await page.$$eval('#schedule .schedule-row',rows=>rows.map(r=>({text:r.textContent.replace(/\s+/g,' '),buttons:[...r.querySelectorAll('button')].map(b=>b.textContent)})));
   const turns=rows.filter(r=>r.buttons.includes('Iniciar turno')).map(r=>r.text.split(' · ')[1].split('Horário a reconfirmar')[0].trim()).sort();
   assert.deepEqual(turns,['Hora Lancado','Hora Sem'],'turno só nos trabalhos por hora de hoje');
-  // O botão geral sugere só trabalho por hora.
+  // O botão geral não escolhe trabalho sozinho (issue #58): qualquer cliente e data; o encerramento pergunta se é o mesmo trabalho.
   await page.locator('#shift-button').click();
-  const picked=await page.evaluate(()=>{const job=state.schedule.find(j=>j.id===selectedAgendaId);return job?MetaPresentation.jobPayMode(job,state):null;});
-  assert.equal(picked,'hourly');
+  assert.equal(await page.evaluate(()=>selectedAgendaId),null);
   await page.locator('#shift-dialog .close-dialog').click();
   assert.deepEqual(errors,[],'sem erros de script');
   return {engine,width,checked:checked.length};
@@ -161,8 +166,33 @@ async function legacyShift(engine,width){
  }finally{await browser.close();server.child.kill();fs.rmSync(base.data,{recursive:true,force:true});}
 }
 
+async function sameJob(engine,width,answer){
+ const base=seed('samejob'),server=await startServer(base.data);
+ const browser=await (engine==='webkit'?webkit:chromium).launch(engine==='webkit'?{headless:true}:{headless:true,channel:'chrome'});
+ const page=await (await browser.newContext({viewport:{width,height:900},isMobile:width<1024,hasTouch:width<1024,reducedMotion:'reduce'})).newPage(),errors=[];
+ page.on('pageerror',e=>errors.push(e.message));
+ try{
+  await page.goto(server.origin+'/');await ready(page,errors);
+  await page.evaluate(()=>showView('agenda'));await page.locator('#shift-button').click();
+  await page.locator('#shift-submit').click();
+  await until(page,()=>!!document.querySelector('#same-job-dialog[open]'));
+  assert.equal(plain(await page.locator('#same-job-title').innerText()),'Já existe R$ 200,00 da Central Fixa para '+dm(base.today)+'. É o mesmo trabalho?');
+  assert.deepEqual(await visibleWidthsOf(page),[],'a pergunta cabe na tela');
+  await page.locator('#same-job-dialog button',{hasText:answer==='sim'?'Sim, é o mesmo trabalho':'Não, é outro trabalho'}).click();
+  await until(page,()=>!state.active_shift&&!centralBusy);
+  const after=await page.evaluate(()=>fetch('/api/state').then(r=>r.json()));
+  const rows=after.ledger.map(r=>[r.status,r.amount_cents,!!r.shift_id]).sort();
+  // "Sim": os R$ 200 recebidos ficam e ganham o turno. "Não": mais R$ 250 a receber, do turno.
+  assert.deepEqual(rows,answer==='sim'?[['received',20000,true]]:[['pending',25000,true],['received',20000,false]]);
+  assert.deepEqual([after.received_cents,after.pending_cents],answer==='sim'?[20000,0]:[20000,25000]);
+  assert.deepEqual(errors,[],'sem erros de script');
+  return {engine,width,answer,rows:rows.length};
+ }finally{await browser.close();server.child.kill();fs.rmSync(base.data,{recursive:true,force:true});}
+}
+const visibleWidthsOf=page=>page.evaluate(()=>[...document.querySelectorAll('dialog[open],dialog[open] button')].filter(e=>e.getClientRects().length).filter(e=>{const r=e.getBoundingClientRect();return r.left< -1||r.right>innerWidth+1;}).map(e=>e.id||e.className||e.tagName));
+
 (async()=>{
  const results=[];
- for(const [engine,width] of [['webkit',390],['webkit',1440],['chromium',390],['chromium',1440]]){results.push(await matrix(engine,width));results.push(await legacyShift(engine,width));}
+ for(const [engine,width] of [['webkit',390],['webkit',1440],['chromium',390],['chromium',1440]]){results.push(await matrix(engine,width));results.push(await legacyShift(engine,width));for(const answer of ['sim','não'])results.push(await sameJob(engine,width,answer));}
  console.log(JSON.stringify({cases:results.length,results}));
 })().catch(e=>{console.error(e);process.exitCode=1;});
