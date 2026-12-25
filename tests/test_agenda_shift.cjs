@@ -367,3 +367,10 @@ test('issue #58: encerrar o turno vem com o valor do turno e hoje; o valor combi
  ui.elements['shift-agreed'].value='280,00';
  assert.equal(ui.run('shiftPayload()').agreed_amount,'280,00');
 });
+
+test('bateria 3: com o turno da agenda aberto, "Editar" (dia e cliente) some; o horario continua',()=>{
+ const own={...liveShift(),agenda_id:'hourly'};
+ const shown=agendaButtons('hourly',DAY,{active_shift:own});
+ assert.ok(!shown.includes('Editar'),shown.join(', '));
+ assert.ok(agendaButtons('hourly',DAY).includes('Editar'),'sem o turno aberto, "Editar" continua');
+});

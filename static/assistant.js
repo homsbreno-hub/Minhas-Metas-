@@ -51,6 +51,14 @@ function showOpeningTeaser(greeting,ms){
  openingTeaserTimer=setTimeout(hideOpeningTeaser,ms);
 }
 // inChat: o cartão está dentro da mensagem do chat que o trouxe. Fora dela (lista "Esperando você") ele mostra os próprios dados.
+// "R$ 150,00 recebidos, R$ 50,00 continuam a receber" (menor: parcial), "R$ 250,00 recebidos (eram R$ 200,00 previstos)" (maior) ou o valor.
+function receiveResult(row,amount){
+ const paid=amount===undefined||amount===''?row.amount_cents:centralMoney(String(amount));
+ if(!Number.isFinite(paid)||paid<=0)return '';
+ if(paid<row.amount_cents)return cash(paid)+' recebidos, '+cash(row.amount_cents-paid)+' continuam a receber';
+ if(paid>row.amount_cents)return cash(paid)+' recebidos (eram '+cash(row.amount_cents)+' previstos)';
+ return cash(paid)+' recebidos';
+}
 function renderStructuredProposal(p,inChat=false){
  const root=node('div','proposal structured-proposal');root.dataset.proposalId=p.id;
  if(p.kind==='cancel_entry')return renderCancelProposal(root,p);
@@ -61,7 +69,9 @@ function renderStructuredProposal(p,inChat=false){
  const values=node('div','proposal-values'),amounts=p.amounts?.length?p.amounts:row?[(row.amount_cents/100).toFixed(2)]:[];
  if(p.kind==='tickets'){const cents=amounts.map(centralMoney),sum=cents.reduce((n,c)=>n+(Number.isFinite(c)?c:0),0);const shift=state.active_shift&&(!p.shift_id||state.active_shift.id===p.shift_id)?state.active_shift:state.ledger.find(r=>r.shift_id&&r.shift_id===p.shift_id)?.shift_detail,divisor=shift?.commission_divisor||null;values.append(miniNumber('Comandas fechadas',cash(sum)),divisor?miniNumber('Comissão · total '+MetaPresentation.commissionFormula(divisor),cash(Math.round(sum/divisor))):miniNumber('Comissão','calculada ao confirmar'));root.append(node('small','',amounts.length+' comanda(s) para conferir'));}
  else if(amounts.length)values.append(miniNumber(row?.source||p.source||'Valor',cash(centralMoney(amounts[0]))));
- if(p.source&&!amounts.length)root.append(node('p','',p.source));if(p.label)root.append(node('small','',p.label));if(values.childElementCount)root.append(values);
+ // Recebimento com outro valor (decisões 7 e 8): o cartão diz o resultado e acompanha a edição do valor.
+ const result=p.kind==='receive'&&row?node('small','proposal-result',receiveResult(row,amounts[0])):null;
+ if(p.source&&!amounts.length)root.append(node('p','',p.source));if(p.label)root.append(node('small','',p.label));if(values.childElementCount)root.append(values);if(result)root.append(result);
  // O tipo de renda decide se o valor conta na meta do mês (só freelances): fica à vista antes de confirmar.
  if(['payment','pending','scheduled'].includes(p.kind))root.append(node('small','proposal-category','Tipo de renda: '+MetaPresentation.categoryLabel(p)));
  const detail=node('div','proposal-dates');if(p.work_date)detail.append(node('span','','Trabalho '+cardDate(p.work_date)));if(p.date)detail.append(node('span','',(p.kind==='pending'||p.kind==='scheduled'?'Pagamento previsto ':'Data ')+cardDate(p.date)));if(p.start_time||p.end_time)detail.append(node('span','',p.start_time||p.end_time));if(p.fixed_amount)detail.append(node('span','','Valor fechado: '+cash(centralMoney(p.fixed_amount))));root.append(detail);
@@ -96,7 +106,10 @@ function renderCancelProposal(root,p){
 function editProposalInline(root,p,amounts){
  if(p.kind==='cancel_entry')return;
  if(root.querySelector('.proposal-editor'))return;const form=node('form','proposal-editor'),fields={};
- if(amounts.length||['tickets','payment','pending','scheduled','receive'].includes(p.kind)){const label=node('label','field',p.kind==='tickets'?'Comandas, uma por linha (R$)':'Valor (R$)'),input=node('textarea');input.rows=p.kind==='tickets'?Math.min(5,Math.max(2,amounts.length)):1;input.value=amounts.join('\n');input.inputMode='decimal';input.required=true;label.append(input);form.append(label);fields.amounts=input;}
+ if(amounts.length||['tickets','payment','pending','scheduled','receive'].includes(p.kind)){const label=node('label','field',p.kind==='tickets'?'Comandas, uma por linha (R$)':'Valor (R$)'),input=node('textarea');input.rows=p.kind==='tickets'?Math.min(5,Math.max(2,amounts.length)):1;input.value=amounts.join('\n');input.inputMode='decimal';input.required=true;label.append(input);form.append(label);fields.amounts=input;
+  // Cartão de recebimento: a linha do resultado acompanha o valor digitado.
+  const live=root.querySelector('.proposal-result'),entry=p.kind==='receive'&&p.entry_id?state.ledger.find(r=>r.id===p.entry_id):null;
+  if(live&&entry)input.addEventListener('input',()=>{live.textContent=receiveResult(entry,input.value.split(/\n/)[0].trim());});}
  if(['payment','pending','scheduled'].includes(p.kind)){fields.source=centralField(form,'Empresa / origem','text',p.source||'');fields.source.required=true;fields.label=centralField(form,'Descrição','text',p.label||'Trabalho informado');
   fields.income_category=centralField(form,'Tipo de renda','select','');for(const [value,label]of incomeTypes){const option=node('option','',label);option.value=value;fields.income_category.append(option);}fields.income_category.value=MetaPresentation.incomeCategory(p);}
  if(p.hours&&['payment','pending','scheduled'].includes(p.kind)){fields.hours=centralField(form,'Horas trabalhadas','text',p.hours);fields.hours.inputMode='decimal';fields.hours.required=true;}  // lançamento por horas: o valor acompanha as horas

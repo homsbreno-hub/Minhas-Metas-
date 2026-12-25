@@ -1636,8 +1636,10 @@ def _same_day_rows(d, state, category=None):
     (``Operations._same_day_entries``), que pergunta na confirmação."""
     if not d.get("work_date"):
         return []
-    return [r for r in _rows(state, ("received", "pending", "scheduled")) if _key(r.get("source")) == _key(d["source"]) and r.get("work_on") == d["work_date"]
-            and (category is None or (r.get("income_category") or "freelance") == category)]
+    # O turno que atravessa a meia-noite é candidato também no dia em que terminou, como no servidor.
+    ended = lambda r: ((r.get("shift_detail") or {}).get("ended_at") or "")[:10]
+    return [r for r in _rows(state, ("received", "pending", "scheduled")) if _key(r.get("source")) == _key(d["source"])
+            and d["work_date"] in (r.get("work_on"), ended(r)) and (category is None or (r.get("income_category") or "freelance") == category)]
 
 
 def _agenda_entry_elsewhere(d, state):
@@ -1800,8 +1802,8 @@ def _evaluate(d, msg):
                                 {"kind": "receive", "entry_id": job[0]["id"], "date": day, "amounts": [d["amount"]]}, d, msg, "register_received")
             # Mais de um lançamento em aberto no dia (a base e a diferença do turno, ou dois trabalhos): o cartão leva o dia, e a confirmação
             # pergunta "É o mesmo trabalho?" com o resultado de cada um (o chat não sabe se são um trabalho só, então não soma por conta própria).
-        if not d.get("work_date") and not d.get("date") and not d.get("other_job"):
-            # "recebi 150 da A+", sem data nenhuma: com um único trabalho em aberto desse cliente, o chat pergunta se é dele. "Sim" leva o dia do
+        if not d.get("work_date") and not d.get("other_job") and not d.get("guided_flow"):
+            # "recebi 150 da A+" (sem data, "hoje", "ontem" ou "dia 11/12": a data dita é a do recebimento): com um único trabalho em aberto desse cliente, o chat pergunta se é dele. "Sim" leva o dia do
             # trabalho ao cartão, e a confirmação faz a pergunta "É o mesmo trabalho?" (parcial, maior). "Não" segue como outro recebimento.
             # O trabalho é contado pelo dia, não pelo lançamento: a base com a diferença do turno, ou com o restante de um parcial, é um só.
             open_rows = [r for r in _rows(state, ("pending", "scheduled")) if _key(r.get("source")) == _key(d["source"]) and r.get("work_on")]
@@ -2718,7 +2720,8 @@ def _guided_aside(d, msg):
 def _guided_finish(d, msg):
     """Fim do passo a passo: as mesmas conferências do texto livre (duplicidade, pagamento já previsto) e o cartão com o resumo."""
     base = _new_draft(d["situation"], msg.state)
-    base.update(source=d["source"], source_known=d["known"], amount=d["amount"], date=d["date"], work_date=d["work_date"], category=d["category"], chosen=True)
+    base.update(source=d["source"], source_known=d["known"], amount=d["amount"], date=d["date"], work_date=d["work_date"], category=d["category"], chosen=True,
+                guided_flow=True)  # o passo a passo já escolheu cada dado: sem a pergunta "é do trabalho de DD/MM?" (o cartão avisa)
     result = _evaluate(base, msg)
     proposal = result["proposal"]
     if not proposal:

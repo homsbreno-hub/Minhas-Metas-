@@ -281,7 +281,7 @@ class ShiftFromTheAgendaWithAPaymentDuringItTest(Base):
         before = self.financial()
         card = self.store.proposal({'kind': 'tickets', 'shift_id': shift, 'amounts': ['330'], 'ticket_times': ['14:00']})
         message = self.store.apply(card)
-        self.assertEqual(message, 'Comanda registrada no turno encerrado (R$ 130,00 no total do turno): o a receber deste trabalho passa a R$ 50,00 '
+        self.assertEqual(message, 'Comanda registrada no turno encerrado (R$ 130,00 no total do turno; comissão desta comanda: +R$ 10,00): o a receber deste trabalho passa a R$ 50,00 '
                                   '(+R$ 10,00). O que já foi recebido não muda.')
         self.assertEqual(self.rows(), [('pending', 5000, DUE, None, WORK), ('received', 8000, None, WORK, WORK)])
         totals = self.totals()

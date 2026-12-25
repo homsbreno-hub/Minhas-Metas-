@@ -246,3 +246,15 @@ test('atalho que envia nao troca o rascunho digitado e nao envia as fotos anexad
  panel.button('Lançar recebimento').click();assert.equal(panel.input.value,'Recebi R$ … de … em …','o atalho de preencher continua preenchendo');
  assert.equal(panel.sent.length,1);
 });
+
+test('bateria 3 (decisao 8): o cartao de recebimento usado de verdade mostra o parcial e acompanha a edicao do valor',()=>{
+ // A+ Gastronomia com R$ 200 a receber; "recebi 150" → cartão "receive" com 150: R$ 150 recebidos, R$ 50 continuam a receber. Editado
+ // para 180: R$ 20 continuam. Maior (250): o que entrou e o previsto.
+ const pending=entry({id:'a1',source:'A+ Gastronomia',amount_cents:20000,status:'pending',received_on:null,due_on:'2026-12-23'});
+ const sandbox=page({date:'2026-12-24',ledger:[pending]});
+ const receive=amount=>({id:'r1',kind:'receive',status:'pending',entry_id:'a1',amounts:[amount],date:'2026-12-24',revision:0});
+ assert(texts(sandbox.renderStructuredProposal(receive('150.00'),true)).includes('R$ 150,00 recebidos, R$ 50,00 continuam a receber'));
+ assert(texts(sandbox.renderStructuredProposal(receive('180.00'))).includes('R$ 180,00 recebidos, R$ 20,00 continuam a receber'));
+ assert(texts(sandbox.renderStructuredProposal(receive('250.00'))).includes('R$ 250,00 recebidos (eram R$ 200,00 previstos)'));
+ assert.equal(sandbox.receiveResult(pending,'170'),'R$ 170,00 recebidos, R$ 30,00 continuam a receber','a linha acompanha o valor digitado');
+});

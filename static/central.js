@@ -145,10 +145,12 @@ function scheduleControls(job){
  // Turno deste trabalho aberto: o trabalho está acontecendo; "Não trabalhei" não cabe (o servidor também recusa).
  const ownShift=state.active_shift?.agenda_id===job.id;
  const notWorked=()=>ownShift?[]:[centralButton('Não trabalhei',()=>cmd('cancel'))];
+ // Com o turno aberto, trocar o dia ou o cliente também não cabe (o servidor recusa com a mesma regra): "Editar" some; o horário continua.
+ const editJob=()=>ownShift?[]:[centralButton('Editar',()=>openAgendaEditor(job))];
  if(job.date<state.date){root.append(centralButton('Registrar ganhos',()=>openAgendaEditor(job,true),true),...notWorked());}
- else if(MetaPresentation.shiftConflict(job,state))root.append(centralButton(job.start_time?'Editar horário':'Confirmar horário',()=>openAgendaEditor(job)),centralButton('Editar',()=>openAgendaEditor(job)),...notWorked());
+ else if(MetaPresentation.shiftConflict(job,state))root.append(centralButton(job.start_time?'Editar horário':'Confirmar horário',()=>openAgendaEditor(job)),...editJob(),...notWorked());
  else if(job.state==='possible')root.append(centralButton('Confirmar trabalho',()=>cmd('confirm'),true),centralButton('Definir local e valor',()=>openAgendaEditor(job)),centralButton('Descartar',()=>cmd('cancel')));
- else root.append(centralButton(job.start_time?'Editar horário':'Confirmar horário',()=>openAgendaEditor(job)),centralButton('Editar',()=>openAgendaEditor(job)));
+ else root.append(centralButton(job.start_time?'Editar horário':'Confirmar horário',()=>openAgendaEditor(job)),...editJob());
  return root;
 }
 function openAgendaEditor(job,complete=false){
@@ -213,7 +215,11 @@ async function applyCentralProposal(p,amounts){
  state.pending_proposals=(state.pending_proposals||[]).filter(r=>r.id!==p.id);updateEverywhere();
  try{const result=await api('/api/apply',{id:p.id,revision:p.revision||0,...(amounts?{amounts}:{})});state={...state,...result.state};centralBusy=false;updateEverywhere();centralNotice(result.message,result,before);}
  catch(error){state=before;centralBusy=false;updateEverywhere();try{const canonical=await api('/api/state');if(!centralBusy){state=canonical;updateEverywhere();}}catch{}
-  if(error.cancelled){toast('Nada foi gravado. O cartão continua na conversa para você confirmar depois ou descartar.');return;}
+  if(error.cancelled){toast('Nada foi gravado. O cartão continua na conversa para você confirmar depois ou descartar.');
+   // Esc ou "Voltar" na pergunta: o foco volta ao "Confirmar" do cartão redesenhado ou, sem ele, ao campo do chat (não ao corpo da página).
+   setTimeout(()=>{const card=[...document.querySelectorAll('[data-proposal-id]')].find(n=>n.dataset.proposalId===String(p.id));
+    const target=[...(card?.querySelectorAll('button')||[])].find(b=>/^Confirmar/.test(b.textContent))||document.getElementById('message-input');target?.focus?.();},60);
+   return;}
   toast(error.message+' Confira o painel atualizado antes de repetir.',true);}
 }
 document.addEventListener('DOMContentLoaded',()=>{

@@ -199,7 +199,7 @@ class CancelledByTheOwnerTest(Base):
         self.assert_job(shift, 8000)
         _, message = self.ticket(shift)
         self.assertIn('o a receber deste trabalho passa a R$ 10,00 (+R$ 10,00)', message)
-        self.assertNotIn('comissão', message)
+        self.assertIn('comissão desta comanda: +R$ 10,00', message)  # bateria 3: a mensagem mostra só a comissão da comanda
         self.assertEqual(self.active(), [('pending', 1000), ('received', 8000)])
         self.assertEqual([r['label'] for r in self.store.snapshot()['ledger'] if r['status'] == 'pending'], ['Restante do turno de 10/12'])
         self.assert_job(shift, 9000)
@@ -261,7 +261,7 @@ class RegisterEarningsAndHoursFormTest(Base):
                 self.assertEqual(self.active(), rows)
                 if same_job:
                     self.assertEqual(result['message'], 'É o mesmo trabalho: R$ 80,00 da Bar Hora ficou como estava e a diferença das horas, R$ 40,00, entrou a receber, '
-                                                        'ligada ao mesmo trabalho.')
+                                                        'prevista para 20/12, como o lançamento existente, ligada ao mesmo trabalho.')
                     self.store.command({'action': 'undo', 'event_id': result['event_id'], 'request_key': 'desfazer'})
                     self.assertEqual(self.active(), [('pending', 8000)])
 
@@ -487,15 +487,15 @@ class CodeReviewOfTheFinalDiffTest(Base):
         return shift, base, diff
 
     def test_undo_of_receiving_more_on_the_base_works_and_brings_back_the_difference(self):
-        # "Recebi outro valor" R$ 110 na base de R$ 80: vale o que entrou, 110 recebidos; a diferença de 30 sai e o vínculo passa para a
-        # base. O "Desfazer" (antes recusado com "O registro recebeu outra alteração") volta a 80 + 30 = 110, com o vínculo na diferença.
+        # "Recebi outro valor" R$ 110 na base de R$ 80, com a diferença de 30 em aberto: vale sobre o trabalho (bateria 3), 80 + 30
+        # recebidos. O "Desfazer" (antes recusado com "O registro recebeu outra alteração") volta a 80 + 30 a receber, com o vínculo na
+        # diferença.
         shift, base, diff = self.base_and_difference()
         self.assertEqual(self.linked(shift), [('pending', 3000)])
         row = self.row(base)
         result = self.store.command({'action': 'receive', 'id': base, 'revision': row['revision'], 'amount': '110', 'date': WORK, 'request_key': 'maior'})
-        self.assertEqual(self.active(), [('received', 11000)])
+        self.assertEqual(self.active(), [('received', 3000), ('received', 8000)])
         self.assert_job(shift, 11000)
-        self.assertEqual(self.linked(shift), [('received', 11000)])
         self.store.command({'action': 'undo', 'event_id': result['event_id'], 'request_key': 'desfazer-maior'})
         self.assertEqual(self.active(), [('pending', 3000), ('pending', 8000)])
         self.assert_job(shift, 11000)

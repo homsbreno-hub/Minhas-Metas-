@@ -912,10 +912,11 @@ class ChatAndAgendaReviewRouteTest(RouteCase):
 
     def test_payment_without_work_day_warns_about_an_open_job_of_the_same_place_with_another_amount(self):
         job = self.book(amount='100', payment_date='2026-12-30', date='2026-12-28')
+        # Bateria 3 do PR #47: com a data do recebimento dita ("hoje") e um único trabalho em aberto do cliente, o chat pergunta se é dele.
         self.say('recebi 120 do Bar Exemplo hoje')
+        self.assertIn('Esse recebimento de R$ 120,00 é do trabalho de 28/12 (R$ 100,00 programados de Bar Exemplo)?', self.last_reply())
+        self.say('não')
         self.assertEqual(self.last_card()['kind'], 'payment')
-        self.assertIn('Atenção: há R$ 100,00 agendado de Bar Exemplo com trabalho em 28/12. Se este recebimento for desse trabalho, descarte este cartão '
-                      'e escreva “recebi R$ 120,00 de Bar Exemplo pelo freela do dia 28/12”.', self.last_reply())
         self.request('/api/discard', {'id': self.last_card()['id']})
         self.say('recebi R$ 120,00 de Bar Exemplo pelo freela do dia 28/12')
         # Com o dia do trabalho, a confirmação pergunta "É o mesmo trabalho?" e mostra o lançamento da agenda.

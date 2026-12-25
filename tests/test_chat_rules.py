@@ -7,7 +7,17 @@ import re
 import unittest
 
 import chat_rules
-from chat_rules import interpret
+
+
+def interpret(text, state, draft=None, *args, **kwargs):
+    """chat_rules.interpret com a pergunta "Esse recebimento é do trabalho de DD/MM?" respondida "Não, é outro". Ela vale para o recebimento
+    sem o dia do trabalho de um cliente com um único dia de trabalho em aberto, com ou sem a data do recebimento (decisão 8 e bateria 3
+    do PR #47). Estes testes tratam do texto do recebimento; a pergunta tem os próprios testes (test_conta_do_trabalho e
+    test_bateria3_pr47)."""
+    result = chat_rules.interpret(text, state, draft, *args, **kwargs)
+    if (result.get('draft') or {}).get('intent') == 'receipt_job':
+        return chat_rules.interpret('não', state, result['draft'])
+    return result
 
 TODAY = '2026-12-23'
 
@@ -1367,14 +1377,16 @@ class GuidedReviewTest(unittest.TestCase):
     def test_a_full_launch_written_out_leaves_the_step_by_step_and_says_so(self):
         for name, path in self.STEPS.items():
             with self.subTest(step=name):
-                result = interpret('recebi 180 do Evento Alfa ontem', make_state(), talk(*path)['draft'])
+                # Sem o dia do trabalho, com um único trabalho em aberto da empresa (o agendado de 25/12), o chat pergunta se é dele
+                # (bateria 3 do PR #47: também com a data do recebimento dita); "Não, é outro" segue como outro recebimento.
+                asked = chat_rules.interpret('recebi 180 do Evento Alfa ontem', make_state(), talk(*path)['draft'])
+                self.assertEqual(asked['reply'], 'Deixei de lado o registro anterior, que estava incompleto.\n'
+                                                 'Esse recebimento de R$ 180,00 é do trabalho de 25/12 (R$ 280,00 programados de Evento Alfa)?')
+                result = chat_rules.interpret('não', make_state(), asked['draft'])
                 self.assertEqual((result['intent'], result['draft']), ('register_received', None))
                 self.assertEqual(result['proposal'], {'kind': 'payment', 'source': 'Evento Alfa', 'amounts': ['180.00'], 'income_category': 'freelance', 'date': '2026-12-22',
                                                       'label': 'Recebimento informado no chat'})
-                # Sem o dia do trabalho, o agendado de outro valor da mesma empresa vira aviso: pode ser o mesmo trabalho pago antes.
-                self.assertEqual(result['reply'], 'Deixei de lado o registro anterior, que estava incompleto.\nConfira esse novo recebimento antes de atualizar as metas.\n'
-                                                  'Atenção: há R$ 280,00 agendado de Evento Alfa com trabalho em 25/12. Se este recebimento for desse trabalho, '
-                                                  'descarte este cartão e escreva “recebi R$ 180,00 de Evento Alfa pelo freela do dia 25/12”.')
+                self.assertEqual(result['reply'], 'Confira esse novo recebimento antes de atualizar as metas.')
         # Outra empresa, ou outra situação dita com verbo claro e dois dados, também é outro lançamento.
         other = interpret('agendar 300 do Buffet Gama para 10/01', make_state(), talk(*self.STEPS['received_date'])['draft'])
         self.assertEqual((other['proposal']['kind'], other['proposal']['source'], other['proposal']['amounts']), ('scheduled', 'Buffet Gama', ['300.00']))
@@ -1682,7 +1694,7 @@ class ContractTest(unittest.TestCase):
             with self.subTest(text=text[:60], draft=(draft or {}).get('asked'), shift=bool(state['active_shift'])):
                 before_state, before_draft = copy.deepcopy(state), copy.deepcopy(draft)
                 result = chat_rules._interpret(text, state, draft)  # sem a rede de segurança: nenhuma exceção pode acontecer
-                self.assertEqual(result, interpret(text, state, draft))
+                self.assertEqual(result, chat_rules.interpret(text, state, draft))
                 self.assertEqual((state, draft), (before_state, before_draft))
                 self.assertEqual(set(result), {'reply', 'proposal', 'draft', 'understood', 'intent', 'options', 'close', 'discard'})
                 self.assertIsNone(result['discard'])  # sem cartão do passo a passo esperando, nada é descartado por mensagem
@@ -1998,9 +2010,10 @@ class ReviewIntentTest(unittest.TestCase):
         for text in ('recebi 180 do bar exemplo ontem, to cansado', 'recebi 180 do bar exemplo ontem, se eu nao me engano'):
             with self.subTest(text=text):
                 self.assertEqual(run(text)['proposal']['amounts'], ['180.00'])
-        both = run('recebi 180 do bar exemplo ontem, quanto falta agora?')
+        asked = chat_rules.interpret('recebi 180 do bar exemplo ontem, quanto falta agora?', make_state())
+        self.assertIn('Faça a pergunta de novo depois de confirmar', asked['reply'])
+        both = chat_rules.interpret('não', make_state(), asked['draft'])
         self.assertEqual((both['proposal']['kind'], both['proposal']['date']), ('payment', '2026-12-22'))
-        self.assertIn('Faça a pergunta de novo depois de confirmar', both['reply'])
         self.assertEqual(run('se eu receber 500 do bar exemplo bato a meta?')['intent'], 'simulate')
         for text in ('me ajuda a planejar janeiro', 'recebi uma proposta de 3000 da Firma Beta, vale a pena?'):
             with self.subTest(text=text):
@@ -2100,9 +2113,10 @@ class ReviewDraftTest(unittest.TestCase):
         self.assertEqual((valued['proposal']['kind'], valued['proposal']['source'], valued['proposal']['amounts'], valued['proposal']['date'], valued['proposal']['work_date']),
                          ('payment', 'Bar Exemplo', ['200.00'], TODAY, '2026-12-22'))
         self.assertNotIn('Deixei de lado', valued['reply'])
-        elsewhere = talk('trabalhei no bar exemplo ontem', 'recebi 200 do evento alfa hoje')
-        self.assertEqual((elsewhere['proposal']['source'], elsewhere['proposal'].get('work_date')), ('Evento Alfa', None))  # outra empresa: outro lançamento
-        self.assertIn('Deixei de lado', elsewhere['reply'])
+        asked = chat_rules.interpret('recebi 200 do evento alfa hoje', make_state(), talk('trabalhei no bar exemplo ontem')['draft'])
+        self.assertIn('Deixei de lado', asked['reply'])  # outra empresa: outro lançamento (o chat pergunta do trabalho em aberto dela)
+        elsewhere = chat_rules.interpret('não', make_state(), asked['draft'])
+        self.assertEqual((elsewhere['proposal']['source'], elsewhere['proposal'].get('work_date')), ('Evento Alfa', None))
 
     def test_income_type_is_asked_when_there_is_no_active_history(self):
         state = make_state()

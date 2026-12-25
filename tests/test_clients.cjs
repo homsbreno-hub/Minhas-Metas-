@@ -393,3 +393,21 @@ test('issue #58: recusa do servidor na central mostra a mensagem real, sem "prec
  assert.equal(ui.elements['central-error'].hidden,false);
  assert.match(ui.run('avisos')[0][0],/precisa de conferência/);
 });
+
+test('bateria 3: Esc ou Voltar na pergunta aberta pelo cartao do chat devolve o foco ao Confirmar do cartao',async()=>{
+ const ui=screen(clientState());
+ ui.run(`var focused=null,timers=[];setTimeout=(fn)=>{timers.push(fn);};toast=()=>{};
+  var confirm=document.createElement('button');confirm.textContent='Confirmar';confirm.focus=()=>{focused='confirmar';};
+  var card=document.createElement('div');card.dataset.proposalId='c1';card.querySelectorAll=sel=>sel==='button'?[confirm]:[];
+  document.querySelectorAll=sel=>sel==='[data-proposal-id]'?[card]:[];
+  document.getElementById('message-input').focus=()=>{focused='chat';};
+  api=async(route)=>{if(route==='/api/state')return state;const e=Error('Nada foi gravado.');e.cancelled=true;throw e;};`);
+ await ui.run("applyCentralProposal({id:'c1',kind:'payment',amounts:['250'],revision:0})");
+ ui.run('timers.forEach(fn=>fn())');
+ assert.equal(ui.run('focused'),'confirmar');
+ // Sem o cartão na tela, o foco vai para o campo do chat.
+ ui.run("document.querySelectorAll=()=>[];focused=null;timers=[]");
+ await ui.run("applyCentralProposal({id:'c2',kind:'payment',amounts:['250'],revision:0})");
+ ui.run('timers.forEach(fn=>fn())');
+ assert.equal(ui.run('focused'),'chat');
+});
