@@ -884,7 +884,7 @@ class DecisionMutationTest(Base):
     LITERAL = (
         # Regra 3 (decisão 10): o recebido cancelado não volta a receber na hora.
         ('d10-sem-refazer-a-conta-no-cancelamento', 'operations.py',
-         "            settled=self._resettle(db,[row['id']],key)\n            if settled and settled['changed']>0:",
+         "            settled=self._resettle(db,[row['id']],key,due=row['due_on'])\n            if settled and settled['changed']>0:",
          "            settled=None\n            if settled and settled['changed']>0:", 'hora'),
         # Regra 4: o valor corrigido de um lançamento de turno encerrado não refaz a conta.
         ('editar-sem-refazer-a-conta', 'operations.py', "note=self._account_note(self._resettle(db,[row['id']],key))", "note=''", 'hora-pago-parcial'),
