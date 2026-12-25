@@ -907,9 +907,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                     self._refuse_cancel_with_open_shift(db, row["id"])  # programado da agenda com o turno aberto: mesma regra da central
                 except ActionValidationError as refused:
                     raise ValueError(str(refused)) from None
-                self._ledger_change(db, raw, {"status": "cancelled"}, proposal_id)
-                self._sync_agenda(db, row["id"], "cancelled", "ledger-agenda:" + proposal_id, also=prepaid)
-                note = self.after_owner_cancel(db, row, proposal_id)  # o vínculo do turno encerrado passa para outro lançamento do trabalho
+                # O vínculo do turno encerrado passa para outro lançamento do trabalho; o valor que volta a receber leva a agenda junto.
+                _, note = self.owner_cancel(db, raw, row, proposal_id, prepaid)
                 result = f"Cancelado: {brl(row['amount_cents'])} · {row['source']}. O registro continua no histórico." + note
             else:
                 if 'income_category' in a and a['income_category'] not in INCOME_CATEGORIES:
@@ -1096,6 +1095,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
         total = sum(m['amount_cents'] for m in members)
         if status == 'received' and open_rows:
             paid, remain = self._payment_plan(open_rows, value)
+            worth = self._family_worth(db, open_rows[0]['id'])  # o trabalho antes do recebimento (marca do parcial, abaixo)
             for row, pay in paid:
                 key = next(keys)
                 changes = {'status': 'received', 'received_on': day, **({'amount_cents': pay} if pay != row['amount_cents'] else {})}
@@ -1104,7 +1104,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 db.execute("INSERT INTO payment_checks VALUES(?,?,?,1)", (uuid.uuid4().hex, row['id'], day))
                 if pay < row['amount_cents']:
                     self._create_rest(db, row, row['amount_cents'] - pay, 'partial:' + proposal_id)
-                    db.execute('INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)', ('partial_value:' + row['id'], str(row['amount_cents'])))
+                    self._mark_partial(db, row['id'], worth, proposal_id)
             settled = self._resettle(db, ids, proposal_id)
             open_cents = sum(m['amount_cents'] for m in open_rows)
             extra = self._account_note(settled)
@@ -1130,7 +1130,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 # Decisão 5 também no formulário com horas: a diferença das horas entra a receber, ligada ao mesmo trabalho. O nome leva o dia
                 # do trabalho; a previsão é a do lançamento existente (data combinada mantida, #29).
                 work = members[0].get('_work_on') or same.get('_work_on') or day
-                self._create_rest(db, members[0], diff, next(keys), f"Diferença das horas de {work[8:10]}/{work[5:7]}")
+                made = self._create_rest(db, members[0], diff, next(keys), f"Diferença das horas de {work[8:10]}/{work[5:7]}")
+                self._mark_partial(db, made, value, proposal_id, partial=False)  # o trabalho passou a valer as horas (ver _job_worth)
                 first_due = members[0]['due_on']
                 due_text = f", prevista para {first_due[8:10]}/{first_due[5:7]}, como o lançamento existente" if first_due else ""
             if len(moved) == 1 and diff <= 0:
