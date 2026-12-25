@@ -137,11 +137,12 @@ def discard_attempt(backup):
 def discard_stale_attempts(backups):
     """Pastas de tentativas mortas antes da troca dos arquivos (console fechado no backup, no ensaio ou logo depois dele): sem
     ``troca-iniciada.json`` e sem o marcador. Nada mudou no ar por elas, e a maioria guarda uma cópia do banco. Só roda com a
-    trava da instalação: não há outra instalação em curso. Devolve (pasta, tinha cópia do banco) de cada pasta apagada."""
+    trava da instalação: não há outra instalação em curso. Uma pasta com ``recibo.json`` é de instalação concluída e nunca sai.
+    Devolve (pasta, tinha cópia do banco, saiu inteira) de cada pasta: a que não saiu inteira é avisada, nunca dada como apagada."""
     stale = [attempt for attempt in sorted(backups.glob(f'antes-{VERSION}-*')) if attempt.is_dir()
-             and not (attempt / SWAP_STARTED).exists() and not (attempt / INSTALL_MARKER).exists()] if backups.is_dir() else []
+             and not any((attempt / name).exists() for name in (SWAP_STARTED, INSTALL_MARKER, 'recibo.json'))] if backups.is_dir() else []
     found = [(attempt, any((attempt / name).exists() for name in ('metas.sqlite3', 'conferencia'))) for attempt in stale]
-    return [(attempt, copied) for attempt, copied in found if discard_attempt(attempt)]
+    return [(attempt, copied, discard_attempt(attempt)) for attempt, copied in found]
 
 
 class AppBusy(RuntimeError):
@@ -428,8 +429,13 @@ def install(archive, root=DEFAULT_ROOT, backups=None, accept_divergence=False, p
 def install_locked(archive, root, backups, accept_divergence, python, out, manifest, payload, package_sha):
     data = root / 'data'
     database = data / 'metas.sqlite3'
-    for attempt, copied in discard_stale_attempts(backups):
-        out(f'Tentativa interrompida antes da troca dos arquivos apagada' + (', com a cópia do banco dela' if copied else '') + f': {attempt}')
+    for attempt, copied, gone in discard_stale_attempts(backups):
+        if gone:
+            out(f'Tentativa interrompida antes da troca dos arquivos apagada' + (', com a cópia do banco dela' if copied else '') + f': {attempt}')
+        else:
+            # Nada mudou no ar por ela: a instalação segue, mas a pasta que ficou é dita, com o caminho.
+            out(f'Não consegui apagar a pasta {attempt} de uma tentativa interrompida antes da troca'
+                + (' (cópia do banco, dados privados)' if copied else '') + ': apague-a à mão.')
     attempts = install_backups(backups)
     if all((root / name).is_file() and (root / name).read_bytes() == content for name, content in payload.items()):
         if attempts and (attempts[-1] / INSTALL_MARKER).is_file():

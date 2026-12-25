@@ -4,6 +4,8 @@
  *    o tema claro continua passando na mesma conta;
  *  - computador: o botão "Versão celular" não cobre texto ao abrir a Agenda, os Registros, a Análise, Empresas e ajustes e
  *    "Esperando você", nem no fim da página, em janelas de 1440x900, 1366x657, 1280x720 e 1024x660, e continua funcionando;
+ *  - toque na versão computador (tablets de 1024x768, 1180x820 e 1366x1024, tablet em pé de 820x1180 e celulares de 360, 390 e
+ *    430 px com ela escolhida): o botão tem 44 pt na tela e não cobre texto em nenhuma tela, inclusive no Início;
  *  - celular: a pré-mensagem da abertura do dia ("Bom dia, …") tem área de toque de pelo menos 44 px.
  * Uso: NODE_PATH="$HOME/Library/Caches/metas-browser/node_modules" node tests/browser/theme-and-toggle.cjs
  * Só leitura: o servidor de mentira responde 405 a qualquer escrita, e uma escrita reprova o teste.
@@ -116,12 +118,14 @@ const helpers=()=>{
      check(errors.length===0,`${label}: erro de script (${errors.join(' | ')})`);
      await context.close();
     }
-    // Celular em "Versão computador" (página reduzida ao zoom): o botão continua com 44 pt de toque em todas as telas.
-    for(const width of [360,390,430]){
-     const label=`${engine} ${width} celular em versão computador`;
-     const context=await browser.newContext({viewport:{width,height:844},isMobile:true,hasTouch:true,reducedMotion:'reduce'});
+    // Aparelhos de toque na versão computador (#59): tablets deitados (abrem nela sozinhos), tablet em pé e celulares com ela
+    // escolhida (página de 1024 px reduzida ao zoom). Em todas as telas, inclusive o Início, o botão "Versão celular" tem 44 pt de
+    // toque na tela e não cobre texto, ao abrir a tela e no fim da página.
+    for(const [width,height,forced] of [[1024,768,false],[1180,820,false],[1366,1024,false],[820,1180,true],[360,780,true],[390,844,true],[430,932,true]]){
+     const label=`${engine} toque ${width}x${height}${forced?' com versão computador escolhida':''}`;
+     const context=await browser.newContext({viewport:{width,height},isMobile:true,hasTouch:true,reducedMotion:'reduce'});
      await context.addInitScript(helpers);
-     await context.addInitScript(()=>localStorage.setItem('meta-ui:display-mode','desktop'));
+     if(forced)await context.addInitScript(()=>localStorage.setItem('meta-ui:display-mode','desktop'));
      const page=await context.newPage(),errors=[];
      page.on('pageerror',error=>errors.push(error.message));
      await page.clock.setFixedTime(new Date(FIXTURE_DATE+'T15:00:00-03:00'));
@@ -133,9 +137,20 @@ const helpers=()=>{
      for(const name of ['home','agenda','records','analysis','settings','confirmations']){
       await page.evaluate(name=>(name==='confirmations'?document.querySelector('#pending-badge'):document.querySelector(`.view-nav [data-open-view="${name}"]`)).click(),name);
       await page.waitForTimeout(50);
-      const size=await page.evaluate(()=>{const r=document.querySelector('#display-mode-toggle').getBoundingClientRect(),scale=window.visualViewport?.scale||1;return {width:r.width*scale,height:r.height*scale};});
-      check(size.width>=44&&size.height>=44,`${label} ${name}: o botão "Versão celular" tem ${size.width.toFixed(1)}x${size.height.toFixed(1)} pt na tela; o mínimo é 44`);
+      const result=await page.evaluate(async()=>{
+       const at=async y=>{scrollTo(0,y);await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));return __theme.covered();};
+       const top=await at(0),end=await at(document.documentElement.scrollHeight);scrollTo(0,0);
+       const r=document.querySelector('#display-mode-toggle').getBoundingClientRect(),scale=window.visualViewport?.scale||1;
+       return {top,end,width:r.width*scale,height:r.height*scale,shown:__theme.visible(document.querySelector('#display-mode-toggle'))};
+      });
+      check(result.shown&&result.width>=43.5&&result.height>=43.5,// meio ponto de folga para o arredondamento do zoom
+       `${label} ${name}: o botão "Versão celular" tem ${result.width.toFixed(1)}x${result.height.toFixed(1)} pt na tela; o mínimo é 44`);
+      check(result.top.length===0,`${label} ${name}: o botão "Versão celular" cobre texto ao abrir a tela (${result.top.join(' | ')})`);
+      check(result.end.length===0,`${label} ${name}: o botão "Versão celular" cobre texto no fim da página (${result.end.join(' | ')})`);
      }
+     // O botão continua trocando a versão.
+     await page.evaluate(()=>document.querySelector('#display-mode-toggle').click());
+     check(await page.locator('html').getAttribute('data-display-mode')==='mobile',`${label}: o botão precisa abrir a versão celular`);
      check(errors.length===0,`${label}: erro de script (${errors.join(' | ')})`);
      await context.close();
     }

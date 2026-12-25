@@ -660,11 +660,22 @@ html[data-display-mode="desktop"] .mobile-confirm-actions{display:flex;flex-wrap
 html[data-display-mode="desktop"] .mobile-confirm-actions .button{flex:1 1 160px;min-height:48px;font-size:15px}
 html[data-display-mode="desktop"] .mobile-confirm-yes{background:var(--color-attention-text);border-color:var(--color-attention-text);color:var(--color-surface)}
 html[data-display-mode="desktop"] .mobile-confirm-yes:hover{background:var(--color-attention-text)}
-/* Computador, fora do Início (#59): o botão "Versão celular" não flutua sobre a Agenda, os Registros, a Análise, Empresas e ajustes
- * nem "Esperando você", onde cobria valores ao abrir a tela. Ele fica no fim do cabeçalho, ao lado de "Exportar registros". No Início
- * continua flutuando, com a primeira tela planejada para ele (#30). Só com mouse (hover e ponteiro fino): num celular em "Versão computador" a página aparece reduzida e o botão
- * no cabeçalho encolheria (cerca de 58x17 pt); ali ele continua flutuando, com o tamanho ajustado ao zoom. */
-@media (hover:hover) and (pointer:fine){
-html[data-display-mode="desktop"] body:is([data-view="agenda"],[data-view="records"],[data-view="analysis"],[data-view="settings"],[data-view="confirmations"]) .topbar>.display-mode-toggle{position:static;flex-shrink:0;transform:none;box-shadow:none;min-height:44px;padding:8px 14px}
+/* Versão computador, fora do Início (#59): o botão "Versão celular" não flutua sobre a Agenda, os Registros, a Análise, Empresas e
+ * ajustes nem "Esperando você", onde cobria valores ao abrir a tela. Ele fica no fim do cabeçalho, ao lado de "Exportar registros",
+ * em computador e tablet, com mouse ou toque. No Início continua flutuando, com a primeira tela planejada para ele (#30).
+ * --toggle-scale (display-mode.js) é 1 sem zoom e cresce quando a página aparece reduzida (por exemplo, um tablet de 820 px em pé
+ * mostrando a página de 1024 px): o botão mantém 44 pt de toque na tela. */
+@media (min-device-width:700px){
+html[data-display-mode="desktop"] body:is([data-view="agenda"],[data-view="records"],[data-view="analysis"],[data-view="settings"],[data-view="confirmations"]) .topbar>.display-mode-toggle{position:static;flex-shrink:0;transform:none;box-shadow:none;min-height:calc(44px * var(--toggle-scale,1));padding:calc(8px * var(--toggle-scale,1)) calc(14px * var(--toggle-scale,1));gap:calc(8px * var(--toggle-scale,1));font-size:calc(14px * var(--toggle-scale,1))}
+html[data-display-mode="desktop"] body:is([data-view="agenda"],[data-view="records"],[data-view="analysis"],[data-view="settings"],[data-view="confirmations"]) .topbar>.display-mode-toggle svg{width:calc(18px * var(--toggle-scale,1));height:calc(18px * var(--toggle-scale,1))}
 html[data-display-mode="desktop"] body:is([data-view="agenda"],[data-view="records"],[data-view="analysis"],[data-view="settings"],[data-view="confirmations"]) .topbar>.top-actions{margin-left:auto}
+}
+/* Celular em "Versão computador" (tela de menos de 700 px): a página de 1024 px aparece reduzida, e o botão flutuante cobria valores
+ * em todas as telas, inclusive no Início ("Conquistado", "R$ 910,00"). Ali ele fica no cabeçalho em todas as telas, só com o ícone
+ * (o nome continua no aria-label), com 48 pt na tela graças ao --toggle-scale. */
+@media (max-device-width:699px){
+html[data-display-mode="desktop"] .topbar>.display-mode-toggle{position:static;flex-shrink:0;transform:none;box-shadow:none;justify-content:center;width:calc(48px * var(--toggle-scale,1));min-width:0;height:calc(48px * var(--toggle-scale,1));min-height:0;padding:0;border-radius:calc(12px * var(--toggle-scale,1))}
+html[data-display-mode="desktop"] .topbar>.display-mode-toggle span{display:none}
+html[data-display-mode="desktop"] .topbar>.display-mode-toggle svg{width:calc(22px * var(--toggle-scale,1));height:calc(22px * var(--toggle-scale,1))}
+html[data-display-mode="desktop"] .topbar>.top-actions{margin-left:auto}
 }

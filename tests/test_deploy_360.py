@@ -752,6 +752,27 @@ class InstallTest(Base):
         self.assertTrue(kept.is_dir())
         self.assertEqual(sorted(p.resolve() for p in self.backups.iterdir()), sorted([kept.resolve(), Path(receipt['backup'])]))
 
+    def test_stale_attempt_that_cannot_be_removed_is_reported_not_called_removed(self):
+        """Pasta de tentativa morta que não sai inteira (permissão, erro de disco): antes ficava em silêncio, com a cópia do banco."""
+        stuck = self.backups / 'antes-3.6.0-20261224T200000000000Z'
+        locked = stuck / 'conferencia' / 'codigo' / 'data'
+        locked.mkdir(parents=True)
+        shutil.copy2(self.database, locked / 'metas.sqlite3')
+        shutil.copy2(self.database, stuck / 'metas.sqlite3')
+        locked.chmod(0o500)  # o arquivo dentro dela não pode ser apagado
+        self.addCleanup(locked.chmod, 0o700)
+        # Pasta de instalação concluída (com recibo.json), ainda sem troca-iniciada.json: nunca é apagada.
+        done = self.backups / 'antes-3.6.0-20261224T190000000000Z'
+        done.mkdir()
+        (done / 'recibo.json').write_text('{}')
+        receipt = self.install()
+        self.assertEqual(receipt['status'], 'instalado_aguardando_reload')
+        self.assertTrue((locked / 'metas.sqlite3').exists())
+        self.assertIn(f'Não consegui apagar a pasta {stuck.resolve()} de uma tentativa interrompida antes da troca '
+                      '(cópia do banco, dados privados): apague-a à mão.', self.lines)
+        self.assertFalse(any(line.startswith('Tentativa interrompida antes da troca dos arquivos apagada') for line in self.lines))
+        self.assertTrue((done / 'recibo.json').is_file())
+
     def test_failure_writing_the_marker_leaves_no_orphan_copy(self):
         """Falha entre o fim do ensaio e a troca (gravação do marcador): nada mudou no ar e a cópia do banco sai junto."""
         real = instalar.atomic_write
