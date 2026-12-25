@@ -1631,15 +1631,23 @@ def _matching_open_rows(d, state):
             and not (work and r.get("work_on") and r["work_on"] != work)]
 
 
-def _same_day_rows(d, state):
-    """Lançamentos ativos (recebidos, a receber ou programados) do mesmo cliente e dia de trabalho: a confirmação vai perguntar."""
+def _same_day_rows(d, state, category=None):
+    """Lançamentos ativos (recebidos, a receber ou programados) do mesmo cliente, tipo e dia de trabalho: a mesma regra do servidor
+    (``Operations._same_day_entries``), que pergunta na confirmação."""
     if not d.get("work_date"):
         return []
-    # Também o lançamento ligado ao trabalho da agenda desse cliente e dia (pago antes do trabalho, sem dia do trabalho próprio).
+    return [r for r in _rows(state, ("received", "pending", "scheduled")) if _key(r.get("source")) == _key(d["source"]) and r.get("work_on") == d["work_date"]
+            and (category is None or (r.get("income_category") or "freelance") == category)]
+
+
+def _agenda_entry_elsewhere(d, state):
+    """Lançamento ativo ligado ao trabalho da agenda desse cliente e dia, mas com outro dia de trabalho (editado depois) ou sem ele: o
+    servidor não pergunta sobre ele, e outro lançamento contaria o trabalho duas vezes. Devolve o lançamento ou None."""
+    if not d.get("work_date"):
+        return None
     linked = {job.get("entry_id") for job in state.get("schedule") or [] if job.get("entry_id") and job.get("date") == d["work_date"]
               and _key(job.get("place")) == _key(d["source"]) and job.get("state") in ("confirmed", "worked")}
-    return [r for r in _rows(state, ("received", "pending", "scheduled")) if _key(r.get("source")) == _key(d["source"])
-            and (r.get("work_on") == d["work_date"] or r.get("id") in linked)]
+    return next((r for r in _rows(state, ("received", "pending", "scheduled")) if r.get("id") in linked and r.get("work_on") != d["work_date"]), None)
 
 
 def _same_day_note(rows, work_date, ref):
@@ -1752,6 +1760,13 @@ def _evaluate(d, msg):
     if d.get("multi_day"):
         notes.append(f"Usei o último dia citado ({_dm(d['work_date'] or d['date'])}).")
     base = {"source": d["source"], "amounts": [d["amount"]], "income_category": category}
+    elsewhere = None if _same_day_rows(d, state, category) else _agenda_entry_elsewhere(d, state)
+    if elsewhere:
+        # O trabalho da agenda desse dia já tem lançamento, com outro dia de trabalho: o painel não teria como perguntar.
+        state_label = {"received": "recebido", "pending": "a receber", "scheduled": "programado"}.get(elsewhere["status"], elsewhere["status"])
+        return _result(_clip(f"O trabalho de {_day(d['work_date'], ref)} da agenda de {elsewhere['source']} já tem lançamento: {_brl(elsewhere['amount_cents'])}, "
+                             f"{state_label}. Não criei outro, para não contar em dobro. Para mudar valor ou data, edite esse lançamento na lista."),
+                       intent="register_duplicate")
     cents = _parse_number(d["amount"])
     if intent == "received":
         day = d.get("date") or ref
@@ -1759,14 +1774,14 @@ def _evaluate(d, msg):
             notes.append(f"Considerei a data de hoje ({_dm(ref)}). Se foi outro dia, toque em Editar.")
         # O valor igual na lista de a receber identifica o lançamento quando não há dia do trabalho para o painel perguntar: sem o dia
         # dito, ou com o dia dito e um lançamento em aberto sem dia (lançado sem data do trabalho). O cartão confirma esse recebimento.
-        matches = [] if _same_day_rows(d, state) else [r for r in _matching_open_rows(d, state) if not d.get("work_date") or not r.get("work_on")]
+        matches = [] if _same_day_rows(d, state, category) else [r for r in _matching_open_rows(d, state) if not d.get("work_date") or not r.get("work_on")]
         if matches:
             if len(matches) == 1:
                 return _propose("Encontrei esse valor na lista de pagamentos a receber. Confira para confirmar a entrada sem duplicar a receita.", notes,
                                 {"kind": "receive", "entry_id": matches[0]["id"], "date": day}, d, msg, "register_received")
             return _result("Há mais de um pagamento com esse valor. Use a lista de recebimentos para escolher o correto.", intent="register_received")
         proposal = {"kind": "payment", **base, "date": day, "label": "Recebimento informado no chat"}
-        same_day = _same_day_rows(d, state)
+        same_day = _same_day_rows(d, state, category)
         if d.get("work_date"):
             # O dia do trabalho vai sempre no cartão, também no pagamento antecipado sem agenda: é por ele que o painel acha o mesmo
             # trabalho (turno, agenda ou outro lançamento do dia) e pergunta na confirmação, em vez de o chat decidir sozinho (issue #58).
@@ -1819,7 +1834,7 @@ def _evaluate(d, msg):
         if any(_key(r.get("source")) == _key(d["source"]) and r["amount_cents"] == cents and r.get("received_on") == day for r in _rows(state, ("received",))):
             notes.append(f"Atenção: já existe um recebimento igual em {_day(day, ref)}. Confirme só se for outro pagamento.")
         return _propose("Confira esse novo recebimento antes de atualizar as metas.", notes, proposal, d, msg, "register_received")
-    same_day = _same_day_rows(d, state) if d.get("work_date") else []
+    same_day = _same_day_rows(d, state, category) if d.get("work_date") else []
     if same_day:
         # Já há lançamento desse cliente e dia: o chat não decide sozinho. O cartão segue e a confirmação pergunta "É o mesmo trabalho?",
         # com todos os lançamentos do dia; "Não" registra um trabalho novo (issue #58).

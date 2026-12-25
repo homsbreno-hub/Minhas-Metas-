@@ -557,8 +557,9 @@ class Operations:
         revision=row['revision']+1
         db.execute('UPDATE agenda SET payload=?,revision=? WHERE id=?',(json.dumps(after),revision,row['id']))
         if same['status']=='received' and (same.get('received_on') or '')<=after['date']:
-            # Mesmo registro que o vínculo do pagamento antecipado (ver _linked_payment): a agenda mostra "Recebido antes do trabalho".
-            self._record_change(db,'agenda',row['id'],before,after,revision,'linked:'+same['id']+':'+row['id'])
+            # Concluída pelo recebimento (ver _concluded_by_payment e _paid_before_work): a agenda mostra "Recebido antes do trabalho" e,
+            # no trabalho por hora, ainda espera o turno, como no recebimento antecipado ligado pela lista.
+            self._record_change(db,'agenda',row['id'],before,after,revision,'ledger-agenda:same-job:'+key+':'+row['id'])
         return {**self._record_change(db,'agenda',row['id'],before,{**after,'_same_job':True},revision,key),'message':self._same_job_message(same,'schedule')}
 
     def _undo(self, db, a):
@@ -613,10 +614,10 @@ class Operations:
                 if current['revision'] or current['status'] not in ('pending','scheduled'): raise ActionValidationError('O pagamento deste trabalho já mudou. Confira os registros.')
                 self._ledger_change(db,ledger,{'status':'cancelled'},'undo-entry:'+a['request_key'])
             self._undo_workplace_change(db,'agenda:'+event['request_key'])
-            if json.loads(event['after_json']).get('_same_job') and after.get('entry_id'):
-                # Vínculo de pago antes gravado pelo "Sim" (ver _agenda_takes): sai junto e libera a chave.
-                db.execute("UPDATE action_events SET undone=1,request_key=request_key||':desfeito:'||id WHERE entity='agenda' AND entity_id=? AND undone=0 AND request_key=?",
-                           (row['id'],'linked:'+after['entry_id']+':'+row['id']))
+            if json.loads(event['after_json']).get('_same_job'):
+                # Marca de pago antes gravada pelo "Sim" (ver _agenda_takes): sai junto com o desfazer.
+                db.execute("UPDATE action_events SET undone=1 WHERE entity='agenda' AND entity_id=? AND undone=0 AND request_key=?",
+                           (row['id'],'ledger-agenda:same-job:'+event['request_key']+':'+row['id']))
             restored=before if before is not None else {**{k:v for k,v in after.items() if k!='_same_job'},'state':'cancelled'}
             db.execute('UPDATE agenda SET payload=?,revision=revision+1 WHERE id=?',(json.dumps(restored),row['id']))
             result=self._record_change(db,'agenda',row['id'],after,restored,row['revision']+1,a['request_key'])

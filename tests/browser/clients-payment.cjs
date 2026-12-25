@@ -89,7 +89,7 @@ async function run(engine,width){
   await addClient(page,{category:'project',name:'Cliente Exemplo',mode:'hourly',amount:'80,00'},'Valor da hora (R$)');
   await addClient(page,{category:'project',name:'Estudio Fixo',mode:'fixed',amount:'1.500,00'},'Valor combinado por entrega (R$)');
   await addClient(page,{category:'freelance',name:'Bar Teste',mode:'hourly',amount:'30,00'},'Valor da hora (R$)');
-  await addClient(page,{category:'freelance',name:'Buffet Teste',mode:'fixed',varies:true},'Valor combinado por turno (R$)');
+  await addClient(page,{category:'freelance',name:'Buffet Teste',mode:'fixed',varies:true},'Valor combinado por trabalho (R$)');
   let places=(await api()).workplaces.filter(p=>!['rt166','aplus'].includes(p.id)).map(p=>[p.name,p.category,p.mode,p.amount_cents]).sort();
   assert.deepEqual(places,[['Bar Teste','freelance','hourly',3000],['Buffet Teste','freelance','fixed',0],['Cliente Exemplo','project','hourly',8000],['Estudio Fixo','project','fixed',150000]]);
   await view(page,'settings');
@@ -102,7 +102,7 @@ async function run(engine,width){
   // 2. Contador de projeto por hora: escolher o trabalho, ver a forma de pagamento, iniciar e encerrar.
   await view(page,'agenda');await page.locator('#shift-button').click();
   const options=await page.locator('#shift-place option').allInnerTexts();
-  assert.deepEqual(options.map(plain),['Escolha o trabalho','A+ Gastronomia','Bar Teste','Buffet Teste','RT166','Cliente Exemplo']);
+  assert.deepEqual(options.map(plain),['Escolha o trabalho','Bar Teste','RT166','Cliente Exemplo']);  // só clientes por hora: valor fixo não tem turno
   assert.deepEqual(await page.locator('#shift-place optgroup').evaluateAll(groups=>groups.map(g=>g.label)),['Freelance','Projeto por hora']);
   assert.equal(plain(await page.locator('#shift-pay-line').innerText()),'Escolha o trabalho para ver como ele paga.');
   await page.locator('#shift-place').selectOption({label:'Cliente Exemplo'});

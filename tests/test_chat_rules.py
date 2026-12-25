@@ -2155,7 +2155,7 @@ class ReviewDuplicateTest(unittest.TestCase):
 
     def test_job_paid_before_and_awaiting_the_shift_is_not_launched_again(self):
         state = make_state()
-        state['ledger'].insert(0, row('e-pago', 'Bar Exemplo', 20000, 'received', 'freelance', received_on='2026-12-19'))
+        state['ledger'].insert(0, row('e-pago', 'Bar Exemplo', 20000, 'received', 'freelance', received_on='2026-12-19', work_on='2026-12-20'))
         state['schedule'].append({'id': 'ag-pago', 'revision': 1, 'date': '2026-12-20', 'place': 'Bar Exemplo', 'state': 'worked',
                                   'workplace_id': 'bar-exemplo', 'entry_id': 'e-pago', 'awaiting_shift': True})
         for text in ('trabalhei no bar exemplo dia 20/12 por 200, pagam dia 05/01', 'recebi 200 do bar exemplo hoje pelo freela do dia 20/12'):
@@ -2165,6 +2165,12 @@ class ReviewDuplicateTest(unittest.TestCase):
                 self.assertEqual((result['proposal']['work_date'], result['draft']), ('2026-12-20', None))
                 self.assertIn('Já existe R$ 200,00 de Bar Exemplo (recebido) para o trabalho de 20/12. Ao confirmar, o painel pergunta se é o mesmo trabalho; “Não” registra outro.', result['reply'])
                 self.assertNotIn('turno', result['reply'])
+                # Lançamento ligado a essa agenda com outro dia de trabalho (editado depois): o servidor não perguntaria; o chat recusa.
+                moved = copy.deepcopy(state)
+                moved['ledger'][0]['work_on'] = '2026-12-21'
+                refused = run(text, moved)
+                self.assertEqual((refused['intent'], refused['proposal']), ('register_duplicate', None))
+                self.assertTrue(refused['reply'].startswith('O trabalho de 20/12 da agenda de Bar Exemplo já tem lançamento: R$ 200,00, recebido. Não criei outro'), refused['reply'])
         # Outro dia, outra empresa e agenda que já teve o turno (awaiting_shift falso) seguem o caminho normal.
         self.assertEqual(run('trabalhei no bar exemplo dia 21/12 por 200, pagam dia 05/01', state)['proposal']['kind'], 'pending')
         self.assertEqual(run('trabalhei no evento alfa dia 20/12 por 200, pagam dia 05/01', state)['proposal']['kind'], 'pending')

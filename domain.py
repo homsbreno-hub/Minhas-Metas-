@@ -708,7 +708,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                     entry = db.execute("SELECT * FROM ledger WHERE shift_id=?", (target["id"],)).fetchone()
                     if entry is None: raise ValueError("Esse turno não tem lançamento para atualizar.")
                     if self._effective_entry(db, entry)["status"] == "received": raise ValueError("Esse turno já foi recebido. Edite o recebimento antes de alterar as comandas.")
-                    self._ledger_change(db, entry, {"amount_cents": self._shift_entry_cents(db, target, summary)}, "tickets:" + proposal_id)
+                    self._ledger_change(db, entry, {"amount_cents": self._shift_entry_cents(db, target, entry, summary)}, "tickets:" + proposal_id)
                 result = f"Registrei {len(cents)} comanda(s). Comissão acumulada: {brl(summary['commission_cents'])}. Total estimado do turno: {brl(summary['total_cents'])}. Ainda não é dinheiro recebido."
             elif kind == "ticket_delete":
                 ticket = db.execute("SELECT * FROM tickets WHERE id=?", (a.get("ticket_id"),)).fetchone()
@@ -724,7 +724,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                     entry = db.execute("SELECT * FROM ledger WHERE shift_id=?", (target["id"],)).fetchone()
                     if entry is not None:
                         if self._effective_entry(db, entry)["status"] == "received": raise ValueError("Esse turno já foi recebido. Edite o recebimento antes de excluir comandas.")
-                        self._ledger_change(db, entry, {"amount_cents": self._shift_entry_cents(db, target, summary)}, "ticket-del:" + proposal_id)
+                        self._ledger_change(db, entry, {"amount_cents": self._shift_entry_cents(db, target, entry, summary)}, "ticket-del:" + proposal_id)
                 result = f"Comanda cancelada; original preservado no histórico. Comissão: {brl(summary['commission_cents'])}. Total do turno: {brl(summary['total_cents'])}."
             elif kind == "close":
                 if not opened:
@@ -1071,24 +1071,26 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                                                                        opened["id"], now, "rest:" + proposal_id))
         db.execute("INSERT INTO meta VALUES(?,?)", ("income_category:" + rest_id, category))
         if terms: clients.record_terms(db, rest_id, terms, summary["minutes"] or None)
-        # Comanda incluída ou cancelada depois do encerramento recalcula só a diferença (ver _shift_entry_cents).
+        # Comanda incluída ou cancelada depois do encerramento: recusada enquanto o pagamento estiver ativo (ver _shift_entry_cents).
         db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", ("shift_paid:" + opened["id"], existing["id"]))
         state = SITUATION.get(existing["status"] if existing["status"] != "scheduled" else "pending", existing["status"]) + (f" em {existing['received_on'][8:10]}/{existing['received_on'][5:7]}" if existing["status"] == "received" and existing.get("received_on") else "")
         return existing["id"], rest_id, (f"Turno encerrado: {brl(summary['total_cents'])} no total. Os {brl(existing['amount_cents'])} registrados durante o turno são "
                                          f"do mesmo trabalho e ficam como estão ({state}); a diferença de {brl(rest)} entra a receber, prevista para {due[8:10]}/{due[5:7]}.")
 
-    def _shift_entry_cents(self, db, shift, summary):
-        """Valor do lançamento ligado ao turno fechado depois de uma comanda nova ou cancelada: o total do turno; se o turno fechou com
-        um pagamento feito durante ele ("Sim"), só a diferença, para o pagamento não contar duas vezes."""
+    def _shift_entry_cents(self, db, shift, entry, summary):
+        """Valor do lançamento ligado ao turno fechado depois de uma comanda nova ou cancelada: o total do turno.
+
+        Recusa, sem mudar nada, quando o lançamento do turno está cancelado (a comanda não muda valor nenhum) e quando o turno fechou
+        com um pagamento feito durante ele, ainda ativo ("Sim" com diferença): a conta da diferença é do dono, em Registros.
+        """
+        if self._effective_entry(db, entry)["status"] == "cancelled":
+            raise ValueError("O lançamento deste turno está cancelado: a comanda não muda nenhum valor. Nada foi alterado.")
         paid = db.execute("SELECT value FROM meta WHERE key=?", ("shift_paid:" + shift["id"],)).fetchone()
-        if not paid:
-            return summary["total_cents"]
-        entry = db.execute("SELECT * FROM ledger WHERE id=?", (paid["value"],)).fetchone()
-        rest = summary["total_cents"] - (self._effective_entry(db, entry)["amount_cents"] if entry else 0)
-        if rest <= 0:
-            raise ValueError(f"Com esta comanda, o turno ({brl(summary['total_cents'])}) fica coberto pelo pagamento registrado durante ele. "
-                             "Para tirar a diferença a receber, cancele esse lançamento em Registros. Nada foi alterado.")
-        return rest
+        paid = db.execute("SELECT * FROM ledger WHERE id=?", (paid["value"],)).fetchone() if paid else None
+        if paid and self._effective_entry(db, paid)["status"] != "cancelled":
+            raise ValueError(f"Este turno foi encerrado junto com o pagamento de {brl(paid['amount_cents'])} feito durante ele, e a diferença ficou a receber. "
+                             f"Com esta comanda, o turno passaria a {brl(summary['total_cents'])}: ajuste o valor da diferença em Registros. Nada foi alterado.")
+        return summary["total_cents"]
 
     def _attach_shift(self, db, entry, opened, proposal_id):
         """Liga o turno encerrado ao lançamento que é o mesmo trabalho, sem mudar valor nem data prevista (issue #58).

@@ -275,7 +275,7 @@ async function partialReceipt(engine,width){
   assert.deepEqual(await visibleWidthsOf(page),[],'a pergunta cabe na tela');
   await page.locator('#same-job-dialog button',{hasText:'Sim, é o mesmo trabalho'}).click();
   await until(page,()=>!centralBusy&&state.ledger.some(r=>r.status==='received'));
-  assert.match(plain(await page.locator('#toast').innerText()),/recebimento parcial\. R\$ 150,00 da Buffet Parcial ficaram recebidos .* R\$ 50,00 continuam a receber/);
+  assert.match(plain(await page.locator('#toast').textContent()),/recebimento parcial\. R\$ 150,00 da Buffet Parcial ficaram recebidos .* R\$ 50,00 continuam a receber/);
   let after=await run.state();
   assert.deepEqual(after.ledger.map(r=>[r.status,r.amount_cents,r.due_on,r.work_on]).sort(),[['pending',5000,base.due,work],['received',15000,base.due,work]]);
   assert.deepEqual([after.monthly_received_cents,after.monthly_pending_cents],[15000,5000]);  // 150 + 50 = R$ 200, contados uma vez
@@ -324,7 +324,8 @@ async function goBack(engine,width){
   await until(page,()=>!!document.querySelector('#same-job-dialog[open]'));
   await page.keyboard.press('Escape');
   await until(page,()=>!centralBusy&&!document.querySelector('#same-job-dialog'));
-  assert.equal(plain(await page.locator('#toast').innerText()),'Nada foi gravado.');
+  // O aviso vem depois de a tela se atualizar: espera o texto, em vez de ler na hora.
+  await until(page,()=>document.getElementById('toast')?.textContent==='Nada foi gravado.');
   assert.equal(await page.locator('#toast').evaluate(n=>n.classList.contains('error')),false);
   assert.equal(await page.locator('#central-error').isVisible(),false);
   assert.equal(await page.locator('#central-dialog').isVisible(),true,'o diálogo continua aberto com o que foi digitado');
@@ -334,7 +335,8 @@ async function goBack(engine,width){
   await until(page,()=>!!document.querySelector('#same-job-dialog[open]'));
   await page.locator('#same-job-dialog button',{hasText:'Voltar sem gravar'}).click();
   await until(page,()=>!centralBusy&&!document.querySelector('#same-job-dialog'));
-  assert.equal(plain(await page.locator('#toast').innerText()),'Nada foi gravado.');
+  // O aviso vem depois de a tela se atualizar: espera o texto, em vez de ler na hora.
+  await until(page,()=>document.getElementById('toast')?.textContent==='Nada foi gravado.');
   const after=await run.state();
   assert.deepEqual(after.pending_proposals,[],'nenhum cartão "Encerrar turno" fica esperando');
   assert.ok(after.active_shift,'o turno continua aberto');

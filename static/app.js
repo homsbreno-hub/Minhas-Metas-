@@ -21,7 +21,9 @@ async function api(path,data){
    try{return await apiOnce(path,{...data,same_job:answer!==false,same_job_entry:answer||null,same_job_token:asked.question.token});}
    catch(next){if(!next.question)throw next;asked=next;}
   }
-  throw asked;
+  // Os lançamentos do dia mudaram a cada resposta (outro aparelho): nada foi gravado e o pedido não fica pendurado.
+  const changed=Error('Os lançamentos desse dia mudaram várias vezes enquanto você respondia. Nada foi gravado; confira os registros e tente de novo.');
+  changed.status=409;changed.discard=true;throw changed;
  }
 }
 // Pergunta "É o mesmo trabalho?": mostra todos os lançamentos do dia, cada um com o que "Sim" faz com ele (texto do servidor).
@@ -99,7 +101,7 @@ function simulate(){if(!state)return;const parsed=MetaPresentation.moneyCents($(
 const directRequestKeys=new Map();
 async function directAction(payload){if(centralBusy)throw Error('Aguarde a confirmação em andamento.');const before=centralSnapshot();centralBusy=true;centralEpoch++;try{const signature=JSON.stringify(payload);if(!directRequestKeys.has(signature))directRequestKeys.set(signature,crypto.randomUUID());const {id}=await api('/api/propose',{...payload,request_key:directRequestKeys.get(signature)});let result;try{result=await api('/api/apply',{id,revision:0});}catch(error){
  // Voltar (ou Esc) na pergunta "É o mesmo trabalho?": a proposta criada é descartada e não vira um cartão em Esperando você.
- if(error.cancelled){directRequestKeys.delete(signature);try{await apiOnce('/api/discard',{id});}catch{}}throw error;}state={...state,...result.state};centralBusy=false;updateEverywhere();centralNotice(result.message,result,before);directRequestKeys.delete(signature);}finally{centralBusy=false;}}
+ if(error.cancelled||error.discard){directRequestKeys.delete(signature);try{await apiOnce('/api/discard',{id});}catch{}}throw error;}state={...state,...result.state};centralBusy=false;updateEverywhere();centralNotice(result.message,result,before);directRequestKeys.delete(signature);}finally{centralBusy=false;}}
 function actionButton(label,payload,primary=false){const b=node('button','button'+(primary?' primary':''),label);b.type='button';b.addEventListener('click',async()=>{b.disabled=true;try{await directAction(payload);}catch(e){toast(e.message,!e.cancelled);b.disabled=false;}});return b;}
 function renderDue(){renderCentral();}
 function paymentTick(row){return paymentControls(row,true);}
