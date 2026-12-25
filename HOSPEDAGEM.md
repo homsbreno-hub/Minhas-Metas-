@@ -43,7 +43,7 @@ A portabilidade está documentada; uma migração real para outro provedor ainda
 
 Cinco senhas erradas vindas do mesmo endereço bloqueiam novas tentativas desse endereço por 15 minutos, contados da quinta falha. Tentativas feitas durante o bloqueio são recusadas sem conferir a senha e não mudam o prazo; passado o prazo, a senha correta volta a funcionar e a contagem recomeça. Sessões já abertas não são afetadas. O cálculo da senha acontece fora de qualquer transação de gravação do `access.sqlite3`; a gravação do resultado é curta e confere o limite de novo, para que tentativas simultâneas não passem de cinco.
 
-Sair com a sessão já vencida também funciona: o servidor limpa o cookie e o painel vai para a tela de senha (`/entrar`), em vez de mostrar "Não foi possível sair".
+Sair com a sessão já vencida também funciona: o servidor limpa o cookie e o painel vai para a tela de senha (`/entrar`), em vez de mostrar "Não foi possível sair". Envios sem sessão (a senha e o sair) aceitam no máximo 8 KB. As contagens de tentativas vencidas são apagadas a cada tentativa conferida, para a tabela `attempts` não crescer sem fim.
 
 ### De onde vem o endereço (issue #11)
 
@@ -52,17 +52,18 @@ O endereço vem de uma única função, `client_address` em `cloud_app.py`. No P
 Regra aplicada:
 
 1. Os cabeçalhos só são lidos quando a conexão vem de uma rede interna (10/8, 172.16/12, 192.168/16, 127/8, 169.254/16, ::1, fc00::/7, fe80::/10; a rede de operadora 100.64/10 fica de fora de propósito), ou seja, do balanceador. Quem chega por um endereço público continua contado pelo `REMOTE_ADDR`, escreva o que escrever nos cabeçalhos.
-2. Vale `X-Real-IP`, se for um único endereço bem formado. Se `X-Forwarded-For` também veio, o último salto dele que não é da hospedagem precisa ser o mesmo endereço. Sem `X-Real-IP`, vale esse salto.
+2. Vale `X-Real-IP`, se for um único endereço bem formado. Se `X-Forwarded-For` também veio, o último salto dele que não é da hospedagem precisa ser o mesmo endereço. Sem `X-Real-IP`, vale esse salto. Só o fim de `X-Forwarded-For` é examinado (até 32 saltos): o começo, escrito pelo visitante, pode ter qualquer tamanho sem mudar o resultado.
 3. Cabeçalho ausente, com lista, espaço, porta ou zona IPv6, ou os dois discordando: a tentativa vai para uma contagem única de "encaminhado sem endereço confiável". Quem forja cai sempre nela: não abre contagens novas e não atinge o dono.
-4. IPv6 conta pela rede /64, que a pessoa costuma controlar inteira.
+4. IPv6 conta pela rede /56: uma conexão doméstica comum recebe uma /56 inteira (256 redes /64), e contar por /64 deixaria a mesma pessoa gastar sozinha o limite global.
 5. No servidor local (`allow_insecure_local`) os cabeçalhos nunca são lidos. Para desligá-los na hospedagem sem mudar código, acrescente `"trust_proxy_headers": false` em `data/deployment.json` e faça Reload: tudo volta a ser contado pelo `REMOTE_ADDR`. Qualquer valor que não seja `true` ou `false` sem aspas também desliga os cabeçalhos (o site continua no ar) e deixa um aviso no "Error log".
 
 Proteção para o caso de o cabeçalho poder ser forjado (ou de alguém usar muitos endereços de verdade):
 
 - **Limite global:** 50 senhas erradas em sequência, somadas de todos os endereços, sem 15 minutos de pausa entre elas, bloqueiam por 15 minutos as entradas sem aparelho conhecido. No máximo 10 conferências de senha ao mesmo tempo entre todos os endereços. Com o cálculo PBKDF2 de 600 mil rodadas e senha de 12 caracteres ou mais, isso mantém a adivinhação inviável mesmo trocando de endereço a cada tentativa.
-- **Aparelho conhecido:** cada entrada correta grava no navegador o cookie `__Host-metas-device` (número aleatório, `HttpOnly`, `Secure`, `SameSite=Strict`, 400 dias; no banco fica só o sha256). Ele não dá acesso a nada: só faz a contagem daquele navegador ser própria (cinco erros dele bloqueiam só ele) e o deixa fora do limite global. Assim, nem o limite global nem um endereço bloqueado por outra pessoa impedem o dono de entrar no aparelho de sempre. "Sair" esquece o aparelho (apaga o cookie e o registro): depois de sair num computador emprestado, ele não fica como conhecido. A próxima entrada correta no aparelho de sempre o torna conhecido de novo.
+- **Aparelho conhecido:** cada entrada correta grava no navegador o cookie `__Host-metas-device` (número aleatório, `HttpOnly`, `Secure`, `SameSite=Strict`, 400 dias; no banco fica só o sha256). Ele não dá acesso a nada: só faz a contagem daquele navegador ser própria (cinco erros dele bloqueiam só ele) e o deixa fora do limite global. Assim, nem o limite global nem um endereço bloqueado por outra pessoa impedem o dono de entrar no aparelho de sempre. "Sair" encerra só a sessão e mantém o aparelho conhecido. Para computador emprestado, o fim de "Empresas e ajustes" tem "Sair e esquecer este aparelho" (com confirmação), que também apaga o cookie e o registro.
+- **Sessões abertas antes desta versão:** quem já está no painel ganha o cookie de aparelho no primeiro carregamento do painel ou do estado (`/` e `/api/state`), sem precisar entrar de novo.
 - **Sessão válida:** nunca passa pela senha, então nenhum bloqueio afeta quem já está no painel.
-- Limitação: num aparelho sem o cookie (novo, com os cookies apagados ou depois de "Sair"), o limite global vale como para qualquer visitante. Quem tem muitos endereços pode mantê-lo atingido enquanto continuar tentando (50 erros a cada 15 minutos), e esse aparelho só entra 15 minutos depois de o ataque parar. Nesse caso, entre por um aparelho conhecido. Antes desta correção, cinco erros de qualquer pessoa bloqueavam o dono em todos os aparelhos.
+- O que sobra: num aparelho que nunca entrou (ou com os cookies apagados, ou depois de "Sair e esquecer"), o limite global vale como para qualquer visitante. Para atingi-lo é preciso errar de pelo menos dez redes diferentes (dez endereços IPv4 ou dez redes IPv6 /56; uma conexão doméstica, mesmo com IPv6, conta como uma), e quem tem tantas redes pode mantê-lo atingido enquanto continuar tentando. Nesse caso, entre pelo celular ou computador de sempre, que não é afetado. Antes desta correção, cinco erros de qualquer pessoa bloqueavam o dono em todos os aparelhos.
 
 ### Como conferir na hospedagem qual endereço chega
 

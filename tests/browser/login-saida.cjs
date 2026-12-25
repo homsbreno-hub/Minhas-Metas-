@@ -3,16 +3,19 @@
  *   NODE_PATH="$HOME/Library/Caches/metas-browser/node_modules" node tests/browser/login-saida.cjs
  * Base, senha e pasta temporárias e fictícias; o servidor escuta só em 127.0.0.1. Nenhum dado real.
  * Em WebKit e Chrome, celular (390 px, "Sair" em "Empresas e ajustes") e computador (1440 px, "Sair" no cabeçalho):
- * - com a sessão válida, "Sair" encerra a sessão e leva à apresentação, como antes;
+ * - com a sessão válida, "Sair" encerra a sessão e leva à apresentação, como antes, e mantém o aparelho conhecido;
  * - com a sessão já vencida no servidor, "Sair" leva à tela de senha, limpa o cookie e não mostra "Não foi possível sair";
- * - depois de sair, a senha correta entra de novo.
+ * - depois de sair, a senha correta entra de novo;
+ * - "Sair e esquecer este aparelho", no fim de "Empresas e ajustes", pede confirmação, sai e apaga o cookie do aparelho.
  */
 const {webkit,chromium}=require('playwright');
 const {spawn,execFileSync}=require('node:child_process');
-const path=require('node:path'),readline=require('node:readline');
+const fs=require('node:fs'),path=require('node:path'),readline=require('node:readline');
 const assert=require('node:assert/strict');
 const root=path.resolve(__dirname,'../..');
 const PASSWORD='senha-apenas-ficticia-123';
+const output=process.env.SAIDA_QA_OUTPUT||'/tmp/minhas-metas-saida-qa';  // capturas do bloco "Este aparelho", para conferir a olho
+fs.mkdirSync(output,{recursive:true});
 
 const SERVER=`
 import copy,hashlib,json,sys,tempfile
@@ -75,6 +78,7 @@ const cases=[['webkit',390,844],['webkit',1440,900],['chromium',390,844],['chrom
     const toasts=[];
     await page.exposeFunction('__saidaToast',text=>toasts.push(text));
     const session=async()=>(await context.cookies(origin)).find(cookie=>cookie.name==='metas-local-session');
+    const deviceCookie=async()=>(await context.cookies(origin)).find(cookie=>cookie.name==='metas-local-device');
     const enter=async()=>{
      await page.goto(origin+'/entrar');
      await page.locator('#owner-password').fill(PASSWORD);
@@ -98,6 +102,8 @@ const cases=[['webkit',390,844],['webkit',1440,900],['chromium',390,844],['chrom
     await page.waitForURL(origin+'/');
     await page.waitForSelector('.site-header');
     assert.equal(await session(),undefined,`${label}: o cookie da sessão deveria sair`);
+    const device=(await deviceCookie())?.value;
+    assert(device,`${label}: "Sair" deveria manter o aparelho conhecido`);
 
     // 2. Sessão vencida no servidor: sair leva à senha, sem aviso de falha.
     await enter();
@@ -113,8 +119,28 @@ const cases=[['webkit',390,844],['webkit',1440,900],['chromium',390,844],['chrom
     await page.locator('.login-submit').click();
     await page.waitForURL(origin+'/');
     await page.waitForSelector('body.cloud-owner',{state:'attached'});
+    assert.equal((await deviceCookie())?.value,device,`${label}: entrar de novo no mesmo aparelho mantém o cookie dele`);
+
+    // 4. Sair e esquecer este aparelho: em "Empresas e ajustes", com confirmação no próprio bloco.
+    await page.locator('.view-nav [data-open-view="settings"]').click();
+    const forget=page.locator('#forget-device');
+    await forget.scrollIntoViewIfNeeded();
+    const size=await forget.evaluate(button=>{const box=button.getBoundingClientRect();return {height:box.height,font:parseFloat(getComputedStyle(button).fontSize),overflow:document.documentElement.scrollWidth>innerWidth+1};});
+    assert(size.height>=44&&size.font>=14&&!size.overflow,`${label}: botão de esquecer confortável e sem rolagem lateral (${JSON.stringify(size)})`);
+    if(engine==='webkit')await page.locator('#cloud-device').screenshot({path:path.join(output,`aparelho-${width}.png`)});
+    await forget.click();
+    if(engine==='webkit')await page.locator('#cloud-device').screenshot({path:path.join(output,`aparelho-${width}-confirmar.png`)});
+    assert(await page.locator('#forget-device-yes').isVisible(),`${label}: a confirmação deveria aparecer`);
+    await page.locator('#forget-device-no').click();
+    assert(await forget.isVisible(),`${label}: "Cancelar" volta ao botão`);
+    assert(await session(),`${label}: cancelar não sai`);
+    await forget.click();await page.locator('#forget-device-yes').click();
+    await page.waitForURL(origin+'/');
+    await page.waitForSelector('.site-header');
+    assert.equal(await session(),undefined,`${label}: esquecer também encerra a sessão`);
+    assert.equal(await deviceCookie(),undefined,`${label}: o cookie do aparelho deveria sair`);
     assert.deepEqual(errors,[],`${label}: erros de script`);
-    results.push({engine,width,checks:['sair com sessão válida','sair com sessão vencida','entrar de novo']});
+    results.push({engine,width,checks:['sair com sessão válida','sair com sessão vencida','entrar de novo','sair e esquecer']});
    }finally{await browser.close();}
   }
   console.log(JSON.stringify({cases:results.length,results}));

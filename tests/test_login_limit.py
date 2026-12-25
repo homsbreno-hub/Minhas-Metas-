@@ -440,20 +440,30 @@ class ClientAddressTest(unittest.TestCase):
             {'HTTP_X_REAL_IP': ADDRESS, 'HTTP_X_FORWARDED_FOR': ADDRESS + ', lixo'},  # salto confiável malformado
             {'HTTP_X_REAL_IP': ADDRESS, 'HTTP_X_FORWARDED_FOR': ''},
             {'HTTP_X_FORWARDED_FOR': 'lixo'},
-            {'HTTP_X_FORWARDED_FOR': ', '.join(['192.0.2.1'] * 400)},
             {'HTTP_X_REAL_IP': 'lixo', 'HTTP_X_FORWARDED_FOR': ADDRESS},  # X-Real-IP estragado não é trocado pelo outro
         ]
         for headers in cases:
             self.assertEqual(self.address(**headers), untrusted, headers)
 
-    def test_ipv6_counts_by_its_64_network_and_mapped_ipv4_as_ipv4(self):
-        first, second = '2001:db8:1:2::10', '2001:db8:1:2:ffff::99'
-        self.assertEqual(self.address(**behind(first)), '2001:db8:1:2::/64')
-        self.assertEqual(self.address(**behind(second)), '2001:db8:1:2::/64')
-        self.assertEqual(self.address(**behind('[2001:db8:1:3::1]')), '2001:db8:1:3::/64')
-        self.assertEqual(self.address(HTTP_X_REAL_IP=first, HTTP_X_FORWARDED_FOR=second), '2001:db8:1:2::/64')
+    def test_ipv6_counts_by_its_56_network_and_mapped_ipv4_as_ipv4(self):
+        """Uma conexão doméstica recebe uma /56 (256 redes /64): todas contam como um endereço só."""
+        first, second, other_64 = '2001:db8:1:2::10', '2001:db8:1:2:ffff::99', '2001:db8:1:ff::1'
+        for address in (first, second, other_64):
+            self.assertEqual(self.address(**behind(address)), '2001:db8:1::/56', address)
+        self.assertEqual(self.address(**behind('[2001:db8:1:300::1]')), '2001:db8:1:300::/56')
+        self.assertEqual(self.address(HTTP_X_REAL_IP=first, HTTP_X_FORWARDED_FOR=second), '2001:db8:1::/56')
         self.assertEqual(self.address(**behind('::ffff:198.51.100.7')), ADDRESS)
-        self.assertEqual(self.address(False, remote=first), '2001:db8:1:2::/64')
+        self.assertEqual(self.address(False, remote=first), '2001:db8:1::/56')
+
+    def test_only_the_end_of_a_long_forwarded_list_is_examined(self):
+        """Antes, X-Forwarded-For com mais de 2048 caracteres levava à contagem única, uma segunda vaga de cinco por endereço."""
+        long_list = '9.9.9.9,' * 300 + ADDRESS
+        self.assertGreater(len(long_list), 2048)
+        self.assertEqual(self.address(HTTP_X_REAL_IP=ADDRESS, HTTP_X_FORWARDED_FOR=long_list), ADDRESS)
+        self.assertEqual(self.address(HTTP_X_FORWARDED_FOR=long_list), ADDRESS)
+        self.assertEqual(self.address(HTTP_X_REAL_IP=ADDRESS, HTTP_X_FORWARDED_FOR='x' * 5000 + ',' + ADDRESS), ADDRESS)
+        self.assertEqual(self.address(HTTP_X_REAL_IP=ADDRESS, HTTP_X_FORWARDED_FOR=ADDRESS + ',' + '10.0.0.1,' * 40 + '10.0.0.2'),
+                         cloud_app.UNTRUSTED_FORWARD)  # mais de 32 saltos internos: não dá para achar o visitante
 
     def test_diagnosis_reports_states_without_other_peoples_addresses(self):
         report = cloud_app.address_report({'REMOTE_ADDR': BALANCER, **behind(OWNER_REAL, forwarded='192.0.2.1')}, True)
@@ -554,6 +564,73 @@ class BehindBalancerTest(HttpLoginCase):
         with closing(sqlite3.connect(self.auth.path)) as db:
             self.assertEqual(db.execute('SELECT digest FROM devices').fetchall(), [(hashlib.sha256(fresh.encode()).hexdigest(),)])
 
+    def test_one_home_ipv6_connection_does_not_lock_the_owner_out_even_after_exit(self):
+        """Dez redes /64 da mesma /56, cinco erros cada; o dono sai e entra de novo no mesmo aparelho."""
+        entered = self.enter_from(PASSWORD, OWNER_REAL)
+        session, device = cookie_value(entered, SESSION_COOKIE)[0], cookie_value(entered, DEVICE_COOKIE)[0]
+        for network in range(10):
+            for _ in range(5):
+                self.assertIn(self.enter_from(WRONG, '2001:db8:aa00:%x::1' % network)['body']['error'], (WRONG_MESSAGE, BLOCKED_MESSAGE))
+        self.assertEqual(self.global_attempts()[0][0], 5, 'a /56 inteira gasta uma vaga de cinco, não cinquenta')
+        result = {}
+        env = {'PATH_INFO': '/sair', 'REQUEST_METHOD': 'POST', 'HTTP_HOST': 'example.test', 'wsgi.url_scheme': 'https',
+               'HTTP_COOKIE': '%s=%s; %s=%s' % (SESSION_COOKIE, session, DEVICE_COOKIE, device), 'wsgi.input': io.BytesIO(b'{}'),
+               'CONTENT_LENGTH': '2', 'HTTP_ORIGIN': 'https://example.test', 'CONTENT_TYPE': 'application/json', 'HTTP_X_META_REQUEST': '1',
+               'REMOTE_ADDR': BALANCER, **behind(OWNER_REAL)}
+        b''.join(self.app(env, lambda status, headers: result.update(cookies=[v for k, v in headers if k == 'Set-Cookie'])))
+        self.assertFalse(any(cookie.startswith(DEVICE_COOKIE) for cookie in result['cookies']), 'Sair não apaga o aparelho')
+        again = self.enter_from(PASSWORD, OWNER_REAL, HTTP_COOKIE='%s=%s' % (DEVICE_COOKIE, device))
+        self.assertEqual((again['status'], again['body']), (200, {'ok': True}))
+        self.assertEqual(self.enter_from(PASSWORD, '198.51.100.60')['status'], 200, 'nem um aparelho novo fica preso')
+        self.assertEqual(self.enter_from(PASSWORD, '2001:db8:aa00:ff::7')['body'], {'error': BLOCKED_MESSAGE})
+
+    def test_long_forwarded_list_does_not_give_a_second_count(self):
+        long_list = '9.9.9.9,' * 300 + OTHER_ADDRESS
+        for _ in range(5):
+            self.assertEqual(self.enter(WRONG, BALANCER, HTTP_X_REAL_IP=OTHER_ADDRESS, HTTP_X_FORWARDED_FOR=long_list)['body'], {'error': WRONG_MESSAGE})
+        self.assertEqual(self.enter_from(PASSWORD, OTHER_ADDRESS)['body'], {'error': BLOCKED_MESSAGE})
+        self.assertEqual(self.enter(PASSWORD, BALANCER, HTTP_X_REAL_IP=OTHER_ADDRESS, HTTP_X_FORWARDED_FOR=long_list)['body'], {'error': BLOCKED_MESSAGE})
+
+    def test_expired_counts_are_removed(self):
+        """Antes, cada endereço que errou deixava uma linha para sempre (45 por janela de 16 minutos, abaixo do limite global)."""
+        moment = 1000.0
+        for window in range(3):
+            with patch.object(cloud_app.time, 'time', return_value=moment):
+                for index in range(45):
+                    self.assertEqual(self.enter_from(WRONG, '203.0.%d.%d' % (window, index + 1))['body'], {'error': WRONG_MESSAGE})
+            self.assertEqual(len(self.attempts()), 45, 'só as contagens da janela atual ficam')
+            moment += cloud_app.LOGIN_BLOCK_SECONDS + 60
+        with patch.object(cloud_app.time, 'time', return_value=moment):
+            self.enter_from(WRONG, '198.51.100.99')
+        self.assertEqual((len(self.attempts()), self.global_attempts()), (1, [(1, moment + cloud_app.LOGIN_BLOCK_SECONDS)]))
+
+    def test_open_session_without_device_gets_one_when_the_panel_loads(self):
+        """Sessões abertas antes desta versão: o painel grava o cookie de aparelho no primeiro carregamento."""
+        session = cookie_value(self.enter_from(PASSWORD, OWNER_REAL), SESSION_COOKIE)[0]
+        with closing(sqlite3.connect(self.auth.path)) as db, db:
+            db.execute('DELETE FROM devices')
+
+        def get(path, cookie):
+            out = {}
+            env = {'PATH_INFO': path, 'REQUEST_METHOD': 'GET', 'HTTP_HOST': 'example.test', 'wsgi.url_scheme': 'https', 'HTTP_COOKIE': cookie,
+                   'REMOTE_ADDR': BALANCER, **behind(OWNER_REAL)}
+            b''.join(self.app(env, lambda status, headers: out.update(status=int(status.split()[0]), cookies=[v for k, v in headers if k == 'Set-Cookie'])))
+            return out
+        with_session = '%s=%s' % (SESSION_COOKIE, session)
+        self.assertEqual(get('/style.css', with_session)['cookies'], [], 'só o painel e o estado gravam')
+        self.assertEqual(get('/api/state', '')['cookies'], [], 'sem sessão, nada')
+        first = get('/api/state', with_session)
+        device, header = cookie_value(first, DEVICE_COOKIE)
+        self.assertEqual(first['status'], 200)
+        self.assertIn('Max-Age=%d' % cloud_app.DEVICE_SECONDS, header)
+        known = '%s; %s=%s' % (with_session, DEVICE_COOKIE, device)
+        self.assertEqual((get('/api/state', known)['cookies'], get('/', known)['cookies']), ([], []))
+        self.assertTrue(get('/', with_session + '; %s=inventado-123' % DEVICE_COOKIE)['cookies'][0].startswith(DEVICE_COOKIE + '='))
+        # O aparelho gravado assim vale na próxima entrada, mesmo com o limite global atingido.
+        for index in range(cloud_app.LOGIN_GLOBAL_ATTEMPTS):
+            self.enter_from(WRONG, '203.0.113.%d' % index)
+        self.assertEqual(self.enter_from(PASSWORD, OWNER_REAL, HTTP_COOKIE='%s=%s' % (DEVICE_COOKIE, device))['status'], 200)
+
     def test_login_still_sends_the_session_cookie_last(self):
         entered = self.enter_from(PASSWORD, OWNER_REAL)
         self.assertEqual(len(entered['cookies']), 2)
@@ -649,10 +726,10 @@ class LocalModeTest(HttpLoginCase):
 
 
 class LogoutTest(HttpLoginCase):
-    def post_exit(self, cookie, **headers):
+    def post_exit(self, cookie, body=b'{}', **headers):
         result = {}
         env = {'PATH_INFO': '/sair', 'REQUEST_METHOD': 'POST', 'HTTP_HOST': 'example.test', 'wsgi.url_scheme': 'https', 'HTTP_COOKIE': cookie,
-               'wsgi.input': io.BytesIO(b'{}'), 'CONTENT_LENGTH': '2', 'HTTP_ORIGIN': 'https://example.test', 'CONTENT_TYPE': 'application/json',
+               'wsgi.input': io.BytesIO(body), 'CONTENT_LENGTH': str(len(body)), 'HTTP_ORIGIN': 'https://example.test', 'CONTENT_TYPE': 'application/json',
                'HTTP_X_META_REQUEST': '1', 'REMOTE_ADDR': ADDRESS, **headers}
 
         def start(status, response_headers):
@@ -670,21 +747,39 @@ class LogoutTest(HttpLoginCase):
         self.assertEqual(result['cookies'], ['%s=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0' % SESSION_COOKIE])
         self.assertFalse(self.auth.valid(token))
 
-    def test_exit_forgets_the_device(self):
-        entered = self.enter(PASSWORD)
-        token, device = cookie_value(entered, SESSION_COOKIE)[0], cookie_value(entered, DEVICE_COOKIE)[0]
+    def devices(self):
+        with closing(sqlite3.connect(self.auth.path)) as db:
+            return db.execute('SELECT COUNT(*) FROM devices').fetchone()[0]
+
+    def test_exit_keeps_the_device_and_exit_and_forget_removes_it(self):
+        clear_session = '%s=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0' % SESSION_COOKIE
+        clear_device = '%s=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0' % DEVICE_COOKIE
         for expired in (False, True):
+            entered = self.enter(PASSWORD)
+            token, device = cookie_value(entered, SESSION_COOKIE)[0], cookie_value(entered, DEVICE_COOKIE)[0]
             if expired:
-                entered = self.enter(PASSWORD)
-                token, device = cookie_value(entered, SESSION_COOKIE)[0], cookie_value(entered, DEVICE_COOKIE)[0]
                 with closing(sqlite3.connect(self.auth.path)) as db, db:
                     db.execute('UPDATE sessions SET expires=0')
-            result = self.post_exit('%s=%s; %s=%s' % (SESSION_COOKIE, token, DEVICE_COOKIE, device))
-            self.assertEqual(result['status'], 200)
-            self.assertEqual(result['cookies'], ['%s=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0' % DEVICE_COOKIE,
-                                                 '%s=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0' % SESSION_COOKIE])
-            with closing(sqlite3.connect(self.auth.path)) as db:
-                self.assertEqual(db.execute('SELECT COUNT(*) FROM devices').fetchone()[0], 0)
+            cookie = '%s=%s; %s=%s' % (SESSION_COOKIE, token, DEVICE_COOKIE, device)
+            kept = self.post_exit(cookie)
+            self.assertEqual((kept['status'], kept['cookies'], self.devices()), (200, [clear_session], 1), 'Sair mantém o aparelho')
+            forgot = self.post_exit(cookie, PATH_INFO='/sair-e-esquecer')
+            self.assertEqual((forgot['status'], forgot['body']), (200, {'ok': True, 'next': '/entrar'}))
+            self.assertEqual((forgot['cookies'], self.devices()), ([clear_device, clear_session], 0))
+        # Um visitante não apaga o aparelho de outra pessoa: só o do cookie que ele mesmo manda.
+        device = cookie_value(self.enter(PASSWORD), DEVICE_COOKIE)[0]
+        self.post_exit('%s=inventado-123' % DEVICE_COOKIE, PATH_INFO='/sair-e-esquecer')
+        self.assertEqual(self.devices(), 1)
+        self.assertTrue(device)
+
+    def test_exit_without_session_accepts_only_small_bodies(self):
+        """POST sem sessão (sair) lia e interpretava até 14 MB de qualquer visitante."""
+        for path in ('/sair', '/sair-e-esquecer', '/entrar'):
+            big = self.post_exit('', PATH_INFO=path, body=b'{"x":"' + b'a' * 8990 + b'"}')
+            self.assertEqual((big['status'], big['body']), (400, {'error': 'O envio excedeu o tamanho permitido.'}), path)
+        token = self.session()
+        owner = self.post_exit('%s=%s' % (SESSION_COOKIE, token), body=b'{"x":"' + b'a' * 8990 + b'"}')
+        self.assertEqual(owner['status'], 200, 'com sessão, o teto continua o de sempre')
 
     def test_exit_with_an_expired_session_succeeds_and_points_to_the_password(self):
         token = self.session()

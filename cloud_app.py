@@ -78,8 +78,9 @@ def _internal(address):
     return any(address in network for network in INTERNAL_NETWORKS)
 
 def _bucket_key(address):
-    """IPv6: a pessoa costuma controlar uma rede /64 inteira; contar endereço por endereço deixaria trocar a cada tentativa."""
-    if address.version==6 and not address.is_loopback:return str(ipaddress.ip_network((address,64),strict=False))
+    """IPv6 conta pela rede /56: uma conexão doméstica comum recebe uma /56 inteira (256 redes /64). Contar por endereço
+    ou por /64 deixaria a mesma pessoa abrir contagens novas e gastar sozinha o limite global."""
+    if address.version==6 and not address.is_loopback:return str(ipaddress.ip_network((address,56),strict=False))
     return str(address)
 
 def _forwarded_client(header):
@@ -87,11 +88,13 @@ def _forwarded_client(header):
 
     O balanceador acrescenta ao fim da lista o endereço de onde recebeu a conexão; o que vem antes foi escrito pelo
     visitante ou por proxies dele e não é confiável. Os saltos internos do fim são pulados. Um salto malformado nesse
-    trecho invalida o cabeçalho inteiro (seguir para a esquerda entregaria a escolha ao visitante).
+    trecho invalida o cabeçalho inteiro (seguir para a esquerda entregaria a escolha ao visitante). Só o fim da lista é
+    examinado (no máximo 32 saltos, cada um com o limite de tamanho de _ip): o começo, que o visitante escreve, pode
+    ter qualquer tamanho sem mudar o resultado.
     """
-    if not isinstance(header,str) or len(header)>2048:return None
+    if not isinstance(header,str):return None
     found=None
-    for entry in reversed(header.split(',')):
+    for entry in reversed(header.rsplit(',',32)):
         address=_ip(entry)
         if address is None:return None
         found=address
@@ -114,7 +117,7 @@ def client_address(environ,trust_proxy=False):
     Cabeçalho ausente, malformado (lista, espaços, porta) ou os dois discordando: a tentativa vai para uma contagem
     única (UNTRUSTED_FORWARD). Assim, se algum dia o visitante conseguir escrever esses cabeçalhos, trocá-los a cada
     tentativa não abre contagens novas sem fim, e o limite global e o aparelho conhecido (CloudAuth.enter) completam a
-    proteção. IPv6 conta pela rede /64.
+    proteção. IPv6 conta pela rede /56.
     """
     remote=environ.get('REMOTE_ADDR','unknown')
     connection=_ip(remote)
@@ -248,6 +251,8 @@ class CloudAuth:
             db.execute('BEGIN IMMEDIATE')
             db.execute('DELETE FROM checking WHERE id=?',(slot,))
             moment=clock()
+            # Contagens vencidas não servem mais para nada: sem esta limpeza, cada endereço que já errou ficava para sempre.
+            db.execute('DELETE FROM attempts WHERE expires<=?',(moment,))
             blocked=self._refused(db,bucket,known,moment)
             if blocked:pass
             elif not valid:
@@ -272,9 +277,21 @@ class CloudAuth:
         now=time.time() if now is None else now
         with self.db() as db:
             return db.execute('SELECT 1 FROM sessions WHERE digest=? AND expires>?',(hashlib.sha256(token.encode()).hexdigest(),now)).fetchone() is not None
-    def logout(self,token,device=None):
-        """Encerra a sessão e esquece o aparelho: depois de sair num computador emprestado, ele não fica como conhecido."""
-        device_digest=self._device_digest(device)
+    def ensure_device(self,device,now=None):
+        """Dono com sessão válida e sem aparelho conhecido (por exemplo, sessão aberta antes desta versão): devolve um
+        cookie de aparelho novo. Aparelho já conhecido: None, nada é gravado."""
+        moment=time.time() if now is None else now
+        digest=self._device_digest(device)
+        with self.db() as db:
+            if digest and db.execute('SELECT 1 FROM devices WHERE digest=? AND expires>?',(digest,moment)).fetchone():return None
+            db.execute('DELETE FROM devices WHERE expires<=?',(moment,))
+            device=secrets.token_urlsafe(32)
+            db.execute('INSERT INTO devices VALUES(?,?)',(hashlib.sha256(device.encode()).hexdigest(),moment+DEVICE_SECONDS))
+        return device
+    def logout(self,token,device=None,forget=False):
+        """Encerra a sessão. O aparelho continua conhecido, a não ser em "Sair e esquecer este aparelho" (``forget``),
+        para computador emprestado."""
+        device_digest=self._device_digest(device) if forget else None
         if token or device_digest:
             with self.db() as db:
                 if token:db.execute('DELETE FROM sessions WHERE digest=?',(hashlib.sha256(token.encode()).hexdigest(),))
@@ -372,17 +389,25 @@ class CloudApplication:
                     name=CLOUD_ASSETS[path];request.respond((ROOT/'static'/name).read_bytes(),content_type='text/css; charset=utf-8' if name.endswith('.css') else 'text/javascript; charset=utf-8')
                 elif path=='/health':request.respond({'status':'ok','mode':'cloud','owner_authenticated':owner})
                 elif path=='/api/acesso/endereco':request.respond(address_report(environ,self.trust_proxy))  # só o dono chega aqui
-                else:request.do_GET()
+                else:
+                    # Sessão aberta sem aparelho conhecido (por exemplo, antes desta versão): o painel e o estado gravam um.
+                    # Banco de acesso ocupado: o painel abre do mesmo jeito e o aparelho fica para o próximo carregamento.
+                    if owner and path in ('/','/api/state'):
+                        try:new_device=self.auth.ensure_device(device)
+                        except sqlite3.Error:new_device=None
+                        if new_device:request.send_header('Set-Cookie',self.device_cookie(new_device))
+                    request.do_GET()
             elif method=='POST':
                 # Sair com a sessão já vencida também é sair: segue para a conferência de origem e limpa o cookie.
-                if path not in ('/entrar','/sair') and not owner:
+                if path not in ('/entrar','/sair','/sair-e-esquecer') and not owner:
                     request.respond({'error':'Entre no seu painel para alterar registros.'},401)
                 elif environ.get('HTTP_ORIGIN')!=self.origin or environ.get('HTTP_X_META_REQUEST')!='1' or not environ.get('CONTENT_TYPE','').startswith('application/json'):
                     request.respond({'error':'Origem ou formato do envio não permitido.'},403)
                 else:
                     length=environ.get('CONTENT_LENGTH') or '0'
                     length=int(length) if length.isdigit() else 0
-                    limit=8192 if path=='/entrar' else 14000000
+                    # Sem sessão (a senha e o sair), só envios pequenos: o teto de 14 MB é para as fotos do dono.
+                    limit=8192 if path=='/entrar' or not owner else 14000000
                     if not 0<length<=limit:raise ValueError('O envio excedeu o tamanho permitido.')
                     raw=environ['wsgi.input'].read(length)
                     data=json.loads(raw)
@@ -392,10 +417,12 @@ class CloudApplication:
                         # O cookie do aparelho vai antes: o da sessão fica por último, como era a única resposta antes.
                         request.send_header('Set-Cookie',self.device_cookie(new_device))
                         request.respond({'ok':True},extra={'Set-Cookie':self.cookie(new_token)})
-                    elif path=='/sair':
+                    elif path in ('/sair','/sair-e-esquecer'):
                         # Com a sessão já vencida (ou apagada), não há o que encerrar: o cookie é limpo e o painel vai para a senha.
-                        self.auth.logout(token,device)
-                        if device:request.send_header('Set-Cookie',f'{DEVICE_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0')
+                        # "Sair" mantém o aparelho conhecido; "Sair e esquecer este aparelho" apaga o registro e o cookie.
+                        forget=path=='/sair-e-esquecer'
+                        self.auth.logout(token,device,forget)
+                        if forget:request.send_header('Set-Cookie',f'{DEVICE_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0')
                         request.respond({'ok':True} if owner else {'ok':True,'next':'/entrar'},extra={'Set-Cookie':self.cookie('',True)})
                     elif not owner:request.respond({'error':'Entre no seu painel para alterar registros.'},401)
                     else:request.route_post(path,data)
