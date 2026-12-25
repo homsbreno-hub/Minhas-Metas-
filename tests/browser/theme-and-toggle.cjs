@@ -7,8 +7,10 @@
  *  - toque na versão computador (tablets de 1024x768, 1180x820 e 1366x1024; com ela escolhida, tablets em pé de 744, 768 e 820 px,
  *    celulares deitados de 844, 915 e 932 px e em pé de 360, 390 e 430 px): o botão tem 44 pt na tela e não cobre texto em nenhuma tela, inclusive no Início;
  *  - versão celular em 320, 340, 360, 390 e 430 px: nenhum texto do cabeçalho encosta em outro e o leão continua quadrado;
- *  - computador com dono de nome longo (35 e 50 letras) em 1024x660, 1280x720, 1366x657 e 1440x900: cabeçalho de 92 px com os
- *    botões numa linha, nome com reticências e a meta geral inteira na primeira tela;
+ *  - versão celular em 320 e 340 px, com nomes curtos e longos e 3 ou 12 pendentes: o nome nunca quebra dentro de uma palavra, o
+ *    nome curto aparece inteiro e o selo mostra o número sem ser cortado, com o texto completo no aria-label e no title;
+ *  - computador com dono de nome longo (35 e 50 letras) em 1024x660, 1280x720, 1366x657 e 1440x900, e com zoom de 125%: cabeçalho de
+ *    92 px com os botões numa linha, nome com reticências, leão de 52x52 e a meta geral inteira na primeira tela;
  *  - celular: a pré-mensagem da abertura do dia ("Bom dia, …") tem área de toque de pelo menos 44 px.
  * Uso: NODE_PATH="$HOME/Library/Caches/metas-browser/node_modules" node tests/browser/theme-and-toggle.cjs
  * Só leitura: o servidor de mentira responde 405 a qualquer escrita, e uma escrita reprova o teste.
@@ -53,6 +55,10 @@ const helpers=()=>{
  // Donos de nome longo (35 e 50 caracteres), para o cabeçalho do computador.
  const longNames=['Maria da Conceição Araújo Gonçalves','Maria da Conceição Araújo Gonçalves de Albuquerque'];
  const named=await Promise.all(longNames.map(owner=>startServer({...state,owner})));
+ // Celular de menos de 360 px (#59): nomes curtos e longos, com 3 e 12 pendentes (o fixture tem 3; 9 recebimentos vencidos a mais).
+ const withPending=count=>{const due=[...state.due];while(due.length<state.due.length+count-3)due.push({...state.due[0],id:state.due[0].id+'-extra-'+due.length});return due;};
+ const phoneOwners=['Bruna','João','Pessoa de teste','Maria da Conceição Araújo Gonçalves de Albuquerque'];
+ const phoneCases=[];for(const owner of phoneOwners)for(const pending of [3,12])phoneCases.push({owner,pending,server:await startServer({...state,owner,due:withPending(pending)})});
  const check=(ok,message)=>{checked++;if(!ok)failures.push(message);};
  const open=async(browser,{width,height,dark,mobile,zoom=1})=>{
   const context=await browser.newContext({viewport:{width,height},deviceScaleFactor:zoom,isMobile:mobile,hasTouch:mobile,reducedMotion:'reduce',colorScheme:dark?'dark':'light'});
@@ -171,9 +177,11 @@ const helpers=()=>{
     // Computador com nome longo do dono (#59): o nome encolhe com reticências, os botões ficam numa linha (cabeçalho de 92 px, como
     // com nome curto) e a meta geral do Início continua inteira na primeira tela.
     for(const [index,owner] of longNames.entries()){
-     for(const [width,height] of [[1024,660],[1280,720],[1366,657],[1440,900]]){
-      const label=`${engine} ${width}x${height} dono com ${owner.length} letras`;
-      const context=await browser.newContext({viewport:{width,height},reducedMotion:'reduce'});
+     // Também com zoom de 125% (a janela em px CSS encolhe), onde o leão ficava achatado.
+     for(const [width,height,zoom=1,size] of [[1024,660],[1280,720],[1366,657],[1440,900],[819,528,1.25,'1024x660 com zoom de 125%'],[1024,576,1.25,'1280x720 com zoom de 125%'],[1093,526,1.25,'1366x657 com zoom de 125%'],[1152,720,1.25,'1440x900 com zoom de 125%']]){
+      if(width<1024)continue; // abaixo de 1024 px CSS a página abre na versão celular
+      const label=`${engine} ${size||width+'x'+height} dono com ${owner.length} letras`;
+      const context=await browser.newContext({viewport:{width,height},deviceScaleFactor:zoom,reducedMotion:'reduce'});
       await context.addInitScript(helpers);
       const page=await context.newPage(),errors=[];
       page.on('pageerror',error=>errors.push(error.message));
@@ -190,15 +198,73 @@ const helpers=()=>{
         const toggle=document.querySelector('#display-mode-toggle').getBoundingClientRect(),owner=document.querySelector('#brand-owner');
         const oneRow=actions.every(r=>r.top<toggle.bottom&&r.bottom>toggle.top);
         const hero=document.querySelector('.command-room');
-        const heroBox=hero&&__theme.visible(hero)?hero.getBoundingClientRect():null;
-        return {height:Math.round(header.getBoundingClientRect().height),oneRow,ellipsis:getComputedStyle(owner).textOverflow,cut:owner.scrollWidth>owner.clientWidth+1,
+        const heroBox=hero&&__theme.visible(hero)?hero.getBoundingClientRect():null,lion=document.querySelector('.topbar .brand>img').getBoundingClientRect();
+        return {lion:[Math.round(lion.width*10)/10,Math.round(lion.height*10)/10],height:Math.round(header.getBoundingClientRect().height),oneRow,ellipsis:getComputedStyle(owner).textOverflow,cut:owner.scrollWidth>owner.clientWidth+1,
          scroll:document.documentElement.scrollWidth>innerWidth+1,hero:heroBox?heroBox.top>=0&&heroBox.bottom<=innerHeight+.5:null};
        });
        check(result.height<=92&&!result.scroll,`${label} ${name}: o cabeçalho precisa ficar com 92 px, sem rolagem lateral (${JSON.stringify(result)})`);
        check(result.oneRow,`${label} ${name}: os botões do cabeçalho precisam ficar numa linha (${JSON.stringify(result)})`);
        check(!result.cut||result.ellipsis==='ellipsis',`${label} ${name}: nome cortado precisa terminar com reticências (${JSON.stringify(result)})`);
-       if(name==='home')check(result.hero===true,`${label}: a meta geral precisa caber inteira na primeira tela (${JSON.stringify(result)})`);
+       check(result.lion[0]===52&&result.lion[1]===52,`${label} ${name}: o leão do cabeçalho precisa ser quadrado, 52x52 (${result.lion.join('x')})`);
+       if(name==='home'&&zoom===1)check(result.hero===true,`${label}: a meta geral precisa caber inteira na primeira tela (${JSON.stringify(result)})`);
       }
+      check(errors.length===0,`${label}: erro de script (${errors.join(' | ')})`);
+      await context.close();
+     }
+    }
+    // Celular de 320 e 340 px, versão celular (#59): o nome nunca quebra dentro de uma palavra (o que não cabe termina em reticências);
+    // um nome curto aparece inteiro, também com 12 pendentes; o selo mostra o número sem ser cortado, com o texto completo no aria-label
+    // e no title; nada se sobrepõe, sem rolagem lateral, leão quadrado e toques de 44 px.
+    for(const width of [320,340]){
+     for(const {owner,pending,server:origin} of phoneCases){
+      const label=`${engine} celular ${width} "${owner}" com ${pending} pendentes`;
+      const context=await browser.newContext({viewport:{width,height:740},isMobile:true,hasTouch:true,reducedMotion:'reduce'});
+      await context.addInitScript(helpers);
+      const page=await context.newPage(),errors=[];
+      page.on('pageerror',error=>errors.push(error.message));
+      await page.clock.setFixedTime(new Date(FIXTURE_DATE+'T15:00:00-03:00'));
+      await page.goto(origin.origin+'/index.html');
+      await page.waitForFunction(()=>document.querySelector('#hero-guaranteed[data-cents]')?.dataset.cents);
+      await page.waitForTimeout(200);
+      if(await page.locator('#celebration-dialog').isVisible())await page.locator('#skip-celebration').click();
+      const r=await page.evaluate(()=>{
+       const owner=document.querySelector('#brand-owner'),box=owner.getBoundingClientRect(),node=owner.firstChild,text=node?node.textContent:'';
+       // Cada letra visível (dentro da caixa do nome, que corta as linhas além da segunda), agrupada por linha.
+       const lines=new Map();let hidden=false;
+       for(let i=0;i<text.length;i++){
+        if(/\s/.test(text[i]))continue;
+        const range=document.createRange();range.setStart(node,i);range.setEnd(node,i+1);const r=range.getBoundingClientRect();
+        // A caixa da letra é mais alta que a linha (altura da fonte); conta o centro dela na vertical e as bordas na horizontal.
+        const middle=r.top+r.height/2,shown=r.width>0&&r.left>=box.left-.5&&r.right<=box.right+.5&&middle>=box.top&&middle<=box.bottom;
+        if(!shown){hidden=true;continue;}
+        const key=Math.round(r.top);if(!lines.has(key))lines.set(key,[]);lines.get(key).push(i);
+       }
+       const rows=[...lines.entries()].sort((a,b)=>a[0]-b[0]).map(([,indexes])=>[Math.min(...indexes),Math.max(...indexes)]);
+       const broken=[];
+       rows.forEach(([first,last],row)=>{
+        const startsInside=first>0&&!/\s/.test(text[first-1]);
+        const endsInside=last<text.length-1&&!/\s/.test(text[last+1]);
+        const truncated=row===rows.length-1&&hidden; // a última linha visível termina em reticências
+        if(startsInside||endsInside&&!truncated)broken.push(text.slice(first,last+1));
+       });
+       const badge=document.querySelector('#pending-badge'),badgeBox=badge.getBoundingClientRect(),count=badge.querySelector('.badge-count');
+       const countBox=count?count.getBoundingClientRect():null,lion=document.querySelector('.topbar .brand>img').getBoundingClientRect();
+       const targets=['#open-assistant','#quick-add','#pending-badge'].map(s=>document.querySelector(s).getBoundingClientRect()).map(b=>Math.min(Math.round(b.width),Math.round(b.height)));
+       const texts=[];
+       for(const e of document.querySelectorAll('.topbar *'))if(__theme.visible(e))for(const n of e.childNodes)if(n.nodeType===3&&n.textContent.trim()){const range=document.createRange();range.selectNodeContents(n);for(const b of range.getClientRects())if(b.width>0&&b.height>0)texts.push({e,b});}
+       const visibleTexts=texts.filter(t=>t.e!==owner); // o nome é conferido letra a letra acima
+       const crossed=visibleTexts.some((a,i)=>visibleTexts.slice(i+1).some(b=>a.e!==b.e&&!a.e.contains(b.e)&&!b.e.contains(a.e)&&a.b.left<b.b.right-1&&a.b.right>b.b.left+1&&a.b.top<b.b.bottom-1&&a.b.bottom>b.b.top+1))
+        ||visibleTexts.some(t=>t.b.left<box.right-1&&t.b.right>box.left+1&&t.b.top<box.bottom-1&&t.b.bottom>box.top+1);
+       return {text,rows:rows.map(([a,b])=>text.slice(a,b+1)),broken,hidden,crossed,scroll:document.documentElement.scrollWidth>innerWidth+1,
+        badge:{label:badge.getAttribute('aria-label'),title:badge.title,full:badge.textContent.trim(),cut:!countBox||countBox.left<badgeBox.left-.5||countBox.right>badgeBox.right+.5||badge.scrollWidth>badge.clientWidth+1,count:count?count.textContent.trim():''},
+        lion:[Math.round(lion.width*10)/10,Math.round(lion.height*10)/10],targets};
+      });
+      check(r.broken.length===0,`${label}: linha do nome começa ou termina no meio de uma palavra (${JSON.stringify(r.rows)})`);
+      if(owner.length<=6)check(!r.hidden&&r.rows.join(' ')===owner+'!',`${label}: o nome curto precisa aparecer inteiro (${JSON.stringify(r.rows)})`);
+      check(!r.crossed&&!r.scroll,`${label}: nada pode se sobrepor no cabeçalho nem rolar para o lado (${JSON.stringify({crossed:r.crossed,scroll:r.scroll})})`);
+      check(!r.badge.cut&&r.badge.count===String(pending)&&r.badge.label===r.badge.full&&r.badge.title===r.badge.full&&r.badge.full.startsWith(pending+' '),`${label}: selo de pendências (${JSON.stringify(r.badge)})`);
+      check(Math.abs(r.lion[0]-r.lion[1])<=.5,`${label}: o leão precisa ser quadrado (${r.lion.join('x')})`);
+      check(r.targets.every(size=>size>=44),`${label}: toques do cabeçalho com 44 px (${r.targets.join(', ')})`);
       check(errors.length===0,`${label}: erro de script (${errors.join(' | ')})`);
       await context.close();
      }
@@ -254,8 +320,8 @@ const helpers=()=>{
     }
    }finally{await browser.close();}
   }
- }finally{server.close();for(const other of named)other.close();}
- const writes=server.writes()+named.reduce((total,other)=>total+other.writes(),0);
+ }finally{server.close();for(const other of [...named,...phoneCases.map(item=>item.server)])other.close();}
+ const writes=server.writes()+[...named,...phoneCases.map(item=>item.server)].reduce((total,other)=>total+other.writes(),0);
  check(writes===0,`${writes} tentativa(s) de escrita`);
  for(const failure of failures)console.log('FALHA '+failure);
  console.log(JSON.stringify({checked,failures:failures.length,writes,result:failures.length?'FALHOU':'OK'}));

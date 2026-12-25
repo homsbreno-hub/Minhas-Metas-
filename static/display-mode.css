@@ -689,11 +689,17 @@ html[data-display-mode="desktop"] .topbar>.top-actions{gap:8px}
 html[data-display-mode="desktop"] .topbar>.top-actions>.button{padding-left:10px;padding-right:10px}
 }
 /* Celular de menos de 360 px, na versão celular (#59): "Vamos juntos," não cabia ao lado do "Chat" e era cortado no meio da palavra
- * (e encostava nele). Ali a saudação fica só com o nome, em até duas linhas, com reticências se ainda faltar espaço. De 360 px em
- * diante nada muda. */
+ * (e encostava nele). Ali a saudação fica só com o nome, em até duas linhas, sem nunca quebrar dentro de uma palavra: o nome que não
+ * couber termina em reticências. Para o nome ter espaço (um nome curto, como "Bruna", aparece inteiro também com 12 pendentes), o selo
+ * de pendências mostra só o número com um ícone; o texto completo continua no aria-label e no title (app.js). De 360 px em diante
+ * nada muda. */
 @media(max-width:359px){
 html[data-display-mode="mobile"] body:not(.public-access) .topbar .brand>.brand-greeting{visibility:hidden;line-height:0}
-html[data-display-mode="mobile"] body:not(.public-access) .topbar .brand>.brand-greeting strong{visibility:visible;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;white-space:normal;overflow-wrap:anywhere;font-size:13px;line-height:1.15}
+html[data-display-mode="mobile"] body:not(.public-access) .topbar .brand>.brand-greeting strong{visibility:visible;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;white-space:normal;overflow-wrap:normal;word-break:normal;font-size:13px;line-height:1.15}
+html[data-display-mode="mobile"] body:not(.public-access) .top-actions #pending-badge{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:44px}
+html[data-display-mode="mobile"] body:not(.public-access) .top-actions #pending-badge .badge-word{display:none}
+html[data-display-mode="mobile"] body:not(.public-access) .top-actions #pending-badge .badge-count::after{content:"";display:inline-block;width:14px;height:14px;margin-left:4px;vertical-align:-2px;background:currentColor;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7v5l3 2'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7v5l3 2'/%3E%3C/svg%3E") center/contain no-repeat}
 }
-/* Versão celular: o leão do cabeçalho não encolhe (abaixo de 360 px ele ficava achatado, mais estreito que alto). */
-html[data-display-mode="mobile"] .topbar .brand>img{flex-shrink:0}
+/* Leão do cabeçalho: não encolhe, nem no celular (abaixo de 360 px ele ficava achatado) nem no computador com nome longo do dono (a
+ * marca encolhe para o nome caber, e a imagem ficava com 29 a 50 px de largura por 52 de altura). */
+html[data-display-mode="mobile"] .topbar .brand>img,html[data-display-mode="desktop"] .topbar .brand>img{flex-shrink:0}
