@@ -206,14 +206,16 @@ class Operations:
     # Chaves de mudanças feitas pelo painel (não pelo dono): desfazer, conta do trabalho, parcial, encerramento, agenda e comandas.
     SYSTEM_KEYS=('undo','balance:','partial:','close:','agenda-ledger:','same-job:','rest:','tickets:','ticket-del:','linked:','reconcile:')
 
-    def _owner_adjustments(self, db, ids, since, base_family=()):
+    def _owner_adjustments(self, db, ids, since, base_family=(), base_id=None):
         """O que o dono tirou (ou pôs) do que o trabalho deve, depois de ``since`` (o encerramento do turno): a receber cancelado (o cliente
         não vai pagar) e valor editado de um a receber ou programado do trabalho. Recebido cancelado não conta: é dinheiro que não entrou.
         A base (o lançamento que já era o trabalho, com os restantes dela) é a exceção (decisão 9 do dono): cancelada, recebida ou não, o
         valor dela sai da conta; fica só o que o dono não cancelou, e nada é recriado sozinho. O recebido cancelado que não é a base volta
         a receber no próprio cancelamento (decisão 10; ver after_owner_cancel).
         Recebido com o valor corrigido também não tira nada do que o trabalho deve (a conta já usa o recebido de agora); só a parte da
-        base corrige o que a base valia no encerramento. Devolve (ajuste, correção de recebidos por lançamento)."""
+        base corrige o que a base valia no encerramento. A base a receber ou programada com o valor corrigido também corrige o que ela
+        vale (não é desconto): 80 corrigidos para 90 num turno de 92,50 deixam a diferença em 2,50. Devolve (ajuste, correção da base
+        por lançamento)."""
         total=0;corrected={}
         # ``since`` é a posição do último evento no encerramento (``seq``): a ordem dos eventos, não o horário, que pode ser o mesmo
         # (relógio parado ou atrasado) e deixava de fora um cancelamento feito depois. Conta aberta por uma versão anterior: o horário.
@@ -226,8 +228,8 @@ class Operations:
                 if before.get('status')!='received' or event['entity_id'] in base_family: total+=before.get('amount_cents') or 0
             elif after.get('status')==before.get('status') and after.get('amount_cents')!=before.get('amount_cents'):
                 delta=(before.get('amount_cents') or 0)-(after.get('amount_cents') or 0)
-                if before.get('status') in ('pending','scheduled'): total+=delta
-                elif before.get('status')=='received': corrected[event['entity_id']]=corrected.get(event['entity_id'],0)+delta
+                if before.get('status') in ('pending','scheduled') and event['entity_id']!=base_id: total+=delta  # desconto numa diferença ou restante
+                elif before.get('status') in ('pending','scheduled','received'): corrected[event['entity_id']]=corrected.get(event['entity_id'],0)+delta
         return total,corrected
 
     def _shift_members(self, db, shift_id, base_id=None):
@@ -267,7 +269,7 @@ class Operations:
         else:
             # Antes do encerramento: o que o trabalho da base vale agora.
             base_value,since=sum(r['amount_cents'] for r in active if r['id'] in family),None
-        adjusted,corrected=self._owner_adjustments(db,[r['id'] for r in rows],since,family) if rows and (info or since) else (0,{})
+        adjusted,corrected=self._owner_adjustments(db,[r['id'] for r in rows],since,family,base_id) if rows and (info or since) else (0,{})
         base_value-=sum(v for k,v in corrected.items() if k in family)
         received=sum(r['amount_cents'] for r in active if r['status']=='received')
         target=max(total,base_value,received)-adjusted
@@ -302,7 +304,7 @@ class Operations:
             return {**self._account(db,shift['id'],total,base_id),'changed':0,'created':None,'adjusted':None}
         acc=self._account(db,shift['id'],total,base_id)
         change=acc['needed']-acc['current']
-        made=adjusted=None;step=0
+        made=adjusted=None;step=0;removed=[]
         before_open=acc['open_total']
         def k():
             nonlocal step;step+=1;return f'balance:{key}:{step}'
@@ -341,7 +343,7 @@ class Operations:
                     if raw['shift_id']:
                         db.execute('INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)',('shift_extra:'+row['id'],shift['id']))
                         self._keep_work_day(db,row['id'],shift['id'])
-                    self._ledger_change(db,raw,{'status':'cancelled','shift_id':None},k());excess-=row['amount_cents']
+                    self._ledger_change(db,raw,{'status':'cancelled','shift_id':None},k());excess-=row['amount_cents'];removed.append(row)
             self._keep_holder(db,shift['id'],k,base_id)
         base=acc['base']
         if acc['excess']>0 and base and base['status'] in ('pending','scheduled'):
@@ -353,7 +355,7 @@ class Operations:
             adjusted=adjusted or base
             self._keep_holder(db,shift['id'],k,base_id)
         after=self._account(db,shift['id'],total,base_id)
-        return {**after,'changed':after['open_total']-before_open,'created':made,'adjusted':adjusted}
+        return {**after,'changed':after['open_total']-before_open,'created':made,'adjusted':adjusted,'removed':removed}
 
     @staticmethod
     def _shift_holder(db, shift_id):
@@ -374,6 +376,12 @@ class Operations:
         from domain import brl
         change,total=settled['changed'],settled['open_total']
         sign=('+' if change>0 else '−')+brl(abs(change))
+        gone=settled.get('removed') or []
+        if gone:
+            # O a receber que a conta tirou (por exemplo, a diferença do turno que a base corrigida já cobre) é dito pelo nome.
+            what=' e '.join(f"“{r['label']}” ({brl(r['amount_cents'])})" for r in gone)
+            rest=f"o a receber deste trabalho passa a {brl(total)}" if total else "não fica nada a receber deste trabalho"
+            return f" A conta do trabalho do turno foi refeita: {what} saiu, porque o que foi lançado cobre o turno; {rest} ({sign})."
         if not total: return f" A conta do trabalho do turno foi refeita: o que foi lançado cobre o turno, e não fica nada a receber deste trabalho ({sign})."
         return f" A conta do trabalho do turno foi refeita: o a receber deste trabalho passa a {brl(total)} ({sign})."
 

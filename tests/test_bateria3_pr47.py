@@ -377,5 +377,63 @@ class OvernightShiftTest(Helpers):
         self.assertEqual(self.active(), [('pending', 800), ('received', 9000)])
 
 
+class BaseCorrectionTest(Helpers):
+    """Homologação do #57 (57ea551), cenário "base corrigida": a base a receber ou programada com o valor corrigido refaz a conta na
+    hora. Bar Hora a R$ 30/h, turno das 10h00 às 13h05 = 3h05 × 30 = R$ 92,50; base de R$ 80 → diferença de 12,50."""
+
+    def closed(self, kind='pending'):
+        self.store.apply(self.card(kind, '80', source='Bar Hora'))
+        base = self.store.snapshot()['ledger'][0]
+        shift = self.start(self.hourly)
+        self.close(end='13:05')
+        self.assertEqual(self.active(), [('pending', 1250), ('pending', 8000)])
+        return shift, base
+
+    def edit(self, row, amount):
+        key = self.key('corrigir')
+        result = self.store.command({'action': 'edit', 'id': row['id'], 'revision': self.row(row['id'])['revision'], 'amount': amount, 'request_key': key})
+        return key, result
+
+    def test_corrected_base_to_receive(self):
+        # 80 → 90: max(92,50; 90; 0) = 92,50 → 90 + 2,50. 80 → 100: 100, a diferença sai e o aviso diz. 80 → 70: 70 + 22,50. Cada Desfazer
+        # volta 80 + 12,50 (antes: 90 + 12,50 = 102,50; 100 + 12,50; 70 + 12,50).
+        for amount, rows, said in (('90', [('pending', 250), ('pending', 9000)], '(−R$ 10,00)'),
+                                   ('100', [('pending', 10000)], 'saiu, porque o que foi lançado cobre o turno; o a receber deste trabalho passa a R$ 100,00 (−R$ 12,50)'),
+                                   ('70', [('pending', 2250), ('pending', 7000)], '(+R$ 10,00)')):
+            with self.subTest(amount=amount):
+                self.setUp()
+                shift, base = self.closed()
+                key, result = self.edit(base, amount)
+                self.assertEqual(self.active(), rows)
+                self.assertIn(said, result['message'])
+                self.assert_job(shift, sum(a for _, a in rows))
+                self.undo(key)
+                self.assertEqual(self.active(), [('pending', 1250), ('pending', 8000)])
+
+    def test_corrected_base_scheduled_before_the_shift(self):
+        # Base lançada como programado antes do turno (passa a a receber no encerramento): 80 → 90 dá 90 + 2,50; o Desfazer volta 80 + 12,50.
+        shift, base = self.closed('scheduled')
+        key, _ = self.edit(base, '90')
+        self.assertEqual(self.active(), [('pending', 250), ('pending', 9000)])
+        self.undo(key)
+        self.assertEqual(self.active(), [('pending', 1250), ('pending', 8000)])
+
+    def test_corrected_difference_or_rest_is_a_discount_that_stays(self):
+        # A diferença (12,50 → 10) e o restante de um parcial (42,50 → 40) corrigidos pelo dono são desconto: a conta é refeita e nada
+        # volta (80 + 10 = 90; 50 + 40 = 90).
+        shift, base = self.closed()
+        diff = next(r for r in self.pending() if r['amount_cents'] == 1250)
+        self.edit(diff, '10')
+        self.assertEqual(self.active(), [('pending', 1000), ('pending', 8000)])
+        self.setUp()
+        self.start(self.hourly)
+        self.close(end='13:05')
+        self.receive(self.pending()[0], '50')
+        rest = self.pending()[0]
+        self.assertEqual(rest['amount_cents'], 4250)
+        self.edit(rest, '40')
+        self.assertEqual(self.active(), [('pending', 4000), ('received', 5000)])
+
+
 if __name__ == '__main__':
     unittest.main()
