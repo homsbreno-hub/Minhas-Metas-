@@ -278,7 +278,8 @@ async function partialReceipt(engine,width){
   assert.match(plain(await page.locator('#toast').textContent()),/recebimento parcial\. R\$ 150,00 da Buffet Parcial ficaram recebidos .* R\$ 50,00 continuam a receber/);
   let after=await run.state();
   assert.deepEqual(after.ledger.map(r=>[r.status,r.amount_cents,r.due_on,r.work_on]).sort(),[['pending',5000,base.due,work],['received',15000,base.due,work]]);
-  assert.deepEqual([after.monthly_received_cents,after.monthly_pending_cents],[15000,5000]);  // 150 + 50 = R$ 200, contados uma vez
+  // Meta geral: 150 + 50 = R$ 200, contados uma vez (a do mês depende de a previsão cair no mesmo mês; na virada, cai no seguinte).
+  assert.deepEqual([after.received_cents,after.pending_cents],[15000,5000]);
   await page.evaluate(()=>showView('records'));
   const records=plain(await page.evaluate(()=>document.querySelector('[data-view="records"]')?.innerText||document.body.innerText));
   assert.match(records,/Restante de Trabalho agendado de/);
