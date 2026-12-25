@@ -13,6 +13,9 @@ const root=path.resolve(__dirname,'../..');
 // Monta a base com o próprio código do servidor. Cada estado é um cliente, para os trabalhos não se misturarem no mesmo local e dia.
 const SEED=String.raw`
 import json, sys, sqlite3
+sys.path.insert(0, 'tests/browser')
+import fixed_clock
+fixed_clock.install(sys.argv[3])  # o mesmo relógio fixado do servidor e do navegador
 from datetime import date, timedelta
 from domain import Store, today
 cfg = json.load(open('config.json'))
@@ -47,6 +50,8 @@ elif sys.argv[2] == 'samejob':
     store.apply(store.proposal({'kind': 'payment', 'source': 'Central Fixa', 'workplace_id': pid, 'amounts': ['200'], 'date': iso(0), 'work_date': iso(0),
                                 'label': 'Pago antes', 'income_category': 'freelance'}))
     store.apply(store.proposal({'kind': 'start', 'date': iso(0), 'start_time': '00:00', 'workplace_id': pid, 'fixed_amount': '250'}))
+elif sys.argv[2] == 'midnight':
+    place('Bar Noite', 'hourly', '30')
 else:
     # Turno de valor fixo aberto pela agenda na versão anterior: o vínculo com a agenda fica gravado, como na base do dono.
     pid = place('Central Fixa', 'fixed', '250')
@@ -57,15 +62,23 @@ else:
 print(json.dumps({'jobs': jobs, 'today': iso(0), 'due': due}))
 `;
 
-function seed(kind){
+// Relógio fixado no servidor (tests/browser/fixed_clock.py) e no navegador: o resultado não depende da hora em que o teste roda.
+// BROWSER_CLOCK=2026-12-24T23:50 roda a matriz nessa hora de São Paulo; o turno que atravessa a meia-noite tem relógio próprio.
+const CLOCK=process.env.BROWSER_CLOCK||'2026-12-24T15:00';
+function seed(kind,clock=CLOCK){
  const data=fs.mkdtempSync(path.join(os.tmpdir(),'metas-matriz-'));
- const done=spawnSync('python3',['-c',SEED,data,kind],{cwd:root,encoding:'utf8'});
+ const done=spawnSync('python3',['-c',SEED,data,kind,clock],{cwd:root,encoding:'utf8'});
  if(done.status!==0)throw Error('base não montada: '+done.stderr);
- return {data,...JSON.parse(done.stdout.trim().split('\n').pop())};
+ return {data,clock,...JSON.parse(done.stdout.trim().split('\n').pop())};
 }
-function startServer(data){
+async function openPage(browser,width,clock){
+ const context=await browser.newContext({viewport:{width,height:900},isMobile:width<1024,hasTouch:width<1024,reducedMotion:'reduce'});
+ await context.clock.install({time:new Date(clock+':00-03:00')});await context.clock.resume();
+ return context.newPage();
+}
+function startServer(data,clock=CLOCK){
  const env={...process.env,META_AI_BACKEND:'rules'};delete env.OPENAI_API_KEY;delete env.OPENAI_MODEL;
- const child=spawn('python3',['server.py','--port','0','--data',data,'--agent','rules'],{cwd:root,env,stdio:['ignore','pipe','pipe']});
+ const child=spawn('python3',['tests/browser/fixed_clock.py',clock,'--port','0','--data',data,'--agent','rules'],{cwd:root,env,stdio:['ignore','pipe','pipe']});
  return new Promise((resolve,reject)=>{
   let out='',err='';const timer=setTimeout(()=>reject(Error('servidor não subiu: '+err)),20000);
   child.stdout.on('data',chunk=>{out+=chunk;const found=/http:\/\/127\.0\.0\.1:(\d+)/.exec(out);if(found){clearTimeout(timer);resolve({child,origin:found[0]});}});
@@ -110,7 +123,7 @@ function expected(stateName,phase,due){
 async function matrix(engine,width){
  const base=seed('matrix'),server=await startServer(base.data);
  const browser=await (engine==='webkit'?webkit:chromium).launch(engine==='webkit'?{headless:true}:{headless:true,channel:'chrome'});
- const page=await (await browser.newContext({viewport:{width,height:900},isMobile:width<1024,hasTouch:width<1024,reducedMotion:'reduce'})).newPage(),errors=[];
+ const page=await openPage(browser,width,base.clock),errors=[];
  page.on('pageerror',e=>errors.push(e.message));
  try{
   await page.goto(server.origin+'/');await ready(page,errors);
@@ -145,7 +158,7 @@ async function matrix(engine,width){
 async function legacyShift(engine,width){
  const base=seed('legacy'),server=await startServer(base.data);
  const browser=await (engine==='webkit'?webkit:chromium).launch(engine==='webkit'?{headless:true}:{headless:true,channel:'chrome'});
- const page=await (await browser.newContext({viewport:{width,height:900},isMobile:width<1024,hasTouch:width<1024,reducedMotion:'reduce'})).newPage(),errors=[];
+ const page=await openPage(browser,width,base.clock),errors=[];
  page.on('pageerror',e=>errors.push(e.message));
  try{
   await page.goto(server.origin+'/');await ready(page,errors);
@@ -169,7 +182,7 @@ async function legacyShift(engine,width){
 async function sameJob(engine,width,answer){
  const base=seed('samejob'),server=await startServer(base.data);
  const browser=await (engine==='webkit'?webkit:chromium).launch(engine==='webkit'?{headless:true}:{headless:true,channel:'chrome'});
- const page=await (await browser.newContext({viewport:{width,height:900},isMobile:width<1024,hasTouch:width<1024,reducedMotion:'reduce'})).newPage(),errors=[];
+ const page=await openPage(browser,width,base.clock),errors=[];
  page.on('pageerror',e=>errors.push(e.message));
  try{
   await page.goto(server.origin+'/');await ready(page,errors);
@@ -189,10 +202,37 @@ async function sameJob(engine,width,answer){
   return {engine,width,answer,rows:rows.length};
  }finally{await browser.close();server.child.kill();fs.rmSync(base.data,{recursive:true,force:true});}
 }
+async function midnight(engine,width){
+ // Turno que atravessa a meia-noite e a virada do mês: começa em 30/11 às 23:00 e é encerrado em 01/12 às 00:10, pela tela.
+ // 1h10 × R$ 30,00 = R$ 35,00, no dia de trabalho 30/11.
+ const base=seed('midnight','2026-12-01T00:10'),server=await startServer(base.data,base.clock);
+ const browser=await (engine==='webkit'?webkit:chromium).launch(engine==='webkit'?{headless:true}:{headless:true,channel:'chrome'});
+ const page=await openPage(browser,width,base.clock),errors=[];
+ page.on('pageerror',e=>errors.push(e.message));
+ try{
+  await page.goto(server.origin+'/');await ready(page,errors);
+  assert.equal(await page.evaluate(()=>state.date),'2026-12-01');
+  await page.evaluate(()=>showView('agenda'));await page.locator('#shift-button').click();
+  await page.locator('#shift-place').selectOption({label:'Bar Noite'});
+  await page.locator('#shift-date').fill('2026-11-30');await page.locator('#shift-time').fill('23:00');
+  await page.locator('#shift-submit').click();
+  await until(page,()=>!!state.active_shift&&!centralBusy);
+  await page.locator('#shift-button').click();
+  assert.equal(await page.locator('#shift-date').inputValue(),'2026-12-01');
+  await page.locator('#shift-time').fill('00:10');
+  assert.match(plain(await page.locator('#shift-preview').innerText()),/1h10 de trabalho/);
+  await page.locator('#shift-submit').click();
+  await until(page,()=>!state.active_shift&&!centralBusy);
+  const after=await page.evaluate(()=>fetch('/api/state').then(r=>r.json()));
+  assert.deepEqual(after.ledger.map(r=>[r.source,r.status,r.amount_cents,r.work_on,r.label]),[['Bar Noite','pending',3500,'2026-11-30','Turno de 30/11 — 1h10']]);
+  assert.deepEqual(errors,[],'sem erros de script');
+  return {engine,width,midnight:'R$ 35,00 em 30/11'};
+ }finally{await browser.close();server.child.kill();fs.rmSync(base.data,{recursive:true,force:true});}
+}
 const visibleWidthsOf=page=>page.evaluate(()=>[...document.querySelectorAll('dialog[open],dialog[open] button')].filter(e=>e.getClientRects().length).filter(e=>{const r=e.getBoundingClientRect();return r.left< -1||r.right>innerWidth+1;}).map(e=>e.id||e.className||e.tagName));
 
 (async()=>{
  const results=[];
- for(const [engine,width] of [['webkit',390],['webkit',1440],['chromium',390],['chromium',1440]]){results.push(await matrix(engine,width));results.push(await legacyShift(engine,width));for(const answer of ['sim','não'])results.push(await sameJob(engine,width,answer));}
- console.log(JSON.stringify({cases:results.length,results}));
+ for(const [engine,width] of [['webkit',390],['webkit',1440],['chromium',390],['chromium',1440]]){results.push(await matrix(engine,width));results.push(await legacyShift(engine,width));for(const answer of ['sim','não'])results.push(await sameJob(engine,width,answer));results.push(await midnight(engine,width));}
+ console.log(JSON.stringify({clock:CLOCK,cases:results.length,results}));
 })().catch(e=>{console.error(e);process.exitCode=1;});

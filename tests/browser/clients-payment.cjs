@@ -16,7 +16,8 @@ fs.mkdirSync(output,{recursive:true});
 function startServer(){
  const data=fs.mkdtempSync(path.join(os.tmpdir(),'metas-clientes-'));
  const env={...process.env,META_AI_BACKEND:'rules'};delete env.OPENAI_API_KEY;delete env.OPENAI_MODEL;
- const child=spawn('python3',['server.py','--port','0','--data',data,'--agent','rules'],{cwd:root,env,stdio:['ignore','pipe','pipe']});
+ // Relógio fixado no servidor e no navegador (tests/browser/fixed_clock.py): o teste não depende da hora em que roda.
+ const child=spawn('python3',['tests/browser/fixed_clock.py',CLOCK,'--port','0','--data',data,'--agent','rules'],{cwd:root,env,stdio:['ignore','pipe','pipe']});
  return new Promise((resolve,reject)=>{
   let out='',err='';const timer=setTimeout(()=>reject(Error('servidor não subiu: '+err)),20000);
   child.stdout.on('data',chunk=>{out+=chunk;const found=/http:\/\/127\.0\.0\.1:(\d+)/.exec(out);if(found){clearTimeout(timer);resolve({child,data,origin:found[0]});}});
@@ -24,7 +25,11 @@ function startServer(){
  });
 }
 // Horário de São Paulo, como o painel usa.
-const spClock=(date=new Date())=>new Intl.DateTimeFormat('en-GB',{timeZone:'America/Sao_Paulo',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(date);
+// Hora de partida do relógio fixado (São Paulo): BROWSER_CLOCK=2026-12-24T23:50 roda o teste nessa hora; o padrão é o meio da tarde.
+const CLOCK=process.env.BROWSER_CLOCK||'2026-12-24T15:00';
+const clockStart=new Date(CLOCK+':00-03:00');
+// Hora da página no fuso de São Paulo (o relógio do navegador é o fixado, andando a partir de CLOCK).
+const spClock=page=>page.evaluate(()=>new Intl.DateTimeFormat('en-GB',{timeZone:'America/Sao_Paulo',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date()));
 const minutesOf=clock=>Number(clock.slice(0,2))*60+Number(clock.slice(3));
 const plain=text=>text.replace(/\s+/g,' ').trim();
 const visibleWidths=page=>page.evaluate(()=>[...document.querySelectorAll('main,header,nav,dialog[open],dialog[open] input,dialog[open] select,dialog[open] textarea,dialog[open] .choice span,dialog[open] button')]
@@ -73,6 +78,7 @@ async function run(engine,width){
  const server=await startServer();
  const browser=await (engine==='webkit'?webkit:chromium).launch(engine==='webkit'?{headless:true}:{headless:true,channel:'chrome'});
  const context=await browser.newContext({viewport:{width,height:900},isMobile:width<1024,hasTouch:width<1024,reducedMotion:'reduce'});
+ await context.clock.install({time:clockStart});await context.clock.resume();
  const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
  const hosts=new Set();page.on('request',r=>hosts.add(new URL(r.url()).host));
  try{
@@ -102,7 +108,7 @@ async function run(engine,width){
   await page.locator('#shift-place').selectOption({label:'Cliente Exemplo'});
   assert.equal(plain(await page.locator('#shift-pay-line').innerText()),'Projeto · Por hora: R$ 80,00/h');
   assert.equal(await page.locator('#fixed-amount-field').isVisible(),false);
-  const now=spClock(),startMinutes=Math.max(0,minutesOf(now)-125),start=String(Math.floor(startMinutes/60)).padStart(2,'0')+':'+String(startMinutes%60).padStart(2,'0');
+  const now=await spClock(page),startMinutes=Math.max(0,minutesOf(now)-125),start=String(Math.floor(startMinutes/60)).padStart(2,'0')+':'+String(startMinutes%60).padStart(2,'0');
   await page.locator('#shift-time').fill(start);
   assert.deepEqual(await visibleWidths(page),[],'contador cabe na tela');
   await page.screenshot({path:path.join(output,`${engine}-${width}-contador.png`)});
@@ -110,7 +116,7 @@ async function run(engine,width){
   await until(page,()=>state.active_shift?.source==='Cliente Exemplo');await settle(page);
   assert.match(plain(await page.locator('#shift-content').innerText()),/Projeto por hora: \dh\d\d × R\$ 80,00\/h/);
   await page.locator('#shift-button').click();
-  const end=spClock();await page.locator('#shift-time').fill(end);await page.locator('#shift-submit').click();
+  const end=await spClock(page);await page.locator('#shift-time').fill(end);await page.locator('#shift-submit').click();
   await until(page,()=>!state.active_shift);await settle(page);
   let state=await api();const minutes=minutesOf(end)-startMinutes;
   const hours=state.ledger.find(r=>r.label.startsWith('Horas de'));
