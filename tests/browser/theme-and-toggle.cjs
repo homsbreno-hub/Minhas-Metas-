@@ -6,6 +6,7 @@
  *    fim da página, em 1440x900, 1366x657, 1280x720, 1024x660 e 1024x900 e com zoom de 125%; o cabeçalho continua alinhado;
  *  - toque na versão computador (tablets de 1024x768, 1180x820 e 1366x1024; com ela escolhida, tablets em pé de 744, 768 e 820 px,
  *    celulares deitados de 844, 915 e 932 px e em pé de 360, 390 e 430 px): o botão tem 44 pt na tela e não cobre texto em nenhuma tela, inclusive no Início;
+ *  - versão celular em 320, 340, 360, 390 e 430 px: nenhum texto do cabeçalho encosta em outro;
  *  - celular: a pré-mensagem da abertura do dia ("Bom dia, …") tem área de toque de pelo menos 44 px.
  * Uso: NODE_PATH="$HOME/Library/Caches/metas-browser/node_modules" node tests/browser/theme-and-toggle.cjs
  * Só leitura: o servidor de mentira responde 405 a qualquer escrita, e uma escrita reprova o teste.
@@ -159,6 +160,36 @@ const helpers=()=>{
      // O botão continua trocando a versão.
      await page.evaluate(()=>document.querySelector('#display-mode-toggle').click());
      check(await page.locator('html').getAttribute('data-display-mode')==='mobile',`${label}: o botão precisa abrir a versão celular`);
+     check(errors.length===0,`${label}: erro de script (${errors.join(' | ')})`);
+     await context.close();
+    }
+    // Versão celular (#59): no cabeçalho de uma linha, nenhum texto encosta em outro. A 320 px, "Vamos juntos," era cortado no meio
+    // e ficava por baixo do "Chat". Conta a linha inteira de cada texto (sem o recorte do overflow), como a matriz do revisor.
+    for(const width of [320,340,360,390,430]){
+     const label=`${engine} celular ${width}`;
+     const context=await browser.newContext({viewport:{width,height:740},isMobile:true,hasTouch:true,reducedMotion:'reduce'});
+     await context.addInitScript(helpers);
+     const page=await context.newPage(),errors=[];
+     page.on('pageerror',error=>errors.push(error.message));
+     await page.clock.setFixedTime(new Date(FIXTURE_DATE+'T15:00:00-03:00'));
+     await page.goto(server.origin+'/index.html');
+     await page.waitForFunction(()=>document.querySelector('#hero-guaranteed[data-cents]')?.dataset.cents);
+     await page.waitForTimeout(200);
+     if(await page.locator('#celebration-dialog').isVisible())await page.locator('#skip-celebration').click();
+     check(await page.locator('html').getAttribute('data-display-mode')==='mobile',`${label}: precisa abrir a versão celular`);
+     for(const name of ['home','agenda','records','analysis','settings','confirmations']){
+      await page.evaluate(name=>(name==='confirmations'?document.querySelector('#pending-badge'):document.querySelector(`.view-nav [data-open-view="${name}"]`)).click(),name);
+      await page.waitForTimeout(50);
+      const header=await page.evaluate(()=>{
+       const texts=[];
+       for(const e of document.querySelectorAll('.topbar *'))if(__theme.visible(e))for(const n of e.childNodes)if(n.nodeType===3&&n.textContent.trim()){const range=document.createRange();range.selectNodeContents(n);for(const r of range.getClientRects())if(r.width>0&&r.height>0)texts.push({e,r,text:n.textContent.trim().slice(0,20)});}
+       const crossed=[];
+       texts.forEach((a,index)=>texts.slice(index+1).forEach(b=>{if(a.e!==b.e&&!a.e.contains(b.e)&&!b.e.contains(a.e)&&a.r.left<b.r.right-1&&a.r.right>b.r.left+1&&a.r.top<b.r.bottom-1&&a.r.bottom>b.r.top+1)crossed.push(a.text+' x '+b.text);}));
+       return {crossed,owner:!!texts.find(t=>t.e.id==='brand-owner')};
+      });
+      check(header.crossed.length===0,`${label} ${name}: textos do cabeçalho sobrepostos (${header.crossed.join(' | ')})`);
+      check(header.owner,`${label} ${name}: o nome precisa continuar no cabeçalho`);
+     }
      check(errors.length===0,`${label}: erro de script (${errors.join(' | ')})`);
      await context.close();
     }
