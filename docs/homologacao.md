@@ -21,12 +21,14 @@ Dois rótulos mudam a homologação. Pôr ou tirar um deles dispara a homologaç
   - `mobile-layout.cjs` usa `MOBILE_LAYOUT_BASELINE_REF` para o modo de base (só capturas). Uma rodada sem nenhuma conferência reprova.
 - **Navegador (macOS).** `mobile-layout.cjs` roda também no macOS, com a fonte do aparelho, no WebKit e no Google Chrome. O minuto de macOS custa 10 vezes o de Linux num repositório privado. Por isso esse job roda só no push para a `main`, no disparo manual e em PR com o rótulo `deploy`, com limite de 10 minutos.
 - **Regras e instalação.** Primeiro rodam os testes do verificador (`tests/test_homologar.py`), com uma mutação para cada defeito que ele precisa pegar. Depois, `tests/homologacao/ensaio.py`:
-  1. cria a base fictícia do dono (`tests/homologacao/base_dono.py`) sempre com o código da 3.5.0 (`versao_publicada.BASE_COMMIT`, 4caafd9), na forma que a produção tem. A versão publicada do momento abre essa base logo no primeiro passo do verificador, como no ar. Além da base padrão, há quatro variações:
+  1. cria a base fictícia do dono (`tests/homologacao/base_dono.py`) sempre com o código da 3.5.0 (`versao_publicada.BASE_COMMIT`, 4caafd9), na forma que a produção tem. A versão publicada do momento abre essa base logo no primeiro passo do verificador, como no ar. Além da base padrão, há sete variações:
      - turno fixo sem vínculo com a agenda;
      - turno por hora na RT166, com comissão que arredonda;
      - pago antes do trabalho, com o turno aberto pelo botão geral;
      - pago antes do trabalho pela agenda;
      - pagamento de parte do trabalho lançado durante o turno por hora (decisão 1 da #58);
+     - valor programado do mesmo trabalho lançado antes do turno por hora (decisão 5 da #58);
+     - contador de projeto por hora aberto (o tipo de renda é projeto e fica fora da meta do mês);
   2. roda o verificador, publicada x candidata, com o painel em ontem, hoje e amanhã, e as variações no dia, usando as mudanças aprovadas declaradas da próxima versão (`deploy/versao-y/mudancas_aprovadas.json`);
   3. gera o pacote da próxima versão (`deploy/versao-y/` sem publicação) e o instala numa hospedagem fictícia. Antes disso, o verificador roda como na hospedagem, com o pacote extraído. Depois da instalação, a versão nova precisa responder `/health`. Por fim, a reversão devolve o código da publicada, que volta a responder, com tabelas financeiras, turno aberto e esquema iguais aos de antes.
 - **Homologação.** É o resultado único: aprovado só com tudo verde.
