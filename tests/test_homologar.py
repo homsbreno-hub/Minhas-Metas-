@@ -347,11 +347,15 @@ class MutationTest(Base):
     # ---- 2ª rodada, achado 1: migração que só acrescenta é aceita; mudança em dado que existia, não -----------------
     def test_additive_migration_is_accepted(self):
         for name, sql in (('tabela-nova', 'CREATE TABLE extra_teste(id TEXT PRIMARY KEY, valor INTEGER NOT NULL); CREATE INDEX extra_teste_valor ON extra_teste(valor);'),
-                          ('coluna-nova', "ALTER TABLE workplaces ADD COLUMN notes TEXT NOT NULL DEFAULT ''; ALTER TABLE shifts ADD COLUMN origem TEXT;"),
+                          # Coluna nova numa tabela que a aplicação grava pelo nome das colunas (workplaces). Em ledger e shifts
+                          # a aplicação grava por posição: uma migração ali teria de mudar o código junto.
+                          ('coluna-nova', "ALTER TABLE workplaces ADD COLUMN notes TEXT NOT NULL DEFAULT '';"),
                           ('marca-de-migracao', "INSERT INTO meta VALUES('schema_teste','1'); INSERT INTO meta VALUES('auto_backup:antes-teste.sqlite3','{}');")):
             with self.subTest(migracao=name):
                 _, report, _ = self.run_check(self.candidate(name, wsgi=on_open(sql)))
                 self.assert_only(report)
+                # A aplicação continua funcionando com o esquema novo (sem a #47, a regra_45 reprova por outro motivo).
+                self.assertIn('cada um no dia dele: 2; 0 sem turno', self.lines(report, 'regra_45'))
 
     def test_migration_that_changes_existing_data_fails(self):
         for name, sql, rule, expected in (
