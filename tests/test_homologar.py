@@ -538,7 +538,9 @@ class MutationTest(Base):
 
     # ---- 3ª revisão, achado 9: recebimento com valor ------------------------------------------------------------------------
     def test_receipt_with_amount_one_real_less_fails(self):
-        mutated = self.candidate('n07', replace=[('domain.py', "changes['amount_cents']=money(values[0])", "changes['amount_cents']=money(values[0])-100")])
+        # Por um trecho independente de como a versão grava o recebimento (a ponta do #47 grava pela conta única do trabalho).
+        mutated = self.candidate('n07', domain=after_write("_p.get('kind') == 'receive' and _p.get('amounts')",
+                                                            "_db.execute('UPDATE ledger SET amount_cents=amount_cents-100 WHERE id=?', (_p.get('entry_id'),))"))
         approved, report, _ = self.run_check(mutated)
         self.assertFalse(approved)
         self.assertIn('1 com resultado da candidata diferente do esperado, 1 diferentes da publicada', self.lines(report, 'gravacao'))
@@ -777,7 +779,7 @@ class DecisionMutationTest(Base):
         ('d3c-nao-como-salario', NAO, "_db.executemany(\"UPDATE meta SET value='salary' WHERE key=?\", [('income_category:' + i,) for i in _novos])",
          'fixo', 'gravacao', r'(\d+) sem exatamente um lançamento novo certo no "Não"'),
         ('d1b-restante-um-centavo-a-menos', SIM, "_db.executemany(\"UPDATE ledger SET amount_cents=amount_cents-1 WHERE id=? AND status='pending'\", [(i,) for i in _novos])",
-         'hora', 'gravacao', r'(\d+) com o restante do recebimento parcial errado'),
+         'hora', 'gravacao', r'(\d+) com a soma mudando no "Sim"'),
         ('d2b-programado-a-receber-um-centavo-a-menos', "_p.get('kind') == 'pending' and _k.get('same_job') is True",
          "_db.execute('UPDATE ledger SET amount_cents=amount_cents-1 WHERE id=?', (_k.get('same_job_entry'),))",
          'hora', 'gravacao', r'(\d+) com o lançamento escolhido no "Sim" diferente do esperado'),

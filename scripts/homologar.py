@@ -2060,6 +2060,15 @@ def meta_problems(probe, answer, reference=None):
     return problems
 
 
+def published_wrong(probe, answer):
+    """Conferência própria da publicada (na referência e na reversão). Uma publicada que já tem a decisão 7 (o restante a receber
+    do recebimento de outro valor) também está certa."""
+    if probe['tipo'] == 'receber_chat':
+        decided = Approved([{'id': 'publicada', 'tipo': 'turno.conta_unica'}])
+        return write_problem(probe, answer) and write_problem(probe, answer, decided)
+    return write_problem(probe, answer)
+
+
 def write_problem(probe, answer, approved=None):
     """Conferência própria de uma sonda de gravação. Devolve True quando o resultado está errado."""
     if probe['tipo'] == 'formulario':
@@ -2173,7 +2182,7 @@ def rule_writes(probes, candidate_answers, published_before, published_after, ap
         differs += effect(answer) != effect(reference_answer) or export_differs(answer, reference_answer)
     reverted_wrong = sum(1 for probe in reference if effect(after.get(id(probe))) != effect(before.get(id(probe)))
                          or export_differs(after.get(id(probe)), before.get(id(probe)))
-                         or (probe['tipo'] in WRITE_TYPES and probe['tipo'] not in ('formulario', 'cenario') and write_problem(probe, before.get(id(probe)))))
+                         or (probe['tipo'] in WRITE_TYPES and probe['tipo'] not in ('formulario', 'cenario') and published_wrong(probe, before.get(id(probe)))))
     forms = [p for p in writes if p['tipo'] == 'formulario']
     not_applicable = sum(1 for i, p in enumerate(probes) if p['tipo'] == 'formulario' and (cand.get(i) or {}).get('aplicavel') is False)
     metas = [p for p in writes if p['tipo'] == 'meta']
