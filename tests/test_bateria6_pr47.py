@@ -323,5 +323,71 @@ class MidnightWorkDayTest(LineHelpers):
         self.assertEqual([(r['amount_cents'], r['work_on']) for r in back], [(800, '2026-12-01')])
 
 
+class LaterHoursTest(LineHelpers):
+    """Confirmação de e933cba: vale a medida de horas mais recente (decisão 13), também depois de um parcial ou de outra medida, com
+    ordem fixa (não depende dos ids sorteados)."""
+
+    def hours(self, h, amount):
+        card = self.store.proposal({'kind': 'pending', 'source': 'Bar Hora', 'workplace_id': self.hourly, 'hours': h, 'amounts': [amount], 'date': DUE,
+                                    'work_date': WORK, 'label': 'Horas', 'income_category': 'freelance'})
+        return answer(self.store, card, same_job=True)
+
+    def after_partial(self):
+        # 80 a receber; "Outro valor" 50 → 50 + 30; depois 5h "Sim" (150) → +70: 50 recebidos + 100 a receber.
+        self.store.apply(self.card('pending', '80', source='Bar Hora'))
+        base = self.pending()[0]
+        self.receive(base, '50')
+        self.hours('5', '150')
+        self.assertEqual(self.totals(), (5000, 10000))
+        return base
+
+    def test_hours_after_partial_then_cancel(self):
+        # Pix dos 50 não cai: 150 a receber (e933cba: 100, sem aviso).
+        base = self.after_partial()
+        self.cancel(self.row(base['id']))
+        self.assertEqual(self.totals(), (0, 15000))
+
+    def test_hours_after_partial_then_correct(self):
+        # Recebido 50 → 40: 40 + 110 = 150 (e933cba: 40 + 40).
+        base = self.after_partial()
+        self.edit(self.row(base['id']), '40')
+        self.assertEqual(self.totals(), (4000, 11000))
+
+    def two_measures(self):
+        # 80 a receber; 5h "Sim" (80 + 70); 6h "Sim" (+30) = 180; "Recebi" nos 80.
+        self.store.apply(self.card('pending', '80', source='Bar Hora'))
+        base = self.pending()[0]
+        self.hours('5', '150')
+        self.hours('6', '180')
+        self.assertEqual(self.totals(), (0, 18000))
+        self.receive(self.row(base['id']))
+        return base
+
+    def test_two_measures_cancel(self):
+        # Cancelar os 80: 180 a receber (e933cba: 150; e527e12: 180).
+        base = self.two_measures()
+        self.cancel(self.row(base['id']))
+        self.assertEqual(self.totals(), (0, 18000))
+
+    def test_two_measures_correct(self):
+        # Corrigir 80 → 70: 70 + 110 = 180 (e933cba: 70 + 80).
+        base = self.two_measures()
+        self.edit(self.row(base['id']), '70')
+        self.assertEqual(self.totals(), (7000, 11000))
+
+    def test_two_measures_with_shift_is_stable(self):
+        # Turno 3h (90) "Sim" e corrigir 80 → 70: sempre 70 + 110 (e933cba: 70 + 80 ou 70 + 110, conforme os ids sorteados). Repetido
+        # para cobrir as duas ordens dos ids.
+        for _ in range(8):
+            with self.subTest():
+                self.setUp()
+                base = self.two_measures()
+                self.start(self.hourly)
+                self.close(end='13:00', entry=base['id'])
+                self.assertEqual(self.totals(), (8000, 10000))
+                self.edit(self.row(base['id']), '70')
+                self.assertEqual(self.totals(), (7000, 11000))
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -45,7 +45,8 @@ SEQUENCES = int(os.environ.get('FUZZ_SEQUENCES', '60'))
 FIRST_SEED = int(os.environ.get('FUZZ_SEED', '4700'))
 STARTS = ('hora_sem_base', 'hora_base_nao', 'hora_base_a_receber', 'hora_base_recebida', 'base_paga_em_parte', 'valor_fixo_antigo', 'projeto', 'projeto_com_base',
           'parcial_sem_turno', 'legado_350', 'legado_350_desconto', 'legado_350_recebido_a_menos', 'meia_noite',
-          'parcial_corrigido_antes', 'horas_sem_turno', 'horas_parcial_na_base', 'parcial_desfeito', 'agenda_fixa', 'agenda_parcial', 'horas_com_turno')
+          'parcial_corrigido_antes', 'horas_sem_turno', 'horas_parcial_na_base', 'parcial_desfeito', 'agenda_fixa', 'agenda_parcial', 'horas_com_turno',
+          'bar_hora_linha', 'bar_hora_parcial')
 AGENDA_DAY, AGENDA_DUE = '2026-12-26', '2026-12-30'
 NEW_DUES = ('2026-12-28', '2027-01-05')
 
@@ -202,6 +203,17 @@ class Fuzz(Base):
                 self.store.command({'action': 'receive', 'id': base['id'], 'revision': base['revision'], 'amount': '60', 'date': PAID, 'request_key': self.key('inicio')})
                 m['rec'] = 6000
             return m
+        if name in ('bar_hora_linha', 'bar_hora_parcial'):
+            # Bar Hora: R$ 80 a receber (com "Outro valor" 50 no parcial); as horas entram no meio da sequência (passo horas_sim).
+            self.store.apply(self.card('pending', '80', source='Bar Hora'))
+            base = self.store.snapshot()['ledger'][0]
+            if name == 'bar_hora_linha':
+                return self.line_model('linha', 8000, base['id'], 'Bar Hora')
+            self.clock.return_value = PAID
+            self.store.command({'action': 'receive', 'id': base['id'], 'revision': base['revision'], 'amount': '50', 'date': PAID, 'request_key': self.key('inicio')})
+            m = self.line_model('parcial', 8000, base['id'], 'Bar Hora', rec=5000)
+            m['partial'].add(base['id'])
+            return m
         if name == 'horas_com_turno':
             # Bar Hora 80 + 70 (5h × 30 = 150 pelo formulário, "Sim"), com os 80 recebidos ou não; turno de 3h (90) ou 7h (210), "Sim".
             base = self.hours_job()
@@ -345,6 +357,23 @@ class Fuzz(Base):
                 m['rec'] += value
             self.paid_in_part(m, open_rows, value)
             return f'cartão "Já recebi" {value} com Sim', ('proposta', card), None
+        if kind == 'horas_sim' and m['source'] == 'Bar Hora' and m['kind'] in ('linha', 'parcial') and active:
+            # "Registrar freelance" com horas, "Sim, desse trabalho" (decisões 5 e 13): horas a mais que o lançado entram a receber, ligadas,
+            # e passam a definir o valor do trabalho (a medida mais recente); horas a menos não mudam nada.
+            hours = rng.randint(1, 10)
+            card = self.store.proposal({'kind': 'pending', 'source': 'Bar Hora', 'workplace_id': self.hourly, 'hours': str(hours), 'amounts': [str(hours * 30)],
+                                        'date': DUE, 'work_date': m['work'], 'label': 'Horas', 'income_category': 'freelance'})
+            try:
+                self.store.apply(card)
+                raise AssertionError('o formulário não perguntou "É o mesmo trabalho?" com o trabalho no mesmo dia')
+            except SameJobQuestion as asked:
+                chosen = next((c['entry_id'] for c in asked.question['candidates'] if c['entry_id'] in rows), None)
+                self.assertIsNotNone(chosen, 'o trabalho está entre as opções da pergunta')
+                self.store.apply(card, same_job=True, same_job_entry=chosen, same_job_token=asked.question['token'])
+            if hours * 3000 <= sum(r['amount_cents'] for r in active):
+                return None  # nada muda (o lançado já cobre as horas): não é uma mudança do trabalho
+            m.update(kind='parcial', V=hours * 3000, removed=0)
+            return f'{hours}h com Sim', ('proposta', card), None
         if kind == 'remarcar' and open_rows:
             row = rng.choice(open_rows)
             day = rng.choice([d for d in NEW_DUES if d != row['due_on']])
@@ -474,7 +503,7 @@ class Fuzz(Base):
         for _ in range(rng.randint(10, 20)):
             rows = self.job_rows(m)
             kind = rng.choice(('recebi', 'menor', 'maior', 'cancelar_recebido', 'cancelar_a_receber', 'corrigir', 'corrigir', 'comanda', 'cancelar_comanda',
-                               'desfazer', 'desfazer_antigo', 'cartao_sim', 'remarcar', 'cancelar_ultimo'))
+                               'desfazer', 'desfazer_antigo', 'cartao_sim', 'remarcar', 'cancelar_ultimo', 'horas_sim'))
             if kind == 'desfazer' and history and history[-1][1]:
                 before_view, before_model, event = history[-1][1], history[-1][2], history[-1][3]
                 self.undo(event)

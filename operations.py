@@ -343,23 +343,28 @@ class Operations:
         """A diferença das horas ligada ao trabalho (marca ``partial=False``): o valor das horas, a posição, a diferença e os restantes
         dela (``ids``) e o lançamento de que ela é diferença (``root``). None sem horas registradas."""
         family=list(family)
+        marks=[]
         for r in db.execute('SELECT key,value FROM meta WHERE key IN (%s)'%','.join('?'*len(family)),tuple('partial_value:'+i for i in family)).fetchall():
             try: info=json.loads(r['value'])
             except (TypeError,ValueError): continue
             if not isinstance(info,dict) or info.get('partial',True) or not isinstance(info.get('worth'),int): continue
-            diff=r['key'][len('partial_value:'):]
-            ids,todo={diff},[diff]
+            marks.append((info.get('seq') or 0,r['key'][len('partial_value:'):],info['worth']))
+        if not marks: return None
+        # Ordem fixa: vale a medida de horas mais recente (maior seq); as diferenças de todas as medidas ficam fora da base.
+        seq,diff,worth=max(marks)
+        ids=set()
+        for _,start,_ in marks:
+            todo=[start];ids.add(start)
             while todo:
                 for c in db.execute("SELECT key FROM meta WHERE key LIKE 'partial_of:%' AND value=?",(todo.pop(),)).fetchall():
                     child=c['key'][len('partial_of:'):]
                     if child not in ids: ids.add(child);todo.append(child)
-            root=diff
-            while True:
-                up=db.execute('SELECT value FROM meta WHERE key=?',('partial_of:'+root,)).fetchone()
-                if not up or up['value'] in ids: break
-                root=up['value']
-            return {'worth':info['worth'],'seq':info.get('seq') or 0,'ids':ids,'root':root}
-        return None
+        root=diff
+        while True:
+            up=db.execute('SELECT value FROM meta WHERE key=?',('partial_of:'+root,)).fetchone()
+            if not up or up['value'] in ids: break
+            root=up['value']
+        return {'worth':worth,'seq':seq,'ids':ids,'root':root}
 
     def _settle(self, db, shift, total, key, base_id=None, label=None, due=None, category=None, prefer_due=None, returning=False):
         """Aplica a conta: ajusta o "a receber que equilibra" (o mais novo dos a receber do trabalho), cria um só quando não há nenhum
@@ -690,9 +695,12 @@ class Operations:
         for r in db.execute('SELECT value FROM meta WHERE key IN (%s)'%','.join('?'*len(ids)),tuple('partial_value:'+i for i in ids)):
             try: info=json.loads(r['value'])
             except (TypeError,ValueError): continue
-            if isinstance(info,dict) and isinstance(info.get('worth'),int): marks.append((info.get('seq') or 0,info['worth']))
+            if isinstance(info,dict) and isinstance(info.get('worth'),int): marks.append((info.get('seq') or 0,info['worth'],info.get('partial',True)))
         if not marks: return None
-        seq,worth=min(marks)
+        # Decisão 13: as horas registradas definem o valor do trabalho, e vale a medida mais recente (a marca de horas mais nova, mesmo
+        # depois de um parcial ou de outra medida). Sem horas, vale o primeiro parcial. O que o dono faz depois da marca conta como ajuste.
+        hours=[m for m in marks if not m[2]]
+        seq,worth,_=max(hours) if hours else min(marks)
         return worth,seq
 
     def _had_partial(self, db, entry_id):
