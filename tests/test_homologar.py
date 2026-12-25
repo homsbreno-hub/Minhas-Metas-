@@ -809,6 +809,17 @@ class DecisionMutationTest(Base):
         ('d9-base-cancelada-volta-um-centavo', "_p.get('kind') == 'acao:cancel'",
          "_db.execute(\"UPDATE ledger SET amount_cents=amount_cents+1 WHERE status='pending' AND shift_id IS NOT NULL\")",
          'hora-lancado-antes', 'gravacao', r'(\d+) com a soma do trabalho diferente do total do turno'),
+        # Regra 1 do coordenador do #47 (decisões 1, 4 e 5): o restante nasce na linha em que o pagamento para, com a previsão dela;
+        # aqui, com um dia a mais.
+        ('restante-com-outra-previsao', "_p.get('kind') == 'acao:receive' and _p.get('amount') is not None",
+         "_db.executemany(\"UPDATE ledger SET due_on=date(due_on,'+1 day') WHERE id=?\", [(i,) for i in _novos])",
+         'hora', 'gravacao', r'(\d+) com o recebimento de outro valor errado'),
+        # Regra 2: a conta única baixa o a receber quando a soma passa do turno; aqui, cancelada a comanda, 1 centavo fica a mais.
+        ('conta-unica-nao-baixa-um-centavo', "_p.get('kind') == 'ticket_delete'",
+         "_db.execute(\"UPDATE ledger SET amount_cents=amount_cents+1 WHERE id=(SELECT l.id FROM ledger l LEFT JOIN entry_versions v ON v.entry_id=l.id \"\n"
+         "            \"WHERE l.status='pending' AND v.status_override IS NULL AND l.source=(SELECT s.source FROM shifts s JOIN tickets t ON t.shift_id=s.id \"\n"
+         "            \"WHERE t.id=?) ORDER BY l.created_at DESC LIMIT 1)\", (_p.get('ticket_id'),))",
+         'hora', 'gravacao', r'(\d+) com a soma do trabalho diferente do total do turno'),
         ('desfazer-ressuscita', "_p.get('kind') == 'acao:undo'",
          "_db.executemany('UPDATE entry_versions SET status_override=NULL WHERE entry_id=?', [(i,) for i, v in _db.execute(\"SELECT entry_id,status_override FROM entry_versions\").fetchall() if i in _antes and _antes[i][1] != 'cancelled' and v == 'cancelled'])",
          'hora', 'gravacao', r'(\d+) com o Desfazer sem voltar ao estado de antes'),
@@ -855,6 +866,33 @@ class DecisionMutationTest(Base):
                     self.assertGreaterEqual(after, before, self.lines(report, rule))
                 else:
                     self.assertGreater(after, before, self.lines(report, rule))
+
+    # Mutações da ponta do #47 que o coordenador pediu, no trecho do código (sem o trecho, o teste reprova: a mutação precisa ser refeita).
+    LITERAL = (
+        # Regra 3 (decisão 10): o recebido cancelado não volta a receber na hora.
+        ('d10-sem-refazer-a-conta-no-cancelamento', 'operations.py',
+         "            settled=self._resettle(db,[row['id']],key)\n            if settled and settled['changed']>0:",
+         "            settled=None\n            if settled and settled['changed']>0:", 'hora'),
+        # Regra 4: o valor corrigido de um lançamento de turno encerrado não refaz a conta.
+        ('editar-sem-refazer-a-conta', 'operations.py', "note=self._account_note(self._resettle(db,[row['id']],key))", "note=''", 'hora-pago-parcial'),
+        # Regra 5: turno encerrado pela 3.5.0 sem o marco do encerramento (ended_at).
+        ('turno-antigo-sem-marco', 'operations.py',
+         'legacy=db.execute("SELECT ended_at FROM shifts WHERE id=? AND status=\'closed\'",(shift_id,)).fetchone()', 'legacy=None', 'fixo'),
+    )
+
+    def test_coordinator_rules_without_the_account_fail(self):
+        source = self.source()
+        for name, file, old, new, turno in self.LITERAL:
+            with self.subTest(mutacao=name):
+                text = (Path(source) / file).read_text()
+                self.assertEqual(text.count(old), 1, f'{name}: o trecho mudou na ponta; refaça a mutação')
+                folder = self.tmp / ('candidata-' + name)
+                if not folder.exists():
+                    copy_code(source, folder)
+                    (folder / file).write_text(text.replace(old, new))
+                approved, report, _ = self.run_check(folder, turno=turno, mudancas=[CHANGES_36])
+                self.assertFalse(approved)
+                self.assertRegex(self.lines(report, 'gravacao'), r'[1-9]\d* com a soma do trabalho diferente do total do turno')
 
     def test_goal_backup_made_after_the_goal_fails(self):
         # 4ª revisão: o backup "antes da meta" refeito depois de gravá-la (já com a meta nova) aprovava.
@@ -1199,6 +1237,43 @@ class ProbeRuleTest(unittest.TestCase):
         lost = self.facts({'a': (11200, 'received', 's1', self.DAY)}, tickets=[330000])
         self.assertEqual(homologar.scenario_problems(probe, {'passos': [dict(receive, depois=lost, refeito=lost)]})['parcial_errado'], 2)
 
+    def test_receipt_on_a_job_settles_from_the_oldest_line(self):
+        # Regra 1: R$ 80 (base, mais antiga) + R$ 30 (diferença) a receber. R$ 50 "na diferença" quitam do mais antigo: 50 recebidos e
+        # 30 + 30 a receber (60), o restante na linha da base, com a previsão dela. Com R$ 40: 40 + 40 + 30 (70).
+        before = {'b': dict(self.row(8000, 'pending'), criado='1', prevista='2026-12-26'), 'd': dict(self.row(3000, 'pending', 's1'), criado='2')}
+        for sent, rest in ((5000, 3000), (4000, 4000)):
+            with self.subTest(valor=sent):
+                after = {'b': dict(before['b'], valor=sent, situacao='received', recebido_em=self.DAY), 'd': before['d'],
+                         'r': dict(self.row(rest, 'pending'), prevista='2026-12-26')}
+                self.assertFalse(homologar._settlement_problem(before, after, sent, self.DAY))
+                # O parcial só na linha tocada (a diferença), como antes: reprova.
+                touched = {'b': before['b'], 'd': dict(before['d'], valor=3000 - min(sent, 3000), situacao='pending'),
+                           'n': dict(self.row(min(sent, 3000), 'received'), recebido_em=self.DAY)}
+                self.assertTrue(homologar._settlement_problem(before, touched, sent, self.DAY))
+        # Mais que o total em aberto: vale o que entrou.
+        paid = {'b': dict(before['b'], situacao='received', recebido_em=self.DAY), 'd': dict(before['d'], valor=5000, situacao='received', recebido_em=self.DAY)}
+        self.assertFalse(homologar._settlement_problem(before, paid, 13000, self.DAY))
+
+    def test_scenario_account_follows_rules_2_to_5(self):
+        probe = {'tipo': 'cenario', 'turno': 's1', 'origem': 'RT166', 'dia': self.DAY, 'relogio': self.DAY + 'T21:00:00'}
+        step = lambda acao, antes, depois, **extra: {'acao': acao, 'status': 200, 'evento': True, 'antes': antes, 'depois': depois, 'desfazer': 200,
+                                                     'desfeito': antes, 'refazer': 200, 'refeito': depois, **extra}
+        # Turno de R$ 122 (1 h × 22 + 3.300/33). Decisão 10: 60 recebidos + 62 a receber; o dono cancela os 60 (não são a base): 122 a receber.
+        paid = self.facts({'d': (6000, 'received', 's1', self.DAY), 'r': (6200, 'pending', None, None)}, tickets=[330000])
+        back = self.facts({'d': (6000, 'cancelled', 's1', self.DAY), 'r': (12200, 'pending', None, None)}, tickets=[330000])
+        self.assertFalse(any(homologar.scenario_problems(probe, {'passos': [step('cancelar', paid, back, cancelado='d', qual='recebido')]}).values()))
+        lost = self.facts({'d': (6000, 'cancelled', 's1', self.DAY), 'r': (6200, 'pending', None, None)}, tickets=[330000])
+        self.assertEqual(homologar.scenario_problems(probe, {'passos': [step('cancelar', paid, lost, cancelado='d', qual='recebido')]})['soma_errada'], 2)
+        # Regra 4: base de R$ 80 recebida, corrigida para R$ 100: a diferença passa de 42 a 22 (122).
+        base = self.facts({'b': (8000, 'received', None, self.DAY), 'd': (4200, 'pending', 's1', None)}, tickets=[330000])
+        fixed = self.facts({'b': (10000, 'received', None, self.DAY), 'd': (2200, 'pending', 's1', None)}, tickets=[330000])
+        self.assertFalse(any(homologar.scenario_problems(probe, {'passos': [step('editar', base, fixed, editado='b')]}).values()))
+        stale = self.facts({'b': (10000, 'received', None, self.DAY), 'd': (4200, 'pending', 's1', None)}, tickets=[330000])
+        self.assertEqual(homologar.scenario_problems(probe, {'passos': [step('editar', base, stale, editado='b')]})['soma_errada'], 2)
+        # Regra 2: base de R$ 150 a receber, maior que o turno: a conta fica em 150 (max(turno, base, recebido)).
+        big = self.facts({'b': (15000, 'pending', None, None), 'd': (0, 'cancelled', 's1', None)}, tickets=[330000])
+        self.assertFalse(homologar.scenario_problems(probe, {'passos': [step('comanda', big, big)]})['soma_errada'])
+
     def test_scenario_cancelled_base_leaves_the_account(self):
         # Decisão 9: R$ 20 recebidos antes (a base) e diferença de R$ 102 (turno de R$ 122). O dono cancela a base: o valor dela sai da
         # conta e nada é recriado; a comanda depois (R$ 10 de comissão) soma só ela: 102 + 10.
@@ -1206,7 +1281,7 @@ class ProbeRuleTest(unittest.TestCase):
         closed = self.facts({'b': (2000, 'received', None, self.DAY), 'd': (10200, 'pending', 's1', None)}, tickets=[330000])
         cancelled = self.facts({'b': (2000, 'cancelled', None, self.DAY), 'd': (10200, 'pending', 's1', None)}, tickets=[330000])
         cancel = {'acao': 'cancelar', 'status': 200, 'evento': True, 'antes': closed, 'depois': cancelled, 'desfazer': 200, 'desfeito': closed,
-                  'refazer': 200, 'refeito': cancelled, 'cancelado': 'b'}
+                  'refazer': 200, 'refeito': cancelled, 'cancelado': 'b', 'qual': 'base'}
         ticket = self.facts({'b': (2000, 'cancelled', None, self.DAY), 'd': (11200, 'pending', 's1', None)}, tickets=[330000, 33000])
         late = {'acao': 'comanda', 'status': 200, 'evento': True, 'antes': cancelled, 'depois': ticket, 'desfazer': 200, 'desfeito': cancelled,
                 'refazer': 200, 'refeito': ticket}
