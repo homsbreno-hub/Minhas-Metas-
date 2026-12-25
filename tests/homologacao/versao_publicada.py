@@ -11,6 +11,10 @@ import tarfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+# Código que cria a base fictícia do dono: a 3.5.0 publicada em 24/12/2026. Fica fixo de propósito: é ele que grava a base na
+# forma que a produção tem (inclusive o turno de valor fixo aberto pela agenda, que versões com o PR #47 recusam). A versão
+# publicada do momento abre essa base depois, como faria no ar.
+BASE_COMMIT = '4caafd940b07ee0b96f754e54bd2f3cc91a7376e'
 
 
 def _number(folder):

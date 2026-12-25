@@ -4,9 +4,12 @@ Uso, na raiz do repositório (com o histórico inteiro do Git, para ler o commit
     python3 tests/homologacao/ensaio.py [--pasta /tmp/ensaio] [--etapas regras,instalacao]
 
 1. Versão publicada: o commit do ``deploy/versao-x/publicacao.json`` mais recente. O código dela é extraído do Git.
-2. Base: ``base_dono.py`` cria o banco com o código da publicada (mesmo esquema da produção), com "hoje" em 24/12/2026.
+2. Base: ``base_dono.py`` cria o banco com o código da 3.5.0 (``versao_publicada.BASE_COMMIT``), na forma que a produção tem,
+   com "hoje" em 24/12/2026; a publicada do momento abre a base em seguida (primeiro passo do verificador). Além da base com
+   o turno de valor fixo aberto pela agenda (como na produção), há duas variações: turno fixo sem vínculo com a agenda e
+   turno por hora na RT166.
 3. Regras (``scripts/homologar.py``): publicada x candidata (a árvore atual) sobre a mesma cópia, com o painel em ontem, hoje
-   e amanhã em relação à base.
+   e amanhã em relação à base, e as variações no dia.
 4. Instalação (se houver ``deploy/versao-y/`` sem publicação): o gerador monta o pacote do HEAD; uma hospedagem fictícia
    recebe o código da publicada e a base; o verificador roda como na hospedagem (pacote extraído); o instalador instala; a
    versão nova responde /health; o reverter devolve o código; a publicada volta a responder; as tabelas financeiras e o
@@ -80,12 +83,15 @@ def health(code):
     return done.returncode == 0 and done.stdout.strip().endswith('ok')
 
 
-def regras(pasta, publicada, dados):
+def regras(pasta, publicada, dados, variacoes):
     hoje = date.fromisoformat(base_dono.HOJE)
+    rodadas = [(f'base do dono, painel {nome}', dados, dia.isoformat()) for nome, dia in
+               (('antes do dia (ontem)', hoje - timedelta(days=1)), ('no dia (hoje)', hoje), ('depois do dia (amanhã)', hoje + timedelta(days=1)))]
+    rodadas += [(f'variação: turno {turno}, painel no dia', pasta_base, hoje.isoformat()) for turno, pasta_base in variacoes.items()]
     aprovado = True
-    for nome, dia in (('antes do dia (ontem)', hoje - timedelta(days=1)), ('no dia (hoje)', hoje), ('depois do dia (amanhã)', hoje + timedelta(days=1))):
-        print(f'\n-- painel {nome}: {dia.isoformat()}', flush=True)
-        ok, _ = homologar.homologar(dados, publicada, REPO, dia=dia.isoformat(), hora='12:00', trabalho=pasta,
+    for nome, base, dia in rodadas:
+        print(f'\n-- {nome}: {dia}', flush=True)
+        ok, _ = homologar.homologar(base, publicada, REPO, dia=dia, hora='12:00', trabalho=pasta,
                                     out=lambda line: print('    ' + line, flush=True))
         aprovado = aprovado and ok
     return aprovado
@@ -175,11 +181,23 @@ def main(argv=None):
         versao, commit = versao_publicada.published()
         print(f'versão publicada: {versao} (commit {commit[:7]}); base fictícia com "hoje" em {base_dono.HOJE}', flush=True)
         publicada = pasta / 'publicada'
+        codigo_base = pasta / 'codigo-da-base'
         dados = pasta / 'base-dono'
-        resultado.rodar('código da publicada e base fictícia do dono', lambda: versao_publicada.extract(commit, publicada) > 0
-                        and bool(print('    ' + json.dumps(base_dono.criar(publicada, dados), ensure_ascii=False)) or True))
+        variacoes = {turno: pasta / ('base-dono-' + turno) for turno in base_dono.TURNOS if turno != 'fixo'}
+
+        def preparar():
+            versao_publicada.extract(commit, publicada)
+            versao_publicada.extract(versao_publicada.BASE_COMMIT, codigo_base)
+            print(f'    base criada pelo código de {versao_publicada.BASE_COMMIT[:7]}: '
+                  + json.dumps(base_dono.criar(codigo_base, dados), ensure_ascii=False), flush=True)
+            for turno, pasta_base in variacoes.items():
+                print(f'    variação {turno}: ' + json.dumps(base_dono.criar(codigo_base, pasta_base, turno=turno), ensure_ascii=False), flush=True)
+            return True
+
+        resultado.rodar('código da publicada e base fictícia do dono', preparar)
         if 'regras' in etapas:
-            resultado.rodar('regras de negócio: publicada x candidata (ontem, hoje e amanhã)', lambda: regras(pasta, publicada, dados))
+            resultado.rodar('regras de negócio: publicada x candidata (ontem, hoje, amanhã e variações do turno aberto)',
+                            lambda: regras(pasta, publicada, dados, variacoes))
         if 'instalacao' in etapas:
             verificador = []
             resultado.rodar('ensaio de instalação e reversão da versão candidata',

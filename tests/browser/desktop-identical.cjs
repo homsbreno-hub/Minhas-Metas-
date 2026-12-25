@@ -20,7 +20,7 @@ const {root,buildState,startServer,FIXTURE_DATE}=require('./fixture.cjs');
 const mergeBase=()=>{try{return execFileSync('git',['merge-base','HEAD','origin/main'],{cwd:root,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();}catch{return '';}};
 const ref=process.env.MOBILE_BASE_REF||mergeBase()||'7f20c36';
 const output=process.env.MOBILE_QA_OUTPUT||'/tmp/minhas-metas-desktop-qa';
-const ATTEMPTS=Number(process.env.MOBILE_QA_ATTEMPTS)||3; // Chrome dithers large gradients differently from run to run; a real change differs every time.
+const ATTEMPTS=Number(process.env.MOBILE_QA_ATTEMPTS)||5; // Chrome dithers large gradients differently from run to run, more under load; a real change differs every time.
 const VIEWS=['home','agenda','records','analysis','settings'];
 const ROUND_TRIP=VIEWS;
 const DIALOGS=[
@@ -31,6 +31,13 @@ const DIALOGS=[
  ['place',async page=>{await page.locator('#quick-add').click();await page.locator('#quick-place').click();}],
  ['general-goal',async page=>page.evaluate(()=>{[...document.querySelectorAll('#general-actions button')].find(b=>b.textContent.startsWith('Criar metas'))?.click();})],
  ['monthly-goal',async page=>page.evaluate(()=>{[...document.querySelectorAll('#monthly-actions button')].find(b=>b.textContent.startsWith('Ajustar meta do m'))?.click();})]];
+/* Before each capture: fonts and images loaded and two frames painted (under load, a capture right after a click could catch
+ * an image still decoding or a font still swapping), then a short pause for the remaining transitions. */
+async function settled(page){
+ await page.evaluate(()=>Promise.all([document.fonts?document.fonts.ready:null,...[...document.images].map(image=>image.complete?null:new Promise(done=>{image.addEventListener('load',done,{once:true});image.addEventListener('error',done,{once:true});}))]));
+ await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+ await page.waitForTimeout(150);
+}
 async function capture(browser,origin,width,roundTrip){
  const context=await browser.newContext({viewport:{width,height:900},reducedMotion:'reduce',deviceScaleFactor:1});
  const page=await context.newPage(),shots=new Map(),errors=[];
@@ -42,7 +49,7 @@ async function capture(browser,origin,width,roundTrip){
  if(await page.locator('#celebration-dialog').isVisible())await page.locator('#skip-celebration').click();
  const mode=await page.locator('html').getAttribute('data-display-mode');
  if(mode!=='desktop')throw Error(`${width} px must open the computer layout, got ${mode}`);
- const shot=async(name,fullPage,mask=[])=>{await page.mouse.move(1,1);await page.waitForTimeout(150);shots.set(name+'.png',await page.screenshot({fullPage,mask:[page.locator('.message-date'),...mask]}));};
+ const shot=async(name,fullPage,mask=[])=>{await page.mouse.move(1,1);await settled(page);shots.set(name+'.png',await page.screenshot({fullPage,mask:[page.locator('.message-date'),...mask]}));};
  for(const view of VIEWS){await page.locator(`.view-nav [data-open-view="${view}"]`).click();await shot(view,true);}
  shots.set('evolution-chart.svg',Buffer.from(await page.evaluate(()=>document.querySelector('#evolution-chart svg')?.outerHTML||'')));
  await page.locator('.view-nav [data-open-view="home"]').click();
@@ -86,7 +93,7 @@ async function captureOpening(browser,server,width){
   if(await page.locator('#celebration-dialog').isVisible())await page.locator('#skip-celebration').click();
   const mode=await page.locator('html').getAttribute('data-display-mode');
   if(mode!=='desktop')throw Error(`${width} px must open the computer layout, got ${mode}`);
-  await page.mouse.move(1,1);await page.waitForTimeout(150);
+  await page.mouse.move(1,1);await settled(page);
   const shot=await page.screenshot({fullPage:false,mask:[page.locator('.message-date')]});
   if(errors.length)throw Error('script errors: '+errors.join(' | '));
   return shot;
