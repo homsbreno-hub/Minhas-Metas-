@@ -29,7 +29,8 @@ function optimisticCommand(a){
   job.revision++;
  }
 }
-function centralMoney(value){let s=String(value).replace(/R\$|\s/g,'');if(s.includes(','))s=s.replace(/\./g,'').replace(',','.');return Math.round(Number(s)*100);}
+// A mesma leitura do servidor (domain.money): vírgula é decimal; sem vírgula, ponto seguido de grupos de 3 dígitos é milhar ("2.000").
+function centralMoney(value){let s=String(value).replace(/R\$|\s/g,'');if(s.includes(','))s=s.replace(/\./g,'').replace(',','.');else if(/^\d{1,3}(?:\.\d{3})+$/.test(s))s=s.replace(/\./g,'');return Math.round(Number(s)*100);}
 function centralSnapshot(){return structuredClone(state);}
 function centralImpact(a,before){
  const row=state.ledger.find(r=>r.id===a.id);
@@ -93,6 +94,9 @@ function paymentControls(row,compact=false){
   }));
  }
  root.append(centralButton(row.status==='received'?'Editar recebimento':compact?'Editar':'Editar dados',()=>openPaymentEditor(row)));
+ // Programado da agenda com o turno dela aberto: o servidor recusa o cancelamento (mesma regra de "Não trabalhei"), então o botão não aparece.
+ const shiftAgenda=state.active_shift?.agenda_id&&(state.schedule||[]).find(j=>j.id===state.active_shift.agenda_id);
+ if(shiftAgenda&&shiftAgenda.entry_id===row.id)return root;
  root.append(centralButton(row.status==='received'?'Cancelar registro':'Não vou receber',()=>{
   const confirm=node('div','inline-confirm cancel-confirm');confirm.append(node('span','','Cancelar '+cash(row.amount_cents)+' de '+row.source+'? O histórico será preservado.'),centralButton('Confirmar cancelamento',()=>command('cancel')),centralButton('Manter registro',()=>{confirm.remove();root.hidden=false;}));root.after(confirm);root.hidden=true;
  }));return root;
@@ -217,8 +221,13 @@ async function applyCentralProposal(p,amounts){
  catch(error){state=before;centralBusy=false;updateEverywhere();try{const canonical=await api('/api/state');if(!centralBusy){state=canonical;updateEverywhere();}}catch{}
   if(error.cancelled){toast('Nada foi gravado. O cartão continua na conversa para você confirmar depois ou descartar.');
    // Esc ou "Voltar" na pergunta: o foco volta ao "Confirmar" do cartão redesenhado ou, sem ele, ao campo do chat (não ao corpo da página).
-   setTimeout(()=>{const card=[...document.querySelectorAll('[data-proposal-id]')].find(n=>n.dataset.proposalId===String(p.id));
-    const target=[...(card?.querySelectorAll('button')||[])].find(b=>/^Confirmar/.test(b.textContent))||document.getElementById('message-input');target?.focus?.();},60);
+   // O cartão pode estar no chat e em "Esperando você" ao mesmo tempo: vale o visível, de preferência o da conversa.
+   setTimeout(()=>{const cards=[...document.querySelectorAll('[data-proposal-id]')].filter(n=>n.dataset.proposalId===String(p.id));
+    const visible=n=>!n.getClientRects||n.getClientRects().length>0;
+    const card=cards.find(n=>n.closest?.('#messages')&&visible(n))||cards.find(visible);
+    const target=[...(card?.querySelectorAll('button')||[])].find(b=>/^Confirmar/.test(b.textContent));
+    target?.focus?.();
+    if(!target||(document.activeElement!==undefined&&document.activeElement!==target))document.getElementById('message-input')?.focus?.();},60);
    return;}
   toast(error.message+' Confira o painel atualizado antes de repetir.',true);}
 }

@@ -266,7 +266,8 @@ class UndoAroundEarlyPaymentTest(Scenario):
                 self.start(linked)
                 self.close()
                 before = self.tables()
-                with self.assertRaisesRegex(ValueError, 'recebeu outra alteração'):
+                # Bateria 4 do PR #47: o trabalho mudou depois do pagamento (o encerramento); a recusa diz isso.
+                with self.assertRaisesRegex(ValueError, 'recebeu outra alteração|Este trabalho mudou depois desta ação'):
                     self.undo(event)
                 self.assertEqual(self.tables(), before)
                 self.assert_one_received_entry()

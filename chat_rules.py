@@ -1107,6 +1107,13 @@ def _shift(msg):
         active = msg.state.get("active_shift") or {}
         reply = ("Vou registrar a saída do trabalho de valor fixo. Confira a saída." if active.get("fixed_cents") and not active.get("rate_cents") else
                  "Vou encerrar o turno com as comandas registradas e deixar o total a receber. Confira a saída.")
+        day = (active.get("started_at") or "")[:10]
+        same = _same_day_rows({"source": active.get("source") or "", "work_date": day}, msg.state) if day and active.get("source") else []
+        if same and active.get("rate_cents"):
+            # Já existe lançamento do mesmo cliente e dia: com "Sim" na confirmação, só a diferença entra a receber (decisão 5).
+            total = sum(r["amount_cents"] for r in same)
+            reply = (f"Vou encerrar o turno com as comandas registradas. Já existe {_brl(total)} de {active['source']} para {_day(day, msg.state['date'])}: "
+                     "ao confirmar, o painel pergunta se é o mesmo trabalho; com “Sim”, só a diferença entra a receber. Confira a saída.")
         return _result(reply,
                        {"kind": "close", "date": msg.state["date"], "end_time": clocks[0][1]}, intent="shift_close")
     if clocks:
@@ -1204,6 +1211,12 @@ def _tickets(msg):
 
 def _cancel_proposal(row, state):
     """Cartão de cancelamento de um lançamento. O cancelamento só acontece na confirmação."""
+    shift = state.get("active_shift") or {}
+    job = next((j for j in state.get("schedule") or [] if shift.get("agenda_id") and j.get("id") == shift["agenda_id"]), None)
+    if job and job.get("entry_id") == row["id"]:
+        # Programado da agenda com o turno dela aberto: o painel recusaria (mesma regra de "Não trabalhei"); nenhum cartão é oferecido.
+        return _result("O turno deste trabalho está aberto. Encerre o turno antes; se o trabalho não aconteceu, encerre e desfaça o encerramento "
+                       "ou cancele o lançamento. Nada foi alterado.", intent="cancel")
     cards = [p for p in state.get("pending_proposals") or [] if p.get("kind") == "cancel_entry" and p.get("entry_id") == row["id"]]
     if any(p.get("entry_revision") == row.get("revision", 0) for p in cards):
         return _result("Já existe um cartão de cancelamento aberto para esse lançamento. Confirme ou toque em Manter.", intent="cancel")
@@ -1638,8 +1651,13 @@ def _same_day_rows(d, state, category=None):
         return []
     # O turno que atravessa a meia-noite é candidato também no dia em que terminou, como no servidor.
     ended = lambda r: ((r.get("shift_detail") or {}).get("ended_at") or "")[:10]
-    return [r for r in _rows(state, ("received", "pending", "scheduled")) if _key(r.get("source")) == _key(d["source"])
-            and d["work_date"] in (r.get("work_on"), ended(r)) and (category is None or (r.get("income_category") or "freelance") == category)]
+    active = _rows(state, ("received", "pending", "scheduled"))
+    found = [r for r in active if _key(r.get("source")) == _key(d["source"])
+             and d["work_date"] in (r.get("work_on"), ended(r)) and (category is None or (r.get("income_category") or "freelance") == category)]
+    # O trabalho inteiro: os outros lançamentos ativos do mesmo trabalho (a base de um turno que terminou no dia seguinte, o restante).
+    jobs = {r.get("job") for r in found if r.get("job")}
+    ids = {r["id"] for r in found}
+    return found + [r for r in active if r.get("job") in jobs and r["id"] not in ids]
 
 
 def _agenda_entry_elsewhere(d, state):
@@ -1653,13 +1671,24 @@ def _agenda_entry_elsewhere(d, state):
 
 
 def _same_day_note(rows, work_date, ref):
-    """Aviso no cartão: o que já existe no dia e que a confirmação pergunta se é o mesmo trabalho."""
+    """Aviso no cartão: o que já existe no dia e que a confirmação pergunta se é o mesmo trabalho. Conta trabalhos, não lançamentos: a base
+    e a diferença de um turno são um trabalho só, com o total dele."""
     situation = {"received": "recebido", "pending": "a receber", "scheduled": "programado"}
-    if len(rows) == 1:
-        row = rows[0]
-        what = f"{_brl(row['amount_cents'])} de {row['source']} ({situation.get(row['status'], row['status'])})"
+    jobs = {}
+    for row in rows:
+        jobs.setdefault(row.get("job") or row["id"], []).append(row)
+    if len(jobs) == 1:
+        parts = next(iter(jobs.values()))
+        if len(parts) == 1:
+            what = f"{_brl(parts[0]['amount_cents'])} de {parts[0]['source']} ({situation.get(parts[0]['status'], parts[0]['status'])})"
+        else:
+            sums = {}
+            for row in parts:
+                sums[row["status"]] = sums.get(row["status"], 0) + row["amount_cents"]
+            detail = " e ".join(f"{_brl(v)} {situation.get(k, k)}{'s' if k == 'received' else ''}" for k, v in sorted(sums.items()))
+            what = f"{_brl(sum(sums.values()))} de {parts[0]['source']} ({detail})"
         return f"Já existe {what} para o trabalho de {_day(work_date, ref)}. Ao confirmar, o painel pergunta se é o mesmo trabalho; “Não” registra outro."
-    return (f"Já existem {len(rows)} lançamentos de {rows[0]['source']} para o trabalho de {_day(work_date, ref)}. Ao confirmar, o painel pergunta se "
+    return (f"Já existem {len(jobs)} trabalhos de {rows[0]['source']} para o trabalho de {_day(work_date, ref)}. Ao confirmar, o painel pergunta se "
             "algum deles é o mesmo trabalho; “Não” registra outro.")
 
 

@@ -411,3 +411,19 @@ test('bateria 3: Esc ou Voltar na pergunta aberta pelo cartao do chat devolve o 
  ui.run('timers.forEach(fn=>fn())');
  assert.equal(ui.run('focused'),'chat');
 });
+
+test('bateria 4: a previa do valor usa a mesma leitura do servidor (ponto de milhar)',()=>{
+ const ui=screen(clientState());
+ for(const [typed,cents] of [['2.000',200000],['2.000,50',200050],['2000',200000],['2,5',250],['1.234.567,89',123456789],['R$ 1.500',150000],['150.50',15050]])
+  assert.equal(ui.run(`centralMoney(${JSON.stringify(typed)})`),cents,typed);
+});
+test('bateria 4: programado da agenda com o turno dela aberto nao oferece "Nao vou receber"',()=>{
+ const ui=screen(clientState());
+ ui.run(`state.ledger=[{id:'p1',source:'Bar Teste',label:'Trabalho',amount_cents:9000,status:'scheduled',due_on:'2026-12-20',revision:1}];
+  state.schedule=[{id:'j1',state:'confirmed',date:'2026-12-10',entry_id:'p1',place:'Bar Teste'}];state.active_shift={id:'s1',agenda_id:'j1',source:'Bar Teste'};`);
+ const flat=n=>[n,...(n.children||[]).flatMap(flat)];
+ const labels=()=>flat(ui.run('paymentControls(state.ledger[0])')).filter(n=>n.tag==='button').map(n=>n.textContent);
+ assert.ok(!labels().includes('Não vou receber'),labels().join(', '));
+ ui.run('state.active_shift=null');
+ assert.ok(labels().includes('Não vou receber'),'sem o turno aberto, o botão continua');
+});

@@ -146,14 +146,23 @@ class Decision10Test(Helpers):
         self.assertEqual(self.active(), [('pending', 5000), ('received', 6000)])
 
     def test_the_base_still_follows_decision_9(self):
-        # Base recebida (80) cancelada: sai da conta, nada volta: 30 a receber.
-        self.store.apply(self.card('payment', '80', date=BOOK))
+        # Base a receber (80) cancelada: sai da conta (decisão 9), nada volta: 30 a receber. Base RECEBIDA cancelada: volta (decisão 11,
+        # bateria 4): 30 + 80 = 110, com o aviso.
+        self.store.apply(self.card('pending', '80'))
         base = self.store.snapshot()['ledger'][0]
         self.start()
         self.close()
         _, result = self.cancel(self.row(base['id']))
         self.assertEqual(self.active(), [('pending', 3000)])
         self.assertNotIn('voltam a receber', result.get('message', ''))
+        self.setUp()
+        self.store.apply(self.card('payment', '80', date=BOOK))
+        base = self.store.snapshot()['ledger'][0]
+        self.start()
+        self.close()
+        _, result = self.cancel(self.row(base['id']))
+        self.assertEqual(self.active(), [('pending', 11000)])
+        self.assertIn('R$ 80,00 voltam a receber deste trabalho', result['message'])
 
 
 class ReceiveOnAJobWithSeveralEntriesTest(Helpers):
@@ -273,8 +282,9 @@ class EditAndTicketMessagesTest(Helpers):
 
 class QuestionTextsTest(Helpers):
     def test_question_and_record_say_the_same_forecast(self):
-        # Base 80 prevista para 30/12 + diferença 40 prevista para 31/12 (turno de R$ 120). "Já recebi R$ 100": quita os 80 e 20 da
-        # diferença; os R$ 20 que ficam são da diferença, previstos para 31/12, na pergunta e no registro (antes: a pergunta dizia 30/12).
+        # Base 80 prevista para 30/12; turno de R$ 120 encerrado com a previsão 31/12 no diálogo: a diferença de 40 fica com a previsão
+        # da base, 30/12 (bateria 4, data combinada mantida). "Já recebi R$ 100": quita os 80 e 20 da diferença; os R$ 20 que ficam são da
+        # diferença, previstos para 30/12, na pergunta e no registro.
         self.store.apply(self.card('pending', '80', date='2026-12-30'))
         shift = self.start()
         self.store.apply(self.store.proposal({'kind': 'tickets', 'amounts': ['330'], 'date': WORK}))
@@ -283,9 +293,9 @@ class QuestionTextsTest(Helpers):
         self.clock.return_value = PAID
         pay = self.card('payment', '100', date=PAID)
         asked = question(lambda: self.store.apply(pay))
-        self.assertIn('R$ 20,00 continuam a receber, previstos para 31/12', asked['candidates'][0]['effect'])
+        self.assertIn('R$ 20,00 continuam a receber, previstos para 30/12', asked['candidates'][0]['effect'])
         answer(self.store, pay, same_job=True)
-        self.assertEqual([(r['amount_cents'], r['due_on']) for r in self.pending()], [(2000, '2026-12-31')])
+        self.assertEqual([(r['amount_cents'], r['due_on']) for r in self.pending()], [(2000, '2026-12-30')])
 
     def test_hours_difference_is_named_by_the_work_day_and_keeps_the_forecast(self):
         # Bar Hora: R$ 80 a receber (trabalho 10/12, previsto 20/12). "Registrar freelance" com 5h (R$ 150), previsão 31/12 e "Sim": a

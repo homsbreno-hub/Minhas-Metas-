@@ -258,3 +258,17 @@ test('bateria 3 (decisao 8): o cartao de recebimento usado de verdade mostra o p
  assert(texts(sandbox.renderStructuredProposal(receive('250.00'))).includes('R$ 250,00 recebidos (eram R$ 200,00 previstos)'));
  assert.equal(sandbox.receiveResult(pending,'170'),'R$ 170,00 recebidos, R$ 30,00 continuam a receber','a linha acompanha o valor digitado');
 });
+
+test('bateria 4: o cartao com valor maior numa linha de trabalho com outros a receber diz que o que passa vai para eles',()=>{
+ // Base de 80 e diferença de 30 do mesmo trabalho (job); cartão "receive" na diferença com 50: 30 quitam a linha e 20 vão para a base.
+ const diff=entry({id:'d1',source:'RT166',amount_cents:3000,status:'pending',received_on:null,due_on:'2026-12-20',job:'b1'});
+ const base=entry({id:'b1',source:'RT166',amount_cents:8000,status:'pending',received_on:null,due_on:'2026-12-20',job:'b1'});
+ const sandbox=page({date:'2026-12-24',ledger:[base,diff]});
+ // A leitura do valor é a da tela de verdade (central.js), também para "2.000".
+ const source=fs.readFileSync(path.join(__dirname,'../static/central.js'),'utf8');
+ vm.runInContext(source.match(/function centralMoney\(value\)\{[^\n]*\}/)[0],sandbox);
+ assert.equal(sandbox.receiveResult(diff,'50'),'R$ 50,00 recebidos: R$ 30,00 quitam esta linha e R$ 20,00 vão para os outros a receber do mesmo trabalho');
+ assert.equal(sandbox.receiveResult(diff,'20'),'R$ 20,00 recebidos, R$ 10,00 continuam a receber');
+ const big=entry({id:'g1',source:'A+',amount_cents:250000,status:'pending',received_on:null});
+ assert.equal(sandbox.receiveResult(big,'2.000'),'R$ 2000,00 recebidos, R$ 500,00 continuam a receber');
+});

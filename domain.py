@@ -256,6 +256,27 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 row['notes'] = notes.get(row['id'],'')
                 row["status"] = version.get("status_override") or row["status"]
                 row["received_date_exact"] = bool(version["exact_date"]) if version.get("exact_date") is not None else not (seed.get("status") == "received")
+            # Trabalho de cada lançamento (``job``): os ligados pelo restante (partial_of) e pela conta de um turno (shift_id, shift_extra,
+            # shift_base) são um trabalho só. O chat conta trabalhos (não lançamentos) e mostra o total do trabalho.
+            parent = {row["id"]: row["id"] for row in ledger}
+            def root(ident):
+                while parent.get(ident, ident) != ident:
+                    parent[ident] = parent.get(parent[ident], parent[ident]); ident = parent[ident]
+                return ident
+            def join(a_id, b_id):
+                if a_id in parent and b_id in parent: parent[root(a_id)] = root(b_id)
+            by_shift = {}
+            for row in ledger:
+                if row.get("shift_id"): by_shift.setdefault(row["shift_id"], []).append(row["id"])
+            for r in db.execute("SELECT key,value FROM meta WHERE key LIKE 'partial_of:%' OR key LIKE 'shift_extra:%' OR key LIKE 'shift_base:%'"):
+                kind, ident = r["key"].split(":", 1)
+                if kind == "partial_of": join(ident, r["value"])
+                elif kind == "shift_extra": by_shift.setdefault(r["value"], []).append(ident)
+                else: by_shift.setdefault(ident, []).append(r["value"])
+            for members in by_shift.values():
+                for other in members[1:]: join(other, members[0])
+            for row in ledger:
+                row["job"] = root(row["id"])
             # Agenda que ainda espera o trabalho mostra o valor e a previsão do lançamento agendado dela: editados ou
             # remarcados pela lista, são esses que valem, e é deles que a edição da agenda parte.
             booked = {row["id"]: row for row in ledger if row["status"] == "scheduled"}
@@ -611,6 +632,15 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             if not p:
                 raise ValueError("Lançamento não encontrado.")
             if p["status"] == "applied":
+                answered = db.execute("SELECT value FROM meta WHERE key=?", ("same_job_answer:" + proposal_id,)).fetchone()
+                if answered and same_job is not None:
+                    # Duas abas responderam a mesma pergunta: a segunda fica sabendo qual resposta valeu e o que foi gravado.
+                    first = json.loads(answered["value"])
+                    said = "é o mesmo trabalho" if first["same_job"] else "é outro trabalho"
+                    differs = first["same_job"] != same_job or (same_job and first.get("entry") != same_job_entry)
+                    return ((f"Esta pergunta já foi respondida em outra aba ou aparelho (“{said}”), e é essa resposta que vale. " if differs else
+                             f"Esta pergunta já foi respondida em outra aba ou aparelho, com a mesma resposta (“{said}”). ") +
+                            f"O que foi gravado: {first.get('result') or 'o lançamento'} Nenhum valor foi duplicado.")
                 return "Esse lançamento já foi registrado. Nenhum valor foi duplicado."
             if p["status"] != "pending":
                 raise ValueError("Esse lançamento foi descartado.")
@@ -773,7 +803,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 if place and clients.place_category(place) == "project":
                     # Projeto por hora: as horas viram um lançamento de projeto (fora da meta mensal de freelance). A agenda é só de freelance.
                     # Issue #58: lançamento do mesmo cliente e dia só é reaproveitado com a resposta "é o mesmo trabalho" (vínculo e tempo).
-                    existing = self._same_job(db, a, self._same_day_entries(db, summary['source'], day_iso, category='project'), summary['source'], day_iso,
+                    existing = self._same_job(db, a, self._close_candidates(db, summary['source'], day_iso, ended, 'project'), summary['source'], day_iso,
                                               'proposal:' + proposal_id, question)
                     due = iso_day(a.get('payment_date') or ended.date().isoformat())
                     label = f"Horas de {started:%d/%m} — {summary['minutes']//60}h{summary['minutes']%60:02}"
@@ -804,7 +834,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                     # O lançamento da agenda já é de outro turno encerrado (um lançamento é de uma conta só): a pergunta mostra isso e "Não" segue.
                     other = self._account_of(db, [own['id']]) if own else None
                     if other and other['id'] != opened['id']: own=None
-                    existing=own or self._same_job(db,a,self._same_day_entries(db,summary['source'],day_iso,category='freelance'),summary['source'],day_iso,
+                    existing=own or self._same_job(db,a,self._close_candidates(db,summary['source'],day_iso,ended,'freelance'),summary['source'],day_iso,
                                                    'proposal:'+proposal_id,question)
                     due=iso_day(a.get('payment_date') or ended.date().isoformat())
                     label=f"Turno de {started:%d/%m} — {summary['minutes']//60}h{summary['minutes']%60:02}"
@@ -850,10 +880,10 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                     if a.get('notes'):
                         # Descrição digitada no passo a passo para um valor que já estava lançado: fica como observação, sem trocar a descrição antiga.
                         extra['_notes']=self._validate_notes(((row['_notes']+'\n') if row['_notes'] else '')+str(a['notes']).strip())
-                    # Valor menor é recebimento parcial e maior vale o que entrou (decisões 1, 4 e 7), com a conta do trabalho refeita.
-                    _, rest, _ = self._receive_amount(db, original, value, day, proposal_id, extra)
-                    result = f"Recebimento de {brl(value)} da {row['source']} confirmado." + (
-                        f" {brl(row['amount_cents'] - value)} continuam a receber, ligados ao mesmo trabalho." if rest else "")
+                    # A mesma regra e o mesmo texto da central (Operations._receive_line): a linha primeiro; menor é parcial dela; o que
+                    # passa vai para os outros a receber do mesmo trabalho; a conta do trabalho é refeita, com o aviso do que mudou.
+                    done = self._receive_line(db, original, value, day, proposal_id, extra)
+                    result = done.get("message") or f"{brl(value)} recebidos."
             elif kind == "not_received":
                 row = db.execute("SELECT * FROM ledger WHERE id=?", (a.get("entry_id"),)).fetchone()
                 if row: row = self._effective_entry(db, row)
@@ -971,6 +1001,9 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                         # Condições deste lançamento novo: cliente, forma de pagamento e valor da época e, quando houver, as horas.
                         clients.record_terms(db, entry_id, terms_place, minutes)
             db.execute("UPDATE proposals SET status='applied' WHERE id=?", (proposal_id,))
+            if same_job is not None:
+                # Resposta que valeu: outra aba ou aparelho que responder depois é avisado do que foi gravado.
+                db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", ("same_job_answer:" + proposal_id, json.dumps({"same_job": same_job, "entry": same_job_entry, "result": result})))
         self.message("assistant", result)
         return result
 
@@ -1133,6 +1166,16 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
         mark = db.execute("SELECT value FROM meta WHERE key=?", ("shift_entries:" + opened["id"],)).fetchone()
         return entry["id"] in json.loads(mark["value"]) if mark else True
 
+    def _close_candidates(self, db, source, day_iso, ended, category):
+        """Candidatos a "mesmo trabalho" no encerramento: os do dia em que o turno começou e, no turno que atravessa a meia-noite, também
+        os do dia em que terminou (sem repetir o mesmo trabalho)."""
+        found = self._same_day_entries(db, source, day_iso, category=category)
+        end_day = ended.date().isoformat()
+        if end_day != day_iso:
+            seen = {i for row in found for i in row.get("_family", [row["id"]])}
+            found += [row for row in self._same_day_entries(db, source, end_day, category=category) if not seen & set(row.get("_family", [row["id"]]))]
+        return found
+
     def _close_effect(self, db, opened, summary, fixed_shift):
         """O que "Sim" faz com cada lançamento, mostrado na pergunta do encerramento: a mesma conta do trabalho (ver Operations._account)."""
         def effect(row):
@@ -1148,7 +1191,10 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 diff = acc["needed"] - acc["current"]
             moved = "passam de programado para a receber, com a mesma previsão" if row["status"] == "scheduled" else f"ficam como estão ({row.get('_situation') or SITUATION.get(row['status'], row['status'])})"
             if diff > 0:
-                return f"Sim: os {brl(family)} {moved} e a diferença de {brl(diff)} do turno ({brl(summary['total_cents'])} no total) entra a receber."
+                # A diferença fica com a previsão do lançamento existente (data combinada mantida, #29), como no formulário.
+                kept = row.get("_first_due") or row.get("due_on")
+                when = f", prevista para {kept[8:10]}/{kept[5:7]}, como o lançamento existente" if kept else ""
+                return f"Sim: os {brl(family)} {moved} e a diferença de {brl(diff)} do turno ({brl(summary['total_cents'])} no total) entra a receber{when}."
             if row["status"] == "scheduled":
                 return "Sim: o programado passa a a receber, com o mesmo valor e a mesma data prevista, e o turno fica ligado a ele. Nada novo é lançado."
             return "Sim: o turno fica ligado a ele; valor, data prevista e situação ficam iguais. Nada novo é lançado."
@@ -1169,6 +1215,9 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
         db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", ("shift_base:" + opened["id"], existing["id"]))
         self._open_account(db, opened["id"], existing["id"])
         before = dict(existing)
+        # A diferença fica com a previsão do lançamento existente (data combinada mantida, #29); sem ela (recebido antes), a do diálogo.
+        kept = existing.get("_first_due") or existing.get("due_on")
+        due = kept or due
         settled = None if fixed_shift else self._settle(db, opened, summary["total_cents"], proposal_id, existing["id"], (label + " — diferença"), due, category)
         entry_id = self._attach_shift(db, existing, opened, proposal_id)
         if not settled or not settled["changed"]:
@@ -1179,7 +1228,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
         state = ("passaram de programado para a receber" if before["status"] == "scheduled" else
                  "ficam como estão (" + (before.get("_situation") or SITUATION.get(before["status"], before["status"]) + (f" em {before['received_on'][8:10]}/{before['received_on'][5:7]}" if before["status"] == "received" and before.get("received_on") else "")) + ")")
         if settled["created"]:
-            what = f"a diferença de {brl(settled['changed'])} entra a receber, prevista para {due[8:10]}/{due[5:7]}"
+            what = f"a diferença de {brl(settled['changed'])} entra a receber, prevista para {due[8:10]}/{due[5:7]}" + (", como o lançamento existente" if kept else "")
         else:
             row = settled["adjusted"]
             when = f", previsto para {row['due_on'][8:10]}/{row['due_on'][5:7]}" if row.get("due_on") else ""
@@ -1202,10 +1251,12 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
         db.execute("INSERT INTO action_events VALUES(?,?,?,?,?,?,?,?,?,0)", (uuid.uuid4().hex, proposal_id, "account", shift["id"], json.dumps({"tickets": tickets}),
                                                                            json.dumps({"changed": settled["changed"]}), 0, moment.isoformat(), (moment + timedelta(seconds=10)).isoformat()))
         db.execute("INSERT INTO meta VALUES(?,?)", ("ticket_undo:" + proposal_id, json.dumps(tickets)))
-        what = "Comanda registrada no turno encerrado" if "added" in tickets else "Comanda cancelada; original preservado no histórico"
+        many = len(tickets.get("added") or []) > 1
+        what = (f"{len(tickets['added'])} comandas registradas no turno encerrado" if many else "Comanda registrada no turno encerrado") if "added" in tickets \
+            else "Comanda cancelada; original preservado no histórico"
         commission = summary["total_cents"] - before_total
         sign = lambda v: ("+" if v >= 0 else "−") + brl(abs(v))
-        head = f"{what} ({brl(summary['total_cents'])} no total do turno; comissão desta comanda: {sign(commission)})"
+        head = f"{what} ({brl(summary['total_cents'])} no total do turno; comissão {'destas comandas' if many else 'desta comanda'}: {sign(commission)})"
         change, open_total = settled["changed"], settled["open_total"]
         if not change:
             fixed = sum(r["amount_cents"] for r in settled["active"])
@@ -1213,8 +1264,11 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                     "O que já foi recebido não muda.")
         detail = f"o a receber deste trabalho passa a {brl(open_total)} ({sign(change)})" if open_total else "não fica nada a receber deste trabalho"
         if change != commission:
-            if change * commission > 0 and abs(change) < abs(commission):
+            if change * commission > 0 and abs(change) < abs(commission) and commission > 0:
                 detail += "; o resto da comissão já está coberto pelo que foi lançado"
+            elif change * commission > 0 and abs(change) < abs(commission):
+                fixed = sum(r["amount_cents"] for r in settled["active"] if r["status"] == "received" or r["id"] == (settled["base"] or {}).get("id"))
+                detail += f"; os outros {brl(abs(commission) - abs(change))} ficam, porque o valor já lançado ({brl(fixed)}) é maior que o turno"
             else:
                 detail += f"; {sign(change - commission)} vêm de outro acerto da conta do trabalho, não desta comanda"
         return f"{head}: {detail}. O que já foi recebido não muda."

@@ -125,7 +125,7 @@ class PartialThenShiftTest(Base):
         asked = question(lambda: self.store.apply(card))
         self.assertEqual([(c['amount_cents'], c['situation']) for c in asked['candidates']], [(8000, 'R$ 60,00 recebidos e R$ 20,00 a receber')])
         self.assertEqual(asked['candidates'][0]['effect'], 'Sim: os R$ 80,00 ficam como estão (R$ 60,00 recebidos e R$ 20,00 a receber) e a diferença de R$ 70,00 '
-                                                          'do turno (R$ 150,00 no total) entra a receber.')
+                                                          'do turno (R$ 150,00 no total) entra a receber, prevista para 20/12, como o lançamento existente.')
         answer(self.store, card, same_job=True)
         self.assert_job(shift, 15000)
         self.assertEqual(self.active(), [('pending', 9000), ('received', 6000)])
@@ -296,7 +296,7 @@ class TextsTest(Base):
         card = self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '15:00', 'payment_date': DUE})
         asked = question(lambda: self.store.apply(card))
         self.assertEqual(asked['candidates'][0]['effect'], 'Sim: os R$ 50,00 passam de programado para a receber, com a mesma previsão e a diferença de R$ 100,00 '
-                                                          'do turno (R$ 150,00 no total) entra a receber.')
+                                                          'do turno (R$ 150,00 no total) entra a receber, prevista para 20/12, como o lançamento existente.')
         message = answer(self.store, card, same_job=True)
         self.assertIn('Os R$ 50,00 já lançados são do mesmo trabalho e passaram de programado para a receber; a diferença de R$ 100,00 entra a receber', message)
 
@@ -647,9 +647,10 @@ class CodeReviewOfDecisions8And9Test(Base):
         self.ticket(shift)
         self.assertEqual(self.active(), [('pending', 1000), ('received', 8000)])
         self.assert_job(shift, 9000)
-        self.undo(card)  # desfazer o cancelamento depois da comanda: a diferença volta (30) e a conta fica 80 + 30 + 10 = 120
-        self.assertEqual(self.active(), [('pending', 1000), ('pending', 3000), ('received', 8000)])
-        self.assert_job(shift, 12000)
+        # Desfazer o cancelamento depois da comanda (bateria 4): recusado, o trabalho mudou depois; fica 80 + 10 = 90.
+        with self.assertRaisesRegex(ValueError, 'Este trabalho mudou depois desta ação'):
+            self.undo(card)
+        self.assert_job(shift, 9000)
 
     def test_a_cancelled_row_that_still_holds_the_link_does_not_break_the_ticket(self):
         # Cancelado que ainda tem o vínculo (gravado por uma versão anterior): a comanda solta o vínculo e cria o restante. 80 + 10 = 90.
@@ -722,42 +723,43 @@ class Decision9BaseCancelledTest(Base):
         return shift, next(r for r in self.store.snapshot()['ledger'] if r['id'] == base['id'])
 
     def test_cancelled_base_with_the_difference_open(self):
-        # Base cancelada (recebida ou a receber): fica só a diferença, 110 − 80 = 30. Nada novo nasce.
-        for kind in ('payment', 'pending'):
+        # Base a receber cancelada (decisão 9): fica só a diferença, 110 − 80 = 30. Base RECEBIDA cancelada (decisão 11): o dinheiro não
+        # entrou e volta a receber, 30 + 80 = 110.
+        for kind, rows in (('pending', [('pending', 3000)]), ('payment', [('pending', 11000)])):
             with self.subTest(base=kind):
                 self.setUp()
                 shift, base = self.closed_with_base(kind)
                 self.cancel(base)
-                self.assertEqual(self.active(), [('pending', 3000)])
-                self.assert_job(shift, 3000)
+                self.assertEqual(self.active(), rows)
+                self.assert_job(shift, sum(a for _, a in rows))
 
     def test_cancelled_base_then_a_late_ticket(self):
-        # Base recebida cancelada → 30. Comanda de R$ 330 (÷ 33 = R$ 10; turno R$ 120): a diferença vai a 40 = 120 − 80. Antes, os
-        # R$ 80 cancelados voltavam dentro do a receber (R$ 120).
-        shift, base = self.closed_with_base('payment')
+        # Base a receber cancelada → 30. Comanda de R$ 330 (÷ 33 = R$ 10; turno R$ 120): a diferença vai a 40 = 120 − 80. Cancelar a
+        # comanda volta a 30 (110 − 80).
+        shift, base = self.closed_with_base('pending')
         self.cancel(base)
         self.ticket(shift)
         self.assertEqual(self.active(), [('pending', 4000)])
         self.assert_job(shift, 4000)
-        # Cancelar a comanda volta a 30 (110 − 80).
         self.cancel_ticket(shift)
         self.assertEqual(self.active(), [('pending', 3000)])
         self.assert_job(shift, 3000)
 
     def test_undo_of_the_base_cancellation(self):
-        # Desfazer o cancelamento logo depois: a base volta, 80 + 30 = 110. Com a comanda no meio (diferença 40): 80 + 40 = 120.
-        shift, base = self.closed_with_base('payment')
+        # Desfazer o cancelamento logo depois: a base volta, 80 + 30 = 110. Com a comanda no meio (bateria 4), o "Desfazer" é recusado:
+        # o trabalho mudou depois; fica 40 a receber (120 − 80).
+        shift, base = self.closed_with_base('pending')
         key = self.cancel(base)
         self.undo(key)
-        self.assertEqual(self.active(), [('pending', 3000), ('received', 8000)])
+        self.assertEqual(self.active(), [('pending', 3000), ('pending', 8000)])
         self.assert_job(shift, 11000)
         base = next(r for r in self.store.snapshot()['ledger'] if r['id'] == base['id'])
         key = self.cancel(base)
         self.ticket(shift)
         self.assertEqual(self.active(), [('pending', 4000)])
-        self.undo(key)
-        self.assertEqual(self.active(), [('pending', 4000), ('received', 8000)])
-        self.assert_job(shift, 12000)
+        with self.assertRaisesRegex(ValueError, 'Este trabalho mudou depois desta ação'):
+            self.undo(key)
+        self.assertEqual(self.active(), [('pending', 4000)])
 
 
 class FrozenClockAccountTest(Base):
@@ -810,10 +812,12 @@ class FrozenClockAccountTest(Base):
         shift = self.start()
         self.close()
         self.assertEqual(self.active(), [('pending', 9000), ('received', 2000)])
+        # Bateria 4 (decisão 11): a base RECEBIDA cancelada volta a receber, 90 + 20 = 110; a comanda soma só a comissão: 120.
         self.cancel(next(r for r in self.store.snapshot()['ledger'] if r['id'] == base['id']))
+        self.assertEqual(self.active(), [('pending', 11000)])
         self.ticket(shift)
-        self.assertEqual(self.active(), [('pending', 10000)])
-        self.assert_job(shift, 10000)
+        self.assertEqual(self.active(), [('pending', 12000)])
+        self.assert_job(shift, 12000)
 
     def test_partially_received_base_cancelled_then_ticket(self):
         # Base recebida em parte: R$ 80 a receber, "Já recebi R$ 60" → 60 + 20. Turno R$ 110, "Sim": o restante (o a receber mais novo do
@@ -825,14 +829,13 @@ class FrozenClockAccountTest(Base):
         self.close()
         self.assertEqual(self.active(), [('pending', 5000), ('received', 6000)])
         received = next(r for r in self.store.snapshot()['ledger'] if r['status'] == 'received')
+        # Bateria 4 (decisão 11): a parte recebida da base, cancelada, volta a receber: 50 + 60 = 110; comanda → 120; cancelá-la → 110.
         self.cancel(received)
-        self.assertEqual(self.active(), [('pending', 5000)])
+        self.assertEqual(sum(a for _, a in self.active()), 11000)
         self.ticket(shift)
-        self.assertEqual(self.active(), [('pending', 6000)])
-        self.assert_job(shift, 6000)
+        self.assert_job(shift, 12000)
         self.cancel_ticket(shift)
-        self.assertEqual(self.active(), [('pending', 5000)])
-        self.assert_job(shift, 5000)
+        self.assert_job(shift, 11000)
 
     def test_cancelled_difference_with_the_clock_stopped(self):
         # Mesmo relógio parado: a diferença cancelada pelo dono não volta. 80 recebidos + comanda 10 = 90 (antes: 80 + 40).
