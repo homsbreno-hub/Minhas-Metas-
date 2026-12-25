@@ -1335,6 +1335,26 @@ class ProbeRuleTest(unittest.TestCase):
                                tickets=[330000])
         self.assertEqual(homologar.scenario_problems(probe, {'passos': [dict(cancel, depois=recreated, refeito=recreated)]})['recriado'], 2)
 
+    def test_correcting_the_received_part_of_a_base_paid_in_part_keeps_the_shift(self):
+        # Base de R$ 250 programada, paga em parte antes do turno (200 + 50), turno fixo de 250; o dono corrige os 200 para 210: o a
+        # receber cai para 40 e o trabalho continua em 250 (nada passa do turno). Ficar em 260 reprova.
+        probe = {'tipo': 'cenario', 'turno': 's1', 'origem': 'RT166', 'dia': self.DAY, 'relogio': self.DAY + 'T21:00:00'}
+        start = self.facts({'b': (25000, 'scheduled', None, None)}, tickets=[])
+        start['turnos']['s1'].update(fim=None, situacao='open', fixo=25000, hora=0)
+        paid = self.facts({'b': (20000, 'received', None, self.DAY), 'r': (5000, 'pending', None, None)}, tickets=[])
+        paid['turnos']['s1'].update(fim=None, situacao='open', fixo=25000, hora=0)
+        closed = self.facts({'b': (20000, 'received', 's1', self.DAY), 'r': (5000, 'pending', None, None)}, tickets=[])
+        closed['turnos']['s1'].update(fim='2026-12-24T19:00:00-03:00', fixo=25000, hora=0)
+        step = lambda acao, antes, depois, **extra: {'acao': acao, 'status': 200, 'evento': True, 'antes': antes, 'depois': depois, 'desfazer': 200,
+                                                     'desfeito': antes, 'refazer': 200, 'refeito': depois, **extra}
+        for rest, wrong in ((4000, 0), (5000, 2)):
+            with self.subTest(restante=rest):
+                fixed = self.facts({'b': (21000, 'received', 's1', self.DAY), 'r': (rest, 'pending', None, None)}, tickets=[])
+                fixed['turnos']['s1'].update(fim='2026-12-24T19:00:00-03:00', fixo=25000, hora=0)
+                steps = [step('receber_valor', start, paid, alvo='b', valor_recebido=20000), step('encerrar', paid, closed),
+                         step('editar', closed, fixed, editado='b')]
+                self.assertEqual(homologar.scenario_problems(probe, {'passos': steps})['soma_errada'], wrong)
+
     def test_scenario_cancelled_received_comes_back_with_its_due_date(self):
         # Decisão 11: base de R$ 80 RECEBIDA + diferença de R$ 30 (turno de R$ 110: 1 h × 22 + 2.904/33 = 22 + 88). O dono cancela os 80:
         # voltam a receber na hora, com a previsão do próprio lançamento cancelado: 110 a receber.

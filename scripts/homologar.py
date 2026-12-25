@@ -2138,6 +2138,7 @@ def scenario_problems(probe, answer):
     base_ids = {i for i, r in start.items() if r['turno'] != probe['turno']}
     base_value = sum(start[i]['valor'] for i in base_ids)
     owner_cancelled = {}  # o que o dono cancelou e sai da conta (a base, ou o que não estava recebido), com o valor de antes
+    split_base = False
     for index, step in enumerate(steps):
         before, day = step['antes'], probe['relogio'][:10]
         if index < len(probe.get('passos') or ()):
@@ -2154,7 +2155,9 @@ def scenario_problems(probe, answer):
         # estava recebido (a base a receber ou programada, a diferença).
         if step['acao'] == 'cancelar' and target and old_target.get('situacao') != 'received':
             owner_cancelled[target] = old_target.get('valor') or 0
-        if step['acao'] == 'editar' and step.get('editado') in base_ids and step['status'] == 200:
+        if step['acao'] in ('receber_valor', 'receber_tudo') and step.get('alvo') in base_ids:
+            split_base = True  # base paga em parte: corrigir uma parte dela não aumenta o que o trabalho vale (nada passa do turno)
+        if step['acao'] == 'editar' and step.get('editado') in base_ids and step['status'] == 200 and not split_base:
             base_value += (step['depois']['lancamentos'].get(step['editado']) or {}).get('valor', 0) - \
                 (before['lancamentos'].get(step['editado']) or {}).get('valor', 0)
         if settled and step['acao'] in ('comanda', 'cancelar_comanda'):
