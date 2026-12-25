@@ -290,17 +290,19 @@ setInterval(()=>{if(panelIdle())refresh().then(openDay).catch(()=>{});},60000);
 // Aba que voltou do segundo plano (celular) ou do histórico: atualiza na hora e, se o dia virou, pede a abertura do novo dia.
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&panelIdle())refresh().then(openDay).catch(()=>{});});
 window.addEventListener('pageshow',event=>{if(event.persisted&&panelIdle())refresh().then(openDay).catch(()=>{});});
-// Selo de pendências (#59): o número e o resto do texto ficam em partes separadas, para o celular de menos de 360 px mostrar só o
-// número com um ícone (display-mode.css). O texto do selo não muda (quem o escreve continua lendo e gravando textContent), e o
-// texto completo fica também no aria-label e no title.
-(()=>{const badge=$('pending-badge');if(!badge||typeof MutationObserver!=='function')return; // sem DOM de verdade (testes em Node), não há selo a separar
+// Selo de pendências (#59): no celular de menos de 360 px, o número e o resto do texto ficam em partes separadas, para a tela mostrar
+// só o número com um ícone (display-mode.css). O texto do selo não muda (quem o escreve continua lendo e gravando textContent), e o
+// texto completo fica também no aria-label e no title. Nas telas maiores o selo continua com um único texto, como antes.
+(()=>{const badge=$('pending-badge');if(!badge||typeof MutationObserver!=='function'||typeof matchMedia!=='function')return; // sem DOM de verdade (testes em Node), não há selo a separar
+ const narrow=matchMedia('(max-width:359px)');
  const split=()=>{
   const text=badge.textContent,match=/^(\s*\d+)(.*)$/s.exec(text);
-  const done=badge.children.length===2&&badge.firstElementChild.className==='badge-count'&&badge.lastElementChild.className==='badge-word'&&badge.childNodes.length===2;
-  if(match&&!done){const count=document.createElement('span'),word=document.createElement('span');count.className='badge-count';word.className='badge-word';count.textContent=match[1];word.textContent=match[2];badge.replaceChildren(count,word);}
+  const parted=badge.childNodes.length===2&&badge.firstElementChild?.className==='badge-count'&&badge.lastElementChild?.className==='badge-word';
+  if(narrow.matches&&match&&!parted){const count=document.createElement('span'),word=document.createElement('span');count.className='badge-count';word.className='badge-word';count.textContent=match[1];word.textContent=match[2];badge.replaceChildren(count,word);}
+  else if(!narrow.matches&&badge.children.length)badge.textContent=text;
   const label=badge.textContent.trim();
   if(badge.getAttribute('aria-label')!==label)badge.setAttribute('aria-label',label);
   if(badge.title!==label)badge.title=label;
  };
- new MutationObserver(split).observe(badge,{childList:true,subtree:true,characterData:true});split();
+ new MutationObserver(split).observe(badge,{childList:true,subtree:true,characterData:true});narrow.addEventListener?.('change',split);split();
 })();
