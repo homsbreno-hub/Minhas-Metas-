@@ -743,14 +743,27 @@ class InstallTest(Base):
             self.assertIn(f'Tentativa interrompida antes da troca dos arquivos apagada, com a cópia do banco dela: {gone.resolve()}', self.lines)
         self.assertEqual(sorted(p.resolve() for p in self.backups.iterdir()), sorted([kept.resolve(), Path(receipt['backup'])]))
 
-    def test_second_install_at_the_same_time_stops_without_changing_anything(self):
+    def test_second_install_or_revert_at_the_same_time_stops_without_changing_anything(self):
         before = self.tree(self.root)
-        with instalar.install_lock(self.root.resolve()):
-            with self.assertRaisesRegex(instalar.InstallError, 'Outra instalação está rodando agora'):
+        with instalar.app_lock(self.root.resolve()):
+            with self.assertRaisesRegex(instalar.InstallError, 'Outra instalação ou reversão está rodando agora'):
                 self.install()
         self.assertEqual(self.tree(self.root), before)
         self.assertFalse(self.backups.exists())
-        self.assertEqual(self.install()['status'], 'instalado_aguardando_reload')
+        receipt = self.install()
+        self.assertEqual(receipt['status'], 'instalado_aguardando_reload')
+        installed = self.code_tree(self.root)
+        with instalar.app_lock(self.root.resolve()):
+            with self.assertRaisesRegex(reverter.RevertError, 'instalação ou outra reversão está rodando agora'):
+                reverter.revert(Path(receipt['backup']), out=self.lines.append)
+        self.assertEqual(self.code_tree(self.root), installed)
+        self.assertEqual(reverter.revert(Path(receipt['backup']), out=self.lines.append)['status'], 'codigo_anterior_restaurado')
+
+    def test_disk_without_locks_still_installs_with_a_warning(self):
+        with patch.object(instalar.fcntl, 'flock', side_effect=OSError(errno.ENOLCK, 'No locks available')):
+            receipt = self.install()
+        self.assertEqual(receipt['status'], 'instalado_aguardando_reload')
+        self.assertTrue(any(line.startswith('Aviso: não consegui travar') and 'No locks available' in line for line in self.lines))
 
     def die_in_the_final_check(self):
         """Roda o instalador do pacote extraído e o mata com SIGTERM na subida sobre a base real (etapa 8), como um console fechado."""

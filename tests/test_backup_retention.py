@@ -546,6 +546,14 @@ class FailedBackupTest(BackupRetentionCase):
             self.assertEqual(db.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
         self.assertEqual(oct((self.backups / created).stat().st_mode & 0o777), oct(0o600))
 
+    def test_partial_copy_left_by_a_killed_process_is_removed_by_the_next_backup(self):
+        # Servidor reiniciado no meio de um backup de meta: a cópia temporária (dados privados) ficava para sempre.
+        for name in ('.antes-meta-%032x.sqlite3.parcial' % 7, '.antes-meta-geral-%032x.sqlite3.parcial-journal' % 8):
+            (self.backups / name).write_bytes(b'copia parcial ficticia')
+        manual = self.plant('copia-manual.sqlite3')
+        created = self.operate()
+        self.assertEqual(self.files(), {created, manual.name})
+
 
 if __name__ == '__main__':
     unittest.main()

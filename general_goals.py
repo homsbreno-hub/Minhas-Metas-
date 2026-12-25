@@ -148,6 +148,13 @@ def write_backup(db_path, backups, prefix, error):
     final, partial = backups / name, backups / ('.' + name + '.parcial')
     try:
         backups.mkdir(mode=0o700, exist_ok=True)
+        # Cópia parcial de um processo morto no meio de um backup (reinício do servidor): quem chama tem o bloqueio de
+        # escrita, então nenhum outro backup de meta está em curso e o que sobrou com este nome temporário pode sair.
+        for leftover in backups.glob('.antes-meta-*.sqlite3.parcial*'):
+            try:
+                leftover.unlink()
+            except OSError:
+                pass
         os.close(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))  # nasce restrito ao dono
         with closing(sqlite3.connect(db_path)) as source, closing(sqlite3.connect(partial)) as dest:
             source.backup(dest)

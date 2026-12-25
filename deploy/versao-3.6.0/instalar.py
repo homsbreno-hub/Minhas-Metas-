@@ -141,20 +141,37 @@ def discard_stale_attempts(backups):
     return [attempt for attempt in stale if discard_attempt(attempt)]
 
 
+class AppBusy(RuntimeError):
+    """Outra instalação ou reversão desta versão está rodando agora para a mesma aplicação."""
+
+
 @contextmanager
-def install_lock(root):
-    """Uma instalação por vez para a mesma aplicação: trava exclusiva (flock) na própria pasta da aplicação, sem criar
-    arquivo nela. O sistema solta a trava se o processo morrer."""
+def app_lock(root, out=print):
+    """Uma instalação ou reversão por vez para a mesma aplicação: trava exclusiva (flock) na própria pasta da aplicação, sem
+    criar arquivo nela. O sistema solta a trava se o processo morrer. Num disco que não aceite a trava, segue com um aviso:
+    a trava protege contra dois consoles ao mesmo tempo, e não pode impedir a publicação."""
     handle = os.open(root, os.O_RDONLY)
     try:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise InstallError('Outra instalação está rodando agora para esta aplicação (outro console?). Espere ela terminar e '
-                               'confira a mensagem dela. Nada foi alterado.') from None
+            raise AppBusy() from None
+        except OSError as error:
+            out(f'Aviso: não consegui travar {root} contra outra instalação ao mesmo tempo ({error.strerror or error}). Não rode '
+                'o instalador nem a reversão em outro console enquanto este não terminar.')
         yield
     finally:
         os.close(handle)
+
+
+@contextmanager
+def install_lock(root, out=print):
+    try:
+        with app_lock(root, out):
+            yield
+    except AppBusy:
+        raise InstallError('Outra instalação ou reversão está rodando agora para esta aplicação (outro console?). Espere ela '
+                           'terminar e confira a mensagem dela. Nada foi alterado.') from None
 
 
 def check_root(root):
@@ -401,7 +418,7 @@ def install(archive, root=DEFAULT_ROOT, backups=None, accept_divergence=False, p
     package_sha = sha256(archive.read_bytes())
     manifest, payload = read_package(archive)
     check_root(root)
-    with install_lock(root):
+    with install_lock(root, out):
         return install_locked(archive, root, backups, accept_divergence, python, out, manifest, payload, package_sha)
 
 
@@ -451,12 +468,12 @@ def install_locked(archive, root, backups, accept_divergence, python, out, manif
         before, schema_before = database_backup(database, backup / 'metas.sqlite3')
         aux_before = auxiliary_counts(database)
         saved = code_backup(root, backup / 'codigo-anterior.zip')
-        (backup / 'reversao.json').write_text(json.dumps({
+        atomic_write(backup / 'reversao.json', (json.dumps({
             'versao': VERSION, 'versao_anterior': manifest['versao_anterior'], 'raiz': str(root), 'pacote_sha256': package_sha,
             'esquema_antes': schema_before, 'divergencias_aceitas': different,
             'arquivos': {name: {'existia': content is not None, 'sha256_antes': sha256(content) if content is not None else None,
                                 'sha256_instalado': manifest['arquivos'][name]['sha256']} for name, content in previous.items()},
-        }, indent=2, ensure_ascii=False) + '\n')
+        }, indent=2, ensure_ascii=False) + '\n').encode())
         rehearsal = trial(python, root, backup, payload, before, schema_before)
         if (backup / 'conferencia').exists():
             # Garantia para a execução seguinte: pasta com cópia de ensaio é sempre de tentativa que parou antes da troca.

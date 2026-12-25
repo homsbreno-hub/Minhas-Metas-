@@ -337,26 +337,19 @@ class Handler(BaseHTTPRequestHandler):
         """Responde uma mensagem do chat já reservada: resposta, cartão, botões e rascunho."""
         before = store.snapshot()
         draft = store.chat_draft()
-        # Rascunho parado há mais de 30 minutos: a mensagem é lida do zero e o chat avisa, uma vez, que o registro antigo ficou de lado.
-        # Aqui só se confere; ele é apagado junto com a resposta, na mesma transação: se a resposta falhar, a repetição avisa de novo.
-        if draft is None:
-            with store.connection() as db:
-                expired = bool(db.execute("SELECT 1 FROM meta WHERE key='chat_draft'").fetchone()) and store._draft_is_stale(db)
-        else:
-            expired = False
         answer = ask_model(text, before, photos, store, self.server.agent, draft)
         reply, proposal, mode, new_draft = answer
-        if expired:
-            lines = reply.split("\n")
-            while len(lines) > 1 and len(STALE_DRAFT_NOTE) + 1 + len("\n".join(lines)) > chat_rules.REPLY_LIMIT:
-                lines.pop()  # a resposta perde as últimas linhas inteiras para o aviso caber
-            if len(STALE_DRAFT_NOTE) + 1 + len("\n".join(lines)) <= chat_rules.REPLY_LIMIT:
-                reply = STALE_DRAFT_NOTE + "\n" + "\n".join(lines)
         options = store._clean_options(getattr(answer, "options", None))
         # Cartão, mensagens, botões e rascunho numa única transação: uma falha no meio não deixa o cartão fora da conversa.
         with single_transaction(store) as saving:
-            if expired:
-                saving.drop_stale_chat_draft()
+            # Rascunho parado há mais de 30 minutos (chat_draft já o ignorou: a mensagem foi lida do zero): ele sai junto com a
+            # resposta, que avisa, uma vez, que o registro antigo ficou de lado. Se a resposta falhar, a repetição avisa de novo.
+            if draft is None and saving.drop_stale_chat_draft():
+                lines = reply.split("\n")
+                while len(lines) > 1 and len(STALE_DRAFT_NOTE) + 1 + len("\n".join(lines)) > chat_rules.REPLY_LIMIT:
+                    lines.pop()  # a resposta perde as últimas linhas inteiras para o aviso caber
+                if len(STALE_DRAFT_NOTE) + 1 + len("\n".join(lines)) <= chat_rules.REPLY_LIMIT:
+                    reply = STALE_DRAFT_NOTE + "\n" + "\n".join(lines)
             # A proposta vem antes das mensagens: se for recusada, nada é gravado e o rascunho antigo continua.
             proposal_id = saving.proposal(proposal) if proposal else None
             asked = saving.message("user", text or "Fotos das comandas", photos, request_key=request_key)

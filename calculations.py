@@ -87,8 +87,9 @@ def undated_month(row, basis, was_received):
 
     Regra do dono: um valor sem dia exato entra no período pelo mês dele. Pela data de recebimento, só o recebido importado
     tem mês (o do recebimento). Pela data do trabalho, sem o dia trabalhado, vale o mês do recebimento ou, se ainda não
-    entrou, o da previsão. Sem nenhum mês, o lançamento não entra em período nenhum (só em "Todo o histórico").
-    Mesma regra de ``earnings.undated_month`` (PR #53) e de ``undatedMonth`` em static/presentation.js.
+    entrou, o da previsão. Sem nenhum mês, o lançamento não entra em período nenhum: Registros o avisa à parte
+    (``no_month``), e só a visão de todo o histórico (a de "Meus trabalhos e ganhos", PR #53) o inclui.
+    Mesma regra de ``undatedMonth`` em static/presentation.js e da ``earnings.undated_month`` do PR #53.
     """
     if basis == 'work':
         known = row.get('received_on') if was_received else row.get('due_on')
