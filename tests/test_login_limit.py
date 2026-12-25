@@ -6,6 +6,7 @@ import json
 import sqlite3
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import closing
 from http.cookies import SimpleCookie
@@ -724,6 +725,85 @@ class BehindBalancerTest(HttpLoginCase):
         b''.join(self.app(env, lambda status, headers: out.update(status=int(status.split()[0]), cookies=[v for k, v in headers if k == 'Set-Cookie'])))
         return out
 
+    def session_without_device(self):
+        """Sessão aberta sem aparelho (como as da 3.5.0): só o cookie da sessão no navegador."""
+        token = cookie_value(self.enter_from(PASSWORD, OWNER_REAL), SESSION_COOKIE)[0]
+        with closing(sqlite3.connect(self.auth.path)) as db, db:
+            db.execute('DELETE FROM devices')
+        return token
+
+    def known_devices(self):
+        with closing(sqlite3.connect(self.auth.path)) as db:
+            return db.execute('SELECT COUNT(*) FROM devices').fetchone()[0]
+
+    def test_forget_also_removes_the_device_another_tab_saved_for_the_same_session(self):
+        """E3: a aba B (lenta) gravou o aparelho desta sessão; a aba A usa "Sair e esquecer" com só o cookie da sessão."""
+        token = self.session_without_device()
+        only_session = '%s=%s' % (SESSION_COOKIE, token)
+        saved_by_b = cookie_value(self.request('GET', '/api/state', only_session), DEVICE_COOKIE)[0]
+        self.assertTrue(saved_by_b)
+        self.assertEqual(self.known_devices(), 1)
+        self.assertEqual(self.request('POST', '/sair-e-esquecer', only_session)['status'], 200)
+        self.assertEqual(self.known_devices(), 0, 'o aparelho gravado pela outra aba também é esquecido')
+        # Com o cookie de B no navegador, o aparelho não é mais conhecido: entra na contagem global como qualquer visitante.
+        for index in range(cloud_app.LOGIN_GLOBAL_ATTEMPTS):
+            self.enter_from(WRONG, '203.0.113.%d' % index)
+        self.assertEqual(self.enter_from(PASSWORD, OWNER_REAL, HTTP_COOKIE='%s=%s' % (DEVICE_COOKIE, saved_by_b))['body'], {'error': BLOCKED_MESSAGE})
+
+    def test_forget_with_the_other_tab_saving_in_the_middle(self):
+        """E3 com gancho: B passa por valid() e grava o aparelho enquanto A já está saindo; nada sobra."""
+        token = self.session_without_device()
+        only_session = '%s=%s' % (SESSION_COOKIE, token)
+        checked, release, answers = threading.Event(), threading.Event(), {}
+        original = self.auth.ensure_device
+
+        def ensure(device, session, now=None):
+            checked.set()
+            release.wait(5)
+            return original(device, session, now)
+        self.auth.ensure_device = ensure
+        tab_b = threading.Thread(target=lambda: answers.setdefault('b', self.request('GET', '/api/state', only_session)))
+        tab_b.start()
+        self.assertTrue(checked.wait(5))
+        release.set()
+        tab_b.join(10)
+        self.auth.ensure_device = original
+        answers['a'] = self.request('POST', '/sair-e-esquecer', only_session)
+        self.assertEqual((answers['a']['status'], answers['b']['status'], self.known_devices()), (200, 200, 0))
+
+    def test_forget_while_another_tab_loads_without_a_device_in_a_loop(self):
+        """Laço natural: sessão sem aparelho, a aba B carrega o estado e a aba A sai e esquece num instante qualquer
+        (antes, 51 de 200 rodadas terminavam com um aparelho conhecido no navegador)."""
+        lock, hits = threading.Lock(), 0
+
+        def apply(jar, cookies):
+            with lock:
+                for header in cookies:
+                    parsed = SimpleCookie()
+                    parsed.load(header)
+                    for name, morsel in parsed.items():
+                        if morsel['max-age'] == '0' or not morsel.value:
+                            jar.pop(name, None)
+                        else:
+                            jar[name] = morsel.value
+
+        def header(jar):
+            with lock:
+                return '; '.join('%s=%s' % item for item in jar.items())
+        for round_ in range(200):
+            jar = {SESSION_COOKIE: self.session_without_device()}
+            tab_b = threading.Thread(target=lambda: apply(jar, self.request('GET', '/api/state', header(jar))['cookies']))
+            tab_b.start()
+            if round_ % 2:
+                time.sleep(0.0005 * (round_ % 7))
+            apply(jar, self.request('POST', '/sair-e-esquecer', header(jar))['cookies'])
+            tab_b.join(10)
+            device = jar.get(DEVICE_COOKIE)
+            if device:
+                with closing(sqlite3.connect(self.auth.path)) as db:
+                    hits += db.execute('SELECT COUNT(*) FROM devices WHERE digest=?', (hashlib.sha256(device.encode()).hexdigest(),)).fetchone()[0]
+        self.assertEqual(hits, 0)
+
     def test_ensure_device_needs_a_live_session(self):
         token = cookie_value(self.enter_from(PASSWORD, OWNER_REAL), SESSION_COOKIE)[0]
         with closing(sqlite3.connect(self.auth.path)) as db, db:
@@ -772,6 +852,27 @@ class BehindBalancerTest(HttpLoginCase):
         status, report = get('%s=%s' % (SESSION_COOKIE, session))
         self.assertEqual((status, report['endereco_da_contagem'], report['confia_no_proxy']), (200, OWNER_REAL, True))
         self.assertEqual(get('')[0], 401)
+
+
+class OlderAccessBaseTest(unittest.TestCase):
+    def test_devices_table_without_the_session_column_still_works(self):
+        """access.sqlite3 de uma cópia de teste anterior: devices sem a coluna session ganha a coluna e funciona."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        folder = Path(tmp.name)
+        with closing(sqlite3.connect(folder / 'access.sqlite3')) as db, db:
+            db.execute('CREATE TABLE devices(digest TEXT PRIMARY KEY,expires REAL NOT NULL)')
+            db.execute("INSERT INTO devices VALUES('antigo',1e12)")
+        with patch.object(cloud_app.hashlib, 'pbkdf2_hmac', quick_hash):
+            auth = CloudAuth(folder, credentials())
+            token, device = auth.enter(PASSWORD, ADDRESS, now=10.0)
+            with closing(sqlite3.connect(auth.path)) as db:
+                self.assertIn('session', [row[1] for row in db.execute('PRAGMA table_info(devices)')])
+                self.assertEqual(db.execute('SELECT COUNT(*) FROM devices').fetchone()[0], 2)
+            auth.logout(token, device, forget=True)
+            with closing(sqlite3.connect(auth.path)) as db:
+                self.assertEqual(db.execute('SELECT digest FROM devices').fetchall(), [('antigo',)])
+            CloudAuth(folder, credentials())  # abrir de novo não tenta acrescentar a coluna outra vez
 
 
 class LocalModeTest(HttpLoginCase):

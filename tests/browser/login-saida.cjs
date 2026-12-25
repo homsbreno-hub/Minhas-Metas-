@@ -145,7 +145,7 @@ const cases=[['webkit',390,844],['webkit',1440,900],['chromium',360,780],['chrom
     assert.equal(await session(),undefined,`${label}: esquecer também encerra a sessão`);
     assert.equal(await deviceCookie(),undefined,`${label}: o cookie do aparelho deveria sair`);
     assert.deepEqual(errors,[],`${label}: erros de script`);
-    results.push({engine,width,checks:['sair com sessão válida','sair com sessão vencida','entrar de novo','sair e esquecer']});
+    results.push({engine,width,botaoEsquecer:{altura:Math.round(size.height),fonte:size.font},checks:['sair com sessão válida','sair com sessão vencida','entrar de novo','sair e esquecer']});
    }finally{await browser.close();}
   }
   console.log(JSON.stringify({cases:results.length,results}));

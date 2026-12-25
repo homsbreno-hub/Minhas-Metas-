@@ -165,7 +165,11 @@ class CloudAuth:
             raise ValueError('Configuração de acesso inválida.')
         self.path=Path(folder)/'access.sqlite3'
         with self.db() as db:
-            db.executescript('CREATE TABLE IF NOT EXISTS sessions(digest TEXT PRIMARY KEY,expires REAL NOT NULL); CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,count INTEGER NOT NULL,expires REAL NOT NULL); CREATE TABLE IF NOT EXISTS checking(id TEXT PRIMARY KEY,bucket TEXT NOT NULL,started REAL NOT NULL); CREATE TABLE IF NOT EXISTS devices(digest TEXT PRIMARY KEY,expires REAL NOT NULL);')
+            db.executescript('CREATE TABLE IF NOT EXISTS sessions(digest TEXT PRIMARY KEY,expires REAL NOT NULL); CREATE TABLE IF NOT EXISTS attempts(bucket TEXT PRIMARY KEY,count INTEGER NOT NULL,expires REAL NOT NULL); CREATE TABLE IF NOT EXISTS checking(id TEXT PRIMARY KEY,bucket TEXT NOT NULL,started REAL NOT NULL); CREATE TABLE IF NOT EXISTS devices(digest TEXT PRIMARY KEY,expires REAL NOT NULL,session TEXT);')
+            # devices.session: sha256 da sessão que gravou o aparelho, para "Sair e esquecer" apagar também o que outra aba
+            # gravou para a mesma sessão. Base de antes dessa coluna (só testes e cópias locais; nada publicado): acrescenta.
+            if 'session' not in {row[1] for row in db.execute('PRAGMA table_info(devices)')}:
+                db.execute('ALTER TABLE devices ADD COLUMN session TEXT')
         self.path.chmod(0o600)
     @contextmanager
     def db(self):
@@ -266,13 +270,14 @@ class CloudAuth:
                 db.execute('DELETE FROM attempts WHERE bucket=?',(bucket,))
                 db.execute('DELETE FROM sessions WHERE expires<=?',(moment,))
                 token=secrets.token_urlsafe(32)
-                db.execute('INSERT INTO sessions VALUES(?,?)',(hashlib.sha256(token.encode()).hexdigest(),moment+SESSION_SECONDS))
+                session_digest=hashlib.sha256(token.encode()).hexdigest()
+                db.execute('INSERT INTO sessions VALUES(?,?)',(session_digest,moment+SESSION_SECONDS))
                 # Aparelho conhecido: renova o prazo do cookie. Senão (primeira entrada, cookie vencido ou inválido), cria outro.
                 db.execute('DELETE FROM devices WHERE expires<=?',(moment,))
                 # Se o registro venceu enquanto a senha era calculada, o UPDATE não acha nada e um aparelho novo é criado.
-                if not (known and db.execute('UPDATE devices SET expires=? WHERE digest=?',(moment+DEVICE_SECONDS,device_digest)).rowcount):
+                if not (known and db.execute('UPDATE devices SET expires=?,session=? WHERE digest=?',(moment+DEVICE_SECONDS,session_digest,device_digest)).rowcount):
                     device=secrets.token_urlsafe(32)
-                    db.execute('INSERT INTO devices VALUES(?,?)',(hashlib.sha256(device.encode()).hexdigest(),moment+DEVICE_SECONDS))
+                    db.execute('INSERT INTO devices(digest,expires,session) VALUES(?,?,?)',(hashlib.sha256(device.encode()).hexdigest(),moment+DEVICE_SECONDS,session_digest))
         if blocked:raise ValueError(TOO_MANY_ATTEMPTS)
         if not valid:raise ValueError(WRONG_PASSWORD)
         return token,device
@@ -294,17 +299,21 @@ class CloudAuth:
             if digest and db.execute('SELECT 1 FROM devices WHERE digest=? AND expires>?',(digest,moment)).fetchone():return None
             db.execute('DELETE FROM devices WHERE expires<=?',(moment,))
             device=secrets.token_urlsafe(32)
-            written=db.execute('INSERT INTO devices SELECT ?,? WHERE EXISTS(SELECT 1 FROM sessions WHERE digest=? AND expires>?)',
-                               (hashlib.sha256(device.encode()).hexdigest(),moment+DEVICE_SECONDS,hashlib.sha256(token.encode()).hexdigest(),moment)).rowcount
+            session_digest=hashlib.sha256(token.encode()).hexdigest()
+            written=db.execute('INSERT INTO devices(digest,expires,session) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM sessions WHERE digest=? AND expires>?)',
+                               (hashlib.sha256(device.encode()).hexdigest(),moment+DEVICE_SECONDS,session_digest,session_digest,moment)).rowcount
         return device if written else None
     def logout(self,token,device=None,forget=False):
         """Encerra a sessão. O aparelho continua conhecido, a não ser em "Sair e esquecer este aparelho" (``forget``),
-        para computador emprestado."""
+        para computador emprestado: aí sai o aparelho do cookie e qualquer outro gravado para esta sessão (por exemplo,
+        por outra aba que carregava o painel no mesmo instante), na mesma transação que apaga a sessão."""
         device_digest=self._device_digest(device) if forget else None
-        if token or device_digest:
+        session_digest=hashlib.sha256(token.encode()).hexdigest() if token else None
+        if session_digest or device_digest:
             with self.db() as db:
-                if token:db.execute('DELETE FROM sessions WHERE digest=?',(hashlib.sha256(token.encode()).hexdigest(),))
+                if session_digest:db.execute('DELETE FROM sessions WHERE digest=?',(session_digest,))
                 if device_digest:db.execute('DELETE FROM devices WHERE digest=?',(device_digest,))
+                if forget and session_digest:db.execute('DELETE FROM devices WHERE session=?',(session_digest,))
 
 class WSGIResponse:
     def __init__(self,server,environ):

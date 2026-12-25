@@ -2,7 +2,7 @@
 
 Este roteiro é para o dono da conta e para quem estiver operando junto com ele. Ele publica no PythonAnywhere a versão 3.6.0: Início no computador (issue #30, só `static/display-mode.css` e `static/display-mode.js`). Até agora, nada desta versão foi publicado.
 
-A 3.6.0 **parte da 3.5.0 publicada** em 24/12/2026 (commit `4caafd9`, registro em `deploy/versao-3.5.0/publicacao.json`). Ela **não muda o banco de dados** (`data/metas.sqlite3`): não há migração, e a reversão é só do código. Se o pacote tiver a correção da issue #11, o banco de acesso `data/access.sqlite3` (sessões e tentativas de senha, sem dado financeiro) ganha a tabela `devices`, com só o sha256 dos aparelhos conhecidos; a 3.5.0 ignora essa tabela numa reversão, e ela pode ficar.
+A 3.6.0 **parte da 3.5.0 publicada** em 24/12/2026 (commit `4caafd9`, registro em `deploy/versao-3.5.0/publicacao.json`). Ela **não muda o banco de dados** (`data/metas.sqlite3`): não há migração, e a reversão é só do código. Se o pacote tiver a correção da issue #11, o banco de acesso `data/access.sqlite3` (sessões e tentativas de senha, sem dado financeiro) ganha a tabela `devices`, só com o sha256 dos aparelhos conhecidos e o sha256 da sessão que gravou cada um; a 3.5.0 ignora essa tabela numa reversão, e ela pode ficar.
 
 Resumo: gerar o pacote no computador, enviar ao PythonAnywhere, rodar o instalador no console, fazer Reload e conferir. O instalador faz backup do banco e do código, ensaia a versão nova numa cópia do banco e só então troca os arquivos. Se algo der errado, ele para sem deixar nada pela metade.
 

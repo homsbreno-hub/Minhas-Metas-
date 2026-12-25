@@ -3,7 +3,7 @@
 A 3.6.0 (issue #30, Início no computador) parte da 3.5.0 publicada e não tem migração de banco: a base (metas.sqlite3) precisa
 continuar exatamente no esquema da 3.5.0 (clientes já migrados) e as tabelas financeiras, idênticas. Com a correção da issue
 #11, só o banco de acesso (access.sqlite3: sessões e tentativas de senha, fora destas conferências) ganha a tabela
-``devices``, com o sha256 dos aparelhos conhecidos; a 3.5.0 a ignora numa reversão. As conferências daqui tratam
+``devices``, com o sha256 dos aparelhos conhecidos e da sessão que gravou cada um; a 3.5.0 a ignora numa reversão. As conferências daqui tratam
 qualquer mudança de esquema, ou backup novo feito pela aplicação ao abrir a base, como sinal de migração inesperada.
 
 Para incluir um arquivo (por exemplo, um ajuste da issue #11): acrescente-o em ``PYTHON_FILES`` ou ``STATIC_FILES`` e, se
