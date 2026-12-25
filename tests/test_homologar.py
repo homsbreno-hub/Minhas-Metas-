@@ -57,6 +57,7 @@ class HomologarTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp(prefix='teste-homologar-'))
+        cls.addClassCleanup(shutil.rmtree, cls.tmp, True)  # também quando a criação da base falha
         cls.code = cls.tmp / 'publicada'
         versao_publicada.extract(versao_publicada.published()[1], cls.code)
         cls.current = copy_code(cls.tmp / 'candidata')
@@ -64,10 +65,6 @@ class HomologarTest(unittest.TestCase):
         base_dono.criar(cls.code, cls.data)
         cls.digest = hashlib.sha256((cls.data / 'metas.sqlite3').read_bytes()).hexdigest()
         cls.runs = {}
-
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def candidate(self, name, wsgi_suffix='', operations_suffix=''):
         folder = self.tmp / ('candidata-' + name)
