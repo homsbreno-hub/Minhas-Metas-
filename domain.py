@@ -803,7 +803,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 if place and clients.place_category(place) == "project":
                     # Projeto por hora: as horas viram um lançamento de projeto (fora da meta mensal de freelance). A agenda é só de freelance.
                     # Issue #58: lançamento do mesmo cliente e dia só é reaproveitado com a resposta "é o mesmo trabalho" (vínculo e tempo).
-                    existing = self._same_job(db, a, self._close_candidates(db, summary['source'], day_iso, ended, 'project'), summary['source'], day_iso,
+                    found = self._close_candidates(db, summary['source'], day_iso, ended, 'project')
+                    existing = self._same_job(db, a, found, summary['source'], self._close_day(found, day_iso, ended),
                                               'proposal:' + proposal_id, question)
                     due = iso_day(a.get('payment_date') or ended.date().isoformat())
                     label = f"Horas de {started:%d/%m} — {summary['minutes']//60}h{summary['minutes']%60:02}"
@@ -834,7 +835,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                     # O lançamento da agenda já é de outro turno encerrado (um lançamento é de uma conta só): a pergunta mostra isso e "Não" segue.
                     other = self._account_of(db, [own['id']]) if own else None
                     if other and other['id'] != opened['id']: own=None
-                    existing=own or self._same_job(db,a,self._close_candidates(db,summary['source'],day_iso,ended,'freelance'),summary['source'],day_iso,
+                    found=None if own else self._close_candidates(db,summary['source'],day_iso,ended,'freelance')
+                    existing=own or self._same_job(db,a,found,summary['source'],self._close_day(found,day_iso,ended),
                                                    'proposal:'+proposal_id,question)
                     due=iso_day(a.get('payment_date') or ended.date().isoformat())
                     label=f"Turno de {started:%d/%m} — {summary['minutes']//60}h{summary['minutes']%60:02}"
@@ -1102,6 +1104,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 db.execute("INSERT INTO payment_checks VALUES(?,?,?,1)", (uuid.uuid4().hex, row['id'], day))
                 if pay < row['amount_cents']:
                     self._create_rest(db, row, row['amount_cents'] - pay, 'partial:' + proposal_id)
+                    db.execute('INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)', ('partial_value:' + row['id'], str(row['amount_cents'])))
             settled = self._resettle(db, ids, proposal_id)
             open_cents = sum(m['amount_cents'] for m in open_rows)
             extra = self._account_note(settled)
@@ -1176,6 +1179,15 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             found += [row for row in self._same_day_entries(db, source, end_day, category=category) if not seen & set(row.get("_family", [row["id"]]))]
         return found
 
+    @staticmethod
+    def _close_day(found, day_iso, ended):
+        """Dia citado na pergunta do encerramento: o do início do turno, ou o dia em que ele terminou quando todos os lançamentos
+        encontrados são desse dia (turno que atravessa a meia-noite)."""
+        end_day = ended.date().isoformat()
+        if found and end_day != day_iso and all(row.get("_work_on") == end_day for row in found):
+            return end_day
+        return day_iso
+
     def _close_effect(self, db, opened, summary, fixed_shift):
         """O que "Sim" faz com cada lançamento, mostrado na pergunta do encerramento: a mesma conta do trabalho (ver Operations._account)."""
         def effect(row):
@@ -1218,7 +1230,10 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
         # A diferença fica com a previsão do lançamento existente (data combinada mantida, #29); sem ela (recebido antes), a do diálogo.
         kept = existing.get("_first_due") or existing.get("due_on")
         due = kept or due
-        settled = None if fixed_shift else self._settle(db, opened, summary["total_cents"], proposal_id, existing["id"], (label + " — diferença"), due, category)
+        # Com a previsão do lançamento existente, a diferença nasce à parte se o a receber aberto do trabalho tiver outra data (a pergunta
+        # disse essa data).
+        settled = None if fixed_shift else self._settle(db, opened, summary["total_cents"], proposal_id, existing["id"], (label + " — diferença"), due, category,
+                                                        prefer_due=kept)
         entry_id = self._attach_shift(db, existing, opened, proposal_id)
         if not settled or not settled["changed"]:
             return entry_id, None, self._attached_message({**before, "amount_cents": before.get("_family_total", before["amount_cents"])}
@@ -1267,8 +1282,11 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             if change * commission > 0 and abs(change) < abs(commission) and commission > 0:
                 detail += "; o resto da comissão já está coberto pelo que foi lançado"
             elif change * commission > 0 and abs(change) < abs(commission):
-                fixed = sum(r["amount_cents"] for r in settled["active"] if r["status"] == "received" or r["id"] == (settled["base"] or {}).get("id"))
-                detail += f"; os outros {brl(abs(commission) - abs(change))} ficam, porque o valor já lançado ({brl(fixed)}) é maior que o turno"
+                # Por que o resto não baixa: o que valia antes (a base ou o recebido) passa do turno, ou o dono já tinha acertado a conta.
+                fixed = max(settled["base_value"], settled["received"])
+                why = (f"porque o valor lançado antes ({brl(fixed)}) é maior que o turno" if fixed > summary["total_cents"] else
+                       "porque a conta do trabalho já estava acertada pelo que o dono cancelou ou corrigiu")
+                detail += f"; os outros {brl(abs(commission) - abs(change))} ficam, {why}"
             else:
                 detail += f"; {sign(change - commission)} vêm de outro acerto da conta do trabalho, não desta comanda"
         return f"{head}: {detail}. O que já foi recebido não muda."

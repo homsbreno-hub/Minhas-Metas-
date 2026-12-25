@@ -427,3 +427,19 @@ test('bateria 4: programado da agenda com o turno dela aberto nao oferece "Nao v
  ui.run('state.active_shift=null');
  assert.ok(labels().includes('Não vou receber'),'sem o turno aberto, o botão continua');
 });
+
+test('bateria 5: previa do encerramento de um trabalho da agenda ja pago mostra o total e so o que falta a receber',()=>{
+ // Bar Hora R$ 30/h, 10h às 15h = R$ 150; R$ 90 pagos antes pela agenda: "R$ 150,00 no total; R$ 60,00 a receber" (antes: "R$ 150,00 a receber").
+ const ui=screen(clientState());
+ ui.run(`state.active_shift={id:'s1',agenda_id:'j1',started_at:'2026-12-10T10:00:00-03:00',rate_cents:3000,fixed_cents:0,workplace_id:'b1',commission_divisor:null,sales_cents:0};
+  state.schedule=[{id:'j1',entry_id:'e1',state:'worked',date:'2026-12-10'}];state.ledger=[{id:'e1',source:'Bar Teste',status:'received',amount_cents:9000,revision:1}];
+  $('shift-date').value='2026-12-10';$('shift-time').value='15:00';previewProductShift();`);
+ const flat=n=>[n,...(n.children||[]).flatMap(flat)];
+ const texts=flat(ui.elements['shift-preview']).map(n=>n.textContent.replace(/\s/g,' '));
+ assert.ok(texts.includes('R$ 150,00 no total; R$ 60,00 a receber'),texts.join(' | '));
+});
+test('bateria 5: estimativa da agenda fala em trabalhos, nao em turnos',()=>{
+ const experience=fs.readFileSync(path.join(__dirname,'..','static','experience.js'),'utf8');
+ assert.ok(!experience.includes('turno(s)'));
+ assert.ok(experience.includes('Sem trabalhos futuros confirmados para estimar.'));
+});

@@ -293,7 +293,7 @@ class ChatTextsTest(LineHelpers):
         self.store.apply(self.card('pending', '80'))
         self.store.apply(self.store.proposal({'kind': 'start', 'date': WORK, 'start_time': '18:00', 'workplace_id': 'rt166'}))
         reply = chat_rules.interpret('saí 23h', self.store.snapshot(WORK))['reply']
-        self.assertIn('Já existe R$ 80,00 de RT166 para 10/12', reply)
+        self.assertIn('Já existe R$ 80,00 de RT166 (R$ 80,00 a receber) para 10/12', reply)
         self.assertIn('com “Sim”, só a diferença entra a receber', reply)
         self.assertNotIn('deixar o total a receber', reply)
 
@@ -323,7 +323,7 @@ class TicketTextsTest(LineHelpers):
         shift = self.close_with_ticket()
         self.assertEqual(self.totals(), (0, 12000))
         _, message = self.cancel_ticket(shift)
-        self.assertIn('os outros R$ 5,00 ficam, porque o valor já lançado (R$ 115,00) é maior que o turno', message)
+        self.assertIn('os outros R$ 5,00 ficam, porque o valor lançado antes (R$ 115,00) é maior que o turno', message)
         self.assertEqual(self.totals(), (0, 11500))
 
     def test_several_tickets_at_once(self):

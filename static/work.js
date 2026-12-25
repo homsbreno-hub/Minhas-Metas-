@@ -111,7 +111,8 @@ function openProductShift(fromAgenda=false){
  for(const id of ['shift-dialog-title','shift-submit'])text(id,active?'Encerrar turno':'Iniciar turno');text('shift-time-label',active?'Hora real da saída':'Hora real da chegada');$('shift-location-fields').hidden=!!active;$('shift-place').required=!active;$('expected-end-field').hidden=!!active;$('shift-date').value=state.date;$('shift-time').value=new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',timeZone:'America/Sao_Paulo'});updateShiftPlace();
  const agreed=job?MetaPresentation.shiftJobCents(job,state.ledger):null;
  if(agreed){$('shift-fixed').value=(agreed/100).toFixed(2).replace('.',',');}
- if(job?.awaiting_shift&&selectedAgendaId)text('shift-rule','Este trabalho já foi pago ('+cash(agreed)+'). Ao encerrar o turno, o valor recebido é reaproveitado e nada novo entra a receber.');
+ // Pago antes: o encerramento lança só o que faltar para o valor das horas (decisão 5), como diz a agenda.
+ if(job?.awaiting_shift&&selectedAgendaId)text('shift-rule','Já recebido ('+cash(agreed)+'). O encerramento lança só o que faltar para o valor das horas.');
  $('shift-agreed').closest('label').hidden=!fixedShift(active);// O valor do turno e hoje: se já houver lançamento do mesmo cliente e dia, a pergunta "É o mesmo trabalho?" decide (issue #58).
  $('shift-agreed').value=fixedShift(active)?((active.fixed_cents)/100).toFixed(2).replace('.',','):'';
  $('shift-payment-date').closest('label').hidden=!active;$('shift-payment-date').required=!!active;$('shift-payment-date').value=state.date;
@@ -125,7 +126,10 @@ function previewProductShift(){
  const wage=(corrected>0?corrected:s.fixed_cents)||Math.round(minutes*s.rate_cents/60),totalSales=s.workplace_id==='rt166'?Math.max(0,centralMoney($('shift-closed-total').value)||0):0,commission=s.commission_divisor?Math.round(totalSales/s.commission_divisor):0;
  box.append(node('b','',Math.floor(minutes/60)+'h'+String(minutes%60).padStart(2,'0')+' de trabalho'),node('p','',s.rate_cents?cash(wage)+' pelas horas':cash(wage)+' pelo valor fechado'));
  if(s.workplace_id==='rt166')box.append(node('p','',cash(totalSales)+' de comandas '+MetaPresentation.commissionFormula(s.commission_divisor)+' = '+cash(commission)+' de comissão'),node('small','','O campo é o total final do turno, incluindo as comandas já registradas. Ele não soma as mesmas comandas duas vezes.'));
- box.append(node('strong','closing-value',cash(wage+commission)+' a receber'),node('small','','A entrada só vira recebida quando você confirmar o pagamento.'));
+ // Trabalho da agenda já pago antes: entra a receber só o que falta para o total (o recebido fica como está).
+ const agendaJob=s.agenda_id&&(state.schedule||[]).find(j=>j.id===s.agenda_id),paid=agendaJob?(state.ledger||[]).find(r=>r.id===agendaJob.entry_id&&r.status==='received'):null;
+ if(paid)box.append(node('strong','closing-value',cash(wage+commission)+' no total; '+cash(Math.max(0,wage+commission-paid.amount_cents))+' a receber'),node('small','','Os '+cash(paid.amount_cents)+' já recebidos ficam como estão.'));
+ else box.append(node('strong','closing-value',cash(wage+commission)+' a receber'),node('small','','A entrada só vira recebida quando você confirmar o pagamento.'));
 }
 function renderLiveShift(){
  const s=state.active_shift,box=$('shift-content');if(!s){box.replaceChildren(node('p','muted-note','Escolha o trabalho ao começar: freelance ou projeto pago por hora. O contador usa a forma de pagamento cadastrada; comissão por comanda só no cliente que tem comissão.'));text('shift-title','Seu turno');text('shift-button','Iniciar turno');updateTicketPanel(null);return;}

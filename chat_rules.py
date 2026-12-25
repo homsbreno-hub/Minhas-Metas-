@@ -1108,11 +1108,18 @@ def _shift(msg):
         reply = ("Vou registrar a saída do trabalho de valor fixo. Confira a saída." if active.get("fixed_cents") and not active.get("rate_cents") else
                  "Vou encerrar o turno com as comandas registradas e deixar o total a receber. Confira a saída.")
         day = (active.get("started_at") or "")[:10]
-        same = _same_day_rows({"source": active.get("source") or "", "work_date": day}, msg.state) if day and active.get("source") else []
+        same = []
+        # O dia do início e, no turno que atravessa a meia-noite, o dia da saída (hoje): os mesmos candidatos do encerramento.
+        for when in dict.fromkeys(d for d in (day, msg.state.get("date")) if d):
+            seen = {r["id"] for r in same}
+            same += [r for r in _same_day_rows({"source": active.get("source") or "", "work_date": when}, msg.state) if r["id"] not in seen] if active.get("source") else []
         if same and active.get("rate_cents"):
             # Já existe lançamento do mesmo cliente e dia: com "Sim" na confirmação, só a diferença entra a receber (decisão 5).
-            total = sum(r["amount_cents"] for r in same)
-            reply = (f"Vou encerrar o turno com as comandas registradas. Já existe {_brl(total)} de {active['source']} para {_day(day, msg.state['date'])}: "
+            jobs = {r.get("job") or r["id"] for r in same}
+            what = (f"Já existe {_brl(sum(r['amount_cents'] for r in same))} de {active['source']} ({_status_parts(same)})" if len(jobs) == 1 else
+                    f"Já existem {len(jobs)} trabalhos de {active['source']} ({_status_parts(same)})")
+            when = same[0].get("work_on") or day
+            reply = (f"Vou encerrar o turno com as comandas registradas. {what} para {_day(when, msg.state['date'])}: "
                      "ao confirmar, o painel pergunta se é o mesmo trabalho; com “Sim”, só a diferença entra a receber. Confira a saída.")
         return _result(reply,
                        {"kind": "close", "date": msg.state["date"], "end_time": clocks[0][1]}, intent="shift_close")
@@ -1223,7 +1230,10 @@ def _cancel_proposal(row, state):
     when = row.get("received_on") or row.get("due_on")
     moment = f"{'recebido em' if row.get('status') == 'received' else 'previsto para'} {_dm(when)}" if when else "sem data"
     reply = f"Encontrei: {row['source']} · {_brl(row['amount_cents'])} · {moment}. Para cancelar, confirme no cartão. O registro continua no histórico."
-    extras = ["Esse valor consta como recebido; ao cancelar, ele sai das metas."] if row.get("status") == "received" else []
+    # Recebido de um trabalho de turno encerrado: pelas decisões 10 e 11, o valor volta a receber (o dinheiro não entrou), não sai das metas.
+    shift_job = row.get("job") and any(r.get("job") == row["job"] and (r.get("shift_detail") or {}).get("ended_at") for r in state.get("ledger") or [])
+    extras = (["Esse valor consta como recebido. Ao cancelar (o dinheiro não entrou), ele volta a receber deste trabalho, com a mesma previsão."] if shift_job else
+              ["Esse valor consta como recebido; ao cancelar, ele sai das metas."]) if row.get("status") == "received" else []
     if cards:
         # O cartão antigo foi feito antes de o lançamento mudar: ele só pode ser descartado, então sai um novo.
         extras.append("O cartão antigo desse lançamento ficou desatualizado: descarte-o.")
@@ -1670,6 +1680,15 @@ def _agenda_entry_elsewhere(d, state):
     return next((r for r in _rows(state, ("received", "pending", "scheduled")) if r.get("id") in linked and r.get("work_on") != d["work_date"]), None)
 
 
+def _status_parts(rows):
+    """"R$ 100,00 a receber e R$ 250,00 programados": o total em aberto separado por situação."""
+    sums = {}
+    for row in rows:
+        sums[row["status"]] = sums.get(row["status"], 0) + row["amount_cents"]
+    names = {"pending": "a receber", "scheduled": "programados", "received": "recebidos"}
+    return " e ".join(f"{_brl(sums[k])} {names[k]}" for k in ("pending", "scheduled", "received") if k in sums)
+
+
 def _same_day_note(rows, work_date, ref):
     """Aviso no cartão: o que já existe no dia e que a confirmação pergunta se é o mesmo trabalho. Conta trabalhos, não lançamentos: a base
     e a diferença de um turno são um trabalho só, com o total dele."""
@@ -1841,8 +1860,12 @@ def _evaluate(d, msg):
                 saved = {k: v for k, v in d.items() if k not in ("missing", "asked")}
                 draft = {"v": DRAFT_VERSION, "intent": "receipt_job", "saved": saved, "work_on": row["work_on"], "entries": [r["id"] for r in open_rows],
                          "day": ref, "turns": 0, "misses": 0}
-                where = "programados" if all(r.get("status") == "scheduled" for r in open_rows) else "a receber"
-                return _result(f"Esse recebimento de {_brl(cents)} é do trabalho de {_day(row['work_on'], ref)} ({_brl(sum(r['amount_cents'] for r in open_rows))} {where} de {row['source']})?",
+                # O texto separa a receber de programado e conta trabalhos (não lançamentos), como o aviso do cartão.
+                parts = _status_parts(open_rows)
+                jobs = {r.get("job") or r["id"] for r in open_rows}
+                ask = (f"Esse recebimento de {_brl(cents)} é do trabalho de {_day(row['work_on'], ref)} ({parts} de {row['source']})?" if len(jobs) == 1 else
+                       f"Esse recebimento de {_brl(cents)} é de um dos {len(jobs)} trabalhos de {_day(row['work_on'], ref)} da {row['source']} ({parts})?")
+                return _result(ask,
                                draft=draft, intent="register_received", options=[_option("Sim, desse trabalho", "sim"), _option("Não, é outro", "não")])
         proposal = {"kind": "payment", **base, "date": day, "label": "Recebimento informado no chat"}
         same_day = _same_day_rows(d, state, category)

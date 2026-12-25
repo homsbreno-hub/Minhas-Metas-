@@ -408,7 +408,7 @@ class BaseCorrectionTest(Helpers):
         # 80 → 90: max(92,50; 90; 0) = 92,50 → 90 + 2,50. 80 → 100: 100, a diferença sai e o aviso diz. 80 → 70: 70 + 22,50. Cada Desfazer
         # volta 80 + 12,50 (antes: 90 + 12,50 = 102,50; 100 + 12,50; 70 + 12,50).
         for amount, rows, said in (('90', [('pending', 250), ('pending', 9000)], '(−R$ 10,00)'),
-                                   ('100', [('pending', 10000)], 'saiu, porque o que foi lançado cobre o turno; o a receber deste trabalho passa a R$ 100,00 (−R$ 12,50)'),
+                                   ('100', [('pending', 10000)], 'saiu, porque o que foi lançado cobre o trabalho; o a receber deste trabalho passa a R$ 100,00 (−R$ 12,50)'),
                                    ('70', [('pending', 2250), ('pending', 7000)], '(+R$ 10,00)')):
             with self.subTest(amount=amount):
                 self.setUp()

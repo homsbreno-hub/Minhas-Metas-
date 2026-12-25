@@ -70,7 +70,7 @@ test('pela agenda, o turno do trabalho por hora ja pago vem com ele e envia o vi
  ui.run("selectedAgendaId='agenda-paga-hora';openProductShift(true)");
  assert.equal(ui.elements['shift-place'].value,'bar-ficticio');
  assert.equal(ui.elements['shift-dialog'].open,true);
- assert.match(ui.elements['shift-rule'].textContent,/já foi pago/);
+ assert.match(ui.elements['shift-rule'].textContent,/Já recebido .* O encerramento lança só o que faltar para o valor das horas/);  // bateria 5: o texto da agenda
  const payload=ui.run('shiftPayload()');
  assert.equal(payload.kind,'start');assert.equal(payload.agenda_id,'agenda-paga-hora');assert.equal(payload.workplace_id,'bar-ficticio');
  assert.equal('agreed_amount' in payload,false);

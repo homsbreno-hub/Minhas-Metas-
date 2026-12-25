@@ -623,7 +623,7 @@ class UndoCloseTest(Base):
         self.close()
         entry = next(r for r in self.store.snapshot()['ledger'])
         self.store.command({'action': 'edit', 'id': entry['id'], 'revision': entry['revision'], 'amount': '260', 'request_key': 'editar'})
-        with self.assertRaisesRegex(ValueError, 'mudou depois do encerramento'):
+        with self.assertRaisesRegex(ValueError, 'mudou depois do encerramento|Este trabalho mudou depois desta ação'):
             self.undo_last_close()
 
 

@@ -55,7 +55,9 @@ function showOpeningTeaser(greeting,ms){
 function receiveResult(row,amount){
  const paid=amount===undefined||amount===''?row.amount_cents:centralMoney(String(amount));
  if(!Number.isFinite(paid)||paid<=0)return '';
- if(paid<row.amount_cents)return cash(paid)+' recebidos, '+cash(row.amount_cents-paid)+' continuam a receber';
+ // Menor: parcial da linha; com outros a receber no trabalho, diz também o total que o trabalho fica devendo.
+ const rest=row.job?(state.ledger||[]).filter(r=>r.job===row.job&&r.id!==row.id&&['pending','scheduled'].includes(r.status)):[];
+ if(paid<row.amount_cents)return cash(paid)+' recebidos, '+cash(row.amount_cents-paid)+' continuam a receber'+(rest.length?' nesta linha; o trabalho fica com '+cash(row.amount_cents-paid+rest.reduce((n,r)=>n+r.amount_cents,0))+' a receber':'');
  // Maior: a linha é quitada e o que passa vai para os outros a receber do mesmo trabalho (a mesma regra e o mesmo texto da central).
  const others=row.job?(state.ledger||[]).filter(r=>r.job===row.job&&r.id!==row.id&&['pending','scheduled'].includes(r.status)):[];
  if(paid>row.amount_cents&&others.length)return cash(paid)+' recebidos: '+cash(row.amount_cents)+' quitam esta linha e '+cash(paid-row.amount_cents)+' vão para os outros a receber do mesmo trabalho';

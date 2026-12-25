@@ -268,7 +268,14 @@ test('bateria 4: o cartao com valor maior numa linha de trabalho com outros a re
  const source=fs.readFileSync(path.join(__dirname,'../static/central.js'),'utf8');
  vm.runInContext(source.match(/function centralMoney\(value\)\{[^\n]*\}/)[0],sandbox);
  assert.equal(sandbox.receiveResult(diff,'50'),'R$ 50,00 recebidos: R$ 30,00 quitam esta linha e R$ 20,00 vão para os outros a receber do mesmo trabalho');
- assert.equal(sandbox.receiveResult(diff,'20'),'R$ 20,00 recebidos, R$ 10,00 continuam a receber');
+ assert.equal(sandbox.receiveResult(diff,'20'),'R$ 20,00 recebidos, R$ 10,00 continuam a receber nesta linha; o trabalho fica com R$ 90,00 a receber');
  const big=entry({id:'g1',source:'A+',amount_cents:250000,status:'pending',received_on:null});
  assert.equal(sandbox.receiveResult(big,'2.000'),'R$ 2000,00 recebidos, R$ 500,00 continuam a receber');
+});
+
+test('bateria 5: cartao com valor menor numa linha de trabalho com outros a receber diz o total do trabalho',()=>{
+ const diff=entry({id:'d1',source:'RT166',amount_cents:4000,status:'pending',received_on:null,due_on:'2026-12-20',job:'b1'});
+ const base=entry({id:'b1',source:'RT166',amount_cents:8000,status:'pending',received_on:null,due_on:'2026-12-20',job:'b1'});
+ const sandbox=page({date:'2026-12-24',ledger:[base,diff]});
+ assert.equal(sandbox.receiveResult(diff,'20'),'R$ 20,00 recebidos, R$ 20,00 continuam a receber nesta linha; o trabalho fica com R$ 100,00 a receber');
 });
