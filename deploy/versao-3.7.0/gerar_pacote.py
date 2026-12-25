@@ -9,7 +9,8 @@ commit da 3.7.0; sem esse registro, o gerador para. Dele saem os sha256 do códi
 instalação; o instalador compara a hospedagem com eles antes de trocar qualquer arquivo.
 
 O pacote (zip) contém só os arquivos de código da lista explícita em arquivos.py, tirados do commit com git archive, mais
-os scripts de instalação e reversão do mesmo commit e um manifesto com o sha256 de cada arquivo. Se a issue #29 ainda não
+os scripts de ``SCRIPT_SOURCES`` do mesmo commit (instalação, reversão, backup manual e conferência só leitura do plano da
+migração) e um manifesto com o sha256 de cada arquivo. Se a issue #29 ainda não
 estiver no commit (faltam os arquivos novos) ou nenhum arquivo da lista mudar em relação à 3.6.0, o gerador para. O zip é
 reprodutível: os mesmos commits geram o mesmo sha256, que é impresso e gravado ao lado do pacote.
 """

@@ -38,13 +38,20 @@ STATIC_FILES = tuple('static/' + name for name in (
 FILES = PYTHON_FILES + STATIC_FILES
 NEW_FILES = ('earnings.py', 'xlsx.py', 'static/earnings.css', 'static/earnings.js')  # não existem na 3.6.0: a reversão os remove
 # Scripts que vão no pacote (pasta scripts/ do zip) e de onde vêm no repositório. A reversão é só do código: o código da
-# 3.6.0 abre a base migrada, então não há script de reversão do esquema.
+# 3.6.0 abre a base migrada, então não há script de reversão do esquema. backup_antes_370.py (backup manual extra) e
+# conferir_depois_370.py (conferência só leitura depois do Reload) são os do plano aprovado (PLANO-MIGRACAO.md). O
+# instalador recusa um pacote com qualquer script fora desta lista.
 SCRIPT_SOURCES = {
     'arquivos.py': 'deploy/versao-3.7.0/arquivos.py',
     'instalar.py': 'deploy/versao-3.7.0/instalar.py',
     'reverter.py': 'deploy/versao-3.7.0/reverter.py',
+    'backup_antes_370.py': 'deploy/versao-3.7.0/backup_antes_370.py',
+    'conferir_depois_370.py': 'deploy/versao-3.7.0/conferir_depois_370.py',
 }
 SCRIPTS = tuple(SCRIPT_SOURCES)
+# Os que a reversão usa (reverter.py importa os outros dois). O instalador grava uma cópia deles na pasta do backup, para a
+# volta não depender da pasta onde o pacote foi extraído.
+REVERT_SCRIPTS = ('arquivos.py', 'instalar.py', 'reverter.py')
 
 # Nada disso pode entrar no pacote nem ser escrito pelo instalador.
 FORBIDDEN_PREFIXES = ('data/', 'tests/', '.github/', 'deploy/', 'scripts/', 'resources/', '.git')
@@ -205,6 +212,26 @@ def migration_problems(before, after, schema_before, schema_after):
     if schema_after[PREVIOUS_SCHEMA_KEY] != '1':
         problems.append(f'a marca {PREVIOUS_SCHEMA_KEY} sumiu de meta')
     return problems
+
+
+def content_summary(path):
+    """Linhas e um hash do conteúdo (todas as colunas) de TODAS as tabelas do banco, inclusive metas, agenda, histórico,
+    chat e as internas do SQLite (``sqlite_sequence``). Serve para conferir que uma cópia é igual ao original."""
+    db = _read_only(path)
+    try:
+        result = {}
+        for table in sorted(table_names(db)):
+            columns = [row[1] for row in db.execute(f'PRAGMA table_info("{table}")')]
+            listed = ', '.join('"' + c + '"' for c in columns)
+            digest, count = hashlib.sha256(), 0
+            for row in db.execute(f'SELECT {listed} FROM "{table}" ORDER BY {listed}'):
+                digest.update(json.dumps(list(row), ensure_ascii=False, default=repr).encode())
+                digest.update(b'\n')
+                count += 1
+            result[table] = {'linhas': count, 'hash': digest.hexdigest()}
+        return result
+    finally:
+        db.close()
 
 
 def auxiliary_counts(path):

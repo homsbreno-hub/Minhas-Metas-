@@ -28,6 +28,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -159,6 +160,50 @@ instalar.run_startup = dying
 instalar.install(archive, root, backups)
 '''
 
+# Instalador do pacote extraído morto com SIGKILL (sem chance de limpar nada) no meio do ENSAIO: a aplicação nova já subiu
+# sobre a cópia do banco na pasta de ensaio (migração feita nela), antes da conferência e da limpeza do ensaio.
+DIE_DURING_REHEARSAL = r'''
+import os, signal, sys
+from pathlib import Path
+scripts, archive, root, backups = map(Path, sys.argv[1:5])
+sys.path.insert(0, str(scripts))
+import instalar
+real = instalar.run_startup
+def dying(python, code):
+    result = real(python, code)
+    if "conferencia" in Path(code).parts:
+        os.kill(os.getpid(), signal.SIGKILL)
+    return result
+instalar.run_startup = dying
+instalar.install(archive, root, backups)
+'''
+
+# Hash e sal fictícios do "dono" nas hospedagens de teste: nenhum dos dois pode aparecer na cópia de ensaio.
+OWNER_AUTH = {'salt': bytes(range(16)).hex(), 'iterations': 600000, 'password_hash': 'ab' * 32}
+
+
+def tampering(target, statement):
+    """Troca o ``closing`` do instalador: ao fechar a conexão da cópia ``target``, roda ``statement`` nela. Simula uma cópia
+    do banco que saiu diferente do original numa tabela, depois do PRAGMA integrity_check."""
+    @contextmanager
+    def closing_and_changing(connection):
+        try:
+            yield connection
+        finally:
+            try:
+                if Path(connection.execute('PRAGMA database_list').fetchone()[2]).resolve() == Path(target).resolve():
+                    connection.execute(statement)
+                    connection.commit()
+            finally:
+                connection.close()
+    return closing_and_changing
+
+
+def unlock_tree(folder):
+    for path in [folder, *folder.rglob('*')] if folder.exists() else []:
+        if path.is_dir() and not path.is_symlink():
+            path.chmod(0o700)
+
 
 def git(folder, *args):
     return subprocess.run(('git', '-C', str(folder)) + args, check=True, env=ENV, capture_output=True).stdout.decode().strip()
@@ -230,7 +275,7 @@ def make_hosting_350(root):
     versao_350.make_base(root, data, CONFIG)
     (data / 'config.json').write_text(json.dumps(CONFIG))
     (data / 'deployment.json').write_text(json.dumps({'origin': 'https://exemplo.test'}))
-    (data / 'owner-auth.json').write_text(json.dumps({'salt': bytes(range(16)).hex(), 'iterations': 600000, 'password_hash': '00' * 32}))
+    (data / 'owner-auth.json').write_text(json.dumps(OWNER_AUTH))
     shutil.rmtree(root / '__pycache__', ignore_errors=True)
     return root
 
@@ -258,7 +303,13 @@ class ListTest(unittest.TestCase):
         self.assertEqual(set(arquivos.NEW_FILES), {'earnings.py', 'xlsx.py', 'static/earnings.css', 'static/earnings.js'})
         self.assertEqual(len(arquivos.FILES), 47)
         self.assertEqual(set(arquivos.FINANCIAL_TABLES) - set(a360.FINANCIAL_TABLES), set(arquivos.NEW_TABLES))
-        self.assertEqual(set(arquivos.SCRIPTS), {'arquivos.py', 'instalar.py', 'reverter.py'})
+        # Os 2 scripts do plano aprovado (backup manual e conferência só leitura) vão no pacote; a reversão usa só 3.
+        self.assertEqual(set(arquivos.SCRIPTS), {'arquivos.py', 'instalar.py', 'reverter.py', 'backup_antes_370.py',
+                                                 'conferir_depois_370.py'})
+        self.assertEqual(set(arquivos.REVERT_SCRIPTS), {'arquivos.py', 'instalar.py', 'reverter.py'})
+        for name, source in arquivos.SCRIPT_SOURCES.items():
+            self.assertTrue((REPO / source).is_file(), source)
+            self.assertEqual(Path(source).name, name)
         for name in ('../wsgi.py', 'data/metas.sqlite3', 'config.json', 'tests/x.py', '.env', 'deploy/x.py', 'scripts/x.py', '/etc/x.py'):
             with self.subTest(name=name):
                 self.assertFalse(arquivos.safe_path(name))
@@ -374,6 +425,90 @@ class CheckTest(unittest.TestCase):
         self.assertIn('a marca schema_trabalhos está em meta sem as tabelas da 3.7.0',
                       arquivos.schema_360_problems(arquivos.schema_summary(self.database)))
 
+    def test_backup_of_the_installer_is_compared_in_every_table(self):
+        # Pendência 3 do plano: a conferência do backup olhava só as tabelas de dinheiro e o esquema.
+        target = self.tmp / 'copia.sqlite3'
+        done = instalar.database_backup(self.database, target)
+        self.assertEqual(done[:2], (self.before, self.schema))
+        with sqlite3.connect(self.database) as db:
+            others = [t for (t,) in db.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
+                      if t not in arquivos.FINANCIAL_TABLES and db.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0]]
+        self.assertTrue({'meta', 'agenda', 'action_events', 'proposals', 'messages', 'sqlite_sequence'} <= set(others), others)
+        for table in others:
+            # Uma linha a menos (em meta, uma que não é marca de migração) numa tabela fora das de dinheiro.
+            where = " AND key NOT LIKE 'schema_%'" if table == 'meta' else ''
+            statement = f'DELETE FROM "{table}" WHERE rowid=(SELECT MAX(rowid) FROM "{table}" WHERE 1{where})'
+            with self.subTest(table=table):
+                target.unlink()
+                with patch.object(instalar, 'closing', tampering(target, statement)):
+                    with self.assertRaisesRegex(instalar.InstallError, 'O backup não corresponde ao banco atual.*' + table):
+                        instalar.database_backup(self.database, target)
+        target.unlink()
+        changed = "UPDATE meta SET value=value||' mudado' WHERE rowid=(SELECT MAX(rowid) FROM meta WHERE key NOT LIKE 'schema_%')"
+        with patch.object(instalar, 'closing', tampering(target, changed)):
+            with self.assertRaisesRegex(instalar.InstallError, 'O backup não corresponde ao banco atual.*meta'):
+                instalar.database_backup(self.database, target)
+        target.unlink()
+        self.assertEqual(instalar.database_backup(self.database, target)[2], len(arquivos.content_summary(self.database)))
+        self.assertEqual(arquivos.content_summary(target), arquivos.content_summary(self.database))
+
+    def test_rehearsal_does_not_get_the_owner_password_hash(self):
+        # Pendência 2 do plano: o ensaio copiava owner-auth.json (o hash da senha) para a pasta de ensaio.
+        root = self.tmp / 'metas'
+        extract_360(root)
+        (root / 'config.json').write_text(json.dumps(CONFIG))
+        shutil.copytree(self.data, root / 'data')
+        (root / 'data' / 'config.json').write_text(json.dumps(CONFIG))
+        (root / 'data' / 'deployment.json').write_text(json.dumps({'origin': 'https://exemplo.test'}))
+        (root / 'data' / 'owner-auth.json').write_text(json.dumps(OWNER_AUTH))
+        with sqlite3.connect(root / 'data' / 'access.sqlite3') as db:
+            db.execute('CREATE TABLE sessions(digest TEXT PRIMARY KEY,expires REAL NOT NULL)')
+            db.execute("INSERT INTO sessions VALUES('sessao-ficticia', 9999999999)")
+        backup = self.tmp / 'backups' / 'antes-3.7.0-teste'
+        backup.mkdir(parents=True)
+        shutil.copy2(self.database, backup / 'metas.sqlite3')
+        seen = {}
+
+        def look(python, code):
+            data = Path(code) / 'data'
+            seen['auth'] = json.loads((data / 'owner-auth.json').read_text())
+            seen['files'] = sorted(p.name for p in data.iterdir())
+            seen['config'] = (data / 'config.json').read_text()
+            return 'parada do teste'
+
+        payload = {name: (root / name).read_bytes() for name in a360.FILES}
+        with patch.object(instalar, 'run_startup', look):
+            with self.assertRaisesRegex(instalar.InstallError, 'parada do teste'):
+                instalar.trial(sys.executable, root, backup, payload, self.before, self.schema)
+        self.assertEqual(seen['config'], json.dumps(CONFIG))
+        self.assertNotEqual(seen['auth']['password_hash'], OWNER_AUTH['password_hash'])
+        self.assertNotEqual(seen['auth']['salt'], OWNER_AUTH['salt'])
+        self.assertGreaterEqual(seen['auth']['iterations'], 600000)  # válida para a aplicação subir
+        self.assertEqual((len(bytes.fromhex(seen['auth']['salt'])), len(bytes.fromhex(seen['auth']['password_hash']))), (16, 32))
+        self.assertEqual(seen['files'], ['config.json', 'deployment.json', 'metas.sqlite3', 'owner-auth.json'])  # sem access.sqlite3
+        self.assertFalse((backup / 'conferencia').exists())
+
+    def test_rehearsal_folders_of_dead_attempts_are_removed_or_reported(self):
+        backups = self.tmp / 'backups'
+        dead = backups / 'antes-3.7.0-20261225T120000000000Z'
+        (dead / 'conferencia' / 'codigo' / 'data').mkdir(parents=True)
+        shutil.copy2(self.database, dead / 'conferencia' / 'codigo' / 'data' / 'metas.sqlite3')
+        shutil.copy2(self.database, dead / 'metas.sqlite3')  # o backup da tentativa fica
+        other = backups / 'antes-3.6.0-20261224T120000000000Z' / 'conferencia'  # de outra versão: não é deste instalador
+        other.mkdir(parents=True)
+        found, left = instalar.discard_stale_trials(backups)
+        self.assertEqual((found, left), ([dead / 'conferencia'], []))
+        self.assertFalse((dead / 'conferencia').exists())
+        self.assertTrue((dead / 'metas.sqlite3').is_file())
+        self.assertTrue(other.is_dir())
+        self.assertEqual(instalar.discard_stale_trials(backups), ([], []))
+        self.assertEqual(instalar.discard_stale_trials(self.tmp / 'nao-existe'), ([], []))
+        # Sem permissão para apagar: a pasta é devolvida como não apagada.
+        (dead / 'conferencia' / 'codigo').mkdir(parents=True)
+        dead.chmod(0o500)
+        self.addCleanup(unlock_tree, dead)
+        self.assertEqual(instalar.discard_stale_trials(backups), ([dead / 'conferencia'], [dead / 'conferencia']))
+
     def test_code_of_the_360_opens_the_migrated_base(self):
         # Decide a reversão: se a 3.6.0 abre a base migrada (com linhas nas tabelas novas), a reversão é só do código.
         self.migrated_copy()
@@ -390,6 +525,82 @@ class CheckTest(unittest.TestCase):
             self.assertEqual(db.execute('SELECT COUNT(*) FROM client_agreements').fetchone()[0], 1)
             self.assertEqual(db.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
             self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
+
+
+class PlanScriptsTest(unittest.TestCase):
+    """Os 2 scripts do plano aprovado, que agora vão no pacote: backup manual e conferência só leitura. Roda sempre, sobre uma
+    base de verdade da 3.6.0 numa pasta que imita /home/Behoms/metas (dados fictícios)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.shared = Path(tempfile.mkdtemp())
+        cls.root = cls.shared / 'metas'
+        extract_360(cls.root)
+        versao_350.make_base(cls.root, cls.root / 'data', CONFIG)
+        (cls.root / 'config.json').write_text(json.dumps(CONFIG))
+        (cls.root / 'data' / 'config.json').write_text(json.dumps(CONFIG))
+        (cls.root / 'data' / 'deployment.json').write_text(json.dumps({'origin': 'https://exemplo.test'}))
+        (cls.root / 'data' / 'owner-auth.json').write_text(json.dumps(OWNER_AUTH))
+        with sqlite3.connect(cls.root / 'data' / 'access.sqlite3') as db:
+            db.execute('CREATE TABLE sessions(digest TEXT PRIMARY KEY,expires REAL NOT NULL)')
+            db.execute("INSERT INTO sessions VALUES('sessao-ficticia', 9999999999)")
+        shutil.rmtree(cls.root / '__pycache__', ignore_errors=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.shared, True)
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def run_script(self, name, *args):
+        return subprocess.run([sys.executable, '-I', str(HERE / name), *map(str, args)], capture_output=True, text=True, timeout=300)
+
+    def test_manual_backup_copies_without_credentials_and_stops_on_a_wrong_root(self):
+        target = self.tmp / 'manual-antes-3.7.0-20261225'
+        done = self.run_script('backup_antes_370.py', '--raiz', self.root, '--destino', target)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.strip().splitlines()[-1], 'OK')
+        self.assertEqual(sorted(p.name for p in target.iterdir()),
+                         ['SHA256SUMS.txt', 'access.sqlite3', 'codigo.zip', 'config-raiz.json', 'data-config.json',
+                          'data-deployment.json', 'metas.sqlite3'])
+        self.assertEqual(oct(target.stat().st_mode & 0o777), '0o700')
+        self.assertEqual({oct(p.stat().st_mode & 0o777) for p in target.iterdir()}, {'0o600'})
+        self.assertEqual(arquivos.content_summary(target / 'metas.sqlite3'), arquivos.content_summary(self.root / 'data' / 'metas.sqlite3'))
+        for line in (target / 'SHA256SUMS.txt').read_text().splitlines():
+            digest, name = line.split('  ')
+            self.assertEqual(arquivos.sha256((target / name).read_bytes()), digest, name)
+        self.assertNotIn(OWNER_AUTH['password_hash'], (target / 'SHA256SUMS.txt').read_text() + done.stdout)
+        wrong = self.tmp / 'manual-raiz-errada'
+        done = self.run_script('backup_antes_370.py', '--raiz', self.tmp / 'nao-e-a-raiz', '--destino', wrong)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('ERRO', done.stderr)
+        self.assertFalse(wrong.exists())
+        done = self.run_script('backup_antes_370.py', '--raiz', self.root, '--destino', target)  # destino já existe
+        self.assertNotEqual(done.returncode, 0)
+
+    def test_read_only_check_says_ok_only_for_the_expected_migration(self):
+        before = self.tmp / 'antes.sqlite3'
+        shutil.copy2(self.root / 'data' / 'metas.sqlite3', before)
+        cases = {'migrada': (0, None), 'nao-migrada': (1, None),
+                 'valor-mudado': (1, 'UPDATE ledger SET amount_cents=amount_cents+1 WHERE rowid=(SELECT MIN(rowid) FROM ledger)'),
+                 'linha-nova': (1, "INSERT INTO client_agreements VALUES((SELECT id FROM workplaces LIMIT 1),7,'','2026-12-25')")}
+        for case, (code, statement) in cases.items():
+            with self.subTest(case=case):
+                after = self.tmp / f'{case}.sqlite3'
+                shutil.copy2(before, after)
+                if case != 'nao-migrada':
+                    migrate_by_hand(after)
+                if statement:
+                    with sqlite3.connect(after) as db:
+                        db.execute(statement)
+                digest = arquivos.sha256(after.read_bytes())
+                done = self.run_script('conferir_depois_370.py', before, after)
+                self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+                result = json.loads(done.stdout)
+                self.assertEqual(result['conferencia'] == 'OK', code == 0)
+                self.assertEqual(arquivos.sha256(after.read_bytes()), digest)  # só leitura
 
 
 @needs_29
@@ -417,6 +628,8 @@ class PackageTest(unittest.TestCase):
             self.assertEqual(content, (REPO / name).read_bytes(), name)
         for name, source in arquivos.SCRIPT_SOURCES.items():
             self.assertEqual(scripts[name], (REPO / source).read_bytes())
+            self.assertEqual(self.manifest['scripts'][name], arquivos.sha256((REPO / source).read_bytes()))
+        self.assertTrue({'backup_antes_370.py', 'conferir_depois_370.py'} <= set(scripts))
         # A base publicada é exatamente o manifesto do pacote 3.6.0 que o gerador da 3.6.0 produz do commit dela.
         self.assertEqual(self.manifest['base_publicada'], {n: item['sha256'] for n, item in self.package_360[2]['arquivos'].items()})
         self.assertEqual(self.manifest['versao_anterior']['arquivos'], 43)
@@ -556,6 +769,11 @@ class InstallTest(unittest.TestCase):
         self.assertFalse((backup_dir / instalar.INSTALL_MARKER).exists())
         self.assertEqual({oct(p.stat().st_mode & 0o777) for p in backup_dir.rglob('*') if p.is_file()}, {'0o600'})
         self.assertIn('1 backup antes-trabalhos conferido', done.stdout)
+        with sqlite3.connect(backup_dir / 'metas.sqlite3') as db:
+            tables = db.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table'").fetchone()[0]
+        self.assertEqual(receipt['backup_tabelas_conferidas'], tables)
+        self.assertEqual(sorted(p.name for p in (backup_dir / 'scripts').iterdir()), sorted(arquivos.REVERT_SCRIPTS))
+        self.assertIn(f'python3.13 "{backup_dir / "scripts" / "reverter.py"}" "{backup_dir}"', done.stdout)
         # Tabelas financeiras idênticas, esquema anterior intacto, só as duas tabelas novas a mais.
         self.assertEqual(arquivos.financial_summary(self.database), money)
         after = arquivos.schema_summary(self.database)
@@ -593,6 +811,99 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(trabalhos_backups(self.root), backups)
         self.assertEqual(receipt['migracao']['linhas_nas_tabelas_novas'], {'entry_details': 1, 'client_agreements': 1})
         self.assertTrue(any('nenhum backup (base já migrada)' in line for line in self.lines))
+
+    def test_revert_does_not_need_the_package_folder(self):
+        # Pendência 1 do plano: o reverter.py só existia na pasta do pacote extraído (~/deploy-3.7.0).
+        receipt = self.install()
+        backup = Path(receipt['backup'])
+        with zipfile.ZipFile(self.archive) as package:
+            for name in arquivos.REVERT_SCRIPTS:
+                self.assertEqual((backup / 'scripts' / name).read_bytes(), package.read('scripts/' + name), name)
+        self.assertEqual(oct((backup / 'scripts').stat().st_mode & 0o777), '0o700')
+        self.assertFalse((self.tmp / 'home' / 'Behoms' / 'deploy-3.7.0').exists())  # nenhuma pasta do pacote extraída
+        db_bytes = arquivos.sha256(self.database.read_bytes())
+        done = subprocess.run([sys.executable, '-I', str(backup / 'scripts' / 'reverter.py'), str(backup)], capture_output=True,
+                              text=True, timeout=600)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout.splitlines()[0])['esquema_anterior_igual'], True)
+        self.assertEqual(code_tree(self.root), self.code_360)
+        self.assertEqual(arquivos.sha256(self.database.read_bytes()), db_bytes)
+
+    def test_install_killed_during_the_rehearsal_is_cleaned_by_the_next_run(self):
+        # Pendência 2 do plano: morto no meio do ensaio, sobrava a pasta de ensaio com cópias do banco (e o hash da senha).
+        before = tree(self.root)
+        staging = self.staging()
+        done = subprocess.run([sys.executable, '-I', '-c', DIE_DURING_REHEARSAL, str(staging / 'scripts'), str(self.archive),
+                               str(self.root), str(self.backups)], capture_output=True, text=True, timeout=600)
+        self.assertEqual(done.returncode, -signal.SIGKILL, done.stderr)
+        dead = next(self.backups.glob('antes-3.7.0-*')).resolve()
+        left = dead / 'conferencia' / 'codigo' / 'data'
+        self.assertTrue((left / 'metas.sqlite3').is_file())  # o ensaio estava mesmo no meio: cópia migrada no disco
+        self.assertEqual(len(list((left / 'backups').glob(arquivos.MIGRATION_BACKUP_PREFIX + '*'))), 1)
+        self.assertNotEqual(json.loads((left / 'owner-auth.json').read_text())['password_hash'], OWNER_AUTH['password_hash'])
+        self.assertEqual(tree(self.root), before)  # nada mudou no ar
+        # Execução seguinte sem conseguir apagar a pasta de ensaio: para sem mudar nada e diz qual pasta.
+        dead.chmod(0o500)
+        self.addCleanup(unlock_tree, dead)
+        with self.assertRaisesRegex(instalar.InstallError, 'Não consegui apagar a pasta de ensaio.*' + re.escape(str(dead / 'conferencia'))):
+            self.install()
+        self.assertEqual(tree(self.root), before)
+        self.assertEqual([p.resolve() for p in self.backups.glob('antes-3.7.0-*')], [dead])  # nenhuma tentativa nova
+        dead.chmod(0o700)
+        # Execução seguinte normal: apaga a pasta de ensaio da tentativa morta e instala.
+        receipt = self.install()
+        self.assertEqual(receipt['status'], 'instalado_aguardando_reload')
+        self.assertFalse((dead / 'conferencia').exists())
+        self.assertTrue((dead / 'metas.sqlite3').is_file())  # o backup daquela tentativa fica
+        self.assertIn(f'Pasta de ensaio de uma tentativa interrompida apagada, com as cópias do banco dela: {dead / "conferencia"}', self.lines)
+        self.assertEqual(list(self.backups.glob('*/conferencia')), [])
+        self.assertEqual(list(self.backups.rglob('owner-auth.json')), [])
+        self.assertEqual(len(trabalhos_backups(self.root)), 1)
+
+    def test_rehearsal_copy_that_cannot_be_removed_stops_before_the_swap(self):
+        real = shutil.rmtree
+
+        def keeps_the_rehearsal(path, *args, **kwargs):
+            if Path(path).name == 'conferencia':
+                return None
+            return real(path, *args, **kwargs)
+
+        before = tree(self.root)
+        with patch.object(instalar.shutil, 'rmtree', keeps_the_rehearsal):
+            with self.assertRaisesRegex(instalar.InstallError, 'Não consegui apagar a cópia do banco usada no ensaio'):
+                self.install()
+        self.assertEqual(tree(self.root), before)
+        receipt = self.install()  # a execução seguinte apaga a sobra e instala
+        self.assertEqual(receipt['status'], 'instalado_aguardando_reload')
+        self.assertEqual(list(self.backups.glob('*/conferencia')), [])
+
+    def test_second_install_at_the_same_time_stops(self):
+        import fcntl
+        handle = os.open(self.root, os.O_RDONLY)
+        self.addCleanup(os.close, handle)
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        before = tree(self.root)
+        with self.assertRaisesRegex(instalar.InstallError, 'Outra instalação está rodando'):
+            self.install()
+        self.assertEqual(tree(self.root), before)
+        self.assertEqual(list(self.backups.glob('antes-3.7.0-*')), [])
+
+    def test_package_with_a_script_outside_the_list_is_refused(self):
+        before = tree(self.root)
+        with zipfile.ZipFile(self.archive) as package:
+            entries = {name: package.read(name) for name in package.namelist()}
+        variants = {'extra': {**entries, 'scripts/outro.py': b'print(1)\n'},
+                    'sem-conferir': {k: v for k, v in entries.items() if k != 'scripts/conferir_depois_370.py'}}
+        for case, content in variants.items():
+            with self.subTest(case=case):
+                archive = self.tmp / f'{case}.zip'
+                with zipfile.ZipFile(archive, 'w') as output:
+                    for name, data in content.items():
+                        output.writestr(name, data)
+                with self.assertRaisesRegex(instalar.InstallError, 'arquivos inesperados ou faltando'):
+                    instalar.install(archive, self.root, self.backups, out=self.lines.append)
+        self.assertEqual(tree(self.root), before)
+        self.assertEqual(list(self.backups.glob('antes-3.7.0-*')), [])
 
     def test_code_that_is_not_the_360_stops_before_any_change(self):
         (self.root / 'static' / 'display-mode.js').write_text('// mudado à mão\n')
