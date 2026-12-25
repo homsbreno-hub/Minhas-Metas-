@@ -16,7 +16,8 @@ fs.mkdirSync(output,{recursive:true});
 function startServer(){
  const data=fs.mkdtempSync(path.join(os.tmpdir(),'metas-clientes-'));
  const env={...process.env,META_AI_BACKEND:'rules'};delete env.OPENAI_API_KEY;delete env.OPENAI_MODEL;
- const child=spawn('python3',['server.py','--port','0','--data',data,'--agent','rules'],{cwd:root,env,stdio:['ignore','pipe','pipe']});
+ // Relógio fixado no servidor e no navegador (tests/browser/fixed_clock.py): o teste não depende da hora em que roda.
+ const child=spawn('python3',['tests/browser/fixed_clock.py',CLOCK,'--port','0','--data',data,'--agent','rules'],{cwd:root,env,stdio:['ignore','pipe','pipe']});
  return new Promise((resolve,reject)=>{
   let out='',err='';const timer=setTimeout(()=>reject(Error('servidor não subiu: '+err)),20000);
   child.stdout.on('data',chunk=>{out+=chunk;const found=/http:\/\/127\.0\.0\.1:(\d+)/.exec(out);if(found){clearTimeout(timer);resolve({child,data,origin:found[0]});}});
@@ -24,7 +25,11 @@ function startServer(){
  });
 }
 // Horário de São Paulo, como o painel usa.
-const spClock=(date=new Date())=>new Intl.DateTimeFormat('en-GB',{timeZone:'America/Sao_Paulo',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(date);
+// Hora de partida do relógio fixado (São Paulo): BROWSER_CLOCK=2026-12-24T23:50 roda o teste nessa hora; o padrão é o meio da tarde.
+const CLOCK=process.env.BROWSER_CLOCK||'2026-12-24T15:00';
+const clockStart=new Date(CLOCK+':00-03:00');
+// Hora da página no fuso de São Paulo (o relógio do navegador é o fixado, andando a partir de CLOCK).
+const spClock=page=>page.evaluate(()=>new Intl.DateTimeFormat('en-GB',{timeZone:'America/Sao_Paulo',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date()));
 const minutesOf=clock=>Number(clock.slice(0,2))*60+Number(clock.slice(3));
 const plain=text=>text.replace(/\s+/g,' ').trim();
 const visibleWidths=page=>page.evaluate(()=>[...document.querySelectorAll('main,header,nav,dialog[open],dialog[open] input,dialog[open] select,dialog[open] textarea,dialog[open] .choice span,dialog[open] button')]
@@ -73,6 +78,7 @@ async function run(engine,width){
  const server=await startServer();
  const browser=await (engine==='webkit'?webkit:chromium).launch(engine==='webkit'?{headless:true}:{headless:true,channel:'chrome'});
  const context=await browser.newContext({viewport:{width,height:900},isMobile:width<1024,hasTouch:width<1024,reducedMotion:'reduce'});
+ await context.clock.install({time:clockStart});await context.clock.resume();
  const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
  const hosts=new Set();page.on('request',r=>hosts.add(new URL(r.url()).host));
  try{
@@ -83,12 +89,12 @@ async function run(engine,width){
   await addClient(page,{category:'project',name:'Cliente Exemplo',mode:'hourly',amount:'80,00'},'Valor da hora (R$)');
   await addClient(page,{category:'project',name:'Estudio Fixo',mode:'fixed',amount:'1.500,00'},'Valor combinado por entrega (R$)');
   await addClient(page,{category:'freelance',name:'Bar Teste',mode:'hourly',amount:'30,00'},'Valor da hora (R$)');
-  await addClient(page,{category:'freelance',name:'Buffet Teste',mode:'fixed',varies:true},'Valor combinado por turno (R$)');
+  await addClient(page,{category:'freelance',name:'Buffet Teste',mode:'fixed',varies:true},'Valor combinado por trabalho (R$)');
   let places=(await api()).workplaces.filter(p=>!['rt166','aplus'].includes(p.id)).map(p=>[p.name,p.category,p.mode,p.amount_cents]).sort();
   assert.deepEqual(places,[['Bar Teste','freelance','hourly',3000],['Buffet Teste','freelance','fixed',0],['Cliente Exemplo','project','hourly',8000],['Estudio Fixo','project','fixed',150000]]);
   await view(page,'settings');
   const list=plain(await page.locator('#places').innerText());
-  for(const piece of ['Freelance','Projeto','Cliente Exemplo','R$ 80,00/h','R$ 1.500,00/entrega','Valor por turno a combinar'])assert(list.includes(piece),piece);
+  for(const piece of ['Freelance','Projeto','Cliente Exemplo','R$ 80,00/h','R$ 1.500,00/entrega','Valor fixo a combinar'])assert(list.includes(piece),piece);
   assert.equal(await page.locator('#places .client-edit').count(),6);
   assert.deepEqual(await visibleWidths(page),[],'lista de clientes cabe na tela');
   await page.screenshot({path:path.join(output,`${engine}-${width}-clientes.png`),fullPage:false});
@@ -96,13 +102,13 @@ async function run(engine,width){
   // 2. Contador de projeto por hora: escolher o trabalho, ver a forma de pagamento, iniciar e encerrar.
   await view(page,'agenda');await page.locator('#shift-button').click();
   const options=await page.locator('#shift-place option').allInnerTexts();
-  assert.deepEqual(options.map(plain),['Escolha o trabalho','A+ Gastronomia','Bar Teste','Buffet Teste','RT166','Cliente Exemplo']);
+  assert.deepEqual(options.map(plain),['Escolha o trabalho','Bar Teste','RT166','Cliente Exemplo']);  // só clientes por hora: valor fixo não tem turno
   assert.deepEqual(await page.locator('#shift-place optgroup').evaluateAll(groups=>groups.map(g=>g.label)),['Freelance','Projeto por hora']);
   assert.equal(plain(await page.locator('#shift-pay-line').innerText()),'Escolha o trabalho para ver como ele paga.');
   await page.locator('#shift-place').selectOption({label:'Cliente Exemplo'});
   assert.equal(plain(await page.locator('#shift-pay-line').innerText()),'Projeto · Por hora: R$ 80,00/h');
   assert.equal(await page.locator('#fixed-amount-field').isVisible(),false);
-  const now=spClock(),startMinutes=Math.max(0,minutesOf(now)-125),start=String(Math.floor(startMinutes/60)).padStart(2,'0')+':'+String(startMinutes%60).padStart(2,'0');
+  const now=await spClock(page),startMinutes=Math.max(0,minutesOf(now)-125),start=String(Math.floor(startMinutes/60)).padStart(2,'0')+':'+String(startMinutes%60).padStart(2,'0');
   await page.locator('#shift-time').fill(start);
   assert.deepEqual(await visibleWidths(page),[],'contador cabe na tela');
   await page.screenshot({path:path.join(output,`${engine}-${width}-contador.png`)});
@@ -110,7 +116,7 @@ async function run(engine,width){
   await until(page,()=>state.active_shift?.source==='Cliente Exemplo');await settle(page);
   assert.match(plain(await page.locator('#shift-content').innerText()),/Projeto por hora: \dh\d\d × R\$ 80,00\/h/);
   await page.locator('#shift-button').click();
-  const end=spClock();await page.locator('#shift-time').fill(end);await page.locator('#shift-submit').click();
+  const end=await spClock(page);await page.locator('#shift-time').fill(end);await page.locator('#shift-submit').click();
   await until(page,()=>!state.active_shift);await settle(page);
   let state=await api();const minutes=minutesOf(end)-startMinutes;
   const hours=state.ledger.find(r=>r.label.startsWith('Horas de'));
@@ -174,6 +180,44 @@ async function run(engine,width){
    await page.locator('#job-value').fill('520,00');await page.locator('#job-label').fill('Turno com comissão');
   });
   assert.deepEqual([entry.source,entry.amount_cents,entry.income_category,entry.status],['RT166',52000,'freelance','received']);
+
+  // 3b. Issue #45: cliente cadastrado também mostra "Por hora" / "Valor fixo", com a forma do cadastro marcada. Trocar avisa
+  // que muda a forma do cliente dali em diante; o cadastro muda antes do lançamento, que já segue a forma nova.
+  entry=await launch('quick-receive',async()=>{
+   await page.locator('#job-client').selectOption({label:'Bar Teste'});
+   assert.equal(await page.locator('#job-new-client').isVisible(),true,'a escolha aparece para o cliente cadastrado');
+   assert.equal(await page.locator('#job-new-client input[value="hourly"]').isChecked(),true);
+   assert.equal(await page.locator('#job-rate').inputValue(),'30,00','valor da hora do cadastro');
+   assert.equal(plain(await page.locator('#job-client-pay').innerText()),'Por hora: R$ 30,00/h');
+   await page.locator('#job-client').selectOption({label:'Buffet Teste'});
+   assert.equal(await page.locator('#job-new-client input[value="fixed"]').isChecked(),true);
+   assert.equal(await page.locator('#job-rate-field').isVisible(),false);
+   await page.locator('#job-new-client label.choice:has(input[value="hourly"])').click();
+   assert.equal(await page.locator('#job-rate-field').isVisible(),true);
+   assert.match(plain(await page.locator('#job-client-pay').innerText()),/Isso muda a forma de pagamento de Buffet Teste daqui em diante: este lançamento e os próximos seguem a nova forma\. Lançamentos antigos não mudam\./);
+   await page.locator('#job-rate').fill('35,00');await page.locator('#job-hours').fill('2');
+   assert.equal(plain(await page.locator('#job-hours-preview').innerText()),'2h00 × R$ 35,00 = R$ 70,00');
+   await page.screenshot({path:path.join(output,`${engine}-${width}-troca-forma.png`)});
+   await page.locator('#job-label').fill('Evento por hora');
+  });
+  assert.deepEqual([entry.source,entry.amount_cents,entry.income_category],['Buffet Teste',7000,'freelance']);
+  assert.deepEqual((await api()).workplaces.filter(p=>p.name==='Buffet Teste').map(p=>[p.mode,p.amount_cents]),[['hourly',3500]]);
+  // "Agendar freelance" pergunta a forma também: por hora pede o valor da hora e esconde o valor fechado.
+  await page.locator('#quick-add').click();await page.locator('#quick-schedule').click();
+  assert.equal(await page.locator('#schedule-dialog').isVisible(),true);
+  assert.equal(await page.locator('#agenda-pay').isVisible(),false,'sem cliente, sem pergunta');
+  await page.locator('#agenda-place').selectOption({label:'Bar Teste'});
+  assert.equal(await page.locator('#agenda-pay input[value="hourly"]').isChecked(),true);
+  assert.equal(await page.locator('#agenda-rate').inputValue(),'30,00');
+  assert.equal(await page.locator('#agenda-amount-field').isVisible(),false);
+  await page.locator('#agenda-pay label.choice:has(input[value="fixed"])').click();
+  assert.equal(await page.locator('#agenda-rate-field').isVisible(),false);
+  assert.equal(await page.locator('#agenda-amount-field').isVisible(),true);
+  assert.match(plain(await page.locator('#agenda-pay-note').innerText()),/^Isso muda a forma de pagamento de Bar Teste daqui em diante/);
+  assert.deepEqual(await visibleWidths(page),[],'agendamento cabe na tela');
+  await page.screenshot({path:path.join(output,`${engine}-${width}-agendar.png`)});
+  await page.locator('#schedule-dialog .close-dialog').click();
+  assert.deepEqual((await api()).workplaces.filter(p=>p.name==='Bar Teste').map(p=>[p.mode,p.amount_cents]),[['hourly',3000]],'fechar sem salvar não muda o cadastro');
 
   // 4. Alterar a forma de pagamento sem mudar o que já existe.
   state=await api();const before=JSON.stringify(state.ledger);

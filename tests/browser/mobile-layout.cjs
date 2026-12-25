@@ -1130,9 +1130,10 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
   assert.deepEqual(await visibleWidths(page),[],`${label}: assistant fits`);
   await page.locator('#close-assistant').click();
   if(!mobile){
-   // The computer header keeps "Sair" and the layout toggle where they were; of the phone home only the two blocks the computer reuses exist.
+   // The computer header keeps "Sair"; the layout toggle lives at its end, not floating (#59: floating, it covered amounts); of the phone
+   // home only the two blocks the computer reuses exist.
    const place=await page.evaluate(()=>{const exit=[...document.querySelectorAll('.top-actions>button:not([id])')].find(button=>button.textContent.trim()==='Sair'),toggle=document.querySelector('#display-mode-toggle');return {exit:!!exit&&__qa.visible(exit),toggle:toggle.parentElement.className+'|'+getComputedStyle(toggle).position,chat:document.querySelector('#open-assistant').textContent+'|'+(document.querySelector('#open-assistant').getAttribute('aria-label')||''),extra:[...document.querySelectorAll('[id^="mobile-"],[class*="mobile-home-fold"],[class*="mobile-month"],.mobile-goal-details')].map(e=>e.id||e.className).join(' ')};});
-   check(place.exit&&place.toggle==='topbar|fixed'&&place.chat==='IA sob consulta|'&&place.extra==='mobile-due mobile-due-title mobile-upcoming mobile-upcoming-title',`${label}: the computer header must be untouched and only the computer home blocks must exist (${JSON.stringify(place)})`);
+   check(place.exit&&place.toggle==='topbar|static'&&place.chat==='IA sob consulta|'&&place.extra==='mobile-due mobile-due-title mobile-upcoming mobile-upcoming-title',`${label}: the computer header must be untouched and only the computer home blocks must exist (${JSON.stringify(place)})`);
    // Issue #30: "Sair" asks first on the computer too.
    await askChecks(page,check,`${label} "Sair"`,page.locator('.top-actions>button:not([id])',{hasText:'Sair'}),()=>held.exit,EXIT_COPY);
    check(await page.locator('html').getAttribute('data-display-mode')==='desktop',`${label}: the confirmation of "Sair" must leave the computer layout as it was`);
@@ -1177,6 +1178,7 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
     assert.equal(await page.locator('#assistant-panel').isVisible(),false,`${engine} ${width}: chat stays closed on the first access of the day`);
     assert.equal(await page.locator('#opening-teaser').innerText(),'Bom dia, Pessoa de teste!');
     assert(await page.locator('#opening-teaser').evaluate(e=>{const r=e.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth+1&&r.top>=0&&r.bottom<=innerHeight+1;}),`${engine} ${width}: day teaser fits the viewport`);
+    assert(await page.locator('#opening-teaser').evaluate(e=>e.getBoundingClientRect().height>=44),`${engine} ${width}: the day teaser must be a 44 px touch target (#59)`);
     // With the one-line header the "Chat" button sits on the right: the teaser hangs right under it and covers neither the header
     // controls, the amounts of the hero, the navigation bar nor the "+"; each of them still answers a tap while the teaser is shown.
     const teaser=await page.evaluate(()=>{

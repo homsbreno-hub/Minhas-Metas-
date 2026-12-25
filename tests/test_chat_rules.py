@@ -7,7 +7,17 @@ import re
 import unittest
 
 import chat_rules
-from chat_rules import interpret
+
+
+def interpret(text, state, draft=None, *args, **kwargs):
+    """chat_rules.interpret com a pergunta "Esse recebimento é do trabalho de DD/MM?" respondida "Não, é outro". Ela vale para o recebimento
+    sem o dia do trabalho de um cliente com um único dia de trabalho em aberto, com ou sem a data do recebimento (decisão 8 e bateria 3
+    do PR #47). Estes testes tratam do texto do recebimento; a pergunta tem os próprios testes (test_conta_do_trabalho e
+    test_bateria3_pr47)."""
+    result = chat_rules.interpret(text, state, draft, *args, **kwargs)
+    if (result.get('draft') or {}).get('intent') == 'receipt_job':
+        return chat_rules.interpret('não', state, result['draft'])
+    return result
 
 TODAY = '2026-12-23'
 
@@ -43,6 +53,14 @@ def make_state():
             'mapped_cents': 527000, 'gap_cents': 2473000, 'cash_gap_cents': 2501000, 'monthly_received_cents': 57000,
             'monthly_pending_cents': 28000, 'monthly_gap_cents': 215000, 'monthly_target_cents': 300000, 'ledger': ledger,
             'active_shift': None, 'messages': [], 'monthly_goals': {'2026-12': 300000}}
+
+
+def other_job(result, state=None):
+    """Recebimento sem data de um cliente com um único trabalho em aberto: o chat pergunta se é desse trabalho (bateria 2 do PR #47).
+    Estes testes tratam do texto do recebimento, não dessa pergunta: respondem "Não, é outro" e seguem com o cartão."""
+    if (result.get('draft') or {}).get('intent') == 'receipt_job':
+        return interpret('não', state or make_state(), result['draft'])
+    return result
 
 
 def with_shift(state, divisor=33):
@@ -209,11 +227,11 @@ CASES = [
     (125, 'o evento alfa tem 300 convidados sabado', 'unknown', None, None),
     # M. Turno e comandas
     (126, 'entrei 18h10', 'shift_start', None, None),  # sem o trabalho dito, o chat pergunta qual (issue #34)
-    (127, 'cheguei no bar exemplo 18h', 'shift_start', {'kind': 'start', 'date': TODAY, 'start_time': '18:00', 'workplace_id': 'bar-exemplo'}, None),
+    (127, 'cheguei no bar exemplo 18h', 'shift_start', None, None),  # Bar Exemplo é de valor fixo: sem turno (regra do dono)
     (128, 'começando o turno agora', 'shift_start', None, None),
     (129, 'sai 02h30', 'shift_close', {'kind': 'close', 'date': TODAY, 'end_time': '02:30'}, None),
     (130, 'encerrei o turno', 'shift_close', None, None),
-    (131, 'entrei as 19:00 no bar exemplo e sai 01:15', 'shift_start', {'kind': 'start', 'date': TODAY, 'start_time': '19:00', 'workplace_id': 'bar-exemplo'}, None),
+    (131, 'entrei as 19:00 no bar exemplo e sai 01:15', 'shift_start', None, None),  # valor fixo: sem turno
     (132, 'comanda 152', 'tickets', None, None),
     (133, 'comandas 101, 102 e 110', 'tickets', None, None),
     (134, 'fechei a comanda 87 de 240', 'tickets', None, None),
@@ -323,7 +341,7 @@ class ReceivedTest(unittest.TestCase):
                 result = run(text)
                 self.assertEqual(result['proposal']['date'], TODAY)
                 self.assertIn('Considerei a data de hoje (23/12)', result['reply'])
-        completed = talk('recebi 200', 'evento alfa')
+        completed = other_job(talk('recebi 200', 'evento alfa'))
         self.assertEqual(completed['proposal']['date'], TODAY)
         self.assertIn('Considerei a data de hoje', completed['reply'])
 
@@ -390,7 +408,7 @@ class ReceivedTest(unittest.TestCase):
                  ('recebi 180 do bar exemplo por 2 turnos', '180.00'), ('dia 20 recebi 180 reais do bar exemplo', '180.00')]
         for text, amount in table:
             with self.subTest(text=text):
-                self.assertEqual(run(text)['proposal']['amounts'], [amount])
+                self.assertEqual(other_job(run(text))['proposal']['amounts'], [amount])
         for text in ('recebi 0 do bar exemplo', 'recebi 99999999999 do bar exemplo'):
             with self.subTest(text=text):
                 self.assertIsNone(run(text)['proposal'])
@@ -487,7 +505,7 @@ class DraftTest(unittest.TestCase):
                 self.assertEqual((result['proposal']['kind'], result['proposal']['amounts'], result['proposal']['date']), ('payment', ['200.00'], '2026-12-22'))
 
     def test_two_fields_at_once_and_corrections(self):
-        both = talk('recebi 200', 'foi 180, no evento alfa')
+        both = other_job(talk('recebi 200', 'foi 180, no evento alfa'))
         self.assertEqual((both['proposal']['source'], both['proposal']['amounts']), ('Evento Alfa', ['180.00']))
         fixed = talk('recebi do bar exemplo ontem', 'nao, era 260')
         self.assertEqual((fixed['proposal']['kind'], fixed['proposal']['amounts']), ('payment', ['260.00']))
@@ -587,11 +605,12 @@ class DraftTest(unittest.TestCase):
         second = interpret('Bar Exemplo', make_state(), first['draft'])
         self.assertIn('Você já recebeu, vai receber depois ou é um trabalho agendado?', second['reply'])
         self.assertEqual([o['label'] for o in second['options']], ['Já recebi', 'Vou receber depois', 'É um trabalho agendado'])
-        done = interpret('ja recebi', make_state(), second['draft'])
+        done = other_job(interpret('ja recebi', make_state(), second['draft']))
         self.assertEqual((done['proposal']['kind'], done['proposal']['amounts'], done['proposal']['source']), ('payment', ['200.00'], 'Bar Exemplo'))
         self.assertNotIn('guided', done['proposal'])
         # Cada botão vale como a resposta digitada: recebido fecha o cartão; os outros dois seguem para a pergunta da data.
         received, later, planned = (interpret(option['value'], make_state(), second['draft']) for option in second['options'])
+        received = other_job(received)
         self.assertEqual(received['proposal']['kind'], 'payment')
         self.assertEqual((later['proposal'], later['draft']['intent']), (None, 'pending'))
         self.assertEqual((planned['proposal'], planned['draft']['intent']), (None, 'scheduled'))
@@ -877,7 +896,9 @@ class ShiftAndTicketsTest(unittest.TestCase):
     def test_shift_needs_a_written_time(self):
         self.assertIn('Que horas você entrou?', run('começando o turno agora')['reply'])
         self.assertIn('Que horas você saiu?', run('encerrei o turno')['reply'])
-        both = run('entrei as 19:00 no Bar Exemplo e sai 01:15')
+        hourly = make_state()
+        hourly['workplaces'][0].update(mode='hourly', amount_cents=3000)
+        both = run('entrei as 19:00 no Bar Exemplo e sai 01:15', hourly)
         self.assertIn('Depois de confirmar, envie a saída.', both['reply'])
 
     def test_start_without_the_job_asks_which_one_instead_of_assuming_a_place(self):
@@ -887,15 +908,18 @@ class ShiftAndTicketsTest(unittest.TestCase):
         asked = run('entrei 18h10', state)
         self.assertEqual((asked['intent'], asked['proposal']), ('shift_start', None))
         self.assertEqual(asked['reply'], 'Em qual trabalho você entrou às 18:10? Toque no cliente ou escreva o nome.')
-        # Freelance (qualquer forma) e projeto por hora usam o contador; projeto de valor fixo não aparece.
-        self.assertEqual(asked['options'], [{'label': 'Bar Exemplo', 'value': 'entrei 18:10 em Bar Exemplo'},
-                                            {'label': 'Cliente Exemplo', 'value': 'entrei 18:10 em Cliente Exemplo'}])
+        # Só cliente por hora usa o contador (issue #45): o Bar Exemplo (valor fixo) e o projeto de valor fixo não aparecem.
+        self.assertEqual(asked['options'], [{'label': 'Cliente Exemplo', 'value': 'entrei 18:10 em Cliente Exemplo'}])
         self.assertEqual((asked['draft']['intent'], asked['draft']['time']), ('shift_pick', '18:10'))
-        for answer, place in (('Cliente Exemplo', 'proj-hora'), ('bar exemplo', 'bar-exemplo'), (asked['options'][1]['value'], 'proj-hora')):
+        for answer, place in (('Cliente Exemplo', 'proj-hora'), (asked['options'][0]['value'], 'proj-hora')):
             with self.subTest(answer=answer):
                 picked = run(answer, state, asked['draft'])
                 self.assertEqual((picked['intent'], picked['proposal'], picked['draft']),
                                  ('shift_start', {'kind': 'start', 'date': TODAY, 'start_time': '18:10', 'workplace_id': place}, None))
+        # O nome de um cliente de valor fixo, digitado na resposta ou na frase, não abre turno (achado da revisão do PR #47).
+        for typed in (run('bar exemplo', state, asked['draft']), run('entrei 18h10 no bar exemplo', state)):
+            self.assertEqual((typed['proposal'], typed['reply']), (None, 'Bar Exemplo é de valor fixo: trabalho de valor fixo não tem turno e fica aguardando o '
+                                                                         'recebimento. Para lançar o valor, toque em “Fazer um registro”.'))
         fixed = run('Estudio Fixo', state, asked['draft'])
         self.assertEqual((fixed['proposal'], fixed['reply'].split(':')[0]), (None, 'Estudio Fixo é projeto de valor fixo'))
         self.assertIsNone(run('entrei 9h no estudio fixo', state)['proposal'])
@@ -922,18 +946,22 @@ START = 'fazer um registro'
 INCOME_BUTTONS = ['Salário', 'Projeto', 'Freelance']
 SITUATION_BUTTONS = ['Já recebi', 'Trabalho feito, vão me pagar', 'Trabalho futuro combinado']
 # Uma conversa do passo a passo parada em cada etapa (o rascunho devolvido é o da etapa indicada).
+# Issue #45: depois do cliente, o passo a passo sempre pergunta "Valor fixo ou por hora?". O Restaurante Delta tem histórico e não tem
+# cadastro: a resposta (valor fixo, varia) cadastra o cliente junto com o lançamento.
+DELTA = ('Restaurante Delta', 'Valor fixo por trabalho', 'Varia a cada trabalho')
+DELTA_PLACE = {'new_workplace': {'mode': 'fixed', 'amount': '0.00'}}
 GUIDED_PATHS = {
     'category': (START,),
     'source': (START, 'Freelance'),
     'source_name': (START, 'Freelance', 'Outra empresa'),
     'mode': (START, 'Freelance', 'Outra empresa', 'Cantina Fictícia'),
     'rate': (START, 'Freelance', 'Outra empresa', 'Cantina Fictícia', 'Por hora'),
-    'situation': (START, 'Freelance', 'Restaurante Delta'),
-    'amount': (START, 'Freelance', 'Restaurante Delta', 'Trabalho feito, vão me pagar'),
-    'work_date': (START, 'Freelance', 'Restaurante Delta', 'Trabalho feito, vão me pagar', '250'),
-    'work_date_typed': (START, 'Freelance', 'Restaurante Delta', 'Trabalho feito, vão me pagar', '250', 'Outra data'),
-    'date': (START, 'Freelance', 'Restaurante Delta', 'Trabalho feito, vão me pagar', '250', 'Ontem'),
-    'label': (START, 'Freelance', 'Restaurante Delta', 'Trabalho feito, vão me pagar', '250', 'Ontem', 'Amanhã'),
+    'situation': (START, 'Freelance', *DELTA),
+    'amount': (START, 'Freelance', *DELTA, 'Trabalho feito, vão me pagar'),
+    'work_date': (START, 'Freelance', *DELTA, 'Trabalho feito, vão me pagar', '250'),
+    'work_date_typed': (START, 'Freelance', *DELTA, 'Trabalho feito, vão me pagar', '250', 'Outra data'),
+    'date': (START, 'Freelance', *DELTA, 'Trabalho feito, vão me pagar', '250', 'Ontem'),
+    'label': (START, 'Freelance', *DELTA, 'Trabalho feito, vão me pagar', '250', 'Ontem', 'Amanhã'),
 }
 
 
@@ -1010,11 +1038,11 @@ class GuidedFlowTest(unittest.TestCase):
         asked = talk(START, 'Projeto', state=state)
         self.assertEqual(labels(asked), ['Agencia Sigma', 'Cliente Exemplo', 'Estudio Fixo', 'Outra empresa'])
         self.assertNotIn('Cliente Exemplo', labels(talk(START, 'Freelance', state=state)), 'cliente de projeto não aparece em freelance')
-        hourly = talk(START, 'Projeto', 'Cliente Exemplo', 'Trabalho feito, vão me pagar', state=state)
+        hourly = talk(START, 'Projeto', 'Cliente Exemplo', 'Por hora', 'R$ 80,00', 'Trabalho feito, vão me pagar', state=state)
         self.assertEqual((hourly['draft']['registered'], hourly['reply']), (True, 'Quantas horas, a R$ 80,00 por hora? Escreva como 3:30 ou 3,5, ou o valor com R$.'))
-        done = talk(START, 'Projeto', 'Cliente Exemplo', 'Trabalho feito, vão me pagar', '2', 'Amanhã', 'Sem descrição', state=state)
+        done = talk(START, 'Projeto', 'Cliente Exemplo', 'Por hora', 'R$ 80,00', 'Trabalho feito, vão me pagar', '2', 'Amanhã', 'Sem descrição', state=state)
         self.assertEqual((done['proposal']['amounts'], done['proposal']['hours'], 'new_workplace' in done['proposal']), (['160.00'], '2:00', False))
-        fixed = talk(START, 'Projeto', 'Estudio Fixo', 'Trabalho feito, vão me pagar', state=state)
+        fixed = talk(START, 'Projeto', 'Estudio Fixo', 'Valor fixo por entrega', 'Trabalho feito, vão me pagar', state=state)
         self.assertEqual((fixed['reply'], labels(fixed)), ('Qual o valor a receber?', ['R$ 1.500,00']))
         # Um tipo por nome: o cadastro de freelance não vira cliente de projeto.
         other = talk(START, 'Projeto', 'Outra empresa', 'Bar Exemplo', state=state)
@@ -1035,8 +1063,13 @@ class GuidedFlowTest(unittest.TestCase):
                     self.assertEqual((picked['reply'], labels(picked)), ('“Agencia Sigma” ainda não tem forma de pagamento cadastrada: cadastro junto com o lançamento. '
                                                                          'Paga por hora ou valor fixo por entrega?', ['Por hora', 'Valor fixo por entrega']))
                     continue
-                self.assertEqual((picked['draft']['source'], picked['draft']['known'], picked['draft']['step']), (names[0], True, 'situation'))
-                self.assertEqual((picked['reply'], labels(picked)), ('Qual a situação desse valor?', SITUATION_BUTTONS))
+                if answer == 'Salário':  # salário não tem forma de pagamento
+                    self.assertEqual((picked['draft']['source'], picked['draft']['known'], picked['draft']['step'], picked['reply']), (names[0], True, 'situation', 'Qual a situação desse valor?'))
+                    continue
+                # Issue #45: depois do cliente, sempre "Valor fixo ou por hora?", com a forma do cadastro primeiro.
+                self.assertEqual((picked['draft']['source'], picked['draft']['known'], picked['draft']['step']), (names[0], True, 'mode'))
+                self.assertEqual((picked['reply'], labels(picked)), ('Valor fixo ou por hora? No cadastro de Bar Exemplo: valor fixo. Escolher a outra forma muda o cadastro daqui em diante.',
+                                                                     ['Valor fixo por trabalho', 'Por hora']))
         # As empresas são as da própria conta: outro cadastro e outro histórico dão outros botões; cancelado não conta.
         other = make_state()
         other['workplaces'] = [{'id': 'w1', 'name': 'Quiosque Fictício', 'mode': 'hourly', 'amount_cents': 2000, 'commission_divisor': None}]
@@ -1057,7 +1090,7 @@ class GuidedFlowTest(unittest.TestCase):
         for answer in ('evento alfa', 'alfa', 'Evento Alfa.'):
             with self.subTest(answer=answer):
                 known = talk(START, 'Freelance', answer)
-                self.assertEqual((known['draft']['source'], known['draft']['known'], known['draft']['step']), ('Evento Alfa', True, 'situation'))
+                self.assertEqual((known['draft']['source'], known['draft']['known'], known['draft']['step']), ('Evento Alfa', True, 'mode'))
         asked = talk(*GUIDED_PATHS['source_name'])
         self.assertEqual((asked['reply'], asked['options'], asked['draft']['step']), ('Qual o nome da empresa?', [], 'source'))
         for answer in ('hoje', 'Bar', '250', 'sim'):
@@ -1093,7 +1126,7 @@ class GuidedFlowTest(unittest.TestCase):
         self.assertNotIn('new_workplace', done['proposal'])
         # Empresa já conhecida, mesmo digitada em "Outra empresa", não é tratada como nova.
         known = talk(START, 'Freelance', 'Outra empresa', 'bar exemplo')
-        self.assertEqual((known['draft']['known'], known['draft']['step']), (True, 'situation'))
+        self.assertEqual((known['draft']['known'], known['draft']['registered'], known['draft']['step']), (True, True, 'mode'))
 
     def test_step_3_situation_decides_which_dates_are_asked(self):
         expected = {
@@ -1107,7 +1140,8 @@ class GuidedFlowTest(unittest.TestCase):
         }
         for (income, company, button), (situation, amount_question, dates) in expected.items():
             with self.subTest(income=income, button=SITUATION_BUTTONS[button]):
-                terms = ('Valor fixo por entrega', 'Varia a cada entrega') if income == 'Projeto' else ()  # projeto sem cadastro diz como paga
+                # Projeto e freelance sem cadastro dizem como pagam (issue #34 e #45); salário não tem forma de pagamento.
+                terms = {'Projeto': ('Valor fixo por entrega', 'Varia a cada entrega'), 'Freelance': ('Valor fixo por trabalho', 'Varia a cada trabalho')}.get(income, ())
                 result = talk(START, income, company, *terms, SITUATION_BUTTONS[button])
                 self.assertEqual((result['draft']['situation'], result['reply'], result['draft']['step']), (situation, amount_question, 'amount'))
                 state, draft = make_state(), interpret('300', make_state(), result['draft'])
@@ -1137,15 +1171,15 @@ class GuidedFlowTest(unittest.TestCase):
         # Local de valor fixo: o valor combinado vira um botão (do cadastro ou da resposta desta conversa).
         fixed = make_state()
         fixed['workplaces'][0]['amount_cents'] = 15000
-        usual = talk(START, 'Freelance', 'Bar Exemplo', 'Já recebi', state=fixed)
+        usual = talk(START, 'Freelance', 'Bar Exemplo', 'Valor fixo por trabalho', 'Já recebi', state=fixed)
         self.assertEqual(usual['options'], [{'label': 'R$ 150,00', 'value': 'R$ 150,00'}])
         self.assertEqual(interpret(usual['options'][0]['value'], fixed, usual['draft'])['draft']['amount'], '150.00')
-        self.assertEqual(talk(START, 'Freelance', 'Bar Exemplo', 'Já recebi')['options'], [])
+        self.assertEqual(talk(START, 'Freelance', 'Bar Exemplo', 'Valor fixo por trabalho', 'Já recebi')['options'], [])
         told = talk(START, 'Freelance', 'Outra empresa', 'Cantina Fictícia', 'Valor fixo por trabalho', '220', 'Já recebi')
         self.assertEqual(labels(told), ['R$ 220,00'])
 
     def test_step_5_date_shortcuts_other_date_and_limits(self):
-        asked = talk(START, 'Freelance', 'Restaurante Delta', 'Já recebi', '180')
+        asked = talk(START, 'Freelance', *DELTA, 'Já recebi', '180')
         for answer, day in (('Hoje', TODAY), ('Ontem', '2026-12-22'), ('18/12', '2026-12-18'), ('dia 20', '2026-12-20'), ('segunda', '2026-12-21'), ('20', '2026-12-20')):
             with self.subTest(answer=answer):
                 result = interpret(answer, make_state(), asked['draft'])
@@ -1173,7 +1207,7 @@ class GuidedFlowTest(unittest.TestCase):
             with self.subTest(answer=answer):
                 self.assertEqual(interpret(answer, make_state(), forecast['draft'])['draft']['date'], day)
         # Trabalho futuro: o dia do trabalho é de hoje em diante e a previsão pode ser o próprio dia do trabalho.
-        future = talk(START, 'Freelance', 'Restaurante Delta', 'Trabalho futuro combinado', '300')
+        future = talk(START, 'Freelance', *DELTA, 'Trabalho futuro combinado', '300')
         self.assertEqual(interpret('ontem', make_state(), future['draft'])['reply'], 'Trabalho futuro precisa ser de hoje em diante (22/12). Qual o dia do trabalho?')
         booked = interpret('sábado', make_state(), future['draft'])
         self.assertEqual((booked['draft']['work_date'], labels(booked)), ('2026-12-26', ['No dia do trabalho', 'Outra data']))
@@ -1198,23 +1232,23 @@ class GuidedFlowTest(unittest.TestCase):
                 ('Freelance', 'Restaurante Delta', 0): 'Freelance recebido'}
         for (income, company, button), label in auto.items():
             with self.subTest(label=label):
-                terms = ('Valor fixo por entrega', 'Varia a cada entrega') if income == 'Projeto' else ()
+                terms = {'Projeto': ('Valor fixo por entrega', 'Varia a cada entrega'), 'Freelance': ('Valor fixo por trabalho', 'Varia a cada trabalho')}.get(income, ())
                 done = talk(START, income, company, *terms, SITUATION_BUTTONS[button], '300', 'Hoje', 'Sem descrição')
                 self.assertEqual(done['proposal']['label'], label)
 
     def test_the_end_is_one_summary_line_and_a_guided_proposal_for_the_card(self):
         table = [
-            ((START, 'Freelance', 'Restaurante Delta', 'Já recebi', '180', 'Ontem', 'Sem descrição'),
+            ((START, 'Freelance', *DELTA, 'Já recebi', '180', 'Ontem', 'Sem descrição'),
              {'kind': 'payment', 'source': 'Restaurante Delta', 'amounts': ['180.00'], 'income_category': 'freelance', 'date': '2026-12-22', 'label': 'Freelance recebido',
-              'guided': True}, 'Resumo: Freelance recebido · Restaurante Delta · R$ 180,00 · em 22/12.'),
-            ((START, 'Freelance', 'Restaurante Delta', 'Trabalho feito, vão me pagar', '250', 'Outra data', '20/12', 'Outra data', '05/01', 'Sem descrição'),
+              'guided': True, **DELTA_PLACE}, 'Resumo: Freelance recebido · Restaurante Delta · R$ 180,00 · em 22/12 · local novo: valor a combinar.'),
+            ((START, 'Freelance', *DELTA, 'Trabalho feito, vão me pagar', '250', 'Outra data', '20/12', 'Outra data', '05/01', 'Sem descrição'),
              {'kind': 'pending', 'source': 'Restaurante Delta', 'amounts': ['250.00'], 'income_category': 'freelance', 'date': '2027-01-05', 'work_date': '2026-12-20',
-              'label': 'Freelance a receber', 'guided': True},
-             'Resumo: Freelance a receber · Restaurante Delta · R$ 250,00 · trabalho em 20/12 · pagamento previsto para 05/01/2027.'),
-            ((START, 'Freelance', 'Restaurante Delta', 'Trabalho futuro combinado', '300', 'Amanhã', 'No dia do trabalho', 'reveillon'),
+              'label': 'Freelance a receber', 'guided': True, **DELTA_PLACE},
+             'Resumo: Freelance a receber · Restaurante Delta · R$ 250,00 · trabalho em 20/12 · pagamento previsto para 05/01/2027 · local novo: valor a combinar.'),
+            ((START, 'Freelance', *DELTA, 'Trabalho futuro combinado', '300', 'Amanhã', 'No dia do trabalho', 'reveillon'),
              {'kind': 'scheduled', 'source': 'Restaurante Delta', 'amounts': ['300.00'], 'income_category': 'freelance', 'date': '2026-12-24', 'work_date': '2026-12-24',
-              'label': 'reveillon', 'guided': True},
-             'Resumo: Freelance agendado · Restaurante Delta · R$ 300,00 · trabalho em 24/12 · pagamento previsto para 24/12 · “reveillon”.'),
+              'label': 'reveillon', 'guided': True, **DELTA_PLACE},
+             'Resumo: Freelance agendado · Restaurante Delta · R$ 300,00 · trabalho em 24/12 · pagamento previsto para 24/12 · local novo: valor a combinar · “reveillon”.'),
             ((START, 'Salário', 'Empresa Beta', 'Trabalho futuro combinado', '2.800,00', 'Outra data', '05/01', 'Sem descrição'),
              {'kind': 'scheduled', 'source': 'Empresa Beta', 'amounts': ['2800.00'], 'income_category': 'salary', 'date': '2027-01-05', 'label': 'Salário programado',
               'guided': True}, 'Resumo: Salário programado · Empresa Beta · R$ 2.800,00 · pagamento previsto para 05/01/2027.'),
@@ -1237,20 +1271,22 @@ class GuidedFlowTest(unittest.TestCase):
                 self.assertIsNone(talk(*path)['proposal'])
 
     def test_received_value_that_was_already_expected_settles_that_entry_and_duplicates_are_refused(self):
-        settled = talk(START, 'Freelance', 'Bar Exemplo', 'Já recebi', '250', 'Hoje', 'Sem descrição')
+        settled = talk(START, 'Freelance', 'Bar Exemplo', 'Valor fixo por trabalho', 'Já recebi', '250', 'Hoje', 'Sem descrição')
         self.assertEqual(settled['proposal'], {'kind': 'receive', 'entry_id': 'e-bar-250', 'date': TODAY, 'guided': True})
         self.assertEqual(settled['reply'], 'Resumo: recebimento de R$ 250,00 de Bar Exemplo em 23/12, quitando o valor que já estava a receber.')
-        twin = talk(START, 'Freelance', 'Evento Alfa', 'Trabalho futuro combinado', '280', '25/12', 'No dia do trabalho', 'Sem descrição')
-        self.assertEqual((twin['proposal'], twin['draft']), (None, None))
-        self.assertIn('Esse trabalho já está agendado', twin['reply'])
-        repeated = talk(START, 'Freelance', 'Bar Exemplo', 'Já recebi', '180', '18/12', 'Sem descrição')
+        # Já há trabalho do mesmo cliente e dia: o chat não decide sozinho (issue #58). O cartão segue com o aviso, e a confirmação
+        # pergunta "É o mesmo trabalho?"; "Não" registra outro.
+        twin = talk(START, 'Freelance', 'Evento Alfa', 'Valor fixo por trabalho', 'Varia a cada trabalho', 'Trabalho futuro combinado', '280', '25/12', 'No dia do trabalho', 'Sem descrição')
+        self.assertEqual((twin['proposal']['kind'], twin['proposal']['work_date'], twin['draft']), ('scheduled', '2026-12-25', None))
+        self.assertIn('Já existe R$ 280,00 de Evento Alfa (programado) para o trabalho de 25/12. Ao confirmar, o painel pergunta se é o mesmo trabalho; “Não” registra outro.', twin['reply'])
+        repeated = talk(START, 'Freelance', 'Bar Exemplo', 'Valor fixo por trabalho', 'Já recebi', '180', '18/12', 'Sem descrição')
         self.assertEqual(repeated['reply'], 'Resumo: Freelance recebido · Bar Exemplo · R$ 180,00 · em 18/12.\n'
                                             'Atenção: há R$ 250,00 a receber de Bar Exemplo com trabalho em 13/12. Se este recebimento for desse trabalho, '
                                             'descarte este cartão e escreva “recebi R$ 180,00 de Bar Exemplo pelo freela do dia 13/12”.\n'
                                             'Atenção: já existe um recebimento igual em 18/12. Confirme só se for outro pagamento.')
         state = make_state()
         state['pending_proposals'] = [{'id': 'p1', 'kind': 'payment', 'source': 'Restaurante Delta', 'amounts': ['180.00'], 'date': '2026-12-22', 'status': 'pending'}]
-        again = talk(START, 'Freelance', 'Restaurante Delta', 'Já recebi', '180', 'Ontem', 'Sem descrição', state=state)
+        again = talk(START, 'Freelance', *DELTA, 'Já recebi', '180', 'Ontem', 'Sem descrição', state=state)
         self.assertEqual(again['proposal'], None)
         self.assertIn('Já existe um cartão aberto', again['reply'])
 
@@ -1325,8 +1361,8 @@ class GuidedFlowTest(unittest.TestCase):
 class GuidedReviewTest(unittest.TestCase):
     """Correções da revisão do passo a passo: o texto livre continua funcionando com um registro aberto e nenhum dado é trocado em silêncio."""
 
-    STEPS = {**GUIDED_PATHS, 'received_amount': (START, 'Freelance', 'Bar Exemplo', 'Já recebi'), 'received_date': (START, 'Freelance', 'Bar Exemplo', 'Já recebi', '100'),
-             'received_label': (START, 'Freelance', 'Bar Exemplo', 'Já recebi', '100', 'Ontem')}
+    STEPS = {**GUIDED_PATHS, 'received_amount': (START, 'Freelance', 'Bar Exemplo', 'Valor fixo por trabalho', 'Já recebi'), 'received_date': (START, 'Freelance', 'Bar Exemplo', 'Valor fixo por trabalho', 'Já recebi', '100'),
+             'received_label': (START, 'Freelance', 'Bar Exemplo', 'Valor fixo por trabalho', 'Já recebi', '100', 'Ontem')}
 
     def card_state(self, proposal, later=()):
         """Retrato em que o resumo do passo a passo, com o cartão ainda pendente, é a última resposta do chat."""
@@ -1341,14 +1377,16 @@ class GuidedReviewTest(unittest.TestCase):
     def test_a_full_launch_written_out_leaves_the_step_by_step_and_says_so(self):
         for name, path in self.STEPS.items():
             with self.subTest(step=name):
-                result = interpret('recebi 180 do Evento Alfa ontem', make_state(), talk(*path)['draft'])
+                # Sem o dia do trabalho, com um único trabalho em aberto da empresa (o agendado de 25/12), o chat pergunta se é dele
+                # (bateria 3 do PR #47: também com a data do recebimento dita); "Não, é outro" segue como outro recebimento.
+                asked = chat_rules.interpret('recebi 180 do Evento Alfa ontem', make_state(), talk(*path)['draft'])
+                self.assertEqual(asked['reply'], 'Deixei de lado o registro anterior, que estava incompleto.\n'
+                                                 'Esse recebimento de R$ 180,00 é do trabalho de 25/12 (R$ 280,00 programados de Evento Alfa)?')
+                result = chat_rules.interpret('não', make_state(), asked['draft'])
                 self.assertEqual((result['intent'], result['draft']), ('register_received', None))
                 self.assertEqual(result['proposal'], {'kind': 'payment', 'source': 'Evento Alfa', 'amounts': ['180.00'], 'income_category': 'freelance', 'date': '2026-12-22',
                                                       'label': 'Recebimento informado no chat'})
-                # Sem o dia do trabalho, o agendado de outro valor da mesma empresa vira aviso: pode ser o mesmo trabalho pago antes.
-                self.assertEqual(result['reply'], 'Deixei de lado o registro anterior, que estava incompleto.\nConfira esse novo recebimento antes de atualizar as metas.\n'
-                                                  'Atenção: há R$ 280,00 agendado de Evento Alfa com trabalho em 25/12. Se este recebimento for desse trabalho, '
-                                                  'descarte este cartão e escreva “recebi R$ 180,00 de Evento Alfa pelo freela do dia 25/12”.')
+                self.assertEqual(result['reply'], 'Confira esse novo recebimento antes de atualizar as metas.')
         # Outra empresa, ou outra situação dita com verbo claro e dois dados, também é outro lançamento.
         other = interpret('agendar 300 do Buffet Gama para 10/01', make_state(), talk(*self.STEPS['received_date'])['draft'])
         self.assertEqual((other['proposal']['kind'], other['proposal']['source'], other['proposal']['amounts']), ('scheduled', 'Buffet Gama', ['300.00']))
@@ -1375,18 +1413,23 @@ class GuidedReviewTest(unittest.TestCase):
         self.assertEqual((worked['draft']['situation'], worked['draft']['step'], worked['draft']['source']), ('pending', 'amount', 'Restaurante Delta'))
 
     def test_shift_and_tickets_keep_working_with_a_step_open_and_the_record_continues(self):
+        def hourly_state():
+            # Só cliente por hora aparece em "Em qual trabalho?" (issue #45): aqui o Bar Exemplo cobra por hora.
+            state = make_state()
+            state['workplaces'][0].update(mode='hourly', amount_cents=3000)
+            return state
         for name, path in self.STEPS.items():
             before = talk(*path)
             with self.subTest(step=name):
                 # Sem o trabalho dito, a pergunta "Em qual trabalho?" traz os botões dos clientes; o registro continua.
-                asked = interpret('entrei 18h10', make_state(), before['draft'])
+                asked = interpret('entrei 18h10', hourly_state(), before['draft'])
                 self.assertEqual((asked['intent'], asked['proposal']), ('shift_start', None))
                 # O horário fica guardado no rascunho para o nome digitado na resposta seguinte (revisão das skills, 3.5.0).
                 self.assertEqual(asked['draft']['shift_time'], '18:10')
                 self.assertEqual({k: v for k, v in asked['draft'].items() if k not in ('turns', 'shift_time')}, {k: v for k, v in before['draft'].items() if k != 'turns'})
                 self.assertTrue(asked['reply'].startswith('Em qual trabalho você entrou às 18:10? Toque no cliente ou escreva o nome.\nSeu registro continua. '))
                 self.assertEqual(asked['options'], [{'label': 'Bar Exemplo', 'value': 'entrei 18:10 em Bar Exemplo'}])
-                started = interpret(asked['options'][0]['value'], make_state(), before['draft'])
+                started = interpret(asked['options'][0]['value'], hourly_state(), before['draft'])
                 self.assertEqual((started['intent'], started['proposal']), ('shift_start', {'kind': 'start', 'date': TODAY, 'start_time': '18:10', 'workplace_id': 'bar-exemplo'}))
                 self.assertEqual({k: v for k, v in started['draft'].items() if k != 'turns'}, {k: v for k, v in before['draft'].items() if k != 'turns'})
                 self.assertTrue(started['reply'].startswith('Confira o horário de início remunerado do turno.\nSeu registro continua. '))
@@ -1431,7 +1474,7 @@ class GuidedReviewTest(unittest.TestCase):
                     self.assertTrue(new['reply'].startswith(f'“{typed}” é nova: cadastro o local junto com o lançamento'))
                 for answer in ('Bar Exemplo', 'é ela', 'sim'):
                     same = interpret(answer, make_state(), asked['draft'])
-                    self.assertEqual((same['draft']['source'], same['draft']['known'], same['draft']['step'], 'maybe' in same['draft']), ('Bar Exemplo', True, 'situation', False))
+                    self.assertEqual((same['draft']['source'], same['draft']['known'], same['draft']['step'], 'maybe' in same['draft']), ('Bar Exemplo', True, 'mode', False))
                 kept = interpret('quanto falta?', make_state(), asked['draft'])  # uma pergunta no meio não desfaz a dúvida
                 self.assertTrue(kept['reply'].endswith(f'\nSeu registro continua. Já existe “Bar Exemplo” no seu histórico. É ela ou uma empresa nova chamada “{typed}”?'))
                 self.assertEqual(kept['options'], asked['options'])
@@ -1477,7 +1520,7 @@ class GuidedReviewTest(unittest.TestCase):
         self.assertEqual((chosen['draft']['source'], chosen['draft']['known']), ('Outra Empresa', True))
 
     def test_typed_words_about_the_waiting_card_discard_it_or_point_to_its_buttons(self):
-        done = talk(START, 'Freelance', 'Restaurante Delta', 'Já recebi', '100', 'Ontem', 'Sem descrição')
+        done = talk(START, 'Freelance', *DELTA, 'Já recebi', '100', 'Ontem', 'Sem descrição')
         state = self.card_state(done['proposal'])
         for text in ('cancelar', 'Cancelar', 'deixa pra lá', 'esquece', 'desfazer', 'descartar', 'pode cancelar'):
             with self.subTest(text=text):
@@ -1514,16 +1557,16 @@ class GuidedReviewTest(unittest.TestCase):
         # Com um rascunho aberto, "cancelar" encerra o rascunho e não toca no cartão.
         draft = talk(START, 'Freelance')['draft']
         self.assertEqual((interpret('cancelar', state, draft)['intent'], interpret('cancelar', state, draft)['discard']), ('draft_cleared', None))
-        settled = talk(START, 'Freelance', 'Bar Exemplo', 'Já recebi', '250', 'Hoje', 'Sem descrição')  # cartão que quita um valor a receber
+        settled = talk(START, 'Freelance', 'Bar Exemplo', 'Valor fixo por trabalho', 'Já recebi', '250', 'Hoje', 'Sem descrição')  # cartão que quita um valor a receber
         self.assertEqual(interpret('cancelar', self.card_state(settled['proposal']), None)['reply'],
                          'Descartei o registro de R$ 250,00 de Bar Exemplo que esperava confirmação. Nada foi gravado.')
 
     def test_description_typed_for_a_value_that_was_already_expected_is_kept_as_a_note(self):
-        settled = talk(START, 'Freelance', 'Bar Exemplo', 'Já recebi', '250', 'Hoje', 'pix do gerente')
+        settled = talk(START, 'Freelance', 'Bar Exemplo', 'Valor fixo por trabalho', 'Já recebi', '250', 'Hoje', 'pix do gerente')
         self.assertEqual(settled['proposal'], {'kind': 'receive', 'entry_id': 'e-bar-250', 'date': TODAY, 'guided': True, 'notes': 'pix do gerente'})
         self.assertEqual(settled['reply'], 'Resumo: recebimento de R$ 250,00 de Bar Exemplo em 23/12, quitando o valor que já estava a receber. Observação: “pix do gerente”.')
         self.assertEqual(chat_rules.proposal_summary(settled['proposal'], TODAY, {'source': 'Bar Exemplo', 'amount_cents': 25000}), settled['reply'])
-        plain = talk(START, 'Freelance', 'Bar Exemplo', 'Já recebi', '250', 'Hoje', 'Sem descrição')
+        plain = talk(START, 'Freelance', 'Bar Exemplo', 'Valor fixo por trabalho', 'Já recebi', '250', 'Hoje', 'Sem descrição')
         self.assertNotIn('notes', plain['proposal'])
         self.assertLessEqual(len(chat_rules.proposal_summary({**settled['proposal'], 'notes': 'x' * 3000}, TODAY, {'source': 'y' * 100, 'amount_cents': 1})), 400)
 
@@ -1549,10 +1592,10 @@ class GuidedReviewTest(unittest.TestCase):
                                   ('recebi uma parte, o resto vão me pagar', 'pending')):
             with self.subTest(answer=answer):
                 self.assertEqual(talk(*GUIDED_PATHS['situation'], answer)['draft']['situation'], situation)
-        today = talk(START, 'Freelance', 'Restaurante Delta', 'Trabalho futuro combinado', '100', 'hoje', 'No dia do trabalho', 'Sem descrição')
+        today = talk(START, 'Freelance', *DELTA, 'Trabalho futuro combinado', '100', 'hoje', 'No dia do trabalho', 'Sem descrição')
         self.assertEqual(today['proposal'], {'kind': 'scheduled', 'source': 'Restaurante Delta', 'amounts': ['100.00'], 'income_category': 'freelance', 'date': TODAY,
-                                             'work_date': TODAY, 'label': 'Freelance agendado', 'guided': True})
-        self.assertEqual(today['reply'], 'Resumo: Freelance agendado · Restaurante Delta · R$ 100,00 · trabalho em 23/12 · pagamento previsto para 23/12.')
+                                             'work_date': TODAY, 'label': 'Freelance agendado', 'guided': True, **DELTA_PLACE})
+        self.assertEqual(today['reply'], 'Resumo: Freelance agendado · Restaurante Delta · R$ 100,00 · trabalho em 23/12 · pagamento previsto para 23/12 · local novo: valor a combinar.')
         # No texto livre nada muda: trabalho de hoje dito como agendado continua virando "a receber".
         self.assertEqual(run('agendar 300 do Restaurante Delta para hoje')['draft']['intent'], 'pending')
 
@@ -1637,7 +1680,7 @@ class ContractTest(unittest.TestCase):
                   run('agendar 300 da Padaria Zeta para 10/01')['draft'], run('trabalhei sabado e domingo no bar exemplo, 150 cada, pagam sexta')['draft'],
                   run('lança 180 do bar exemplo ontem')['draft'], run('cancela o penultimo lançamento')['draft'], run('cancela o ultimo lancamento')['draft']]
         drafts += [talk(*path)['draft'] for path in GUIDED_PATHS.values()]
-        drafts += [talk(START, 'Freelance', 'Outra empresa', 'Bar Exemplo Centro')['draft'], talk(START, 'Freelance', 'Bar Exemplo', 'Já recebi', '100', 'Ontem')['draft']]
+        drafts += [talk(START, 'Freelance', 'Outra empresa', 'Bar Exemplo Centro')['draft'], talk(START, 'Freelance', 'Bar Exemplo', 'Valor fixo por trabalho', 'Já recebi', '100', 'Ontem')['draft']]
         texts += ['fazer um registro', 'só vim conferir', 'Outra empresa', 'Outra data', 'Sem descrição', 'Por hora', 'Valor fixo por trabalho', 'Varia a cada trabalho',
                   'No dia do trabalho', 'Hoje', 'Amanhã', 'Cantina Fictícia', '1', '3', 'Empresa nova', 'Bar Exemplo Centro', 'cancelar', 'confirmar', 'editar', 'desfazer',
                   'entrei 18h10', 'comanda 12 de 80,00', 'cancela o último lançamento', 'últimos lançamentos'] + SITUATION_BUTTONS + INCOME_BUTTONS
@@ -1651,7 +1694,7 @@ class ContractTest(unittest.TestCase):
             with self.subTest(text=text[:60], draft=(draft or {}).get('asked'), shift=bool(state['active_shift'])):
                 before_state, before_draft = copy.deepcopy(state), copy.deepcopy(draft)
                 result = chat_rules._interpret(text, state, draft)  # sem a rede de segurança: nenhuma exceção pode acontecer
-                self.assertEqual(result, interpret(text, state, draft))
+                self.assertEqual(result, chat_rules.interpret(text, state, draft))
                 self.assertEqual((state, draft), (before_state, before_draft))
                 self.assertEqual(set(result), {'reply', 'proposal', 'draft', 'understood', 'intent', 'options', 'close', 'discard'})
                 self.assertIsNone(result['discard'])  # sem cartão do passo a passo esperando, nada é descartado por mensagem
@@ -1832,7 +1875,7 @@ class ReviewDatesAndAmountsTest(unittest.TestCase):
                  ('recebi 2mil e 50 da empresa beta ontem', '2050.00'), ('recebi 2 mil da empresa beta ontem', '2000.00')]
         for text, amount in table:
             with self.subTest(text=text):
-                self.assertEqual(run(text)['proposal']['amounts'], [amount])
+                self.assertEqual(other_job(run(text))['proposal']['amounts'], [amount])
         doubt = run('recebi 2 mil e 500 de gorjeta do bar exemplo')
         self.assertIsNone(doubt['proposal'])
         self.assertEqual(doubt['draft']['amount_options'], [200000, 50000])
@@ -1884,11 +1927,21 @@ class ReviewIntentTest(unittest.TestCase):
         for text in ('recebi 250 do bar exemplo pelo freela que fiz dia 20/12', 'recebi 250 do bar exemplo hoje, do freela do dia 20',
                      'caiu hoje os 250 do bar exemplo do trabalho de domingo', 'recebi hoje os 250 do freela que trabalhei domingo no bar exemplo'):
             with self.subTest(text=text):
-                self.assertEqual(run(text, state)['proposal'], {'kind': 'receive', 'entry_id': 'e-bar-250', 'date': TODAY})
-        # O a-receber é de outro dia de trabalho: não é o mesmo serviço, então vira um recebimento novo.
-        partial = run('recebi 230 do bar exemplo hoje, do freela do dia 20', state)  # mesmo trabalho, valor diferente do combinado
-        self.assertEqual(partial['proposal'], {'kind': 'receive', 'entry_id': 'e-bar-250', 'date': TODAY, 'amounts': ['230.00']})
-        self.assertIn('Esse trabalho estava lançado com R$ 250,00; o recebimento fica com R$ 230,00.', partial['reply'])
+                # Com o dia do trabalho, o cartão leva o dia e a confirmação pergunta "É o mesmo trabalho?" (issue #58): "Sim" quita o a receber.
+                result = run(text, state)
+                self.assertEqual(result['proposal'], {'kind': 'payment', 'source': 'Bar Exemplo', 'amounts': ['250.00'], 'income_category': 'freelance',
+                                                      'date': TODAY, 'label': 'Recebimento informado no chat', 'work_date': '2026-12-20'})
+                self.assertIn('Já existe R$ 250,00 de Bar Exemplo (a receber) para o trabalho de 20/12. Ao confirmar, o painel pergunta se é o mesmo trabalho; “Não” registra outro.', result['reply'])
+        # Mesmo trabalho com valor diferente: o mesmo cartão; "Sim" na confirmação é um recebimento parcial (decisão do dono, 25/12).
+        partial = run('recebi 230 do bar exemplo hoje, do freela do dia 20', state)
+        self.assertEqual((partial['proposal']['kind'], partial['proposal']['amounts'], partial['proposal']['work_date']), ('payment', ['230.00'], '2026-12-20'))
+        # Sem o dia do trabalho, o valor igual na lista identifica o lançamento: o cartão confirma esse recebimento.
+        self.assertEqual(run('recebi 250 do bar exemplo hoje', state)['proposal'], {'kind': 'receive', 'entry_id': 'e-bar-250', 'date': TODAY})
+        # Com o dia dito e o lançamento em aberto sem dia do trabalho (o painel não teria como perguntar): também o recebimento dele.
+        undated = make_state()
+        undated['ledger'][1]['work_on'] = None
+        self.assertEqual(run('recebi 250 do bar exemplo pelo trabalho de 20/12', undated)['proposal'], {'kind': 'receive', 'entry_id': 'e-bar-250', 'date': TODAY})
+        self.assertIn('Já existe R$ 250,00 de Bar Exemplo (a receber) para o trabalho de 20/12.', partial['reply'])
         other = run('recebi 250 do bar exemplo hoje, do freela do dia 21', state)
         self.assertEqual((other['proposal']['kind'], other['proposal']['work_date']), ('payment', '2026-12-21'))
         # ...mas o chat avisa do a-receber de mesmo valor, para a pessoa não duplicar sem perceber.
@@ -1936,7 +1989,7 @@ class ReviewIntentTest(unittest.TestCase):
             with self.subTest(text=text):
                 proposal = run(text)['proposal']
                 self.assertEqual((proposal['kind'], proposal['source'], proposal['amounts'], proposal['date']), ('payment', 'Bar Exemplo', ['180.00'], '2026-12-22'))
-        self.assertEqual(run('acabei de receber 180 do bar exemplo')['proposal']['date'], TODAY)
+        self.assertEqual(other_job(run('acabei de receber 180 do bar exemplo'))['proposal']['date'], TODAY)
         for text in ('lança 180 do bar exemplo ontem', 'registra 180 do bar exemplo ontem', 'anota ai: 180 do bar exemplo ontem'):
             with self.subTest(text=text):
                 asked = run(text)
@@ -1957,9 +2010,10 @@ class ReviewIntentTest(unittest.TestCase):
         for text in ('recebi 180 do bar exemplo ontem, to cansado', 'recebi 180 do bar exemplo ontem, se eu nao me engano'):
             with self.subTest(text=text):
                 self.assertEqual(run(text)['proposal']['amounts'], ['180.00'])
-        both = run('recebi 180 do bar exemplo ontem, quanto falta agora?')
+        asked = chat_rules.interpret('recebi 180 do bar exemplo ontem, quanto falta agora?', make_state())
+        self.assertIn('Faça a pergunta de novo depois de confirmar', asked['reply'])
+        both = chat_rules.interpret('não', make_state(), asked['draft'])
         self.assertEqual((both['proposal']['kind'], both['proposal']['date']), ('payment', '2026-12-22'))
-        self.assertIn('Faça a pergunta de novo depois de confirmar', both['reply'])
         self.assertEqual(run('se eu receber 500 do bar exemplo bato a meta?')['intent'], 'simulate')
         for text in ('me ajuda a planejar janeiro', 'recebi uma proposta de 3000 da Firma Beta, vale a pena?'):
             with self.subTest(text=text):
@@ -1973,8 +2027,10 @@ class ReviewIntentTest(unittest.TestCase):
         self.assertEqual((yesterday['proposal']['kind'], yesterday['proposal']['work_date']), ('pending', '2026-12-22'))
         receipt = run('recebi 300 do Bar Exemplo hoje, caiu 14:30 quando saí do banco')
         self.assertEqual((receipt['proposal']['kind'], receipt['proposal']['amounts']), ('payment', ['300.00']))
-        self.assertEqual(run('cheguei no bar exemplo 18h')['proposal']['kind'], 'start')  # o turno de hoje continua igual
-        self.assertEqual(run('trabalhei hoje no Bar Exemplo, entrei 18h')['proposal'], {'kind': 'start', 'date': TODAY, 'start_time': '18:00', 'workplace_id': 'bar-exemplo'})
+        hourly = make_state()
+        hourly['workplaces'][0].update(mode='hourly', amount_cents=3000)  # turno só para cliente por hora
+        self.assertEqual(run('cheguei no bar exemplo 18h', hourly)['proposal']['kind'], 'start')  # o turno de hoje continua igual
+        self.assertEqual(run('trabalhei hoje no Bar Exemplo, entrei 18h', hourly)['proposal'], {'kind': 'start', 'date': TODAY, 'start_time': '18:00', 'workplace_id': 'bar-exemplo'})
         self.assertEqual((run('trabalhei hoje, entrei 18h')['proposal'], run('trabalhei hoje, entrei 18h')['intent']), (None, 'shift_start'))
 
     def test_ticket_lines_without_a_shift_explain_what_to_do(self):
@@ -2057,9 +2113,10 @@ class ReviewDraftTest(unittest.TestCase):
         self.assertEqual((valued['proposal']['kind'], valued['proposal']['source'], valued['proposal']['amounts'], valued['proposal']['date'], valued['proposal']['work_date']),
                          ('payment', 'Bar Exemplo', ['200.00'], TODAY, '2026-12-22'))
         self.assertNotIn('Deixei de lado', valued['reply'])
-        elsewhere = talk('trabalhei no bar exemplo ontem', 'recebi 200 do evento alfa hoje')
-        self.assertEqual((elsewhere['proposal']['source'], elsewhere['proposal'].get('work_date')), ('Evento Alfa', None))  # outra empresa: outro lançamento
-        self.assertIn('Deixei de lado', elsewhere['reply'])
+        asked = chat_rules.interpret('recebi 200 do evento alfa hoje', make_state(), talk('trabalhei no bar exemplo ontem')['draft'])
+        self.assertIn('Deixei de lado', asked['reply'])  # outra empresa: outro lançamento (o chat pergunta do trabalho em aberto dela)
+        elsewhere = chat_rules.interpret('não', make_state(), asked['draft'])
+        self.assertEqual((elsewhere['proposal']['source'], elsewhere['proposal'].get('work_date')), ('Evento Alfa', None))
 
     def test_income_type_is_asked_when_there_is_no_active_history(self):
         state = make_state()
@@ -2101,14 +2158,17 @@ class ReviewDuplicateTest(unittest.TestCase):
     """Achados da revisão: o mesmo trabalho ou o mesmo cartão duas vezes."""
 
     def test_job_already_scheduled_or_pending_is_not_launched_again(self):
+        # Issue #58 (decisão de 25/12): com o dia do trabalho, o chat não decide sozinho. O cartão segue com o aviso do que já existe e a
+        # confirmação pergunta "É o mesmo trabalho?" (o servidor recusa sem a resposta; ver test_chat_flow).
         scheduled_twin = run('trabalhei no evento alfa dia 25/12 por 280, pagam dia 28/12')
-        self.assertEqual((scheduled_twin['intent'], scheduled_twin['proposal'], scheduled_twin['draft']), ('register_duplicate', None, None))
-        self.assertIn('Esse trabalho já está agendado: Evento Alfa · R$ 280,00 · trabalho em 25/12 · pagamento em 28/12. Não criei outro', scheduled_twin['reply'])
+        self.assertEqual((scheduled_twin['intent'], scheduled_twin['proposal']['work_date'], scheduled_twin['draft']), ('register_scheduled', '2026-12-25', None))
+        self.assertIn('Já existe R$ 280,00 de Evento Alfa (programado) para o trabalho de 25/12. Ao confirmar, o painel pergunta se é o mesmo trabalho; “Não” registra outro.', scheduled_twin['reply'])
         again = run('agendar freela de 300 no evento alfa sexta')
-        self.assertEqual((again['intent'], again['proposal']), ('register_duplicate', None))
+        self.assertEqual((again['intent'], again['proposal']['amounts']), ('register_scheduled', ['300.00']))
+        self.assertIn('Já existe R$ 280,00 de Evento Alfa (programado)', again['reply'])
         pending_twin = run('fiz um freela de 250 no bar exemplo dia 13/12, pagam dia 05/01')
-        self.assertEqual((pending_twin['intent'], pending_twin['proposal']), ('register_duplicate', None))
-        self.assertIn('já está lançado como a receber', pending_twin['reply'])
+        self.assertEqual((pending_twin['intent'], pending_twin['proposal']['work_date']), ('register_pending', '2026-12-13'))
+        self.assertIn('Já existe R$ 250,00 de Bar Exemplo (a receber) para o trabalho de 13/12.', pending_twin['reply'])
         salary = make_state()
         salary['ledger'].insert(0, row('e-beta-next', 'Empresa Beta', 280000, 'scheduled', 'salary', due_on='2027-01-05'))
         self.assertEqual(run('agendar 2.800 da empresa beta para 05/01', salary)['intent'], 'register_duplicate')
@@ -2118,20 +2178,50 @@ class ReviewDuplicateTest(unittest.TestCase):
 
     def test_job_paid_before_and_awaiting_the_shift_is_not_launched_again(self):
         state = make_state()
-        state['ledger'].insert(0, row('e-pago', 'Bar Exemplo', 20000, 'received', 'freelance', received_on='2026-12-19'))
+        state['ledger'].insert(0, row('e-pago', 'Bar Exemplo', 20000, 'received', 'freelance', received_on='2026-12-19', work_on='2026-12-20'))
         state['schedule'].append({'id': 'ag-pago', 'revision': 1, 'date': '2026-12-20', 'place': 'Bar Exemplo', 'state': 'worked',
                                   'workplace_id': 'bar-exemplo', 'entry_id': 'e-pago', 'awaiting_shift': True})
         for text in ('trabalhei no bar exemplo dia 20/12 por 200, pagam dia 05/01', 'recebi 200 do bar exemplo hoje pelo freela do dia 20/12'):
             with self.subTest(text=text):
+                # Issue #58: o chat não decide sozinho. O cartão leva o dia do trabalho e avisa o recebido; a confirmação pergunta.
                 result = run(text, state)
-                self.assertEqual((result['intent'], result['proposal'], result['draft']), ('register_duplicate', None, None))
-                self.assertIn('Esse trabalho já foi pago antes (R$ 200,00 em 19/12) e está na agenda esperando o turno.', result['reply'])
-                self.assertIn('inicie o turno desse dia pela agenda', result['reply'])
+                self.assertEqual((result['proposal']['work_date'], result['draft']), ('2026-12-20', None))
+                self.assertIn('Já existe R$ 200,00 de Bar Exemplo (recebido) para o trabalho de 20/12. Ao confirmar, o painel pergunta se é o mesmo trabalho; “Não” registra outro.', result['reply'])
+                self.assertNotIn('turno', result['reply'])
+                # Lançamento ligado a essa agenda com outro dia de trabalho (editado depois): o servidor não perguntaria; o chat recusa.
+                moved = copy.deepcopy(state)
+                moved['ledger'][0]['work_on'] = '2026-12-21'
+                refused = run(text, moved)
+                self.assertEqual((refused['intent'], refused['proposal']), ('register_duplicate', None))
+                self.assertEqual(refused['reply'], 'O trabalho de 20/12 da agenda de Bar Exemplo já tem lançamento (R$ 200,00, recebido, com o trabalho em 21/12). '
+                                                   'Com os dias diferentes, o painel não consegue perguntar se é o mesmo trabalho; por isso não criei outro. '
+                                                   'Mesmo trabalho: corrija o dia em Registros. Outro trabalho: use “Registrar freelance”.')
         # Outro dia, outra empresa e agenda que já teve o turno (awaiting_shift falso) seguem o caminho normal.
         self.assertEqual(run('trabalhei no bar exemplo dia 21/12 por 200, pagam dia 05/01', state)['proposal']['kind'], 'pending')
         self.assertEqual(run('trabalhei no evento alfa dia 20/12 por 200, pagam dia 05/01', state)['proposal']['kind'], 'pending')
         state['schedule'][-1]['awaiting_shift'] = False
         self.assertEqual(run('trabalhei no bar exemplo dia 20/12 por 200, pagam dia 05/01', state)['proposal']['kind'], 'pending')
+
+    def test_counter_with_only_fixed_clients_says_there_is_no_shift(self):
+        # Revisão da issue #45: com clientes cadastrados, todos de valor fixo, "entrei 18h10" não manda cadastrar cliente.
+        asked = run('entrei 18h10')
+        self.assertEqual((asked['proposal'], asked['draft']), (None, None))
+        self.assertTrue(asked['reply'].startswith('Seus clientes cadastrados são de valor fixo: trabalho de valor fixo não tem turno'), asked['reply'])
+
+    def test_payment_before_a_fixed_job_does_not_mention_the_shift(self):
+        # Revisão da issue #45: o aviso do pagamento antecipado só fala em turno para trabalho por hora.
+        state = make_state()
+        state['schedule'].append({'id': 'ag-futuro', 'revision': 1, 'date': '2026-12-28', 'place': 'Bar Exemplo', 'state': 'confirmed', 'workplace_id': 'bar-exemplo'})
+        text = 'recebi 120 do bar exemplo hoje pelo freela do dia 28/12'
+        reply = run(text, state)['reply']
+        self.assertIn('Fica ligado ao trabalho de 28/12 da agenda, como pago antes.', reply)
+        self.assertNotIn('turno', reply)
+        state['workplaces'][0].update(mode='hourly', amount_cents=3000)
+        self.assertIn('como pago antes. No dia, inicie o turno pela agenda.', run(text, state)['reply'])
+        # Lançado por hora (pay_mode) mas o cliente virou valor fixo: sem turno pela agenda, sem falar em turno.
+        state['workplaces'][0].update(mode='fixed', amount_cents=0)
+        state['schedule'][-1]['pay_mode'] = 'hourly'
+        self.assertNotIn('turno', run(text, state)['reply'])
 
     def test_same_card_is_not_created_twice(self):
         state = make_state()
@@ -2302,3 +2392,39 @@ class ReviewQueryTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class GuidedTermsChangeTest(unittest.TestCase):
+    """Issue #45: o passo a passo sempre pergunta "Valor fixo ou por hora?"; trocar a forma do cliente cadastrado vai no cartão."""
+
+    def test_registered_fixed_client_answering_by_the_hour_changes_the_client_with_the_card(self):
+        asked = talk(START, 'Freelance', 'Bar Exemplo')
+        self.assertEqual(labels(asked), ['Valor fixo por trabalho', 'Por hora'])  # a forma do cadastro vem primeiro
+        rate = talk(START, 'Freelance', 'Bar Exemplo', 'Por hora')
+        self.assertEqual((rate['reply'], rate['draft']['step']), ('Qual o valor por hora?', 'rate'))
+        hours = talk(START, 'Freelance', 'Bar Exemplo', 'Por hora', '30', 'Trabalho feito, vão me pagar')
+        self.assertEqual(hours['reply'], 'Quantas horas, a R$ 30,00 por hora? Escreva como 3:30 ou 3,5, ou o valor com R$.')
+        done = talk(START, 'Freelance', 'Bar Exemplo', 'Por hora', '30', 'Trabalho feito, vão me pagar', '3', 'Ontem', 'Amanhã', 'Sem descrição')
+        # 3h × R$ 30,00 = R$ 90,00; a forma do Bar Exemplo muda junto, na confirmação.
+        self.assertEqual(done['proposal'], {'kind': 'pending', 'source': 'Bar Exemplo', 'amounts': ['90.00'], 'income_category': 'freelance', 'date': '2026-12-24',
+                                            'label': 'Freelance a receber', 'work_date': '2026-12-22', 'guided': True, 'workplace_id': 'bar-exemplo', 'hours': '3:00',
+                                            'workplace_change': {'id': 'bar-exemplo', 'mode': 'hourly', 'amount': '30.00', 'expected': {'mode': 'fixed', 'amount_cents': 0}}})
+        self.assertEqual(done['reply'], 'Resumo: Freelance a receber · Bar Exemplo · R$ 90,00 (3h00) · trabalho em 22/12 · pagamento previsto para 24/12 · '
+                                        'muda a forma de pagamento de Bar Exemplo para por hora (R$ 30,00/h) daqui em diante.')
+
+    def test_same_form_keeps_the_client_and_the_hourly_rate_comes_as_a_button(self):
+        same = talk(START, 'Freelance', 'Bar Exemplo', 'Valor fixo por trabalho', 'Já recebi', '180', 'Ontem', 'Sem descrição')
+        self.assertNotIn('workplace_change', same['proposal'])
+        state = make_state()
+        state['workplaces'].append({'id': 'p-hora', 'name': 'Cliente Exemplo', 'mode': 'hourly', 'amount_cents': 8000, 'commission_divisor': None, 'category': 'project'})
+        asked = talk(START, 'Projeto', 'Cliente Exemplo', state=state)
+        self.assertEqual(labels(asked), ['Por hora', 'Valor fixo por entrega'])
+        rate = talk(START, 'Projeto', 'Cliente Exemplo', 'Por hora', state=state)
+        self.assertEqual((rate['reply'], labels(rate)), ('Qual o valor por hora?', ['R$ 80,00']))
+        kept = talk(START, 'Projeto', 'Cliente Exemplo', 'Por hora', 'R$ 80,00', 'Trabalho feito, vão me pagar', '2', 'Amanhã', 'Sem descrição', state=state)
+        self.assertNotIn('workplace_change', kept['proposal'])
+        self.assertEqual((kept['proposal']['hours'], kept['proposal']['amounts']), ('2:00', ['160.00']))
+        # Outro valor da hora também muda o cadastro, junto com o lançamento: 2h × R$ 90 = R$ 180.
+        raised = talk(START, 'Projeto', 'Cliente Exemplo', 'Por hora', '90', 'Trabalho feito, vão me pagar', '2', 'Amanhã', 'Sem descrição', state=state)
+        self.assertEqual((raised['proposal']['amounts'], raised['proposal']['workplace_change']['amount']), (['180.00'], '90.00'))
+        self.assertIn('muda a forma de pagamento de Cliente Exemplo para por hora (R$ 90,00/h) daqui em diante', raised['reply'])

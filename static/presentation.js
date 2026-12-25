@@ -35,8 +35,10 @@
   const percentage=(value,target)=>target?Math.max(0,Math.min(100,value/target*100)):0;
   const calendarDay=day=>{const [year,month,date]=day.split('-').map(Number);return Date.UTC(year,month-1,date)/86400000;};
   const inclusiveDays=(end,start)=>Math.max(0,calendarDay(end)-calendarDay(start)+1);
-  const agendaNeedsAction=(job,ledger)=>{
+  const agendaNeedsAction=(job,ledger,workplaces)=>{
     if(['cancelled','worked'].includes(job.state))return false;
+    // Valor fixo com lançamento ligado só espera o recebimento, que já aparece na lista pela data prevista (issue #45).
+    if(agendaAwaitsPayment(job,ledger,workplaces))return false;
     const entry=job.entry_id?ledger.find(r=>r.id===job.entry_id):null;
     return !entry||!['received','pending','cancelled'].includes(entry.status);
   };
@@ -100,17 +102,63 @@
     const place=p.new_workplace,known=places.some(w=>placeKey(w.name)===placeKey(source));
     // Freelance cadastra um local; projeto, um cliente (issue #34). O valor fixo de projeto é por entrega.
     if(place&&typeof place==='object'&&(category==='freelance'||category==='project')&&!known){const rate=moneyCents(place.amount||''),project=category==='project';parts.push((project?'cliente novo: ':'local novo: ')+(place.mode==='hourly'&&rate?brl(rate)+' por hora':rate?'valor fixo de '+brl(rate)+(project?' por entrega':''):'valor a combinar'));}
+    // Troca da forma do cliente cadastrado (issue #45): gravada junto com o lançamento, na confirmação.
+    const change=p.workplace_change;
+    if(change&&typeof change==='object'){const rate=moneyCents(change.amount||'');parts.push('muda a forma de pagamento de '+(source||'cliente')+' para '+(change.mode==='hourly'?'por hora ('+brl(rate)+'/h)':rate?'valor fixo ('+brl(rate)+')':'valor fixo (a combinar)')+' daqui em diante');}
     const label=String(p.label||'').trim().replace(/\s+/g,' ');
     if(label&&label!==automatic)parts.push('“'+label+'”');
     return parts.join(' · ')+'.';
   };
-  const scheduleStatus=entry=>entry.awaiting_shift?{key:'received',label:'Pago antes · falta o turno',icon:'✓'}:entry.status==='Possibilidade'?{key:'estimated',label:'Possibilidade',icon:'◇'}:{key:'confirmed',label:'Trabalho confirmado',icon:'✓'};
+  // Cliente do trabalho da agenda: pelo id; agenda antiga sem id, pelo nome do local.
+  const agendaPlace=(job,workplaces)=>(workplaces||[]).find(w=>job.workplace_id?w.id===job.workplace_id:placeKey(w.name)===placeKey(job.place))||null;
+  // Issue #45: trabalho confirmado de freelance de valor fixo com lançamento ligado (agendado ou a receber) não depende de turno.
+  // Fica aguardando o recebimento, confirmado pela lista "Esperando você" na data prevista. Devolve esse lançamento, ou null.
+  // Regra única da forma de um trabalho da agenda (issue #45): 'hourly', 'fixed' ou null. O servidor a decide pelo próprio trabalho
+  // já lançado (condições gravadas do lançamento ligado, ou a forma do cliente quando ele nasceu) e manda em pay_mode; o cadastro
+  // atual do cliente só vale sem essa informação (trabalho sem lançamento, ou retrato antigo). Trocar a forma do cliente não muda
+  // um trabalho já lançado. Agenda, Início, botão geral do turno e editor da agenda usam esta regra.
+  const jobPayMode=(job,state)=>job.pay_mode||agendaPlace(job,state&&state.workplaces)?.mode||null;
+  const agendaAwaitsPayment=(job,ledger,workplaces)=>{
+    if(!job||job.state!=='confirmed'||!job.entry_id)return null;
+    const place=agendaPlace(job,workplaces);
+    if(jobPayMode(job,{workplaces})!=='fixed'||(place&&clientCategory(place)!=='freelance'))return null;
+    const entry=(ledger||[]).find(r=>r.id===job.entry_id);
+    return entry&&['scheduled','pending'].includes(entry.status)?entry:null;
+  };
+  // Turno e contador são do trabalho por hora (decisão do dono, issue #45): só o cliente por hora usa o turno da agenda.
+  const agendaHourly=(job,workplaces)=>jobPayMode(job,{workplaces})==='hourly';
+  // Turno pela agenda: o trabalho foi lançado por hora e o cliente continua por hora (o servidor recusa o vínculo com cliente de valor fixo).
+  const agendaUsesShift=(job,workplaces)=>agendaHourly(job,workplaces)&&agendaPlace(job,workplaces)?.mode==='hourly';
+  // Botão do turno na agenda: só no dia, para o trabalho por hora que ainda espera o turno. Valor fixo nunca mostra turno.
+  const agendaShiftLabel=(job,state)=>{
+    if(job.date!==state.date||!agendaAwaitsShift(job)||!agendaUsesShift(job,state.workplaces))return null;
+    // Com turno aberto, só o trabalho do mesmo cliente leva a ele; outro trabalho espera o turno aberto ser encerrado.
+    if(state.active_shift)return state.active_shift.workplace_id===job.workplace_id?'Ver turno':null;
+    return 'Iniciar turno';
+  };
+  // Turno aberto do mesmo cliente no dia do trabalho, mas em outra forma: o encerramento é recusado pelo servidor até este trabalho
+  // ser cancelado ou ajustado, então a agenda mostra "Não trabalhei" para ele.
+  const shiftMode=shift=>shift.fixed_cents>0&&!shift.rate_cents?'fixed':'hourly';
+  const shiftConflict=(job,state)=>{const s=state.active_shift;return !!s&&!!job.entry_id&&job.state==='confirmed'&&s.workplace_id===job.workplace_id&&job.date===state.date&&jobPayMode(job,state)!==shiftMode(s);};
+  const dayMonth=day=>day.slice(8,10)+'/'+day.slice(5,7);
+  const scheduleStatus=(entry,state)=>{
+    const waiting=state?agendaAwaitsPayment(entry,state.ledger,state.workplaces):null;
+    if(waiting)return {key:'confirmed',label:'Aguardando recebimento · '+brlText(waiting.amount_cents)+(waiting.due_on?' previsto para '+dayMonth(waiting.due_on):''),icon:'◷'};
+    // Pago antes do trabalho: só o por hora ainda espera o turno; o de valor fixo já está resolvido.
+    // Pago em parte antes (recebimento parcial): mostra o que ainda falta, em vez de "Recebido antes do trabalho".
+    // No trabalho por hora, o turno ainda falta: o aviso continua ("falta o turno").
+    if(entry.awaiting_shift&&entry.rest_cents)return {key:'confirmed',label:'Recebido em parte'+(state&&agendaUsesShift(entry,state.workplaces)?' · falta o turno':'')+' · '+brlText(entry.rest_cents)+' a receber'+(entry.rest_due_on?' previsto para '+dayMonth(entry.rest_due_on):''),icon:'◷'};
+    if(entry.awaiting_shift&&state&&!agendaUsesShift(entry,state.workplaces))return {key:'received',label:'Recebido antes do trabalho',icon:'✓'};
+    return scheduleStatusOf(entry);
+  };
+  const scheduleStatusOf=entry=>entry.awaiting_shift?{key:'received',label:'Pago antes · falta o turno',icon:'✓'}:entry.status==='Possibilidade'?{key:'estimated',label:'Possibilidade',icon:'◇'}:{key:'confirmed',label:'Trabalho confirmado',icon:'✓'};
   // Trabalho que ainda espera o turno: o confirmado e o que consta concluído só porque foi pago antes (awaiting_shift vem do servidor).
   const agendaAwaitsShift=job=>job.state==='confirmed'||job.awaiting_shift===true;
   const agendaListed=(job,day)=>job.date>=day&&(!['cancelled','worked'].includes(job.state)||job.awaiting_shift===true);
   // Trabalho sugerido ao iniciar o turno: o escolhido na agenda; sem escolha, o do dia, confirmado antes do já pago (mesma ordem do fechamento).
   const shiftJob=(state,selectedId)=>{
-    const waiting=state.schedule.filter(agendaAwaitsShift);
+    // Só trabalho por hora é sugerido e ligado ao turno (issue #45): o de valor fixo aguarda o recebimento.
+    const waiting=state.schedule.filter(job=>agendaAwaitsShift(job)&&agendaUsesShift(job,state.workplaces));
     if(selectedId)return waiting.find(job=>job.id===selectedId)||null;
     const today=waiting.filter(job=>job.date===state.date);
     return today.find(job=>job.state==='confirmed')||today[0]||null;
@@ -124,14 +172,14 @@
   // Clientes (issue #34): tipo e forma de pagamento do cadastro. Cadastro sem tipo (base antiga) é freelance.
   const brlText=cents=>{const digits=String(Math.round(cents)).padStart(3,'0');return 'R$ '+digits.slice(0,-2).replace(/\B(?=(\d{3})+(?!\d))/g,'.')+','+digits.slice(-2);};
   const clientCategory=place=>place&&place.category==='project'?'project':'freelance';
-  // Linha da forma de pagamento: "Por hora: R$ 80,00/h", "Valor fixo por entrega: R$ 500,00", "Valor fixo por turno: a combinar".
+  // Linha da forma de pagamento: "Por hora: R$ 80,00/h", "Valor fixo por entrega: R$ 500,00", "Valor fixo por trabalho: R$ 250,00".
   const clientPayLabel=place=>{
     if(!place)return '';
     if(place.mode==='hourly')return 'Por hora: '+brlText(place.amount_cents)+'/h';
-    return 'Valor fixo por '+(clientCategory(place)==='project'?'entrega':'turno')+': '+(place.amount_cents>0?brlText(place.amount_cents):'varia a cada trabalho');
+    return 'Valor fixo por '+(clientCategory(place)==='project'?'entrega':'trabalho')+': '+(place.amount_cents>0?brlText(place.amount_cents):'varia a cada trabalho');
   };
-  // Clientes que usam o contador: freelance (por hora ou valor fixo por turno) e projeto por hora.
-  const usesCounter=place=>!!place&&(clientCategory(place)==='freelance'||place.mode==='hourly');
+  // Clientes que usam o contador: só os que pagam por hora, freelance ou projeto (regra do dono, issue #45: valor fixo não tem turno).
+  const usesCounter=place=>!!place&&place.mode==='hourly';
   // Horas escritas como 3:30, 3h30, 3h, 3,5 ou 3.5: minutos inteiros de 1 a 24 horas, ou null.
   const hoursMinutes=value=>{
     const raw=String(value==null?'':value).trim().toLowerCase().replace(/\s+/g,'');
@@ -152,12 +200,15 @@
     const mp=active.filter(r=>r.due_on?.slice(0,7)===state.month&&isFreelance(r)).reduce((s,r)=>s+r.amount_cents,0);
     return {...state,received_cents:received,pending_cents:pending,mapped_cents:received+pending,gap_cents:Math.max(0,state.goal_cents-received-pending),cash_gap_cents:Math.max(0,state.goal_cents-received),monthly_received_cents:mr,monthly_pending_cents:mp,monthly_gap_cents:state.monthly_target_cents?Math.max(0,state.monthly_target_cents-mr-mp):null,due:active.filter(r=>r.due_on&&r.due_on<=state.date)};
   };
+  // Mês conhecido (AAAA-MM) de um lançamento sem a data do critério: pelo recebimento, só o recebido tem (o do recebimento);
+  // pelo trabalho, o do recebimento ou, se ainda não entrou, o da previsão. Sem mês, não entra em período nenhum.
+  const undatedMonth=(row,basis,wasReceived)=>{const known=String((basis==='work'?(wasReceived?row.received_on:row.due_on):(wasReceived?row.received_on:null))||'').slice(0,7);return /^\d{4}-(0[1-9]|1[0-2])$/.test(known)?known:null;};
   const report=(state,filters)=>{
     const f={from:state.goal_start,to:state.deadline,basis:'payment',status:'all',source:'',income_category:'',...filters};
     if(f.income_category&&!['salary','project','freelance'].includes(f.income_category))throw Error('Escolha um tipo de renda válido.');
     if(f.from>f.to)throw Error('A data inicial precisa ser anterior à final.');
     if(f.include_undated===undefined)f.include_undated=f.from===state.goal_start&&f.to===state.deadline;
-    const rows=[],unknown=[];
+    const rows=[],unknown=[],noMonth=[];
     for(const row of state.ledger){
       if(f.income_category&&incomeCategory(row)!==f.income_category)continue;
       if(f.source&&row.source!==f.source||f.status!=='all'&&row.status!==f.status)continue;
@@ -165,20 +216,29 @@
       const when=f.basis==='work'?row.work_on:wasReceived?(row.received_date_exact?row.received_on:null):row.due_on;
       const item={...row,report_date:when};
       if(!when){
-        if(f.basis==='payment'&&wasReceived&&row.received_on){
-          const month=row.received_on.slice(0,7),last=new Date(Number(month.slice(0,4)),Number(month.slice(5)),0).getDate();
-          if(f.to<month+'-01'||f.from>month+'-'+last)continue;
-        }
+        // Regra do dono: valor sem dia exato entra no período pelo mês dele (igual a calculations.undated_month no servidor).
+        const month=undatedMonth(row,f.basis,wasReceived);
+        if(!month){noMonth.push(item);continue;}
+        const last=new Date(Number(month.slice(0,4)),Number(month.slice(5)),0).getDate();
+        if(f.to<month+'-01'||f.from>month+'-'+String(last).padStart(2,'0'))continue;
         unknown.push(item);if(f.include_undated)rows.push(item);
       }else if(when>=f.from&&when<=f.to)rows.push(item);
     }
     rows.sort((a,b)=>(b.report_date||'').localeCompare(a.report_date||'')||b.created_at.localeCompare(a.created_at));
-    const totals=items=>({received_cents:items.filter(r=>r.status==='received').reduce((s,r)=>s+r.amount_cents,0),pending_cents:items.filter(r=>r.status==='pending').reduce((s,r)=>s+r.amount_cents,0),scheduled_cents:items.filter(r=>r.status==='scheduled').reduce((s,r)=>s+r.amount_cents,0),mapped_cents:items.filter(r=>r.status!=='cancelled').reduce((s,r)=>s+r.amount_cents,0),count:items.length,undated_cents:items.filter(r=>!r.report_date&&r.status!=='cancelled').reduce((s,r)=>s+r.amount_cents,0)});
+    const totals=items=>({received_cents:items.filter(r=>r.status==='received').reduce((s,r)=>s+r.amount_cents,0),pending_cents:items.filter(r=>r.status==='pending').reduce((s,r)=>s+r.amount_cents,0),scheduled_cents:items.filter(r=>r.status==='scheduled').reduce((s,r)=>s+r.amount_cents,0),mapped_cents:items.filter(r=>r.status!=='cancelled').reduce((s,r)=>s+r.amount_cents,0),count:items.length,active_count:items.filter(r=>r.status!=='cancelled').length,undated_cents:items.filter(r=>!r.report_date&&r.status!=='cancelled').reduce((s,r)=>s+r.amount_cents,0)});
     const sources=[...new Set([...state.ledger.map(r=>r.source),...state.workplaces.map(r=>r.name)])].sort();
     const companies=sources.filter(s=>rows.some(r=>r.source===s)).map(source=>({source,...totals(rows.filter(r=>r.source===source))})).sort((a,b)=>b.received_cents-a.received_cents||b.mapped_cents-a.mapped_cents||a.source.localeCompare(b.source));
-    return {filters:f,sources,rows,totals:totals(rows),undated:totals(unknown),companies};
+    return {filters:f,sources,rows,totals:totals(rows),undated:totals(unknown),no_month:totals(noMonth),companies};
   };
-  const api={clientCategory,clientPayLabel,usesCounter,hoursMinutes,hoursLabel,hourlyCents,moneyCents,placeKey,sourceCategory,isFixedIncome,incomeCategory,isFreelance,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,agendaAwaitsShift,agendaListed,shiftJob,shiftJobCents,cancelProposalView,quickReplies,dayOpeningPlan,dayOpeningDue,chatSignature,guidedSummary,recalculate,report};
+  // Avisos de Registros sobre valores sem dia exato: só lançamentos não cancelados, e cada frase só quando há algum.
+  const reportNotes=(report,cash)=>{
+    const f=report.filters,description=f.basis==='payment'?'dia exato de recebimento':'data do trabalho',parts=[];
+    const undated=report.undated||{},noMonth=report.no_month||{};
+    if(undated.active_count>0)parts.push(cash(undated.mapped_cents)+' em '+undated.active_count+' lançamento(s) sem '+description+', do mês deste período. '+(f.include_undated?'Esses valores estão incluídos no acumulado desta consulta, pelo mês, sem atribuir um dia a eles.':'Esses valores estão fora deste recorte. Marque a opção acima para consultar também esse acumulado.'));
+    if(noMonth.active_count>0)parts.push(cash(noMonth.mapped_cents)+' em '+noMonth.active_count+' lançamento(s) sem data nenhuma ficam fora de qualquer período.');
+    return parts;
+  };
+  const api={undatedMonth,reportNotes,clientCategory,clientPayLabel,usesCounter,hoursMinutes,hoursLabel,hourlyCents,moneyCents,placeKey,sourceCategory,isFixedIncome,incomeCategory,isFreelance,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,agendaAwaitsShift,agendaPlace,jobPayMode,shiftConflict,agendaHourly,agendaUsesShift,agendaAwaitsPayment,agendaShiftLabel,agendaListed,shiftJob,shiftJobCents,cancelProposalView,quickReplies,dayOpeningPlan,dayOpeningDue,chatSignature,guidedSummary,recalculate,report};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   else root.MetaPresentation=Object.freeze(api);
 })(typeof window!=='undefined'?window:this);

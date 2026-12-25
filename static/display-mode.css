@@ -522,7 +522,7 @@ html[data-display-mode="mobile"] body:not(.public-access) .top-actions #open-ass
 html[data-display-mode="mobile"] .mobile-account{grid-template-columns:minmax(0,1fr)}
 }
 /* Abertura do dia no celular: pré-mensagem pequena perto do botão do chat; some sozinha. */
-html[data-display-mode="mobile"] .opening-teaser{display:block;position:absolute;z-index:40;max-width:min(280px,calc(100vw - 32px));padding:10px 14px;border:1px solid var(--color-control-border);border-radius:4px 14px 14px 14px;background:var(--color-forest);color:var(--color-inverse);box-shadow:var(--shadow-floating);font:inherit;font-size:14px;line-height:1.4;text-align:left;cursor:pointer}
+html[data-display-mode="mobile"] .opening-teaser{display:block;position:absolute;z-index:40;max-width:min(280px,calc(100vw - 32px));min-height:44px;padding:11px 14px;border:1px solid var(--color-control-border);border-radius:4px 14px 14px 14px;background:var(--color-forest);color:var(--color-inverse);box-shadow:var(--shadow-floating);font:inherit;font-size:14px;line-height:1.4;text-align:left;cursor:pointer}
 /* No painel do dono o botão "Chat" fica à direita do cabeçalho de uma linha: a bolha encosta pela direita dele e a ponta passa para o canto direito. */
 html[data-display-mode="mobile"] .opening-teaser[data-side="end"]{border-radius:14px 4px 14px 14px}
 html[data-display-mode="mobile"] .quick-replies .button{font-size:14px}
@@ -660,3 +660,46 @@ html[data-display-mode="desktop"] .mobile-confirm-actions{display:flex;flex-wrap
 html[data-display-mode="desktop"] .mobile-confirm-actions .button{flex:1 1 160px;min-height:48px;font-size:15px}
 html[data-display-mode="desktop"] .mobile-confirm-yes{background:var(--color-attention-text);border-color:var(--color-attention-text);color:var(--color-surface)}
 html[data-display-mode="desktop"] .mobile-confirm-yes:hover{background:var(--color-attention-text)}
+/* Versão computador (#59): o botão "Versão celular" mora no fim do cabeçalho, em todas as telas (o Início inclusive) e em todo
+ * aparelho, com mouse ou toque. Flutuando no canto, ele cobria valores, o "Ver agenda" e alvos de toque em várias janelas, zooms e
+ * aparelhos. --toggle-scale (display-mode.js) é 1 sem zoom e cresce quando a página de 1024 px aparece reduzida (tablet em pé,
+ * celular deitado ou com a versão computador escolhida): o botão mantém pelo menos 44 pt de toque na tela. */
+html[data-display-mode="desktop"] .topbar>.display-mode-toggle{position:static;flex-shrink:0;transform:none;box-shadow:none;min-height:calc(44px * var(--toggle-scale,1));padding:calc(8px * var(--toggle-scale,1)) calc(14px * var(--toggle-scale,1));gap:calc(8px * var(--toggle-scale,1));font-size:calc(14px * var(--toggle-scale,1))}
+html[data-display-mode="desktop"] .topbar>.display-mode-toggle svg{width:calc(18px * var(--toggle-scale,1));height:calc(18px * var(--toggle-scale,1))}
+html[data-display-mode="desktop"] .topbar{flex-wrap:wrap;justify-content:flex-end}
+html[data-display-mode="desktop"] .topbar>.top-actions{margin-left:auto;flex-shrink:0;flex-wrap:nowrap}
+/* Nome longo do dono: é ele que encolhe, com reticências, e os botões continuam numa linha só (antes, de 1280 a 1440 px, "Sair" caía
+ * para uma segunda linha com nomes de 32 a 35 letras, e em 1024 px já caía na main). A marca conta 180 px (o leão e "Vamos juntos,") na hora de montar a linha
+ * e depois cresce até o tamanho do nome; assim o que passa para a linha de baixo é só o botão "Versão celular", e só quando nem
+ * assim ele cabe (página de 1024 px reduzida num celular, com o botão ampliado ao zoom), alinhado à direita. O espaço à direita do
+ * nome não corta a ponta do "!" em itálico. */
+html[data-display-mode="desktop"] .topbar>.brand{flex:1 1 180px;min-width:0;max-width:max-content}
+html[data-display-mode="desktop"] .topbar>.brand>.brand-greeting{min-width:0}
+html[data-display-mode="desktop"] .topbar>.brand>.brand-greeting strong{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-right:.15em}
+/* Janela de menos de 1280 px (inclusive a página de 1024 px reduzida num tablet ou celular): com o nome, o botão empurraria os botões
+ * do cabeçalho para uma segunda linha e o Início deixaria de caber na primeira tela (#30). Fica só o ícone (o nome continua no
+ * aria-label), com 48 pt na tela. */
+@media (max-width:1279px){
+html[data-display-mode="desktop"] .topbar>.display-mode-toggle{justify-content:center;width:calc(48px * var(--toggle-scale,1));min-width:0;height:calc(48px * var(--toggle-scale,1));min-height:0;padding:0;border-radius:calc(12px * var(--toggle-scale,1))}
+html[data-display-mode="desktop"] .topbar>.display-mode-toggle span{display:none}
+html[data-display-mode="desktop"] .topbar>.display-mode-toggle svg{width:calc(22px * var(--toggle-scale,1));height:calc(22px * var(--toggle-scale,1))}
+/* Espaço para o ícone na mesma linha dos outros botões do cabeçalho. */
+html[data-display-mode="desktop"] .topbar{gap:12px}
+html[data-display-mode="desktop"] .topbar>.top-actions{gap:8px}
+html[data-display-mode="desktop"] .topbar>.top-actions>.button{padding-left:10px;padding-right:10px}
+}
+/* Celular de menos de 360 px, na versão celular (#59): "Vamos juntos," não cabia ao lado do "Chat" e era cortado no meio da palavra
+ * (e encostava nele). Ali a saudação fica só com o nome, em até duas linhas, sem nunca quebrar dentro de uma palavra: o nome que não
+ * couber termina em reticências. Para o nome ter espaço (um nome curto, como "Bruna", aparece inteiro também com 12 pendentes), o selo
+ * de pendências mostra só o número com um ícone; o texto completo continua no aria-label e no title (app.js). De 360 px em diante
+ * nada muda. */
+@media(max-width:359px){
+html[data-display-mode="mobile"] body:not(.public-access) .topbar .brand>.brand-greeting{visibility:hidden;line-height:0}
+html[data-display-mode="mobile"] body:not(.public-access) .topbar .brand>.brand-greeting strong{visibility:visible;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;white-space:normal;overflow-wrap:normal;word-break:normal;font-size:13px;line-height:1.15}
+html[data-display-mode="mobile"] body:not(.public-access) .top-actions #pending-badge{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:44px}
+html[data-display-mode="mobile"] body:not(.public-access) .top-actions #pending-badge .badge-word{display:none}
+html[data-display-mode="mobile"] body:not(.public-access) .top-actions #pending-badge .badge-count::after{content:"";display:inline-block;width:14px;height:14px;margin-left:4px;vertical-align:-2px;background:currentColor;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7v5l3 2'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7v5l3 2'/%3E%3C/svg%3E") center/contain no-repeat}
+}
+/* Leão do cabeçalho: não encolhe, nem no celular (abaixo de 360 px ele ficava achatado) nem no computador com nome longo do dono (a
+ * marca encolhe para o nome caber, e a imagem ficava com 29 a 50 px de largura por 52 de altura). */
+html[data-display-mode="mobile"] .topbar .brand>img,html[data-display-mode="desktop"] .topbar .brand>img{flex-shrink:0}
