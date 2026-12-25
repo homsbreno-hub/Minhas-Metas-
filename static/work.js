@@ -22,13 +22,10 @@ function initializeWork(){
 }
 async function submitSchedule(e){
  e.preventDefault();const button=e.submitter;button.disabled=true;try{
-  // A forma de pagamento nova do cliente vem antes do agendamento (issue #45).
-  const change=agendaPayChange(),place=agendaPlaceRow();
-  if(centralBusy)throw Error('Aguarde a confirmação em andamento.');
-  // Com o cadastro gravado, a tela passa a mostrar a forma nova: se o agendamento falhar, a nova tentativa não repete a troca.
-  if(change){const result=await api('/api/workplace-edit',{id:place.id,...change,expected:{mode:place.mode,amount_cents:place.amount_cents},request_key:agendaClientKey});state={...state,...result.state};agendaClientKey=crypto.randomUUID();updateEverywhere();updateAgendaPay();}
-  await centralCommand({entity:'agenda',action:'create',state:$('agenda-state').value,workplace_id:$('agenda-place').value,date:$('agenda-date').value,start_time:$('agenda-time').value,amount:$('agenda-amount').value,payment_date:$('agenda-payment').value});if($('central-error').hidden)$('schedule-dialog').close();else if(change)toast(changedTermsNote(place.name),true);}catch(error){toast(error.message,true);}finally{button.disabled=false;}}
-let agendaPlaceWaiting=false,agendaClientKey=null;
+  // A troca da forma vai no próprio agendamento, numa transação só no servidor (issue #45).
+  const place=agendaPlaceRow();
+  await centralCommand({...termsChange(place,agendaPayChange()),entity:'agenda',action:'create',state:$('agenda-state').value,workplace_id:$('agenda-place').value,date:$('agenda-date').value,start_time:$('agenda-time').value,amount:$('agenda-amount').value,payment_date:$('agenda-payment').value});if($('central-error').hidden)$('schedule-dialog').close();}catch(error){toast(error.message,true);}finally{button.disabled=false;}}
+let agendaPlaceWaiting=false;
 const centsText=cents=>(cents/100).toFixed(2).replace('.',',');
 // "Como paga?" no agendamento (issue #45): vem marcada a forma do cadastro do cliente. Por hora pede o valor da hora e segue pelo
 // turno; valor fixo pede o valor fechado. Trocar a forma (ou o valor da hora) muda o cadastro dali em diante, sem mexer no que já foi lançado.
@@ -83,7 +80,7 @@ function openShiftDetail(row){
  dlg.showModal();
 }
 function openSchedule(){
- $('schedule-form').reset();agendaPlaceWaiting=false;agendaClientKey=crypto.randomUUID();fillAgendaPlaces('');$('agenda-date').value=state.date;$('agenda-place').required=true;$('schedule-dialog').showModal();
+ $('schedule-form').reset();agendaPlaceWaiting=false;fillAgendaPlaces('');$('agenda-date').value=state.date;$('agenda-place').required=true;$('schedule-dialog').showModal();
 }
 function fixedShift(shift){return !!shift&&shift.fixed_cents>0&&!shift.rate_cents;}
 function shiftPayload(){

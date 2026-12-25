@@ -165,8 +165,9 @@ function jobClientChange(choice){
 function jobRate(choice){return choice.place&&!jobClientChange(choice)?choice.place.amount_cents:MetaPresentation.moneyCents($('job-rate').value);}
 // Ao escolher o cliente ou trocar a forma: o valor da hora do cadastro vem preenchido quando a forma é a dele.
 function prefillJobTerms(){const choice=jobClient(),place=choice.place;if(!place)return;$('job-varies').checked=false;$('job-rate').value=jobMode(choice)===place.mode&&place.mode==='hourly'&&place.amount_cents?(place.amount_cents/100).toFixed(2).replace('.',','):'';}
-let jobClientKey=null;
-const changedTermsNote=name=>'A forma de pagamento de '+name+' já foi alterada e continua assim. Para voltar, use Ajustes › Alterar forma de pagamento.';
+// A troca da forma vai no próprio lançamento (workplace_change) e o servidor grava os dois numa transação só (issue #45): recusado o
+// lançamento, a forma do cliente fica como estava.
+const termsChange=(place,change)=>change?{workplace_change:{id:place.id,...change,expected:{mode:place.mode,amount_cents:place.amount_cents}}}:{};
 // Cliente com comissão (RT166): horas × valor da hora deixariam a comissão de fora. O lançamento manual vai em reais.
 function jobCommission(choice){return !!(choice.place&&choice.place.commission_divisor);}
 function updateJobClient(){
@@ -192,7 +193,7 @@ function previewJobHours(){
  box.textContent=!raw?'Escreva as horas como 3:30 ou 3,5.':minutes===null?'Confira as horas: use 3:30 ou 3,5, de 1 minuto a 24 horas.':!(rate>0)?'Informe o valor da hora para ver a conta.':MetaPresentation.hoursLabel(minutes)+' × '+cash(rate)+' = '+cash(MetaPresentation.hourlyCents(minutes,rate));
 }
 function openJob(category='freelance'){
- if(typeof category!=='string')category='freelance';$('job-form').reset();jobByValue=false;jobClientKey=crypto.randomUUID();$('job-category').dataset.userEdited='false';$('job-work-date').dataset.userEdited='false';$('job-category').value=category;updateJobCategory();
+ if(typeof category!=='string')category='freelance';$('job-form').reset();jobByValue=false;$('job-category').dataset.userEdited='false';$('job-work-date').dataset.userEdited='false';$('job-category').value=category;updateJobCategory();
  $('job-status').value='scheduled';text('job-date-label','Data prevista do pagamento');$('job-date').value=state.date;$('job-work-date').value=category==='freelance'?state.date:'';
  if(category==='salary')$('job-source').value='Felhen';fillJobClients(category);updateJobClient();$('job-dialog').showModal();
 }
@@ -201,7 +202,7 @@ function jobPayload(){
  if(category==='salary')return {...payload,source:$('job-source').value,amounts:[$('job-value').value]};
  const choice=jobClient(),mode=jobMode(choice);
  if(!choice.place&&!choice.legacy&&!choice.fresh)throw Error('Escolha o cliente ou toque em “+ Cliente novo”.');
- if(choice.place)Object.assign(payload,{workplace_id:choice.place.id,source:choice.place.name});
+ if(choice.place)Object.assign(payload,{workplace_id:choice.place.id,source:choice.place.name},termsChange(choice.place,jobClientChange(choice)));
  else{if(freshNameClash(choice))throw Error($('job-source').validationMessage);if(!mode)throw Error('Diga como esse cliente paga: por hora ou valor fixo.');Object.assign(payload,{source:choice.legacy||$('job-source').value,new_workplace:{mode,amount:mode==='fixed'&&$('job-varies').checked?'0':$('job-rate').value}});}
  if(mode==='hourly'&&!jobByValue&&!jobCommission(choice)){
   const minutes=MetaPresentation.hoursMinutes($('job-hours').value),rate=jobRate(choice);
@@ -225,12 +226,7 @@ $('job-hours-toggle').addEventListener('click',()=>{jobByValue=!jobByValue;updat
 $('job-source').addEventListener('change',()=>{const known=MetaPresentation.incomeCategory({source:$('job-source').value});if(known!=='freelance'&&known!==$('job-category').value&&$('job-category').dataset.userEdited!=='true'){const fresh=$('job-client').value==='new';$('job-category').value=known;if($('job-work-date').dataset.userEdited!=='true')$('job-work-date').value='';updateJobCategory();fillJobClients(known);if(fresh&&known!=='salary')$('job-client').value='new';updateJobClient();}});
 $('new-job').addEventListener('click',openJob);$('schedule-job').addEventListener('click',openJob);
 $('job-status').addEventListener('change',()=>text('job-date-label',$('job-status').value==='payment'?'Data em que recebeu':'Data prevista do pagamento'));
-$('job-form').addEventListener('submit',async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{const payload=jobPayload(),choice=payload.income_category==='salary'?{}:jobClient(),change=jobClientChange(choice);
- // A forma de pagamento nova do cliente vem antes do lançamento, que já segue por ela (issue #45).
- // Com o cadastro gravado, a tela passa a mostrar a forma nova: se o lançamento falhar, a nova tentativa não repete a troca.
- if(change){if(centralBusy)throw Error('Aguarde a confirmação em andamento.');const result=await api('/api/workplace-edit',{id:choice.place.id,...change,expected:{mode:choice.place.mode,amount_cents:choice.place.amount_cents},request_key:jobClientKey});state={...state,...result.state};jobClientKey=crypto.randomUUID();updateEverywhere();updateJobClient();}
- // A troca e o lançamento são dois passos: se o lançamento falhar, a forma nova já está gravada e a mensagem diz como voltar.
- try{await directAction(payload);}catch(err){if(change)throw Error(err.message+' '+changedTermsNote(choice.place.name));throw err;}$('job-dialog').close();$('job-form').reset();}catch(err){toast(err.message,true);}finally{b.disabled=false;}});
+$('job-form').addEventListener('submit',async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{await directAction(jobPayload());$('job-dialog').close();$('job-form').reset();}catch(err){toast(err.message,true);}finally{b.disabled=false;}});
 $('shift-button').addEventListener('click',()=>{const close=!!state.active_shift;for(const id of ['shift-dialog-title','shift-submit'])text(id,close?'Encerrar turno':'Iniciar turno');text('shift-time-label',close?'Hora real da saída':'Hora que começa a contar');$('shift-location-fields').hidden=close;$('expected-end-field').hidden=close;$('shift-date').value=state.date;$('shift-time').value=new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',timeZone:'America/Sao_Paulo'});updateShiftPlace();$('shift-dialog').showModal();});
 $('shift-place').addEventListener('change',updateShiftPlace);
 $('shift-form').addEventListener('submit',async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;const close=!!state.active_shift;try{await directAction({kind:close?'close':'start',date:$('shift-date').value,[close?'end_time':'start_time']:$('shift-time').value,workplace_id:$('shift-place').value,fixed_amount:$('shift-fixed').value,expected_end:close?null:$('shift-expected').value});$('shift-dialog').close();}catch(err){toast(err.message,true);}finally{b.disabled=false;}});

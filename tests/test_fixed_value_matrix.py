@@ -288,3 +288,79 @@ class SecondReviewTest(Base):
         with self.assertRaisesRegex(ValueError, r'^Este trabalho já foi pago antes \(R\$ 250,00 em 08/12/2026\) e já está registrado; trabalho de valor fixo não tem turno\. Nenhum lançamento novo foi criado\.$'):
             self.store.apply(self.store.proposal({'kind': 'pending', 'source': 'Central Fixa', 'amounts': ['250'], 'date': DUE, 'work_date': WORK,
                                                   'label': 'De novo', 'income_category': 'freelance'}))
+
+
+class AtomicChangeTest(Base):
+    """A troca da forma do cliente vai na mesma transação do lançamento, do agendamento ou da edição da agenda (issue #45)."""
+
+    def place(self, ident):
+        return next((p['mode'], p['amount_cents']) for p in self.store.snapshot()['workplaces'] if p['id'] == ident)
+
+    def changes(self):
+        with self.store.connection() as db:
+            return db.execute("SELECT COUNT(*) FROM action_events WHERE entity='workplace'").fetchone()[0]
+
+    def change(self, place, mode, amount, expected):
+        return {'id': place, 'mode': mode, 'amount': amount, 'expected': expected}
+
+    def test_entry_and_change_are_saved_together(self):
+        # Central Fixa (R$ 250 fixo) passa a cobrar por hora, R$ 40/h, junto com 3h de trabalho: 3 × R$ 40 = R$ 120.
+        self.clock.return_value = WORK
+        card = self.store.proposal({'kind': 'pending', 'source': 'Central Fixa', 'workplace_id': self.fixed, 'hours': '3', 'amounts': ['120'], 'date': DUE,
+                                    'work_date': WORK, 'label': 'Horas', 'income_category': 'freelance',
+                                    'workplace_change': self.change(self.fixed, 'hourly', '40', {'mode': 'fixed', 'amount_cents': 25000})})
+        self.store.apply(card)
+        self.assertEqual(self.place(self.fixed), ('hourly', 4000))
+        self.assertEqual(self.ledger(), [('Central Fixa', 'pending', 12000, DUE, None)])
+        # Confirmar o mesmo cartão de novo não duplica nada.
+        self.assertIn('já foi registrado', self.store.apply(card))
+        self.assertEqual((self.changes(), len(self.ledger())), (1, 1))
+
+    def test_refused_entry_keeps_the_client_as_it_was(self):
+        # Horas com a forma trocada para valor fixo: o lançamento é recusado e a troca também não acontece.
+        self.clock.return_value = WORK
+        card = self.store.proposal({'kind': 'pending', 'source': 'Bar Hora', 'workplace_id': self.hourly, 'hours': '3', 'amounts': ['90'], 'date': DUE,
+                                    'work_date': WORK, 'label': 'Horas', 'income_category': 'freelance',
+                                    'workplace_change': self.change(self.hourly, 'fixed', '100', {'mode': 'hourly', 'amount_cents': 3000})})
+        with self.assertRaises(ValueError):
+            self.store.apply(card)
+        self.assertEqual((self.place(self.hourly), self.changes(), self.ledger()), (('hourly', 3000), 0, []))
+
+    def test_booking_and_change_are_saved_together_and_repeat_safely(self):
+        request = {'entity': 'agenda', 'action': 'create', 'request_key': 'agendar-com-troca', 'state': 'confirmed', 'workplace_id': self.hourly, 'date': WORK,
+                   'amount': '200', 'payment_date': DUE, 'workplace_change': self.change(self.hourly, 'fixed', '200', {'mode': 'hourly', 'amount_cents': 3000})}
+        self.store.command(request)
+        self.assertEqual(self.place(self.hourly), ('fixed', 20000))
+        job = self.store.snapshot()['schedule'][0]
+        self.assertEqual((job['pay_mode'], job['agreed_cents']), ('fixed', 20000))
+        self.assertTrue(self.store.command(request)['repeated'])
+        self.assertEqual((self.changes(), len(self.store.snapshot()['schedule']), len(self.ledger())), (1, 1, 1))
+
+    def test_refused_booking_keeps_the_client_as_it_was(self):
+        # Valor combinado sem previsão: o agendamento é recusado e a forma do cliente não muda.
+        with self.assertRaisesRegex(ValueError, 'previsão de recebimento'):
+            self.store.command({'entity': 'agenda', 'action': 'create', 'request_key': 'sem-previsao', 'state': 'confirmed', 'workplace_id': self.hourly,
+                                'date': WORK, 'amount': '200', 'workplace_change': self.change(self.hourly, 'fixed', '200', {'mode': 'hourly', 'amount_cents': 3000})})
+        self.assertEqual((self.place(self.hourly), self.changes(), self.store.snapshot()['schedule']), (('hourly', 3000), 0, []))
+
+    def test_two_tabs_with_an_old_form_are_refused_clearly(self):
+        stale = {'mode': 'hourly', 'amount_cents': 3000}
+        self.store.command({'entity': 'agenda', 'action': 'create', 'request_key': 'aba-1', 'state': 'confirmed', 'workplace_id': self.hourly, 'date': WORK,
+                            'workplace_change': self.change(self.hourly, 'fixed', '200', stale)})
+        with self.assertRaisesRegex(ValueError, 'A forma de pagamento deste cliente mudou em outra ação. Atualize e confira antes de salvar.'):
+            self.store.command({'entity': 'agenda', 'action': 'create', 'request_key': 'aba-2', 'state': 'confirmed', 'workplace_id': self.hourly, 'date': AFTER,
+                                'workplace_change': self.change(self.hourly, 'hourly', '35', stale)})
+        self.assertEqual((self.place(self.hourly), self.changes(), len(self.store.snapshot()['schedule'])), (('fixed', 20000), 1, 1))
+
+    def test_editing_a_job_with_an_entry_does_not_change_its_form(self):
+        job = self.book(self.fixed, '250')
+        current = self.job(job)
+        with self.assertRaisesRegex(ValueError, 'Este trabalho já tem lançamento.*cancele o trabalho .* e agende de novo. Nada foi alterado.'):
+            self.store.command({'entity': 'agenda', 'action': 'edit', 'id': job, 'revision': current['revision'], 'request_key': 'editar-forma',
+                                'workplace_id': self.fixed, 'workplace_change': self.change(self.fixed, 'hourly', '30', {'mode': 'fixed', 'amount_cents': 25000})})
+        self.assertEqual((self.place(self.fixed), self.changes(), self.job(job)['pay_mode']), (('fixed', 25000), 0, 'fixed'))
+        # Sem lançamento, a edição muda a forma do cliente junto.
+        other = self.book(self.fixed, day=AFTER)
+        self.store.command({'entity': 'agenda', 'action': 'edit', 'id': other, 'revision': self.job(other)['revision'], 'request_key': 'editar-sem-lancamento',
+                            'workplace_id': self.fixed, 'workplace_change': self.change(self.fixed, 'hourly', '30', {'mode': 'fixed', 'amount_cents': 25000})})
+        self.assertEqual((self.place(self.fixed), self.job(other)['pay_mode'], self.job(job)['pay_mode']), (('hourly', 3000), 'hourly', 'fixed'))

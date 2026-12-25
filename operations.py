@@ -319,6 +319,19 @@ class Operations:
             db.execute('INSERT INTO meta VALUES(?,?)',('action_request:'+key,fingerprint))
             if kind=='undo': return self._undo(db,a)
             entity=a.get('entity','ledger')
+            if a.get('workplace_change') is not None:
+                # Troca da forma do cliente junto com o agendamento ou a edição da agenda, na mesma transação (issue #45).
+                if entity!='agenda' or kind not in ('create','edit','confirm'): raise ActionValidationError('A forma de pagamento só muda ao agendar ou editar o trabalho.')
+                try: change=self._workplace_change(a['workplace_change'])
+                except ValueError as error: raise ActionValidationError(str(error)) from None
+                if change['id']!=a.get('workplace_id'): raise ActionValidationError('Confira o cliente do trabalho antes de mudar a forma de pagamento.')
+                if kind!='create':
+                    current=db.execute('SELECT payload FROM agenda WHERE id=?',(a.get('id'),)).fetchone()
+                    current=json.loads(current['payload']) if current else {}
+                    if current.get('entry_id') and db.execute('SELECT 1 FROM ledger WHERE id=?',(current['entry_id'],)).fetchone():
+                        raise ActionValidationError('Este trabalho já tem lançamento, com a forma em que foi lançado: ela não muda pela edição. Para mudar, cancele o trabalho (Descartar ou “Não trabalhei”) e agende de novo. Nada foi alterado.')
+                try: self._change_workplace(db,change,'agenda:'+key)
+                except ValueError as error: raise ActionValidationError(str(error)) from None
             if entity=='agenda' and kind=='create':
                 return self._create_agenda(db,a,key)
             if entity=='ledger':

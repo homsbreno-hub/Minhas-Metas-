@@ -529,6 +529,12 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             # Horas trabalhadas (cliente por hora): conferidas aqui; o valor é calculado na confirmação.
             if payload['kind'] not in ('payment', 'pending', 'scheduled'): raise ValueError('Horas só valem em um lançamento de freelance ou projeto.')
             hours_minutes(payload['hours'])
+        if 'workplace_change' in payload:
+            # Troca da forma de pagamento de um cliente cadastrado, gravada na confirmação junto com o lançamento (issue #45).
+            if payload['kind'] not in ('payment','pending','scheduled'): raise ValueError('A forma de pagamento só muda junto com um lançamento de freelance ou projeto.')
+            change=self._workplace_change(payload['workplace_change'])
+            if change['id']!=payload.get('workplace_id'): raise ValueError('Confira o cliente do lançamento antes de mudar a forma de pagamento.')
+            payload={**payload,'workplace_change':change}
         if 'new_workplace' in payload:
             # Cliente novo de freelance ou projeto: só é cadastrado junto com o lançamento, na confirmação.
             place=payload['new_workplace']
@@ -573,6 +579,9 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             if expected_revision is not None and expected_revision!=revision: raise ValueError('Esta proposta foi revisada em outra ação. Atualize e confira antes de confirmar.')
             a = json.loads(p["payload"])
             kind = a["kind"]
+            if a.get("workplace_change"):
+                # Mesma transação do lançamento: recusado o lançamento, a forma do cliente fica como estava.
+                self._change_workplace(db, a["workplace_change"], "proposal:" + proposal_id)
             opened = db.execute("SELECT * FROM shifts WHERE status='open'").fetchone()
             now = datetime.now(TZ).isoformat()
             day = today() if kind in ("tickets", "ticket_delete") else iso_day(a.get("date") or today())
@@ -1076,41 +1085,55 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
         return ident
 
     def edit_workplace(self, a):
-        """Muda a forma de pagamento de um cliente. Vale só para o que for lançado depois.
+        """Muda a forma de pagamento de um cliente (Ajustes). Vale só para o que for lançado depois.
 
         Lançamentos e condições já gravados (``entry_terms``) e um contador já aberto ficam com o valor da época.
         ``expected`` é a forma de pagamento que a tela mostrava: se mudou nesse meio tempo, nada é gravado.
         A mudança fica registrada em ``action_events`` (entidade ``workplace``), sem desfazer.
         """
-        key, mode, expected = a.get("request_key"), a.get("mode"), a.get("expected")
+        key = a.get("request_key")
         if not isinstance(key, str) or not 1 <= len(key) <= 100:
             raise ValueError("Atualize a página antes de alterar a forma de pagamento.")
-        if not isinstance(a.get("id"), str) or not isinstance(expected, dict):
-            raise ValueError("Cliente não encontrado. Atualize a página.")
-        if mode not in ("hourly", "fixed"):
-            raise ValueError("Escolha como esse cliente paga: por hora ou valor fixo.")
-        amount = self._client_amount(mode, a.get("amount"))
-        after = {"mode": mode, "amount_cents": amount}
+        change = self._workplace_change(a)
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            done = db.execute("SELECT entity_id,after_json FROM action_events WHERE request_key=?", ("workplace-edit:" + key,)).fetchone()
-            if done:
-                if done["entity_id"] != a.get("id") or json.loads(done["after_json"]) != after:
-                    raise ValueError("Esta alteração já foi usada com outros dados. Atualize a página e confira o cadastro.")
-                return {"changed": False, "repeated": True}
-            place = db.execute("SELECT * FROM workplaces WHERE id=?", (a.get("id"),)).fetchone()
-            if not place:
-                raise ValueError("Cliente não encontrado. Atualize a página.")
-            before = {"mode": place["mode"], "amount_cents": place["amount_cents"]}
-            if expected != before:
-                raise ValueError("A forma de pagamento deste cliente mudou em outra ação. Atualize e confira antes de salvar.")
-            if after == before:
-                return {"changed": False}
-            db.execute("UPDATE workplaces SET mode=?,amount_cents=? WHERE id=?", (mode, amount, place["id"]))
-            revision = db.execute("SELECT COUNT(*) FROM action_events WHERE entity='workplace' AND entity_id=?", (place["id"],)).fetchone()[0] + 1
-            moment = datetime.now(TZ).isoformat()
-            db.execute("INSERT INTO action_events VALUES(?,?,?,?,?,?,?,?,?,0)", (uuid.uuid4().hex, "workplace-edit:" + key, "workplace", place["id"],
-                                                                                json.dumps(before), json.dumps(after), revision, moment, moment))
+            return self._change_workplace(db, change, key)
+
+    def _workplace_change(self, raw):
+        """Confere e normaliza a troca da forma de pagamento: {id, mode, amount, expected: {mode, amount_cents}}."""
+        if not isinstance(raw, dict) or not isinstance(raw.get("id"), str) or not isinstance(raw.get("expected"), dict):
+            raise ValueError("Cliente não encontrado. Atualize a página.")
+        if raw.get("mode") not in ("hourly", "fixed"):
+            raise ValueError("Escolha como esse cliente paga: por hora ou valor fixo.")
+        cents = self._client_amount(raw["mode"], raw.get("amount"))
+        expected = {"mode": raw["expected"].get("mode"), "amount_cents": raw["expected"].get("amount_cents")}
+        return {"id": raw["id"], "mode": raw["mode"], "amount": f"{cents // 100}.{cents % 100:02d}", "expected": expected}
+
+    def _change_workplace(self, db, change, key):
+        """Grava a troca da forma de pagamento dentro da transação de quem chama (Ajustes, lançamento, agendamento ou cartão do chat).
+
+        Se a ação que acompanha a troca for recusada, a transação inteira volta e o cadastro fica como estava (issue #45).
+        A mesma chave com os mesmos dados é repetição; com outros dados, é recusada.
+        """
+        after = {"mode": change["mode"], "amount_cents": self._client_amount(change["mode"], change["amount"])}
+        done = db.execute("SELECT entity_id,after_json FROM action_events WHERE request_key=?", ("workplace-edit:" + key,)).fetchone()
+        if done:
+            if done["entity_id"] != change["id"] or json.loads(done["after_json"]) != after:
+                raise ValueError("Esta alteração já foi usada com outros dados. Atualize a página e confira o cadastro.")
+            return {"changed": False, "repeated": True}
+        place = db.execute("SELECT * FROM workplaces WHERE id=?", (change["id"],)).fetchone()
+        if not place:
+            raise ValueError("Cliente não encontrado. Atualize a página.")
+        before = {"mode": place["mode"], "amount_cents": place["amount_cents"]}
+        if change["expected"] != before:
+            raise ValueError("A forma de pagamento deste cliente mudou em outra ação. Atualize e confira antes de salvar.")
+        if after == before:
+            return {"changed": False}
+        db.execute("UPDATE workplaces SET mode=?,amount_cents=? WHERE id=?", (after["mode"], after["amount_cents"], place["id"]))
+        revision = db.execute("SELECT COUNT(*) FROM action_events WHERE entity='workplace' AND entity_id=?", (place["id"],)).fetchone()[0] + 1
+        moment = datetime.now(TZ).isoformat()
+        db.execute("INSERT INTO action_events VALUES(?,?,?,?,?,?,?,?,?,0)", (uuid.uuid4().hex, "workplace-edit:" + key, "workplace", place["id"],
+                                                                            json.dumps(before), json.dumps(after), revision, moment, moment))
         return {"changed": True}
 
     def export(self):
