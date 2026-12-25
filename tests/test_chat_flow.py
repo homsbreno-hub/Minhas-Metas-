@@ -832,7 +832,7 @@ class ChatAndAgendaReviewRouteTest(RouteCase):
                 self.assertIsNone(self.last_card())
                 self.assertTrue(self.last_reply().startswith(refusal), self.last_reply())
                 self.assertNotIn('turno', self.last_reply())
-        for text in ('fazer um registro', 'Freelance', 'Bar Exemplo', 'Trabalho feito, vão me pagar', '200', 'Outra data', '23/12', 'Outra data', '05/01'):
+        for text in ('fazer um registro', 'Freelance', 'Bar Exemplo', 'Valor fixo por trabalho', 'Trabalho feito, vão me pagar', '200', 'Outra data', '23/12', 'Outra data', '05/01'):
             self.assertEqual(self.say(text)['status'], 200, text)
         self.say('Sem descrição')
         state = self.state()
@@ -1071,11 +1071,12 @@ class GuidedRouteTest(RouteCase):
         self.assertEqual([(r['source'], r['amount_cents'], r['status'], r['due_on'], r['work_on'], r['income_category']) for r in state['ledger']],
                          [('Cantina Fictícia', 25000, 'pending', '2027-01-05', '2026-12-22', 'freelance')])
         self.assertEqual([(p['mode'], p['amount_cents']) for p in state['workplaces'] if p['name'] == 'Cantina Fictícia'], [('hourly', 2500)])
-        # Da próxima vez a empresa já é conhecida: vira botão e não é perguntado de novo como ela paga.
+        # Da próxima vez a empresa já é conhecida: vira botão, e a forma do cadastro vem como primeira opção (issue #45).
         self.walk(['fazer um registro', 'Freelance'])
         self.assertIn('Cantina Fictícia', [o['label'] for o in self.state()['chat_options']])
         self.say('Cantina Fictícia')
-        self.assertEqual(self.last_reply(), 'Qual a situação desse valor?')
+        self.assertEqual(self.last_reply(), 'Valor fixo ou por hora? No cadastro de Cantina Fictícia: por hora. Escolher a outra forma muda o cadastro daqui em diante.')
+        self.assertEqual([o['label'] for o in self.state()['chat_options']], ['Por hora', 'Valor fixo por trabalho'])
 
     def test_undo_button_discards_the_card_and_the_chat_says_what_was_done(self):
         before = self.financial()
@@ -1091,7 +1092,7 @@ class GuidedRouteTest(RouteCase):
         self.assertEqual(self.financial(), before)
 
     def test_edit_button_keeps_the_summary_line_in_step_with_the_card(self):
-        self.walk(['fazer um registro', 'Freelance', 'Bar Exemplo', 'Já recebi', '180', 'Ontem', 'Sem descrição'])
+        self.walk(['fazer um registro', 'Freelance', 'Bar Exemplo', 'Valor fixo por trabalho', 'Já recebi', '180', 'Ontem', 'Sem descrição'])
         card = self.last_card()
         self.assertEqual(self.last_reply(), 'Resumo: Freelance recebido · Bar Exemplo · R$ 180,00 · em 22/12.')
         edited = self.request('/api/proposal-edit', {'id': card['id'], 'revision': 0, 'changes': {'amounts': ['300'], 'label': 'turno da noite', 'date': '2026-12-21'}})
@@ -1121,7 +1122,7 @@ class GuidedRouteTest(RouteCase):
 
     def test_cancel_word_ends_the_flow_and_free_text_keeps_working(self):
         before = self.financial()
-        self.walk(['fazer um registro', 'Freelance', 'Bar Exemplo'])
+        self.walk(['fazer um registro', 'Freelance', 'Bar Exemplo', 'Valor fixo por trabalho'])
         ended = self.say('cancelar')
         self.assertEqual(ended['body'], {'ok': True, 'mode': 'rules'})
         self.assertEqual((self.last_reply(), self.store.chat_draft(), self.state()['chat_options']), ('Tudo bem. Nada foi lançado.', None, []))
@@ -1188,7 +1189,7 @@ class GuidedRouteTest(RouteCase):
 class GuidedReviewRouteTest(RouteCase):
     """Correções da revisão, pela rota: texto livre com o passo a passo aberto, cartão descartado por mensagem, edição e desfazer."""
 
-    RECEIVED = ['fazer um registro', 'Freelance', 'Bar Exemplo', 'Já recebi', '180', 'Ontem', 'Sem descrição']
+    RECEIVED = ['fazer um registro', 'Freelance', 'Bar Exemplo', 'Valor fixo por trabalho', 'Já recebi', '180', 'Ontem', 'Sem descrição']
 
     def walk(self, steps):
         for text in steps:
@@ -1208,14 +1209,14 @@ class GuidedReviewRouteTest(RouteCase):
 
     def test_free_text_shift_and_restart_work_with_an_abandoned_step_by_step(self):
         before = self.financial()
-        self.walk(self.RECEIVED[:4])  # parou na pergunta do valor
+        self.walk(self.RECEIVED[:5])  # parou na pergunta do valor
         self.say('recebi 90 do Bar Exemplo ontem')
         card = self.last_card()
         self.assertEqual((card['kind'], card['source'], card['amounts'], card['date'], 'guided' in card), ('payment', 'Bar Exemplo', ['90.00'], '2026-12-22', False))
         self.assertEqual(self.last_reply(), 'Deixei de lado o registro anterior, que estava incompleto.\nConfira esse novo recebimento antes de atualizar as metas.')
         self.assertEqual((self.store.chat_draft(), self.state()['chat_options']), (None, []))
         self.request('/api/discard', {'id': card['id']})
-        self.walk(self.RECEIVED[:6])  # parou na pergunta da descrição
+        self.walk(self.RECEIVED[:7])  # parou na pergunta da descrição
         self.say('entrei 18h10 no Bar Exemplo')
         shift = self.last_card()
         self.assertEqual((shift['kind'], shift['start_time'], 'label' in shift), ('start', '18:10', False))
@@ -1230,7 +1231,7 @@ class GuidedReviewRouteTest(RouteCase):
         start = datetime(2026, 12, 23, 9, 0, tzinfo=domain.TZ)
         before = self.financial()
         with patch('domain.now', return_value=start):
-            self.walk(self.RECEIVED[:4])  # parou na pergunta do valor
+            self.walk(self.RECEIVED[:5])  # parou na pergunta do valor
         with patch('domain.now', return_value=start + timedelta(minutes=20)):
             self.say('quanto falta?')  # dentro do prazo: a pergunta é respondida e o registro continua
             self.assertTrue(self.last_reply().endswith('\nSeu registro continua. Qual o valor recebido?'))
@@ -1260,7 +1261,7 @@ class GuidedReviewRouteTest(RouteCase):
 
     def test_ticket_totals_in_lines_pass_ahead_of_an_open_step_during_a_shift(self):
         shift = {'id': 'turno-ficticio', 'workplace_id': 'local-ficticio', 'source': 'Bar Exemplo', 'commission_divisor': 33}
-        self.walk(self.RECEIVED[:4])
+        self.walk(self.RECEIVED[:5])
         real = self.store.snapshot
         with patch.object(self.store, 'snapshot', side_effect=lambda *a: {**real(*a), 'active_shift': shift}):
             self.say('152,00\n88,50')
@@ -1394,7 +1395,7 @@ class GuidedReviewRouteTest(RouteCase):
         self.store.apply(self.store.proposal({'kind': 'pending', 'source': 'Bar Exemplo', 'amounts': ['250'], 'date': '2026-12-28', 'work_date': '2026-12-20',
                                               'label': 'Turno fictício antigo', 'income_category': 'freelance'}))
         entry = self.state()['ledger'][0]
-        self.walk(['fazer um registro', 'Freelance', 'Bar Exemplo', 'Já recebi', '250', 'Hoje', 'pix do gerente'])
+        self.walk(['fazer um registro', 'Freelance', 'Bar Exemplo', 'Valor fixo por trabalho', 'Já recebi', '250', 'Hoje', 'pix do gerente'])
         card = self.last_card()
         self.assertEqual((card['kind'], card['entry_id'], card['notes'], card['guided']), ('receive', entry['id'], 'pix do gerente', True))
         self.assertEqual(self.last_reply(), 'Resumo: recebimento de R$ 250,00 de Bar Exemplo em 23/12, quitando o valor que já estava a receber. Observação: “pix do gerente”.')
@@ -1407,11 +1408,11 @@ class GuidedReviewRouteTest(RouteCase):
         self.assertEqual((row['status'], row['label'], row['notes']), ('pending', 'Turno fictício antigo', ''))
         # Uma observação que já existia é mantida; a nova entra em outra linha.
         self.request('/api/action', {'action': 'notes', 'id': row['id'], 'revision': row['revision'], 'notes': 'combinado por mensagem', 'request_key': 'nota-antiga'})
-        self.walk(['fazer um registro', 'Freelance', 'Bar Exemplo', 'Já recebi', '250', 'Hoje', 'pago em dinheiro'])
+        self.walk(['fazer um registro', 'Freelance', 'Bar Exemplo', 'Valor fixo por trabalho', 'Já recebi', '250', 'Hoje', 'pago em dinheiro'])
         self.assertEqual(self.confirm()['body']['state']['ledger'][0]['notes'], 'combinado por mensagem\npago em dinheiro')
 
     def test_future_work_chosen_for_today_is_written_as_scheduled(self):
-        self.walk(['fazer um registro', 'Freelance', 'Bar Exemplo', 'Trabalho futuro combinado', '300', 'hoje', 'No dia do trabalho', 'Sem descrição'])
+        self.walk(['fazer um registro', 'Freelance', 'Bar Exemplo', 'Valor fixo por trabalho', 'Trabalho futuro combinado', '300', 'hoje', 'No dia do trabalho', 'Sem descrição'])
         self.assertEqual(self.last_reply(), 'Resumo: Freelance agendado · Bar Exemplo · R$ 300,00 · trabalho em 23/12 · pagamento previsto para 23/12.')
         state = self.confirm()['body']['state']
         self.assertEqual([(r['status'], r['work_on'], r['due_on'], r['label']) for r in state['ledger']], [('scheduled', TODAY, TODAY, 'Freelance agendado')])
@@ -1586,3 +1587,39 @@ class RulesAgainstRealSnapshotTest(StoreCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class GuidedTermsChangeRouteTest(RouteCase):
+    """Issue #45, pela rota: a troca da forma escolhida no passo a passo é gravada na confirmação do cartão, numa transação só."""
+
+    walk = GuidedReviewRouteTest.walk
+    financial = GuidedReviewRouteTest.financial
+
+    STEPS = ['fazer um registro', 'Freelance', 'Bar Exemplo', 'Por hora', '30', 'Trabalho feito, vão me pagar', '3', 'Ontem', 'Amanhã', 'Sem descrição']
+
+    def bar(self):
+        return [(p['mode'], p['amount_cents']) for p in self.store.snapshot()['workplaces'] if p['name'] == 'Bar Exemplo']
+
+    def test_confirming_the_card_saves_the_entry_and_the_new_form_together(self):
+        before = self.financial()
+        self.walk(self.STEPS)
+        card = self.last_card()
+        self.assertEqual(card['workplace_change']['mode'], 'hourly')
+        self.assertIn('muda a forma de pagamento de Bar Exemplo para por hora (R$ 30,00/h) daqui em diante', self.last_reply())
+        self.assertEqual(self.financial(), before, 'nada muda antes da confirmação')
+        self.assertEqual(self.confirm(card)['status'], 200)
+        # 3h × R$ 30,00 = R$ 90,00, e o Bar Exemplo passa a cobrar por hora.
+        self.assertEqual(self.bar(), [('hourly', 3000)])
+        self.assertEqual([(r['source'], r['amount_cents'], r['status']) for r in self.store.snapshot()['ledger']], [('Bar Exemplo', 9000, 'pending')])
+        self.assertEqual(self.confirm(card)['status'], 200)  # confirmar de novo não duplica nada
+        self.assertEqual((len(self.store.snapshot()['ledger']), self.bar()), (1, [('hourly', 3000)]))
+
+    def test_card_is_refused_whole_when_the_client_changed_in_another_tab(self):
+        self.walk(self.STEPS)
+        card = self.last_card()
+        place = next(p for p in self.store.snapshot()['workplaces'] if p['name'] == 'Bar Exemplo')
+        self.store.edit_workplace({'request_key': 'outra-aba', 'id': place['id'], 'mode': 'fixed', 'amount': '120', 'expected': {'mode': 'fixed', 'amount_cents': 10000}})
+        refused = self.confirm(card)
+        self.assertEqual(refused['status'], 400)
+        self.assertEqual(refused['body']['error'], 'A forma de pagamento deste cliente mudou em outra ação. Atualize e confira antes de salvar.')
+        self.assertEqual((self.bar(), self.store.snapshot()['ledger']), ([('fixed', 12000)], []))

@@ -77,7 +77,7 @@ class GuidedShiftDetourTest(unittest.TestCase):
         self.assertIn('Outra empresa', [o['label'] for o in typed['options']])  # os botões da etapa voltam
         # O horário vale só para a resposta seguinte: o mesmo nome, agora, é a empresa do registro.
         after = rules.run('Bar Exemplo', draft=typed['draft'], state=hourly_state())
-        self.assertEqual((after['proposal'], after['draft']['source'], after['draft']['step']), (None, 'Bar Exemplo', 'situation'))
+        self.assertEqual((after['proposal'], after['draft']['source'], after['draft']['step']), (None, 'Bar Exemplo', 'mode'))
 
     def test_other_answer_after_the_detour_follows_the_register(self):
         asked = rules.run('entrei 18h10', draft=rules.talk(START, 'Freelance')['draft'])
@@ -103,9 +103,10 @@ class CommissionClientGuidedTest(unittest.TestCase):
 
     def test_received_value_is_asked_in_reais_with_the_commission(self):
         state = self.state()
-        asked = rules.talk(START, 'Freelance', 'RT166', 'Já recebi', state=state)
+        # A RT166 cobra por hora com comissão: depois de "Por hora", o valor vai em reais (sem pergunta do valor da hora).
+        asked = rules.talk(START, 'Freelance', 'RT166', 'Por hora', 'Já recebi', state=state)
         self.assertEqual(asked['reply'], 'Qual o valor recebido, em reais, com a comissão?')
-        answered = rules.talk(START, 'Freelance', 'RT166', 'Já recebi', '20', state=state)
+        answered = rules.talk(START, 'Freelance', 'RT166', 'Por hora', 'Já recebi', '20', state=state)
         self.assertNotIn('×', answered['reply'])
         self.assertEqual(answered['draft']['amount'], '20.00')
         self.assertIsNone(answered['draft']['minutes'])
@@ -114,7 +115,7 @@ class CommissionClientGuidedTest(unittest.TestCase):
         state = rules.make_state()
         state['workplaces'] = state['workplaces'] + [{'id': 'cli', 'name': 'Cliente Hora', 'mode': 'hourly', 'amount_cents': 8000,
                                                       'commission_divisor': None, 'category': 'freelance'}]
-        asked = rules.talk(START, 'Freelance', 'Cliente Hora', 'Já recebi', state=state)
+        asked = rules.talk(START, 'Freelance', 'Cliente Hora', 'Por hora', 'R$ 80,00', 'Já recebi', state=state)
         self.assertEqual(asked['reply'], 'Quantas horas, a R$ 80,00 por hora? Escreva como 3:30 ou 3,5, ou o valor com R$.')
 
 

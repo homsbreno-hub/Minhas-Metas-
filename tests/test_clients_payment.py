@@ -465,13 +465,13 @@ class GuidedChatProjectTest(ClientCase):
         self.assertEqual({k: self.terms(entry['id'])[k] for k in ('workplace_id', 'mode', 'rate_cents', 'minutes')},
                          {'workplace_id': place['id'], 'mode': 'hourly', 'rate_cents': 8000, 'minutes': 210})
         # Na próxima vez, o cliente já é conhecido: nada de perguntar como paga; as horas usam o cadastro.
-        again = self.talk('fazer um registro', 'Projeto', 'Cliente Exemplo', 'Trabalho feito, vão me pagar')
+        again = self.talk('fazer um registro', 'Projeto', 'Cliente Exemplo', 'Por hora', 'R$ 80,00', 'Trabalho feito, vão me pagar')
         self.assertEqual(again['reply'], 'Quantas horas, a R$ 80,00 por hora? Escreva como 3:30 ou 3,5, ou o valor com R$.')
 
     def test_hours_with_two_decimal_places_ask_whether_it_is_money(self):
         # Revisão: "20,00" para um cliente a R$ 30/h virava 20 horas (R$ 600,00) sem pergunta; parece dinheiro.
         self.client('Cliente B', 'project', 'hourly', 3000)
-        steps = ('fazer um registro', 'Projeto', 'Cliente B', 'Trabalho feito, vão me pagar', '20,00')
+        steps = ('fazer um registro', 'Projeto', 'Cliente B', 'Por hora', 'R$ 30,00', 'Trabalho feito, vão me pagar', '20,00')
         asked = self.talk(*steps)
         self.assertEqual(asked['reply'], '“20,00” são 20h00 trabalhadas ou R$ 20,00?')
         self.assertEqual([(o['label'], o['value']) for o in asked['options']], [('20h00 trabalhadas', '20h00'), ('R$ 20,00', 'R$ 20,00')])

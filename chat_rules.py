@@ -452,7 +452,7 @@ def _sources(state):
         if not key:
             return None
         entry = entries.setdefault(key, {"key": key, "name": str(name).strip(), "category": None, "has_rows": False, "workplace_id": None,
-                                         "cancelled_category": None, "place_category": None, "place_mode": None})
+                                         "cancelled_category": None, "place_category": None, "place_mode": None, "place_amount": None, "place_commission": None})
         for field, value in extra.items():
             if value and not entry[field]:
                 entry[field] = value
@@ -460,7 +460,8 @@ def _sources(state):
 
     for place in state.get("workplaces") or []:
         # Cadastro de cliente: tipo (freelance ou projeto) e forma de pagamento. Retrato antigo, sem tipo, é freelance.
-        add(place.get("name"), workplace_id=place.get("id"), place_category=place.get("category") or "freelance", place_mode=place.get("mode"))
+        add(place.get("name"), workplace_id=place.get("id"), place_category=place.get("category") or "freelance", place_mode=place.get("mode"),
+            place_amount=place.get("amount_cents"), place_commission=place.get("commission_divisor"))
     for row in state.get("ledger") or []:
         entry = add(row.get("source"))
         if entry and row.get("status") != "cancelled":
@@ -2146,6 +2147,11 @@ def proposal_summary(proposal, ref, row=None):
         rate, project = _cents_of(place.get("amount")), category == "project"
         fixed = f"valor fixo de {_brl(rate)}" + (" por entrega" if project else "") if rate else "valor a combinar"
         parts.append(("cliente novo: " if project else "local novo: ") + (f"{_brl(rate)} por hora" if place.get("mode") == "hourly" and rate else fixed))
+    change = proposal.get("workplace_change")
+    if isinstance(change, dict):
+        rate = _cents_of(change.get("amount"))
+        form = f"por hora ({_brl(rate)}/h)" if change.get("mode") == "hourly" else (f"valor fixo ({_brl(rate)})" if rate else "valor fixo (a combinar)")
+        parts.append(f"muda a forma de pagamento de {str(proposal.get('source') or '').strip() or 'cliente'} para {form} daqui em diante")
     label = " ".join(str(proposal.get("label") or "").split())
     if label and label != _auto_label(kind, category):
         parts.append(f"“{label}”")
@@ -2176,7 +2182,7 @@ def _guided_companies(category, state, index):
 
 def _guided_usual_amount(d, state):
     """Valor fixo combinado com o cliente (cadastro ou resposta desta conversa), para virar um botão na pergunta do valor."""
-    if d["category"] not in ("freelance", "project"):
+    if d["category"] not in ("freelance", "project") or d.get("mode") == "hourly":
         return None
     if d.get("mode") == "fixed" and d.get("rate") and _parse_number(d["rate"]):
         return _parse_number(d["rate"])
@@ -2185,14 +2191,37 @@ def _guided_usual_amount(d, state):
 
 
 def _guided_asks_terms(d):
-    """Pergunta como o cliente paga: freelance novo (como sempre) e projeto ainda sem cadastro, mesmo com histórico (issue #34)."""
-    return (d["category"] == "freelance" and not d["known"]) or (d["category"] == "project" and not d.get("registered"))
+    """Pergunta "Valor fixo ou por hora?" depois do cliente, sempre, em freelance e projeto (issue #45); no cadastrado, a forma do
+    cadastro vem como primeira opção. Salário não tem forma de pagamento."""
+    return d["category"] in ("freelance", "project")
+
+
+def _guided_needs_rate(d):
+    """Depois da forma: cliente novo ou sem cadastro informa o valor; cadastrado que troca a forma também. Por hora confirma o valor da
+    hora (o do cadastro vem como botão), menos com comissão, que é lançado em reais. Valor fixo do cadastro segue para o valor."""
+    if not d.get("registered") or d["mode"] != d.get("place_mode"):
+        return True
+    return d["mode"] == "hourly" and not d.get("place_commission")
+
+
+def _guided_terms_change(d):
+    """Troca da forma (ou do valor da hora) do cliente cadastrado escolhida no passo a passo, ou None. Vai no cartão e é gravada na
+    mesma transação da confirmação (issue #45)."""
+    if not d.get("registered") or not d.get("mode") or not d.get("workplace_id"):
+        return None
+    rate = _cents_of(d["rate"]) if d.get("rate") is not None else None
+    if d["mode"] == d.get("place_mode") and not (d["mode"] == "hourly" and rate is not None and rate != d.get("place_amount")):
+        return None
+    return {"id": d["workplace_id"], "mode": d["mode"], "amount": d.get("rate") or "0.00",
+            "expected": {"mode": d.get("place_mode"), "amount_cents": d.get("place_amount")}}
 
 
 def _guided_hourly_rate(d, state):
     """Valor da hora do cliente desta conversa (resposta de agora ou cadastro). None quando ele não paga por hora."""
-    if d.get("mode"):
-        return _parse_number(d["rate"]) if d["mode"] == "hourly" and d.get("rate") else None
+    if d.get("mode") == "fixed":
+        return None
+    if d.get("mode") == "hourly" and d.get("rate"):
+        return _parse_number(d["rate"])
     if not d.get("registered"):
         return None
     place = _guided_place(d, state)
@@ -2216,7 +2245,7 @@ def _guided_step(d):
     if _guided_asks_terms(d):
         if not d["mode"]:
             return "mode"
-        if d["rate"] is None:
+        if d["rate"] is None and _guided_needs_rate(d):
             return "rate"
     if not d["situation"]:
         return "situation"
@@ -2247,12 +2276,19 @@ def _guided_question(d, msg):
                 [_option(name) for name in names[:MAX_OPTIONS - 2]] + [_option("Outra empresa")])
     project = d["category"] == "project"
     if step == "mode":
+        fixed = "Valor fixo por entrega" if project else "Valor fixo por trabalho"
+        # Cliente cadastrado: a forma do cadastro vem primeiro; escolher a outra muda a forma dele daqui em diante (issue #45).
+        order = (fixed, "Por hora") if d.get("registered") and d.get("place_mode") == "fixed" else ("Por hora", fixed)
+        if d.get("registered") and d.get("place_mode"):
+            current = "por hora" if d["place_mode"] == "hourly" else "valor fixo"
+            return f"Valor fixo ou por hora? No cadastro de {d['source']}: {current}. Escolher a outra forma muda o cadastro daqui em diante.", _options(*order)
         if project:
-            return "Paga por hora ou valor fixo por entrega?", _options("Por hora", "Valor fixo por entrega")
-        return "Paga por hora ou valor fixo por trabalho?", _options("Por hora", "Valor fixo por trabalho")
+            return "Paga por hora ou valor fixo por entrega?", _options(*order)
+        return "Paga por hora ou valor fixo por trabalho?", _options(*order)
     if step == "rate":
         if d["mode"] == "hourly":
-            return "Qual o valor por hora?", []
+            usual = d.get("place_amount") if d.get("registered") and d.get("place_mode") == "hourly" else None
+            return "Qual o valor por hora?", [_option(_brl(usual))] if usual else []
         if project:
             return "Qual o valor fixo por entrega?", _options("Varia a cada entrega")
         return "Qual o valor fixo por trabalho?", _options("Varia a cada trabalho")
@@ -2272,7 +2308,7 @@ def _guided_question(d, msg):
             return f"Quantas horas, a {_brl(rate)} por hora? Escreva como 3:30 ou 3,5, ou o valor com R$.", []
         usual = _guided_usual_amount(d, msg.state)
         question = {"received": "Qual o valor recebido?", "pending": "Qual o valor a receber?"}.get(situation, "Qual o valor combinado?")
-        place = _guided_place(d, msg.state) if d.get("registered") and not d.get("mode") else None
+        place = _guided_place(d, msg.state) if d.get("registered") and d.get("mode") == d.get("place_mode") else None
         if place and place.get("commission_divisor"):
             question = question[:-1] + ", em reais, com a comissão?"
         return question, [_option(_brl(usual))] if usual else []
@@ -2333,6 +2369,12 @@ def _guided_set_source(d, name, known, entry=None):
         return f"“{entry['name']}” está cadastrado como {other}. Escolha outro cliente ou use outro nome."
     d["source"], d["known"], d["registered"], d["typing"] = name, bool(known), registered, False
     d.pop("maybe", None)
+    # Forma do cadastro, para sugerir primeiro e para saber se a resposta troca a forma do cliente (issue #45).
+    d["mode"] = d["rate"] = None
+    d["workplace_id"] = entry.get("workplace_id") if registered else None
+    d["place_mode"] = entry.get("place_mode") if registered else None
+    d["place_amount"] = (entry.get("place_amount") or 0) if registered else None  # cadastro "varia": 0
+    d["place_commission"] = bool(entry.get("place_commission")) if registered else False
     if known:
         if d["category"] == "project" and not registered:
             return f"“{name}” ainda não tem forma de pagamento cadastrada: cadastro junto com o lançamento."
@@ -2621,8 +2663,12 @@ def _guided_finish(d, msg):
     proposal["guided"] = True
     if proposal["kind"] != "receive":
         proposal["label"] = d.get("label") or _auto_label(proposal["kind"], proposal["income_category"])
-        if _guided_asks_terms(d) and d["mode"]:
+        if _guided_asks_terms(d) and d["mode"] and not d.get("registered"):
             proposal["new_workplace"] = {"mode": d["mode"], "amount": d["rate"] or "0.00"}
+        change = _guided_terms_change(d)
+        if change:
+            # Troca da forma do cliente cadastrado: vai no cartão e é gravada junto com o lançamento, na confirmação.
+            proposal["workplace_id"], proposal["workplace_change"] = change["id"], change
         if d.get("minutes"):
             # Horas de cliente por hora: o servidor refaz a conta com o valor da hora e grava as horas nas condições.
             proposal["hours"] = f"{d['minutes'] // 60}:{d['minutes'] % 60:02}"
