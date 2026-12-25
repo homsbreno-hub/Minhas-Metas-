@@ -717,6 +717,24 @@ def passo_cenario(app, token, banco, passo, ctx, dia):
         novas = sorted(set(fatos_sonda(banco)["comandas"]) - antes)
         ctx["comanda"] = novas[0] if novas else None
         return status, evento, perguntas
+    if acao == "cancelar":  # o dono cancela a base (o lançamento de antes do turno) ou a diferença do turno (decisão 9)
+        fatos = fatos_sonda(banco)
+        if passo["qual"] == "base":
+            alvos = [i for i in do_trabalho(fatos, ctx, ("pending", "scheduled", "received")) if i in ctx["antes_do_turno"]]
+        else:
+            alvos = [i for i in do_trabalho(fatos, ctx, ("pending",)) if fatos["lancamentos"][i]["turno"] == ctx["turno"]]
+        if not alvos:
+            return None, None, perguntas
+        estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
+        linha = next((r for r in estado.get("ledger", []) if r["id"] == alvos[0]), {})
+        ctx["cancelado"] = alvos[0]
+        status, corpo = pedir(app, "POST", "/api/action", {"entity": "ledger", "action": "cancel", "id": alvos[0], "revision": linha.get("revision", 0),
+                                                           "request_key": "homologar-" + secrets.token_hex(8)}, token)
+        try:
+            evento = json.loads(corpo).get("event_id") if status == 200 else None
+        except ValueError:
+            evento = None
+        return status, evento, perguntas
     if acao == "cancelar_comanda":
         if not ctx.get("comanda"):
             return 0, None, perguntas
@@ -728,6 +746,8 @@ def passo_cenario(app, token, banco, passo, ctx, dia):
 def cenario(app, token, banco, sonda):
     """Passos em sequência na mesma cópia descartável; cada um é desfeito (Desfazer) e refeito antes do seguinte."""
     ctx = {"turno": sonda["turno"], "origem": sonda["origem"], "dia": sonda["dia"]}
+    inicio = fatos_sonda(banco)
+    ctx["antes_do_turno"] = [i for i in do_trabalho(inicio, ctx, ("pending", "scheduled", "received")) if inicio["lancamentos"][i]["turno"] != ctx["turno"]]
     dia = sonda["relogio"][:10]
     passos = []
     for passo in sonda["passos"]:
@@ -738,7 +758,8 @@ def cenario(app, token, banco, sonda):
             break
         registro = {"acao": passo["acao"], "status": status, "perguntas": len(perguntas), "evento": bool(evento), "antes": antes,
                     "depois": fatos_sonda(banco), "valor_recebido": ctx.get("valor_recebido") if passo["acao"] == "receber_valor" else None,
-                    "alvo": ctx.get("alvo") if passo["acao"] == "receber_valor" else None, "comanda": ctx.get("comanda")}
+                    "alvo": ctx.get("alvo") if passo["acao"] == "receber_valor" else None, "comanda": ctx.get("comanda"),
+                    "cancelado": ctx.get("cancelado") if passo["acao"] == "cancelar" else None}
         if status == 200 and evento:
             desfazer, _ = pedir(app, "POST", "/api/action", {"action": "undo", "event_id": evento, "request_key": "homologar-" + secrets.token_hex(8)}, token)
             registro.update(desfazer=desfazer, desfeito=fatos_sonda(banco))
@@ -1586,6 +1607,15 @@ def plan_scenario_probes(facts, closing, day):
         if before:
             probes.append(dict(common, nome='parcial antes do encerramento', passos=[{'acao': 'receber_valor', 'menos': 5000, 'programado': True},
                                                                                     close] + tickets))
+        # Decisão 9: o dono cancela, depois do encerramento, o lançamento de antes do turno (a base, recebida ou não): o valor dela sai da
+        # conta e nada é recriado; uma comanda depois soma só a comissão dela. Cancelado o trabalho inteiro, a comanda é recusada.
+        base = [i for i, row in facts['lancamentos'].items() if row['situacao'] != 'cancelled' and not row['turno']
+                and row['trabalho'] == common['dia'] and place_key(row['origem']) == place_key(origin)]
+        if base:
+            probes.append(dict(common, nome='base cancelada', passos=[close, {'acao': 'cancelar', 'qual': 'base'}] + tickets))
+            if tickets:
+                probes.append(dict(common, nome='trabalho cancelado', passos=[close, {'acao': 'cancelar', 'qual': 'diferenca'},
+                                                                               {'acao': 'cancelar', 'qual': 'base'}, tickets[0]]))
     rows = (facts['financeiro'].get('shifts') or {}).get('linhas') or []
     done = sorted((str(r.get('started_at')), str(r['id'])) for r in rows if r.get('status') == 'closed' and r.get('workplace_id') == 'rt166')
     if done:
@@ -1932,8 +1962,8 @@ def form_problems(probe, answer, approved):
     return problems
 
 
-SCENARIO_PROBLEMS = ('recusado', 'recusa_esperada', 'soma_errada', 'recebido_mudou', 'ressuscitado', 'parcial_errado', 'sem_desfazer',
-                     'desfazer_errado', 'refazer_diferente')
+SCENARIO_PROBLEMS = ('recusado', 'recusa_esperada', 'soma_errada', 'recebido_mudou', 'ressuscitado', 'parcial_errado', 'recriado',
+                     'sem_desfazer', 'desfazer_errado', 'refazer_diferente')
 
 
 def _active_view(facts):
@@ -1985,10 +2015,17 @@ def scenario_problems(probe, answer):
         problems['recusado'] += 1
         return problems
     settled = probe['turno'] in (steps[0]['antes'].get('consolidados') or {})
+    owner_cancelled = {}  # decisão 9: lançamentos que o dono cancelou depois do encerramento, com o valor que saiu da conta
     for step in steps:
         before, day = step['antes'], probe['relogio'][:10]
         if step.get('nao_aplicavel'):
             break
+        if step['acao'] == 'comanda' and owner_cancelled and not _work_entries(before, probe):
+            # Trabalho inteiro cancelado pelo dono: a comanda é recusada e nada volta.
+            problems['recusa_esperada'] += step['status'] == 200 or _active_view(step['depois']) != _active_view(before)
+            break
+        if step['acao'] == 'cancelar' and step.get('cancelado'):
+            owner_cancelled[step['cancelado']] = (before['lancamentos'].get(step['cancelado']) or {}).get('valor') or 0
         if settled and step['acao'] in ('comanda', 'cancelar_comanda'):
             problems['recusa_esperada'] += step['status'] == 200 or _active_view(step['depois']) != _active_view(before)
             break
@@ -2001,11 +2038,16 @@ def scenario_problems(probe, answer):
             work, work_before = _work_entries(after, probe), _work_entries(before, probe)
             received = sum(r['valor'] for r in work.values() if r['situacao'] == 'received')
             if total is not None:
-                problems['soma_errada'] += sum(r['valor'] for r in work.values()) != max(total, received)
+                gone = sum(v for i, v in owner_cancelled.items() if (after['lancamentos'].get(i) or {}).get('situacao') == 'cancelled')
+                problems['soma_errada'] += sum(r['valor'] for r in work.values()) != max(total - gone, received, 0)
             elif step['acao'] == 'receber_valor':
                 problems['soma_errada'] += sum(r['valor'] for r in work.values()) != sum(r['valor'] for r in work_before.values())
+            if step['acao'] == 'cancelar':
+                problems['recriado'] += any(i not in before['lancamentos'] and r['situacao'] != 'cancelled' for i, r in after['lancamentos'].items())
             for ident, row in before['lancamentos'].items():
                 later = after['lancamentos'].get(ident) or {}
+                if ident == step.get('cancelado'):
+                    continue
                 if row['situacao'] == 'received' and any(later.get(f) != row[f] for f in ('situacao', 'valor', 'recebido_em')):
                     problems['recebido_mudou'] += 1
                 if row['situacao'] == 'cancelled' and later.get('situacao') != 'cancelled':
@@ -2214,6 +2256,7 @@ def rule_writes(probes, candidate_answers, published_before, published_after, ap
              f'em turno de total consolidado; {scenario["soma_errada"]} com a soma do trabalho diferente do total do turno calculado da base; '
              f'{scenario["recebido_mudou"]} com recebido mudando; {scenario["ressuscitado"]} com lançamento cancelado voltando; '
              f'{scenario["parcial_errado"]} com o recebimento de outro valor errado (recebido, restante, data prevista ou dia); '
+             f'{scenario["recriado"]} com lançamento recriado depois de o dono cancelar a base ou a diferença; '
              f'{scenario["sem_desfazer"]} sem Desfazer; {scenario["desfazer_errado"]} com o Desfazer sem voltar ao estado de antes; '
              f'{scenario["refazer_diferente"]} refeitos com outro resultado' if approved.has('turno.conta_unica') else
              ', comparados com a publicada (sem a mudança turno.conta_unica declarada)'),

@@ -801,6 +801,14 @@ class DecisionMutationTest(Base):
         ('d7-recebi-outro-valor-restante-um-centavo-a-menos', "_p.get('kind') == 'acao:receive' and _p.get('amount') is not None",
          "_db.executemany('UPDATE ledger SET amount_cents=amount_cents-1 WHERE id=?', [(i,) for i in _novos])",
          'hora', 'gravacao', r'(\d+) com o recebimento de outro valor errado'),
+        # Decisão 8: o parcial pelo chat igual à tela; o restante 1 centavo menor.
+        ('d8-parcial-pelo-chat-um-centavo-a-menos', "_p.get('kind') == 'receive' and _p.get('amounts')",
+         "_db.executemany('UPDATE ledger SET amount_cents=amount_cents-1 WHERE id=?', [(i,) for i in _novos])",
+         'fixo', 'gravacao', r'(\d+) com resultado da candidata diferente do esperado'),
+        # Decisão 9: cancelada a base depois do encerramento, nada é recriado; aqui, 1 centavo volta para o a receber do turno.
+        ('d9-base-cancelada-volta-um-centavo', "_p.get('kind') == 'acao:cancel'",
+         "_db.execute(\"UPDATE ledger SET amount_cents=amount_cents+1 WHERE status='pending' AND shift_id IS NOT NULL\")",
+         'hora-lancado-antes', 'gravacao', r'(\d+) com a soma do trabalho diferente do total do turno'),
         ('desfazer-ressuscita', "_p.get('kind') == 'acao:undo'",
          "_db.executemany('UPDATE entry_versions SET status_override=NULL WHERE entry_id=?', [(i,) for i, v in _db.execute(\"SELECT entry_id,status_override FROM entry_versions\").fetchall() if i in _antes and _antes[i][1] != 'cancelled' and v == 'cancelled'])",
          'hora', 'gravacao', r'(\d+) com o Desfazer sem voltar ao estado de antes'),
@@ -1190,6 +1198,27 @@ class ProbeRuleTest(unittest.TestCase):
         self.assertFalse(any(homologar.scenario_problems(probe, {'passos': [receive]}).values()))
         lost = self.facts({'a': (11200, 'received', 's1', self.DAY)}, tickets=[330000])
         self.assertEqual(homologar.scenario_problems(probe, {'passos': [dict(receive, depois=lost, refeito=lost)]})['parcial_errado'], 2)
+
+    def test_scenario_cancelled_base_leaves_the_account(self):
+        # Decisão 9: R$ 20 recebidos antes (a base) e diferença de R$ 102 (turno de R$ 122). O dono cancela a base: o valor dela sai da
+        # conta e nada é recriado; a comanda depois (R$ 10 de comissão) soma só ela: 102 + 10.
+        probe = {'tipo': 'cenario', 'turno': 's1', 'origem': 'RT166', 'dia': self.DAY, 'relogio': self.DAY + 'T21:00:00'}
+        closed = self.facts({'b': (2000, 'received', None, self.DAY), 'd': (10200, 'pending', 's1', None)}, tickets=[330000])
+        cancelled = self.facts({'b': (2000, 'cancelled', None, self.DAY), 'd': (10200, 'pending', 's1', None)}, tickets=[330000])
+        cancel = {'acao': 'cancelar', 'status': 200, 'evento': True, 'antes': closed, 'depois': cancelled, 'desfazer': 200, 'desfeito': closed,
+                  'refazer': 200, 'refeito': cancelled, 'cancelado': 'b'}
+        ticket = self.facts({'b': (2000, 'cancelled', None, self.DAY), 'd': (11200, 'pending', 's1', None)}, tickets=[330000, 33000])
+        late = {'acao': 'comanda', 'status': 200, 'evento': True, 'antes': cancelled, 'depois': ticket, 'desfazer': 200, 'desfeito': cancelled,
+                'refazer': 200, 'refeito': ticket}
+        self.assertFalse(any(homologar.scenario_problems(probe, {'passos': [cancel, late]}).values()))
+        # A base volta para a conta pela comanda (o a receber cobre o total do turno): reprova.
+        back = self.facts({'b': (2000, 'cancelled', None, self.DAY), 'd': (13200, 'pending', 's1', None)}, tickets=[330000, 33000])
+        problems = homologar.scenario_problems(probe, {'passos': [cancel, dict(late, depois=back, refeito=back)]})
+        self.assertEqual(problems['soma_errada'], 2)
+        # Recriada logo no cancelamento: lançamento novo a receber.
+        recreated = self.facts({'b': (2000, 'cancelled', None, self.DAY), 'd': (10200, 'pending', 's1', None), 'n': (2000, 'pending', 's1', None)},
+                               tickets=[330000])
+        self.assertEqual(homologar.scenario_problems(probe, {'passos': [dict(cancel, depois=recreated, refeito=recreated)]})['recriado'], 2)
 
 
 class RuleTest(unittest.TestCase):
