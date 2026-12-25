@@ -796,6 +796,9 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                     own=db.execute('SELECT * FROM ledger WHERE id=?',(job['entry_id'],)).fetchone() if job.get('entry_id') else None
                     own=self._effective_entry(db,own) if own else None
                     if own and (own['status']=='cancelled' or not self._entry_before_shift(db, own, opened)): own=None
+                    # O lançamento da agenda já é de outro turno encerrado (um lançamento é de uma conta só): a pergunta mostra isso e "Não" segue.
+                    other = self._account_of(db, [own['id']]) if own else None
+                    if other and other['id'] != opened['id']: own=None
                     existing=own or self._same_job(db,a,self._same_day_entries(db,summary['source'],day_iso,category='freelance'),summary['source'],day_iso,
                                                    'proposal:'+proposal_id,question)
                     due=iso_day(a.get('payment_date') or ended.date().isoformat())
@@ -865,6 +868,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 prepaid = self._agendas_concluded_by_receipt(db, row["id"])
                 self._ledger_change(db, raw, {"status": "cancelled"}, proposal_id)
                 self._sync_agenda(db, row["id"], "cancelled", "ledger-agenda:" + proposal_id, also=prepaid)
+                self.after_owner_cancel(db, row, proposal_id)  # o vínculo do turno encerrado passa para outro lançamento do trabalho
                 result = f"Cancelado: {brl(row['amount_cents'])} · {row['source']}. O registro continua no histórico."
             else:
                 if 'income_category' in a and a['income_category'] not in INCOME_CATEGORIES:

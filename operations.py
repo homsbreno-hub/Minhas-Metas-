@@ -288,6 +288,9 @@ class Operations:
                 base=acc['base'];others=[r for r in acc['active']]
                 due=due or next((r['due_on'] for r in ([base] if base else [])+others if r and r.get('due_on')),None) or today()
                 category=category or (base['income_category'] if base else next((r['income_category'] for r in others),'freelance'))
+                # Cancelado que ainda tem o vínculo (cancelado pelo chat, por uma versão anterior ou turno sem conta): solta o vínculo
+                # antes, continuando na conta (shift_id é único).
+                self._release_cancelled_holder(db,shift['id'],k)
                 holder=self._shift_holder(db,shift['id'])
                 db.execute('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)',(made,shift['source'],(label or f'Restante do turno de {started:%d/%m}')[:250],change,'pending',None,due,
                                                                              None if holder else shift['id'],datetime.now(TZ).isoformat(),'balance-row:'+key))
@@ -306,7 +309,9 @@ class Operations:
                 if row['amount_cents']>excess:
                     self._ledger_change(db,raw,{'amount_cents':row['amount_cents']-excess},k());excess=0;adjusted=row
                 else:
-                    # O a receber que sai solta o vínculo com o turno, que passa para outro lançamento ativo do trabalho (abaixo).
+                    # O a receber que sai solta o vínculo com o turno, que passa para outro lançamento ativo do trabalho (abaixo). Ele continua
+                    # na conta (shift_extra:): uma edição do dono feita nele antes segue valendo.
+                    if raw['shift_id']: db.execute('INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)',('shift_extra:'+row['id'],shift['id']))
                     self._ledger_change(db,raw,{'status':'cancelled','shift_id':None},k());excess-=row['amount_cents']
             self._keep_holder(db,shift['id'],k,base_id)
         after=self._account(db,shift['id'],total,base_id)
@@ -316,6 +321,19 @@ class Operations:
     def _shift_holder(db, shift_id):
         """Lançamento ativo (não cancelado) ligado ao turno pelo ``shift_id``, ou None."""
         return db.execute("SELECT l.* FROM ledger l LEFT JOIN entry_versions v ON v.entry_id=l.id WHERE l.shift_id=? AND l.status!='cancelled' AND v.status_override IS NULL",(shift_id,)).fetchone()
+
+    def _release_cancelled_holder(self, db, shift_id, k):
+        """O lançamento cancelado que ainda tem o vínculo do turno o solta, e continua na conta do trabalho (``shift_extra:``)."""
+        for raw in db.execute("SELECT l.* FROM ledger l LEFT JOIN entry_versions v ON v.entry_id=l.id WHERE l.shift_id=? AND (l.status='cancelled' OR v.status_override IS NOT NULL)",(shift_id,)).fetchall():
+            db.execute('INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)',('shift_extra:'+raw['id'],shift_id))
+            self._ledger_change(db,raw,{'shift_id':None},k())
+
+    def after_owner_cancel(self, db, row, key):
+        """Cancelamento pelo dono (central ou chat) do lançamento que tinha o vínculo de um turno encerrado: o vínculo passa para outro
+        lançamento ativo do trabalho ("Comandas" continua; decisão 6), com chaves ``balance:<key>:h<n>`` que o "Desfazer" devolve."""
+        if row['shift_id'] and db.execute('SELECT 1 FROM meta WHERE key=?',('shift_account:'+row['shift_id'],)).fetchone():
+            steps=iter(range(1,1000))
+            self._keep_holder(db,row['shift_id'],lambda:f'balance:{key}:h{next(steps)}')
 
     def _keep_holder(self, db, shift_id, k, base_id=None):
         """O turno encerrado continua ligado a um lançamento ativo do trabalho (a base, ou o mais antigo): "Comandas" e o detalhe do
@@ -329,10 +347,7 @@ class Operations:
         rows=[self._effective_entry(db,r) for r in db.execute('SELECT * FROM ledger WHERE id IN (%s)'%','.join('?'*len(ids)),tuple(ids)).fetchall()] if ids else []
         active=sorted((r for r in rows if r['status']!='cancelled' and not r['shift_id']),key=lambda r:(r['id']!=base_id,r['created_at'],r['id']))
         if not active: return
-        for row in rows:
-            if row['status']=='cancelled' and row['shift_id']==shift_id:
-                db.execute('INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)',('shift_extra:'+row['id'],shift_id))
-                self._ledger_change(db,db.execute('SELECT * FROM ledger WHERE id=?',(row['id'],)).fetchone(),{'shift_id':None},k())
+        self._release_cancelled_holder(db,shift_id,k)
         self._ledger_change(db,db.execute('SELECT * FROM ledger WHERE id=?',(active[0]['id'],)).fetchone(),{'shift_id':shift_id},k())
 
     def _job_members(self, db, entry_id):
@@ -661,10 +676,7 @@ class Operations:
                 prepaid=self._agendas_concluded_by_receipt(db,row['id']) if kind=='cancel' else ()
                 result=self._ledger_change(db,raw,changes,key)
                 if kind=='cancel': self._sync_agenda(db,row['id'],'cancelled','ledger-agenda:'+key,also=prepaid)
-                if kind=='cancel' and row['shift_id'] and db.execute('SELECT 1 FROM meta WHERE key=?',('shift_account:'+row['shift_id'],)).fetchone():
-                    # O a receber cancelado tinha o vínculo do turno encerrado: o vínculo passa para outro lançamento ativo do trabalho.
-                    steps=iter(range(1,1000))
-                    self._keep_holder(db,row['shift_id'],lambda:f'balance:{key}:h{next(steps)}')
+                if kind=='cancel': self.after_owner_cancel(db,row,key)
                 return result
             if entity!='agenda': raise ActionValidationError('Registro não reconhecido.')
             row=db.execute('SELECT * FROM agenda WHERE id=?',(a.get('id'),)).fetchone()

@@ -612,14 +612,95 @@ class CodeReviewOfTheFinalDiffTest(Base):
         other = chat_rules.interpret('não', state, asked['draft'])
         self.assertNotIn('Se este recebimento for desse trabalho', other['reply'])
         self.assertNotIn('work_date', other['proposal'])
-        # "Sim" (decisão 8): o trabalho tem dois lançamentos em aberto; o cartão leva o dia, diz o resultado, e a confirmação pergunta
-        # "É o mesmo trabalho?": 150 recebidos sobre os R$ 120 em aberto (vale o que entrou), nada a receber.
+        # "Sim" (decisão 8): dois lançamentos em aberto no dia; o cartão leva o dia, e a confirmação pergunta "É o mesmo trabalho?" com o
+        # resultado do trabalho: 150 recebidos sobre os R$ 120 em aberto (vale o que entrou), nada a receber.
         yes = chat_rules.interpret('sim', state, asked['draft'])
         self.assertEqual((yes['proposal']['kind'], yes['proposal']['work_date']), ('payment', WORK))
-        self.assertIn('Ao confirmar com “Sim, é o mesmo trabalho”: R$ 150,00 recebidos (eram R$ 120,00 a receber); nada fica a receber.', yes['reply'])
-        answer(self.store, self.store.proposal(yes['proposal']), same_job=True)
+        card = self.store.proposal(yes['proposal'])
+        asked = question(lambda: self.store.apply(card))
+        self.assertEqual(asked['candidates'][0]['effect'], 'Sim: os R$ 120,00 a receber passam a recebidos em 12/12, com os R$ 150,00 que entraram.')
+        answer(self.store, card, same_job=True)
         self.assertEqual(sum(a for s, a in self.active() if s == 'received'), 15000)
         self.assertEqual([s for s, _ in self.active()], ['received', 'received'])
+
+
+class CodeReviewOfDecisions8And9Test(Base):
+    """Achados do code-review high sobre 1d8c079 e dc00ede, cada um com a soma feita à mão."""
+
+    def difference_holds_the_link(self):
+        # R$ 80 recebidos antes; turno RT166 R$ 110 → diferença de 30 com o vínculo do turno.
+        self.store.apply(self.card('payment', '80', date=BOOK))
+        shift = self.start()
+        self.close()
+        return shift, next(r for r in self.store.snapshot()['ledger'] if r['status'] == 'pending')
+
+    def linked(self, shift):
+        return sorted((r['status'], r['amount_cents']) for r in self.store.snapshot()['ledger'] if r['shift_id'] == shift and r['status'] != 'cancelled')
+
+    def test_cancel_by_chat_keeps_comandas_and_a_late_ticket_works(self):
+        # O dono cancela a diferença pelo chat (cartão "cancel_entry"): o vínculo passa para o recebido. Comanda +10: R$ 10 a receber,
+        # sem erro de banco (antes, o cancelado ficava com o vínculo e o "Restante do turno" novo batia no shift_id único). 80 + 10 = 90.
+        shift, diff = self.difference_holds_the_link()
+        card = self.store.proposal({'kind': 'cancel_entry', 'entry_id': diff['id'], 'entry_revision': diff['revision']})
+        self.store.apply(card)
+        self.assertEqual(self.linked(shift), [('received', 8000)])
+        self.ticket(shift)
+        self.assertEqual(self.active(), [('pending', 1000), ('received', 8000)])
+        self.assert_job(shift, 9000)
+        self.undo(card)  # desfazer o cancelamento depois da comanda: a diferença volta (30) e a conta fica 80 + 30 + 10 = 120
+        self.assertEqual(self.active(), [('pending', 1000), ('pending', 3000), ('received', 8000)])
+        self.assert_job(shift, 12000)
+
+    def test_a_cancelled_row_that_still_holds_the_link_does_not_break_the_ticket(self):
+        # Cancelado que ainda tem o vínculo (gravado por uma versão anterior): a comanda solta o vínculo e cria o restante. 80 + 10 = 90.
+        shift, diff = self.difference_holds_the_link()
+        with self.store.connection() as db:
+            db.execute("INSERT INTO entry_versions VALUES(?,?,NULL,'cancelled') ON CONFLICT(entry_id) DO UPDATE SET status_override='cancelled',revision=revision+1",
+                       (diff['id'], diff['revision'] + 1))
+            # Como o dono cancelando: o evento conta o cancelamento na conta.
+            self.store._record_change(db, 'ledger', diff['id'], {**diff, 'status': 'pending'}, {**diff, 'status': 'cancelled'}, diff['revision'] + 1, 'antigo-cancelar')
+        self.ticket(shift)
+        self.assertEqual(self.active(), [('pending', 1000), ('received', 8000)])
+        self.assert_job(shift, 9000)
+
+    def test_the_owners_edit_on_a_row_cancelled_by_the_account_still_counts(self):
+        # R$ 80 recebidos; turno com comanda de R$ 330 = R$ 120 → diferença 40. O dono dá desconto: 30 (ajuste de 10). Cancelar a comanda
+        # (turno 110): a diferença cai a 20. Mais 2 comandas de R$ 330 (turno 130): 130 − 10 − 80 = 40, não 50.
+        self.store.apply(self.card('payment', '80', date=BOOK))
+        shift = self.start()
+        self.store.apply(self.store.proposal({'kind': 'tickets', 'amounts': ['330'], 'date': WORK}))
+        self.close()
+        diff = next(r for r in self.store.snapshot()['ledger'] if r['status'] == 'pending')
+        self.store.command({'action': 'edit', 'id': diff['id'], 'revision': diff['revision'], 'amount': '30', 'request_key': self.key('desconto')})
+        self.cancel_ticket(shift)
+        self.assert_job(shift, 10000)
+        self.ticket(shift, time='14:10')
+        self.ticket(shift, time='14:20')
+        self.assert_job(shift, 12000)
+        self.assertEqual(self.active(), [('pending', 4000), ('received', 8000)])
+
+    def test_agenda_shift_on_an_entry_of_another_closed_shift_asks(self):
+        # Agenda paga antes (R$ 150 recebidos, Bar Hora). Turno 1 pela agenda (10h–15h = R$ 150): o recebido é o trabalho. O segundo turno
+        # pela agenda é recusado no início ("Este trabalho já está registrado"); pelo botão geral (16h–18h = R$ 60) o encerramento não
+        # trava: a pergunta mostra que "Sim" não é possível e "Não" lança os R$ 60. (O encerramento pela agenda também deixa de usar o
+        # lançamento de outro turno sem perguntar; esse caminho não é alcançável pela tela hoje.)
+        known = {j['id'] for j in self.store.snapshot()['schedule']}
+        self.store.command({'entity': 'agenda', 'action': 'create', 'request_key': 'agendar', 'state': 'confirmed', 'workplace_id': self.hourly, 'date': WORK,
+                            'amount': '150', 'payment_date': BOOK})
+        job = next(j for j in self.store.snapshot()['schedule'] if j['id'] not in known)
+        answer(self.store, self.card('payment', '150', source='Bar Hora', date=BOOK), same_job=True)  # pago antes, na agenda
+        first = self.start(self.hourly, agenda=job['id'])
+        answer(self.store, self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '15:00', 'payment_date': DUE}), same_job=True)
+        self.assert_job(first, 15000)
+        with self.assertRaisesRegex(ValueError, 'Este trabalho já está registrado'):
+            self.start(self.hourly, time='16:00', agenda=job['id'])
+        second = self.start(self.hourly, time='16:00')
+        card = self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '18:00', 'payment_date': DUE})
+        asked = question(lambda: self.store.apply(card))
+        self.assertIn('Sim não é possível', asked['candidates'][0]['effect'])
+        answer(self.store, card, same_job=False)
+        self.assert_job(first, 15000)
+        self.assert_job(second, 6000)
 
 
 class Decision9BaseCancelledTest(Base):

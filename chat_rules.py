@@ -1798,9 +1798,8 @@ def _evaluate(d, msg):
                 return _propose(f"Recebimento parcial do trabalho de {work} de {job[0]['source']}: {effect}" if cents < open_cents else
                                 f"Recebimento do trabalho de {work} de {job[0]['source']}: {effect}", notes,
                                 {"kind": "receive", "entry_id": job[0]["id"], "date": day, "amounts": [d["amount"]]}, d, msg, "register_received")
-            # Trabalho com mais de um lançamento em aberto (a base e a diferença do turno): o cartão leva o dia, e a confirmação pergunta
-            # "É o mesmo trabalho?" e paga do mais antigo ao mais novo, como na tela.
-            notes.append(f"Ao confirmar com “Sim, é o mesmo trabalho”: {effect}")
+            # Mais de um lançamento em aberto no dia (a base e a diferença do turno, ou dois trabalhos): o cartão leva o dia, e a confirmação
+            # pergunta "É o mesmo trabalho?" com o resultado de cada um (o chat não sabe se são um trabalho só, então não soma por conta própria).
         if not d.get("work_date") and not d.get("date") and not d.get("other_job"):
             # "recebi 150 da A+", sem data nenhuma: com um único trabalho em aberto desse cliente, o chat pergunta se é dele. "Sim" leva o dia do
             # trabalho ao cartão, e a confirmação faz a pergunta "É o mesmo trabalho?" (parcial, maior). "Não" segue como outro recebimento.
