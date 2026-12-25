@@ -514,6 +514,9 @@ def responder_perguntas(app, token, proposta, status, corpo, reaproveitado, perg
             break
         linhas = pergunta.get("candidates") or [pergunta]
         candidatos = [c.get("entry_id") for c in linhas]
+        if reaproveitado and reaproveitado != "*" and reaproveitado not in candidatos and len(candidatos) == 1:
+            # O trabalho inteiro aparece por um lançamento só (a base da conta única do turno): "Sim" para ele.
+            reaproveitado = candidatos[0]
         if reaproveitado == "*":  # cenário: é o mesmo trabalho; "Sim" para o a receber ou programado, se houver, senão o primeiro
             escolhido = next((c.get("entry_id") for c in linhas if c.get("status") in ("pending", "scheduled")), candidatos[0] if candidatos else None)
         else:
@@ -1842,13 +1845,12 @@ def form_problems(probe, answer, approved):
     """Conferência própria da sonda do formulário ou do cartão do chat (#58), contra o esperado calculado da base. Com a pergunta
     declarada (formulario.pergunta_mesmo_trabalho), a candidata TEM de perguntar "É o mesmo trabalho?" com o alvo entre os
     candidatos. Depois, conforme a variante:
-    - "igual", "Sim": o a receber vira recebido, na data informada, com o mesmo valor, data prevista, tipo, forma e dia do trabalho;
-      o já recebido fica como estava; nada novo; soma igual (decisão 3);
+    - "igual", "menor" e "maior", "Sim", sobre o trabalho inteiro (mesmo cliente e dia; com a conta única do turno, o valor pode ir
+      para qualquer a receber dele): entra exatamente o valor informado, recebido na data informada; o que já estava recebido não
+      muda; a soma do trabalho só cresce o que passar do que faltava (decisão 4); um restante a receber (decisão 1) fica no mesmo
+      dia, com uma data prevista que o trabalho já tinha; trabalho já todo recebido não muda (decisão 3);
     - "igual", "Não": exatamente um lançamento novo, recebido na data informada, com o valor lançado, sem data prevista, freelance,
       no dia do trabalho e com a forma do cliente;
-    - "menor", "Sim": o a receber vira recebido com o valor que entrou, na data informada; exatamente um restante a receber com a
-      diferença, a mesma data prevista, tipo e dia do trabalho; soma igual (decisão 1);
-    - "maior", "Sim": recebido com o valor que entrou, na data informada; nada novo; a soma cresce exatamente a diferença (decisão 4);
     - "programado", "Sim" (trabalho feito): o programado passa a a receber, com o mesmo valor e a mesma data prevista; nada novo (decisão 2).
     Em todos, nenhum outro lançamento muda. Sem a declaração, a candidata faz o mesmo que a publicada (comparação em rule_writes)."""
     problems = {key: 0 for key in FORM_PROBLEMS}
@@ -1897,28 +1899,30 @@ def form_problems(probe, answer, approved):
         problems['sim_errado'] += later.get('situacao') != 'pending' or later.get('recebido_em') is not None \
             or any(later.get(f) != old.get(f) for f in ('valor',) + keep)
         touched = {target}
-    elif variant == 'menor':
-        rests = [row for row in new if row['situacao'] == 'pending']
-        problems['duplicado'] += len(new) > 1
-        problems['soma_mudou'] += total != 0
-        problems['sim_errado'] += later.get('situacao') != 'received' or later.get('recebido_em') != day or later.get('valor') != sent \
-            or any(later.get(f) != old.get(f) for f in keep)
-        rest = rests[0] if len(new) == 1 and rests else {}
-        problems['restante_errado'] += not rest or rest['valor'] != old.get('valor', 0) - sent or rest['prevista'] != old.get('prevista') \
-            or rest['trabalho'] != old.get('trabalho') or (rest['tipo'] or 'freelance') != (old.get('tipo') or 'freelance') \
-            or rest['recebido_em'] is not None
-        touched = {target}
-    else:  # igual ou maior
-        problems['duplicado'] += bool(new)
-        received_before = old.get('situacao') == 'received'
-        expected_total = 0 if variant == 'igual' or received_before else sent - old.get('valor', 0)
-        problems['soma_mudou'] += total != expected_total
-        if received_before:
-            problems['sim_errado'] += later != old
-        else:
-            problems['sim_errado'] += later.get('situacao') != 'received' or later.get('recebido_em') != day or later.get('valor') != sent \
-                or any(later.get(f) != old.get(f) for f in keep)
-        touched = {target}
+    else:
+        # O trabalho inteiro (mesmo cliente e dia, freelance): com a conta única do turno, o recebimento pode ir para qualquer a receber
+        # dele (a base, o restante ou a diferença). O que conta: entra exatamente o valor informado, na data informada; o que já
+        # estava recebido não muda; o total só cresce se entrou mais do que faltava (decisão 4); um restante novo fica com uma data
+        # prevista que o trabalho já tinha e no mesmo dia (decisão 1).
+        work_before, work_after = _work_entries(answer['antes'], probe), _work_entries(answer['depois'], probe)
+        received = lambda work: sum(r['valor'] for r in work.values() if r['situacao'] == 'received')
+        owed = lambda work: sum(r['valor'] for r in work.values() if r['situacao'] in ('pending', 'scheduled'))
+        got, missing = received(work_before), owed(work_before)
+        expected_in = sent if missing else 0
+        problems['sim_errado'] += received(work_after) - got != expected_in
+        problems['soma_mudou'] += received(work_after) + owed(work_after) != max(got + missing, got + expected_in)
+        for ident, row in work_before.items():
+            if row['situacao'] == 'received':
+                current = work_after.get(ident) or {}
+                problems['sim_errado'] += current.get('valor') != row['valor'] or current.get('recebido_em') != row['recebido_em']
+        due = {r['prevista'] for r in work_before.values() if r['situacao'] in ('pending', 'scheduled')}
+        for ident, row in work_after.items():
+            if row['situacao'] == 'received' and (work_before.get(ident) or {}).get('situacao') != 'received':
+                problems['sim_errado'] += row['recebido_em'] != day
+            if row['situacao'] in ('pending', 'scheduled') and (ident not in work_before or row['valor'] <= 0):
+                problems['restante_errado'] += row['prevista'] not in due or row['valor'] <= 0 or row['recebido_em'] is not None
+        problems['duplicado'] += sum(1 for i, r in work_after.items() if i not in work_before and r['situacao'] == 'received')
+        touched = set(work_before) | set(work_after)
     for ident, row in before.items():
         if ident in touched:
             continue
@@ -2077,6 +2081,15 @@ def write_problem(probe, answer, approved=None):
     if probe['tipo'] == 'desfazer':
         return any(row['situacao'] != 'cancelled' for row in new)
     row = after.get(probe['lancamento']) or {}
+    if probe['tipo'] == 'receber_chat' and approved is not None and approved.has('turno.conta_unica'):
+        # Decisão 7 (declarada): o recebimento de outro valor, menor, deixa o restante a receber, com a mesma data prevista, o
+        # mesmo tipo e o mesmo dia do trabalho; a soma não muda.
+        old = before.get(probe['lancamento']) or {}
+        rest = new[0] if len(new) == 1 else {}
+        return any(row.get(k) != v for k, v in expected.items()) or len(new) != 1 or rest.get('situacao') != 'pending' \
+            or rest.get('valor') != (old.get('valor') or 0) - expected['valor'] or rest.get('prevista') != old.get('prevista') \
+            or (rest.get('tipo') or 'freelance') != (old.get('tipo') or 'freelance') or rest.get('trabalho') != old.get('trabalho') \
+            or rest.get('recebido_em') is not None
     return bool(new) or any(row.get(k) != v for k, v in expected.items())
 
 
@@ -2134,7 +2147,12 @@ def rule_writes(probes, candidate_answers, published_before, published_after, ap
                 totals[key] += value
             wrong += any(found.values())
         else:
-            wrong += write_problem(probe, answer)
+            wrong += write_problem(probe, answer, approved)
+        if probe['tipo'] == 'receber_chat' and approved.has('turno.conta_unica') and answer and answer.get('aceito') \
+                and not write_problem(probe, answer, approved):
+            approved.allows('turno.conta_unica')
+            declared_skip += 1  # decisão 7: a publicada troca o valor do lançamento; a candidata deixa o restante (conferido acima)
+            continue
         if probe['tipo'] == 'formulario' and probe['resposta'] == 'sim' and approved.has('formulario.pergunta_mesmo_trabalho') \
                 and not (reference_answer or {}).get('perguntas'):
             declared_skip += 1  # "Sim": a publicada não pergunta; a candidata fica com as conferências próprias, declaradas

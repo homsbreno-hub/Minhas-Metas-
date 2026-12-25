@@ -1072,9 +1072,10 @@ class ProbeRuleTest(unittest.TestCase):
     def form(self, resposta, depois, perguntas=ASKED, variante='igual', valor=5000, antes=None):
         antes = antes or {'t': self.row(5000, 'pending', 's1'), 'o': self.row(1000, 'received', recebido_em='2026-12-20')}
         probe = {'tipo': 'formulario', 'resposta': resposta, 'variante': variante, 'turno': 's1', 'dia': self.DAY, 'aberto': True,
-                 'modo_cliente': 'fixed'}
-        answer = {'aceito': True, 'status': 200, 'perguntas': list(perguntas), 'antes': {'lancamentos': antes, 'agenda': {}, 'turnos': {}},
-                  'depois': {'lancamentos': depois, 'agenda': {}, 'turnos': {}}, 'encerrou': 200, 'titular': True, 'aplicavel': True,
+                 'modo_cliente': 'fixed', 'origem': 'Cliente'}
+        facts = lambda rows: {'lancamentos': rows, 'agenda': {}, 'turnos': {}, 'origens': {i: 'Cliente' for i in rows}}
+        answer = {'aceito': True, 'status': 200, 'perguntas': list(perguntas), 'antes': facts(antes),
+                  'depois': facts(depois), 'encerrou': 200, 'titular': True, 'aplicavel': True,
                   'valor': valor, 'data': self.DAY, 'alvo': 't'}
         return probe, answer
 
@@ -1121,10 +1122,11 @@ class ProbeRuleTest(unittest.TestCase):
         # Decisão 1: R$ 40 de R$ 50 recebidos; R$ 10 continuam a receber, com a mesma data prevista e o mesmo dia.
         probe, answer = self.form('sim', {'t': self.received(4000), 'o': other, 'r': rest}, variante='menor', valor=4000)
         self.assertFalse(any(homologar.form_problems(probe, answer, approved).values()))
-        for name, wrong in (('um-centavo', dict(rest, valor=999)), ('prevista', dict(rest, prevista='2027-01-30')), ('dia', dict(rest, trabalho=None))):
+        for name, wrong, key in (('um-centavo', dict(rest, valor=999), 'soma_mudou'), ('prevista', dict(rest, prevista='2027-01-30'), 'restante_errado'),
+                                 ('dia', dict(rest, trabalho=None), 'soma_mudou')):
             with self.subTest(restante=name):
                 problems = homologar.form_problems(*self.form('sim', {'t': self.received(4000), 'o': other, 'r': wrong}, variante='menor', valor=4000), approved)
-                self.assertEqual(problems['restante_errado'], 1)
+                self.assertEqual(problems[key], 1)
         # Decisão 4: R$ 60 sobre R$ 50: recebido com o que entrou, nada novo.
         probe, answer = self.form('sim', {'t': self.received(6000), 'o': other}, variante='maior', valor=6000)
         self.assertFalse(any(homologar.form_problems(probe, answer, approved).values()))

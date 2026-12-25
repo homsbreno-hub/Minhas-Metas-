@@ -42,7 +42,7 @@
       "tipo": "turno.conta_unica",
       "regra": "gravacao",
       "decisao": "#58, decisões 1, 5, 6 e 7 do dono em 25/12/2026",
-      "o_que_muda": "O trabalho ligado ao turno tem uma conta só: base, restante, diferença e comandas. A soma nunca passa do total do turno (salvo o que já foi recebido), o que foi recebido não muda e nada cancelado volta. \"Recebi outro valor\" menor deixa o restante a receber (decisão 7); comanda incluída ou cancelada depois do encerramento muda só o que falta receber (decisão 6). A publicada não faz essa conta: a homologação confere cada passo, com o Desfazer e o refazer, contra o total calculado da base."
+      "o_que_muda": "O trabalho ligado ao turno tem uma conta só: base, restante, diferença e comandas. A soma nunca passa do total do turno (salvo o que já foi recebido), o que foi recebido não muda e nada cancelado volta. \"Recebi outro valor\" menor, em \"Esperando você\" ou pelo chat, deixa o restante a receber (decisão 7); comanda incluída ou cancelada depois do encerramento muda só o que falta receber (decisão 6). A publicada não faz essa conta: a homologação confere cada passo, com o Desfazer e o refazer, contra o total calculado da base."
     }
   ]
 }
