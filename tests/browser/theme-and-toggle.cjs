@@ -6,7 +6,9 @@
  *    fim da página, em 1440x900, 1366x657, 1280x720, 1024x660 e 1024x900 e com zoom de 125%; o cabeçalho continua alinhado;
  *  - toque na versão computador (tablets de 1024x768, 1180x820 e 1366x1024; com ela escolhida, tablets em pé de 744, 768 e 820 px,
  *    celulares deitados de 844, 915 e 932 px e em pé de 360, 390 e 430 px): o botão tem 44 pt na tela e não cobre texto em nenhuma tela, inclusive no Início;
- *  - versão celular em 320, 340, 360, 390 e 430 px: nenhum texto do cabeçalho encosta em outro;
+ *  - versão celular em 320, 340, 360, 390 e 430 px: nenhum texto do cabeçalho encosta em outro e o leão continua quadrado;
+ *  - computador com dono de nome longo (35 e 50 letras) em 1024x660, 1280x720, 1366x657 e 1440x900: cabeçalho de 92 px com os
+ *    botões numa linha, nome com reticências e a meta geral inteira na primeira tela;
  *  - celular: a pré-mensagem da abertura do dia ("Bom dia, …") tem área de toque de pelo menos 44 px.
  * Uso: NODE_PATH="$HOME/Library/Caches/metas-browser/node_modules" node tests/browser/theme-and-toggle.cjs
  * Só leitura: o servidor de mentira responde 405 a qualquer escrita, e uma escrita reprova o teste.
@@ -48,6 +50,9 @@ const helpers=()=>{
 
 (async()=>{
  const state=buildState(),server=await startServer(state),failures=[];let checked=0;
+ // Donos de nome longo (35 e 50 caracteres), para o cabeçalho do computador.
+ const longNames=['Maria da Conceição Araújo Gonçalves','Maria da Conceição Araújo Gonçalves de Albuquerque'];
+ const named=await Promise.all(longNames.map(owner=>startServer({...state,owner})));
  const check=(ok,message)=>{checked++;if(!ok)failures.push(message);};
  const open=async(browser,{width,height,dark,mobile,zoom=1})=>{
   const context=await browser.newContext({viewport:{width,height},deviceScaleFactor:zoom,isMobile:mobile,hasTouch:mobile,reducedMotion:'reduce',colorScheme:dark?'dark':'light'});
@@ -163,6 +168,41 @@ const helpers=()=>{
      check(errors.length===0,`${label}: erro de script (${errors.join(' | ')})`);
      await context.close();
     }
+    // Computador com nome longo do dono (#59): o nome encolhe com reticências, os botões ficam numa linha (cabeçalho de 92 px, como
+    // com nome curto) e a meta geral do Início continua inteira na primeira tela.
+    for(const [index,owner] of longNames.entries()){
+     for(const [width,height] of [[1024,660],[1280,720],[1366,657],[1440,900]]){
+      const label=`${engine} ${width}x${height} dono com ${owner.length} letras`;
+      const context=await browser.newContext({viewport:{width,height},reducedMotion:'reduce'});
+      await context.addInitScript(helpers);
+      const page=await context.newPage(),errors=[];
+      page.on('pageerror',error=>errors.push(error.message));
+      await page.clock.setFixedTime(new Date(FIXTURE_DATE+'T15:00:00-03:00'));
+      await page.goto(named[index].origin+'/index.html');
+      await page.waitForFunction(()=>document.querySelector('#hero-guaranteed[data-cents]')?.dataset.cents);
+      await page.waitForTimeout(200);
+      if(await page.locator('#celebration-dialog').isVisible())await page.locator('#skip-celebration').click();
+      for(const name of ['home','agenda','records','analysis','settings','confirmations']){
+       await view(page,name);
+       const result=await page.evaluate(()=>{
+        scrollTo(0,0);
+        const header=document.querySelector('.topbar'),actions=[...document.querySelectorAll('.topbar>.top-actions>*')].filter(__theme.visible).map(e=>e.getBoundingClientRect());
+        const toggle=document.querySelector('#display-mode-toggle').getBoundingClientRect(),owner=document.querySelector('#brand-owner');
+        const oneRow=actions.every(r=>r.top<toggle.bottom&&r.bottom>toggle.top);
+        const hero=document.querySelector('.command-room');
+        const heroBox=hero&&__theme.visible(hero)?hero.getBoundingClientRect():null;
+        return {height:Math.round(header.getBoundingClientRect().height),oneRow,ellipsis:getComputedStyle(owner).textOverflow,cut:owner.scrollWidth>owner.clientWidth+1,
+         scroll:document.documentElement.scrollWidth>innerWidth+1,hero:heroBox?heroBox.top>=0&&heroBox.bottom<=innerHeight+.5:null};
+       });
+       check(result.height<=92&&!result.scroll,`${label} ${name}: o cabeçalho precisa ficar com 92 px, sem rolagem lateral (${JSON.stringify(result)})`);
+       check(result.oneRow,`${label} ${name}: os botões do cabeçalho precisam ficar numa linha (${JSON.stringify(result)})`);
+       check(!result.cut||result.ellipsis==='ellipsis',`${label} ${name}: nome cortado precisa terminar com reticências (${JSON.stringify(result)})`);
+       if(name==='home')check(result.hero===true,`${label}: a meta geral precisa caber inteira na primeira tela (${JSON.stringify(result)})`);
+      }
+      check(errors.length===0,`${label}: erro de script (${errors.join(' | ')})`);
+      await context.close();
+     }
+    }
     // Versão celular (#59): no cabeçalho de uma linha, nenhum texto encosta em outro. A 320 px, "Vamos juntos," era cortado no meio
     // e ficava por baixo do "Chat". Conta a linha inteira de cada texto (sem o recorte do overflow), como a matriz do revisor.
     for(const width of [320,340,360,390,430]){
@@ -185,10 +225,12 @@ const helpers=()=>{
        for(const e of document.querySelectorAll('.topbar *'))if(__theme.visible(e))for(const n of e.childNodes)if(n.nodeType===3&&n.textContent.trim()){const range=document.createRange();range.selectNodeContents(n);for(const r of range.getClientRects())if(r.width>0&&r.height>0)texts.push({e,r,text:n.textContent.trim().slice(0,20)});}
        const crossed=[];
        texts.forEach((a,index)=>texts.slice(index+1).forEach(b=>{if(a.e!==b.e&&!a.e.contains(b.e)&&!b.e.contains(a.e)&&a.r.left<b.r.right-1&&a.r.right>b.r.left+1&&a.r.top<b.r.bottom-1&&a.r.bottom>b.r.top+1)crossed.push(a.text+' x '+b.text);}));
-       return {crossed,owner:!!texts.find(t=>t.e.id==='brand-owner')};
+       const lion=document.querySelector('.topbar .brand>img').getBoundingClientRect();
+       return {crossed,owner:!!texts.find(t=>t.e.id==='brand-owner'),lion:[Math.round(lion.width*10)/10,Math.round(lion.height*10)/10]};
       });
       check(header.crossed.length===0,`${label} ${name}: textos do cabeçalho sobrepostos (${header.crossed.join(' | ')})`);
       check(header.owner,`${label} ${name}: o nome precisa continuar no cabeçalho`);
+      check(Math.abs(header.lion[0]-header.lion[1])<=.5&&header.lion[0]>=30,`${label} ${name}: o leão do cabeçalho precisa ser quadrado (${header.lion.join('x')} px)`);
      }
      check(errors.length===0,`${label}: erro de script (${errors.join(' | ')})`);
      await context.close();
@@ -212,8 +254,8 @@ const helpers=()=>{
     }
    }finally{await browser.close();}
   }
- }finally{server.close();}
- const writes=server.writes();
+ }finally{server.close();for(const other of named)other.close();}
+ const writes=server.writes()+named.reduce((total,other)=>total+other.writes(),0);
  check(writes===0,`${writes} tentativa(s) de escrita`);
  for(const failure of failures)console.log('FALHA '+failure);
  console.log(JSON.stringify({checked,failures:failures.length,writes,result:failures.length?'FALHOU':'OK'}));
