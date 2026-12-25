@@ -28,7 +28,8 @@ Conteúdo (cada item existe na base real do dono, com outros nomes e valores):
   recebimento) e o turno aberto por ela; ``hora-pago-parcial`` é um turno por hora na RT166, ligado à agenda de hoje, com um
   pagamento de parte do trabalho lançado durante o turno (decisão 1 do dono na #58: a diferença entra a receber);
   ``hora-lancado-antes`` é um turno por hora na RT166, ligado à agenda de hoje, com R$ 80 programados do mesmo trabalho lançados
-  antes do turno e comandas que levam o turno acima disso (decisão 5: a diferença entra a receber);
+  antes do turno e comandas que levam o turno acima disso (decisão 5: a diferença entra a receber); ``projeto-aberto`` é o
+  contador de um projeto por hora (Projeto Exemplo) aberto, sem agenda: as horas são de projeto e nunca entram na meta mensal;
 - um recebido no começo do mês por um trabalho do último dia do mês anterior (a meta do mês conta pelo recebimento);
 - meta geral até 31/12/2026 e meta do mês.
 """
@@ -43,7 +44,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 HOJE = '2026-12-24'
-TURNOS = ('fixo', 'fixo-sem-vinculo', 'hora', 'pago-antes', 'pago-antes-agenda', 'hora-pago-parcial', 'hora-lancado-antes')
+TURNOS = ('fixo', 'fixo-sem-vinculo', 'hora', 'pago-antes', 'pago-antes-agenda', 'hora-pago-parcial', 'hora-lancado-antes', 'projeto-aberto')
 ORIGIN = 'https://exemplo.test'
 SENHA_FICTICIA = 'senha-apenas-ficticia-123'
 
@@ -202,6 +203,9 @@ elif turno == "hora-pago-parcial":  # RT166 por hora pela agenda; durante o turn
     import sqlite3 as _sqlite
     with _sqlite.connect(str(data / "metas.sqlite3")) as _db:
         _db.execute("INSERT INTO meta VALUES(?,?)", ("shift_entries:" + store.snapshot(H)["active_shift"]["id"], "[]"))
+elif turno == "projeto-aberto":  # contador de projeto por hora ABERTO (Projeto Exemplo, R$ 80/h), sem agenda
+    fixar(H + "T14:30:00")
+    lancar(kind="start", date=H, start_time="13:00", workplace_id=projeto, fixed_amount="", expected_end=None)
 elif turno == "hora-lancado-antes":  # RT166: R$ 80 programados do trabalho de hoje, lançados ANTES do turno; turno por hora pela agenda
     fixar(H + "T17:00:00")
     # Programado (não conclui a agenda, que continua confirmada para o turno), com pagamento previsto para depois de amanhã.

@@ -451,7 +451,7 @@ def fatos_sonda(banco):
             lancamentos[r["id"]] = {"valor": r["amount_cents"], "prevista": r["due_on"], "forma": termos.get(r["id"]), "tipo": tipos.get(r["id"]),
                                     "situacao": versao.get("status_override") or r["status"], "recebido_em": r["received_on"],
                                     "turno": r["shift_id"], "trabalho": trabalho, "revisao": versao.get("revision") or 0,
-                                    "criado": r["created_at"]}
+                                    "criado": r["created_at"], "rotulo": r["label"]}
         agenda = {}
         for r in db.execute("SELECT * FROM agenda"):
             payload = json.loads(r["payload"])
@@ -571,7 +571,7 @@ def executar(app, token, sonda, dia):
         # "Sim" só para o alvo, entre os candidatos; "Não" para trabalho novo.
         valor = sonda["valor"]
         texto = lambda v: str(v // 100) + "." + "%02d" % (v % 100)
-        pedido = {"kind": sonda["kind"], "income_category": "freelance", "label": "Sonda do formulário", "date": sonda["data"],
+        pedido = {"kind": sonda["kind"], "income_category": sonda.get("categoria", "freelance"), "label": "Sonda do formulário", "date": sonda["data"],
                   "work_date": sonda["dia"], "notes": "", "source": sonda["origem"], "amounts": [texto(valor)]}
         if sonda.get("cliente"):
             pedido["workplace_id"] = sonda["cliente"]
@@ -662,6 +662,12 @@ def aplicar_pedido(app, token, pedido, reaproveitado, perguntas):
         return status, None
 
 
+def mensal(app, token):
+    """Meta do mês na tela (só freelance conta): os valores em centavos dela."""
+    estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
+    return {k: v for k, v in estado.items() if k.startswith("monthly") and k.endswith("_cents")}
+
+
 def chave_local(texto):
     return " ".join(str(texto or "").casefold().split())
 
@@ -744,7 +750,10 @@ def passo_cenario(app, token, banco, passo, ctx, dia):
     if acao == "editar":  # o dono corrige o valor da base depois do encerramento: a conta do trabalho é refeita na hora
         fatos = fatos_sonda(banco)
         situacoes = ("received",) if passo.get("qual") == "recebido" else ("pending", "scheduled", "received")
-        alvos = [i for i in do_trabalho(fatos, ctx, situacoes) if i in ctx["antes_do_turno"]]
+        if passo.get("qual") == "aberto":  # o a receber do trabalho (sem base), corrigido pelo dono
+            alvos = do_trabalho(fatos, ctx, ("pending", "scheduled"))
+        else:
+            alvos = [i for i in do_trabalho(fatos, ctx, situacoes) if i in ctx["antes_do_turno"]]
         if not alvos:
             return None, None, perguntas
         estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
@@ -776,11 +785,13 @@ def cenario(app, token, banco, sonda):
     passos = []
     for passo in sonda["passos"]:
         antes = fatos_sonda(banco)
+        mensal_antes = mensal(app, token)
         status, evento, perguntas = passo_cenario(app, token, banco, passo, ctx, dia)
         if status is None:  # sem o a receber para receber (o trabalho já estava recebido): o resto do cenário não se aplica
             passos.append({"acao": passo["acao"], "status": None, "nao_aplicavel": True, "antes": antes, "depois": antes})
             break
         registro = {"acao": passo["acao"], "status": status, "perguntas": len(perguntas), "evento": bool(evento), "antes": antes,
+                    "mensal_antes": mensal_antes, "mensal_depois": mensal(app, token),
                     "depois": fatos_sonda(banco), "valor_recebido": ctx.get("valor_recebido") if passo["acao"] == "receber_valor" else None,
                     "alvo": ctx.get("alvo") if passo["acao"] == "receber_valor" else None, "comanda": ctx.get("comanda"),
                     "cancelado": ctx.get("cancelado") if passo["acao"] == "cancelar" else None, "qual": passo.get("qual"),
@@ -792,7 +803,7 @@ def cenario(app, token, banco, sonda):
             registro.update(desfazer=desfazer, desfeito=fatos_sonda(banco))
             if desfazer == 200:
                 refazer, _, _ = passo_cenario(app, token, banco, passo, ctx, dia)
-                registro.update(refazer=refazer, refeito=fatos_sonda(banco), comanda=ctx.get("comanda"))
+                registro.update(refazer=refazer, refeito=fatos_sonda(banco), comanda=ctx.get("comanda"), mensal_refeito=mensal(app, token))
         passos.append(registro)
         if status != 200:
             break
@@ -1595,7 +1606,9 @@ def plan_form_probes(facts, closing, day):
         place = facts['clientes'].get(shift.get('workplace_id')) or {}
         common = {'tipo': 'formulario', 'turno': ident, 'encerrar': close, 'relogio': moment, 'data': moment[:10], 'kind': 'payment',
                   'dia': str(shift['started_at'])[:10], 'cliente': place.get('id'), 'origem': place.get('name') or shift.get('source'),
-                  'aberto': close is not None, 'modo_cliente': place.get('mode')}
+                  'aberto': close is not None, 'modo_cliente': place.get('mode'),
+                  'categoria': 'project' if place.get('category') == 'project' else 'freelance',
+                  'tipo_renda': 'project' if place.get('category') == 'project' else 'freelance'}
         for variant, answer, channel in FORM_VARIANTS:
             probes.append(dict(common, variante=variant, resposta=answer, canal=channel))
     # Trabalho feito sobre um programado (decisão 2): o programado mais recente do trabalho já feito, fora do turno aberto.
@@ -1633,7 +1646,14 @@ def plan_scenario_probes(facts, closing, day):
         close = {'acao': 'encerrar', 'pedido': probe['pedido']}
         # Relógio no dia seguinte ao fim do turno: "hoje" (a previsão quando nada do trabalho tem uma) fica diferente do dia do turno.
         next_day = (date.fromisoformat(probe['esperado']['fim'][:10]) + timedelta(days=1)).isoformat() + 'T09:00:00'
-        common = {'tipo': 'cenario', 'turno': probe['turno'], 'origem': origin, 'dia': probe['esperado']['dia'], 'relogio': next_day}
+        kind = 'project' if place.get('category') == 'project' else 'freelance'
+        common = {'tipo': 'cenario', 'turno': probe['turno'], 'origem': origin, 'dia': probe['esperado']['dia'], 'relogio': next_day, 'tipo_renda': kind}
+        if kind == 'project':
+            # Contador de projeto por hora: encerrar, "Recebi", cancelar o recebido (decisão 11), "Outro valor" menor e corrigir o
+            # valor. O tipo de renda continua projeto, a meta do mês (só freelance) não muda e nada vira "Restante do turno".
+            probes.append(dict(common, nome='contador de projeto', passos=[{'acao': 'encerrar', 'pedido': probe['pedido']}, {'acao': 'receber_tudo'},
+                                                                           {'acao': 'cancelar', 'qual': 'recebido'}, {'acao': 'receber_valor', 'menos': 1000},
+                                                                           {'acao': 'editar', 'qual': 'aberto', 'mais': 1000}]))
         probes.append(dict(common, nome='turno, parcial e comanda', passos=[close, {'acao': 'receber_valor', 'menos': 1000}] + tickets))
         # Decisão 10: o recebido do trabalho do turno (não a base), cancelado pelo dono, volta a receber na hora.
         probes.append(dict(common, nome='recebido cancelado', passos=[close, {'acao': 'receber_valor', 'menos': 1000},
@@ -1976,7 +1996,7 @@ def form_problems(probe, answer, approved):
         row = new[0] if len(new) == 1 else {}
         forma = (row.get('forma') or [None])[0]
         problems['novo_errado'] += len(new) != 1 or row['valor'] != sent or row['situacao'] != 'received' or row['recebido_em'] != day \
-            or row['prevista'] is not None or row['tipo'] != 'freelance' or row['trabalho'] != probe['dia'] \
+            or row['prevista'] is not None or (row['tipo'] or 'freelance') != probe.get('tipo_renda', 'freelance') or row['trabalho'] != probe['dia'] \
             or (probe.get('modo_cliente') is not None and forma != probe['modo_cliente'])
         touched = set()
     elif variant == 'programado':
@@ -2019,6 +2039,7 @@ def form_problems(probe, answer, approved):
 
 
 SCENARIO_PROBLEMS = ('recusado', 'recusa_esperada', 'soma_errada', 'recebido_mudou', 'ressuscitado', 'parcial_errado', 'recriado', 'previsao_errada',
+                     'tipo_errado', 'meta_mensal_mudou',
                      'sem_desfazer', 'desfazer_errado', 'refazer_diferente')
 
 
@@ -2032,9 +2053,11 @@ def _active_tickets(facts):
 
 
 def _work_entries(facts, probe):
-    """Lançamentos ativos do trabalho do cenário: mesmo cliente, mesmo dia do trabalho, freelance."""
+    """Lançamentos ativos do trabalho do cenário: mesmo cliente, mesmo dia do trabalho e o tipo de renda dele (freelance, ou projeto
+    no contador de projeto)."""
+    kind = probe.get('tipo_renda') or 'freelance'
     return {i: r for i, r in facts['lancamentos'].items() if r['situacao'] != 'cancelled' and r['trabalho'] == probe['dia']
-            and place_key((facts.get('origens') or {}).get(i)) == place_key(probe['origem']) and (r['tipo'] or 'freelance') == 'freelance'}
+            and place_key((facts.get('origens') or {}).get(i)) == place_key(probe['origem']) and (r['tipo'] or 'freelance') == kind}
 
 
 def shift_total(facts, shift_id):
@@ -2141,7 +2164,17 @@ def scenario_problems(probe, answer):
             problems['recusado'] += 1
             break
         snapshots = [step['depois']] + ([step['refeito']] if step.get('refazer') == 200 else [])
+        kind = probe.get('tipo_renda') or 'freelance'
+        if kind == 'project':
+            # A meta do mês só conta freelance: nada no contador de projeto a muda.
+            first = steps[0].get('mensal_antes')
+            problems['meta_mensal_mudou'] += sum(1 for key in ('mensal_depois', 'mensal_refeito')
+                                                 if step.get(key) is not None and first is not None and step[key] != first)
         for after in snapshots:
+            same = [r for i, r in after['lancamentos'].items() if i not in steps[0]['antes']['lancamentos'] and r['situacao'] != 'cancelled'
+                    and place_key((after.get('origens') or {}).get(i)) == place_key(probe['origem'])]
+            problems['tipo_errado'] += sum(1 for r in same if (r['tipo'] or 'freelance') != kind
+                                           or (kind == 'project' and str(r.get('rotulo') or '').casefold().startswith('restante do turno')))
             total = shift_total(after, probe['turno'])
             work, work_before = _work_entries(after, probe), _work_entries(before, probe)
             received = sum(r['valor'] for r in work.values() if r['situacao'] == 'received')
@@ -2397,6 +2430,8 @@ def rule_writes(probes, candidate_answers, published_before, published_after, ap
              f'{scenario["parcial_errado"]} com o recebimento de outro valor errado (recebido, restante, data prevista ou dia); '
              f'{scenario["recriado"]} com lançamento recriado depois de o dono cancelar a base ou a diferença; '
              f'{scenario["previsao_errada"]} com a previsão errada no que volta a receber ou na diferença do encerramento; '
+             f'{scenario["tipo_errado"]} com tipo de renda errado (projeto virando freelance) ou com o nome "Restante do turno" num projeto; '
+             f'{scenario["meta_mensal_mudou"]} com a meta do mês mudando no contador de projeto; '
              f'{scenario["sem_desfazer"]} sem Desfazer; {scenario["desfazer_errado"]} com o Desfazer sem voltar ao estado de antes; '
              f'{scenario["refazer_diferente"]} refeitos com outro resultado' if approved.has('turno.conta_unica') else
              ', comparados com a publicada (sem a mudança turno.conta_unica declarada)'),

@@ -873,6 +873,10 @@ class DecisionMutationTest(Base):
         ('projeto-vira-freelance', "_p.get('kind') == 'acao:receive' and _p.get('amount') is not None",
          "_db.executemany(\"UPDATE meta SET value='freelance' WHERE key=?\", [('income_category:' + i,) for i in _novos])",
          'fixo', 'gravacao', r'(\d+) com resultado da candidata diferente do esperado'),
+        # Contador de projeto (defeito alto da 5ª bateria do #47): o recebido cancelado volta a receber como freelance.
+        ('volta-como-freelance', "_p.get('kind') == 'acao:cancel' and _antes.get(_p.get('id'), (0, ''))[1] == 'received'",
+         "_db.executemany(\"INSERT INTO meta VALUES(?, 'freelance') ON CONFLICT(key) DO UPDATE SET value='freelance'\", [('income_category:' + i,) for i, v in _db.execute(\"SELECT id,amount_cents FROM ledger WHERE status='pending'\").fetchall() if i in _novos or (i in _antes and _antes[i][0] < v)])",
+         'projeto-aberto', 'gravacao', r'(\d+) com tipo de renda errado'),
         ('desfazer-ressuscita', "_p.get('kind') == 'acao:undo'",
          "_db.executemany('UPDATE entry_versions SET status_override=NULL WHERE entry_id=?', [(i,) for i, v in _db.execute(\"SELECT entry_id,status_override FROM entry_versions\").fetchall() if i in _antes and _antes[i][1] != 'cancelled' and v == 'cancelled'])",
          'hora', 'gravacao', r'(\d+) com o Desfazer sem voltar ao estado de antes'),
@@ -1406,6 +1410,37 @@ class DueDateRuleTest(unittest.TestCase):
                 step = {'acao': 'encerrar', 'status': 200, 'evento': True, 'antes': before, 'depois': after, 'desfazer': 200, 'desfeito': before,
                         'refazer': 200, 'refeito': after}
                 self.assertEqual(homologar.scenario_problems(probe, {'passos': [step]})['previsao_errada'], wrong)
+
+
+class ProjectCounterRuleTest(unittest.TestCase):
+    """Contador de projeto por hora (defeito alto da 5ª bateria do #47): o tipo de renda continua projeto, a meta do mês (só
+    freelance) não muda e nada vira "Restante do turno"."""
+
+    def facts(self, rows):
+        return {'lancamentos': {i: {'valor': v, 'prevista': '2026-12-24', 'tipo': t, 'forma': None, 'situacao': st, 'recebido_em': None,
+                                    'trabalho': '2026-12-24', 'turno': None, 'criado': '1', 'rotulo': label} for i, (v, st, t, label) in rows.items()},
+                'origens': {i: 'Projeto Exemplo' for i in rows}, 'agenda': {},
+                'turnos': {'p1': {'inicio': '2026-12-24T13:00:00-03:00', 'fim': '2026-12-24T14:00:00-03:00', 'situacao': 'closed', 'fixo': 0, 'hora': 8000}},
+                'comandas': {}, 'consolidados': {}, 'divisores': {'p1': None}}
+
+    def test_cancelled_receipt_of_a_project_comes_back_as_project(self):
+        probe = {'tipo': 'cenario', 'turno': 'p1', 'origem': 'Projeto Exemplo', 'dia': '2026-12-24', 'relogio': '2026-12-25T09:00:00',
+                 'tipo_renda': 'project'}
+        received = self.facts({'h': (8000, 'received', 'project', 'Horas de 24/12')})
+        monthly = {'monthly_received_cents': 72000, 'monthly_pending_cents': 101267}
+        def step(after, month=monthly):
+            return {'acao': 'cancelar', 'status': 200, 'evento': True, 'antes': received, 'depois': after, 'desfazer': 200, 'desfeito': received,
+                    'refazer': 200, 'refeito': after, 'cancelado': 'h', 'qual': 'recebido', 'mensal_antes': monthly, 'mensal_depois': month,
+                    'mensal_refeito': month}
+        good = self.facts({'h': (8000, 'cancelled', 'project', 'Horas de 24/12'), 'v': (8000, 'pending', 'project', 'Horas de 24/12 — a receber')})
+        self.assertFalse(any(homologar.scenario_problems(probe, {'passos': [step(good)]}).values()))
+        # Como na ponta c49d06c: volta como freelance, com o nome "Restante do turno", e entra na meta do mês.
+        bad = self.facts({'h': (8000, 'cancelled', 'project', 'Horas de 24/12'), 'v': (8000, 'pending', 'freelance', 'Restante do turno de 24/12')})
+        problems = homologar.scenario_problems(probe, {'passos': [step(bad, dict(monthly, monthly_pending_cents=109267))]})
+        self.assertEqual((problems['tipo_errado'], problems['meta_mensal_mudou']), (2, 2))
+        # Projeto com o nome "Restante do turno", mesmo com o tipo certo, também reprova.
+        named = self.facts({'h': (8000, 'cancelled', 'project', 'Horas de 24/12'), 'v': (8000, 'pending', 'project', 'Restante do turno de 24/12')})
+        self.assertEqual(homologar.scenario_problems(probe, {'passos': [step(named)]})['tipo_errado'], 2)
 
 
 class RuleTest(unittest.TestCase):
