@@ -7,6 +7,9 @@ diferença ou restante, recebido a menos gravado pela 3.5.0). A regra é uma só
 
     soma dos lançamentos ativos do trabalho = max(max(W, bv) − removed, rec)
 
+É a fórmula combinada com a homologação (max(turno, base, recebido) + ajustes explícitos do dono, nos dois sentidos, − cancelados), com
+o recebido fora da soma dos ajustes: um acréscimo do dono que já foi recebido não conta duas vezes (o recebido já o inclui).
+
 Depois de cada passo de uma sequência aleatória de 10 a 20, o teste compara com o banco: a soma, o recebido, o tipo de renda de cada
 lançamento (projeto nunca vira freelance), a previsão de cada a receber (só datas combinadas do trabalho), a regra da linha
 ("Recebi"/"Outro valor") e o "Desfazer" (o imediato volta exatamente ao estado de antes; o antigo, depois de outra mudança, é
@@ -233,7 +236,8 @@ class Fuzz(Base):
             if new == old:
                 return None
             result = command({'action': 'edit', 'id': row['id'], 'revision': row['revision'], 'amount': f'{new / 100:.2f}'})
-            in_family = any(r.get('job') == row.get('job') and r['id'] != row['id'] and r['label'].startswith('Restante de') for r in rows.values())
+            # A base paga em parte tem o restante dela ("Restante de <a base>"): aí o recebido corrigido não muda o valor da base.
+            in_family = any(r['id'] != row['id'] and r['label'] == 'Restante de ' + row['label'] for r in rows.values())
             if row['status'] in ('pending', 'scheduled'):
                 if row['id'] == m['base']:
                     m['bv'] += new - old          # a base corrigida corrige o que ela vale

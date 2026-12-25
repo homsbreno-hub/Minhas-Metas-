@@ -248,5 +248,35 @@ class CommissionTargetTest(LineHelpers):
         self.assertEqual(sorted((r['amount_cents'], r['due_on']) for r in self.pending()), [(4000, '2026-12-22'), (8000, '2027-01-10')])
 
 
+class OwnerAdjustmentTest(LineHelpers):
+    def test_explicit_correction_of_a_rest_holds_both_ways(self):
+        # Regra combinada com a homologação: a correção explícita do dono num a receber que não é a base vale nos dois sentidos. Turno de
+        # 110; "Outro valor" 100 → 100 + 10; o restante corrigido para 20 deixa 100 + 20 = 120 (não volta a 110). Comanda de 330 (+10):
+        # 130 = max(turno 120, recebido 100) + 10 de ajuste. O a receber corrigido de 30 para 15: 100 + 15 = 115.
+        shift = self.start()
+        self.close()
+        row = self.pending()[0]
+        self.receive(row, '100')
+        rest = self.pending()[0]
+        self.edit(rest, '20')
+        self.assertEqual(self.totals(), (10000, 2000))
+        self.ticket(shift)
+        self.assertEqual(self.totals(), (10000, 3000))
+        self.edit(self.pending()[0], '15')
+        self.assertEqual(self.totals(), (10000, 1500))
+
+    def test_a_raise_already_received_is_not_counted_twice(self):
+        # Achado do teste de propriedade: o turno de 110 corrigido pelo dono para 140 (acréscimo de 30) e recebido inteiro fica em 140; a
+        # comanda seguinte (+10) leva a 150 = 120 + 30, e não a 170 (o acréscimo contado também dentro do recebido).
+        shift = self.start()
+        self.close()
+        row = self.pending()[0]
+        self.edit(row, '140')
+        self.receive(self.row(row['id']))
+        self.assertEqual(self.totals(), (14000, 0))
+        self.ticket(shift)
+        self.assertEqual(self.totals(), (14000, 1000))
+
+
 if __name__ == '__main__':
     unittest.main()
