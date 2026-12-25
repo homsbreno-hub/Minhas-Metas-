@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from zoneinfo import ZoneInfo
-from calculations import calendar_progress, goal_totals, shift_amounts, commission_divisor, income_category, hours_minutes, INCOME_CATEGORIES
+from calculations import calendar_progress, goal_totals, shift_amounts, commission_divisor, income_category, hours_minutes, INCOME_CATEGORIES, undated_month, month_overlaps
 import chat_rules
 import clients
 
@@ -360,6 +360,13 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 raise ValueError("O início precisa ser uma data até hoje e anterior ao prazo final.")
             if goal["id"] != "base":
                 raise ValueError("O início desta meta é o dia seguinte ao prazo da anterior e não pode ser alterado, para nenhum recebimento ficar fora das metas.")
+            # Mesmo cuidado de encurtar o prazo, do lado do início: adiar o início não pode deixar uma meta
+            # mensal já cadastrada (aberta ou encerrada) fora de todo período, onde ela some do painel e
+            # não pode mais ser encerrada. Conferido aqui, com o bloqueio de escrita já obtido.
+            with_goal = {r["key"].split(":", 1)[1] for r in db.execute("SELECT key FROM meta WHERE key LIKE 'monthly_goal:%'")} | set(self.config["monthly_goals"])
+            outside = sorted(m for m in with_goal if goal["goal_start"][:7] <= m < start[:7])
+            if outside:
+                raise ValueError("Há meta mensal cadastrada para %s/%s, antes do novo início. Mantenha o início até esse mês." % (outside[0][5:], outside[0][:4]))
             for key, value in (("goal_start", start), ("goal_start_estimated", str(estimated).lower())):
                 db.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
         return self.goal_period()
@@ -385,7 +392,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
         include_unknown = filters.get("include_undated", start == state["goal_start"] and end == state["deadline"])
         if not isinstance(include_unknown, bool):
             raise ValueError("Informe se deseja incluir valores sem data exata.")
-        selected, unknown = [], []
+        selected, unknown, no_month = [], [], []
         for row in state["ledger"]:
             if category and row['income_category'] != category:
                 continue
@@ -395,13 +402,14 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             when = row["work_on"] if basis == "work" else row["received_on"] if was_received and row["received_date_exact"] else row["due_on"] if not was_received else None
             item = {**row, "report_date": when}
             if when is None:
-                if basis == "payment" and was_received and row["received_on"]:
-                    known_month = row["received_on"][:7]
-                    month_start = known_month + "-01"
-                    month_last = calendar.monthrange(int(known_month[:4]), int(known_month[5:7]))[1]
-                    month_end = f"{known_month}-{month_last:02}"
-                    if end < month_start or start > month_end:
-                        continue
+                # Regra do dono (#59): valor sem dia exato entra no período pelo mês dele (calculations.undated_month, para
+                # as duas datas). Mês de outro período não conta; sem mês nenhum, não entra em período nenhum e é avisado.
+                known_month = undated_month(row, basis, was_received)
+                if not known_month:
+                    no_month.append(item)
+                    continue
+                if not month_overlaps(known_month, start, end):
+                    continue
                 unknown.append(item)
                 if include_unknown:
                     selected.append(item)
@@ -412,13 +420,14 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
         def totals(rows):
             result = {f"{s}_cents": sum(r["amount_cents"] for r in rows if r["status"] == s) for s in ("received", "pending", "scheduled")}
             result.update(mapped_cents=sum(r["amount_cents"] for r in rows if r["status"] != "cancelled"), count=len(rows),
+                          active_count=sum(1 for r in rows if r["status"] != "cancelled"),
                           undated_cents=sum(r["amount_cents"] for r in rows if r["report_date"] is None and r["status"] != "cancelled"))
             return result
 
         companies = [{"source": company, **totals([r for r in selected if r["source"] == company])} for company in sources if any(r["source"] == company for r in selected)]
         companies.sort(key=lambda row: (-row["received_cents"], -row["mapped_cents"], row["source"]))
         return {"filters": {"from": start, "to": end, "basis": basis, "status": status, "source": source, "income_category":category, "include_undated": include_unknown},
-                "sources": sources, "totals": totals(selected), "undated": totals(unknown), "companies": companies, "rows": selected}
+                "sources": sources, "totals": totals(selected), "undated": totals(unknown), "no_month": totals(no_month), "companies": companies, "rows": selected}
 
     def message(self, role, text, photo_ids=None, proposal_id=None, request_key=None):
         """Grava uma mensagem da conversa. Devolve o id dela, ou None quando a chave já existia e nada foi gravado."""

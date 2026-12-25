@@ -607,7 +607,8 @@ main{
   margin-top:var(--space-2)}
 footer{
   background:var(--color-forest);
-  color:var(--color-surface);
+  /* Fundo verde nos dois temas: o texto é sempre o claro (no tema escuro, --color-surface é verde e sumia; #59). */
+  color:var(--color-inverse);
   display:flex;
   align-items:center;
   gap:var(--space-3);

@@ -2,12 +2,10 @@
 import calendar
 import json
 import re
-import sqlite3
-import uuid
 from datetime import date, datetime
 
 from calculations import goal_totals
-from general_goals import goal_list, current_goal, months_range, prune_backups, register_backup
+from general_goals import goal_list, current_goal, months_range, prune_backups, register_backup, write_backup
 
 
 class MonthlyGoalError(ValueError):
@@ -117,16 +115,7 @@ class MonthlyGoals:
             # A writer lock prevents intervening writes while a second connection
             # takes a consistent SQLite backup. Never copy a live SQLite file.
             backups = self.folder / 'backups'
-            backup_path = backups / ('antes-meta-' + uuid.uuid4().hex + '.sqlite3')
-            try:
-                backups.mkdir(mode=0o700, exist_ok=True)
-                with sqlite3.connect(self.db_path) as source, sqlite3.connect(backup_path) as dest:
-                    source.backup(dest)
-                    if dest.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
-                        raise MonthlyGoalError('O backup precisa de revisão. Nenhuma meta foi alterada.')
-                backup_path.chmod(0o600)
-            except (sqlite3.Error, OSError):
-                raise MonthlyGoalError('Não foi possível fazer o backup. Nenhuma meta foi alterada.') from None
+            backup_path = write_backup(self.db_path, backups, 'antes-meta-', MonthlyGoalError)
             register_backup(db, backup_path)
             if action == 'close':
                 db.execute('INSERT INTO meta VALUES(?,?)', ('monthly_closed:' + month, json.dumps(closing)))
