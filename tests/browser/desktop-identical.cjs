@@ -1,11 +1,16 @@
-/* Optional proof that issue #25 (mobile comfort) leaves the computer layout untouched.
+/* Optional proof that a change leaves the computer layout untouched.
  * NODE_PATH=<playwright>/node_modules node tests/browser/desktop-identical.cjs
- * Renders the base commit (MOBILE_BASE_REF, default 7f20c36: the interface without issue #25, already
- * with the general goal cycles merged into this branch) and the
- * working tree side by side with the same synthetic fixture and a fixed clock, at 1440 and 1024 px,
- * in WebKit and Chrome: 5 screens and "Esperando você" in full page, 7 dialogs, the chat and, when the base
- * already has the day opening (origin/main does, the default does not), the chat that opens by itself on the
- * first access of the day.
+ * Renders the base commit and the working tree side by side with the same synthetic fixture and a fixed clock, at 1440 and
+ * 1024 px, in WebKit and Chrome: 5 screens and "Esperando você" in full page, 7 dialogs, the chat and the chat that opens by
+ * itself on the first access of the day (when the base already has it).
+ * Base (MOBILE_BASE_REF): by default the commit where this branch left origin/main (git merge-base HEAD origin/main); on the
+ * main itself that is origin/main, so the run passes there. Until #59 the default was a fixed commit (7f20c36), from before the
+ * computer "Início" of #30, and the run failed on the main forever. The published version (deploy/versao-x/publicacao.json)
+ * is not the default either: the main already has interface changes still waiting for a deploy (#30), and they are not this
+ * branch's doing. To compare with the published version, run with MOBILE_BASE_REF=<commit of the latest publicacao.json>.
+ * A branch that changes the computer layout on purpose declares the captures it changes in MOBILE_QA_EXPECTED (comma
+ * separated names, e.g. agenda.png,settings.png): they are listed as ESPERADO and must really differ (a declaration that no
+ * longer differs fails the run); every other capture must still be identical.
  * Every pair of PNGs must be byte-identical; the chart SVG must be the same markup; switching to
  * the phone layout and back must leave the screen as it was. The baseline is regenerated from git
  * on every run, so nothing depends on stored screenshots.
@@ -15,7 +20,10 @@ const {webkit,chromium}=require('playwright');
 const {execFileSync}=require('node:child_process');
 const fs=require('node:fs'),path=require('node:path');
 const {root,buildState,startServer,FIXTURE_DATE}=require('./fixture.cjs');
-const ref=process.env.MOBILE_BASE_REF||'7f20c36';
+const git=(...args)=>execFileSync('git',args,{cwd:root,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
+const defaultBase=()=>{for(const main of ['origin/main','main']){try{return git('merge-base','HEAD',main);}catch{}}throw Error('origin/main not found; fetch it or set MOBILE_BASE_REF');};
+const ref=process.env.MOBILE_BASE_REF||defaultBase();
+const EXPECTED=new Set((process.env.MOBILE_QA_EXPECTED||'').split(',').map(name=>name.trim()).filter(Boolean));
 const output=process.env.MOBILE_QA_OUTPUT||'/tmp/minhas-metas-desktop-qa';
 const ATTEMPTS=Number(process.env.MOBILE_QA_ATTEMPTS)||3; // Chrome dithers large gradients differently from run to run; a real change differs every time.
 const VIEWS=['home','agenda','records','analysis','settings'];
@@ -91,12 +99,12 @@ async function captureOpening(browser,server,width){
 }
 (async()=>{
  try{execFileSync('git',['rev-parse','--verify','--quiet',ref+'^{commit}'],{cwd:root,stdio:'ignore'});}catch{throw Error(`base ref "${ref}" not found; set MOBILE_BASE_REF`);}
- // The day opening exists from origin/main on; an older base (like the default) has nothing to compare there, and says so in the result.
+ // The day opening exists from origin/main on; an older base has nothing to compare there, and says so in the result.
  // git grep answers 1 when nothing matches; any other failure stops the run instead of silently skipping the comparison.
  let opening=true;try{execFileSync('git',['grep','-q','api/day-open',ref,'--','static'],{cwd:root,stdio:'ignore'});}catch(error){if(error.status!==1)throw Error(`git grep on "${ref}" failed (${error.status}): cannot tell whether the base has the day opening`);opening=false;}
  fs.rmSync(output,{recursive:true,force:true});fs.mkdirSync(output,{recursive:true});
  const state=buildState(),base=await startServer(state,ref),head=await startServer(state);
- const different=[];let compared=0,retried=0;
+ const different=[],expectedSeen=new Set(),expectedRuns=[];let compared=0,retried=0;
  try{
   for(const engine of ['webkit','chromium']){
    const browser=await (engine==='webkit'?webkit:chromium).launch(engine==='webkit'?{headless:true}:{headless:true,channel:'chrome'});
@@ -118,7 +126,8 @@ async function captureOpening(browser,server,width){
      }
      compared+=total;
      for(const name of pending){
-      different.push(`${engine}-${width}-${name}`);
+      if(EXPECTED.has(name)){expectedSeen.add(name);expectedRuns.push(`${engine}-${width}-${name}`);}
+      else different.push(`${engine}-${width}-${name}`);
       const [a,b]=last[name];const ext=path.extname(name),stem=`${engine}-${width}-${path.basename(name,ext)}`;
       if(a)fs.writeFileSync(path.join(output,`${stem}.base${ext}`),a);if(b)fs.writeFileSync(path.join(output,`${stem}.head${ext}`),b);
      }
@@ -127,8 +136,12 @@ async function captureOpening(browser,server,width){
   }
  }finally{base.close();head.close();}
  const writes=base.writes()+head.writes();
+ const stale=[...EXPECTED].filter(name=>!expectedSeen.has(name));
+ for(const name of expectedRuns)console.log('ESPERADO '+name);
  for(const name of different)console.log('DIFERENTE '+name);
+ for(const name of stale)console.log('ESPERADO SEM DIFERENÇA '+name+' (retire de MOBILE_QA_EXPECTED)');
  if(writes)console.log(`ERRO: ${writes} tentativa(s) de escrita`);
- console.log(JSON.stringify({base:ref,dayOpening:opening,compared,retried,different:different.length,writes,output,result:different.length||writes?'DIFERENTES':'IDENTICAS'}));
- if(different.length||writes)process.exitCode=1;
+ const failed=different.length||stale.length||writes;
+ console.log(JSON.stringify({base:ref,dayOpening:opening,compared,retried,expected:expectedRuns.length,different:different.length,stale:stale.length,writes,output,result:failed?'DIFERENTES':'IDENTICAS'}));
+ if(failed)process.exitCode=1;
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -67,7 +67,8 @@ function setDefaultFilters(){if($('filter-month'))$('filter-month').value='';$('
 function readFilters(){return {source:$('filter-source').value,income_category:$('filter-category').value,basis:$('filter-basis').value,from:$('filter-from').value,to:$('filter-to').value,include_undated:$('filter-undated').checked};}
 async function loadReport(filters){const sequence=++reportSequence;const button=$('apply-filters');button.disabled=true;$('report-error').hidden=true;text('filter-caption','Consultando seus lançamentos…');try{const result=MetaPresentation.report(state,filters);if(sequence!==reportSequence)return;incomeReport=result;activeFilters=result.filters;filterDirty=false;renderReport();}catch(error){if(sequence!==reportSequence)return;$('report-error').hidden=false;text('report-error',error.message);text('filter-caption',incomeReport?'Os resultados anteriores permanecem abaixo. Ajuste os filtros para tentar novamente.':'Não foi possível carregar a consulta.');throw error;}finally{if(sequence===reportSequence)button.disabled=false;}}
 function renderReport(){const report=incomeReport,t=report.totals,f=report.filters;text('report-received',cash(t.received_cents));text('report-pending',cash(t.pending_cents+t.scheduled_cents));text('report-total',cash(t.mapped_cents));text('filter-caption',(f.income_category?{salary:'Salário',project:'Projetos',freelance:'Freelances'}[f.income_category]:'Todos os tipos')+' · '+(f.source||'Todas as empresas')+' · '+(f.basis==='work'?'Data do trabalho':'Recebimento / previsão')+' · '+dateLabel(f.from)+' a '+dateLabel(f.to));
- const note=$('undated-note');note.hidden=report.undated.count===0;if(report.undated.count){const description=f.basis==='payment'?'dia exato de recebimento':'data do trabalho';note.textContent=cash(report.undated.mapped_cents)+' em '+report.undated.count+' lançamento(s) sem '+description+'. '+(f.include_undated?'Esses valores estão incluídos no acumulado desta consulta, sem atribuir um dia a eles.':'Esses valores estão fora deste recorte. Marque a opção acima para consultar também esse acumulado.');}
+ // Sem dia exato, o lançamento entra pelo mês dele; sem mês nenhum, não entra em período nenhum (regra do dono, #59).
+ const note=$('undated-note'),parts=MetaPresentation.reportNotes(report,cash);note.hidden=!parts.length;note.textContent=parts.join(' ');
  const companies=$('company-results');companies.replaceChildren();if(!report.companies.length)companies.append(node('p','muted-note','Sem ganhos ou pagamentos programados neste filtro.'));for(const company of report.companies){const row=node('div','company-result');const title=node('div');title.append(node('strong','',company.source),node('small','',company.count+' '+(company.count===1?'lançamento':'lançamentos')));const values=node('div','company-values');values.append(node('small','','Recebido'),node('b','',cash(company.received_cents)));if(company.pending_cents+company.scheduled_cents)values.append(node('small','company-pending','A receber / agendado: '+cash(company.pending_cents+company.scheduled_cents)));row.append(title,values);companies.append(row);}renderLedger(report.rows);
 }
 $('income-filter-form').addEventListener('submit',async event=>{event.preventDefault();await loadReport(readFilters()).catch(()=>{});});
@@ -289,3 +290,19 @@ setInterval(()=>{if(panelIdle())refresh().then(openDay).catch(()=>{});},60000);
 // Aba que voltou do segundo plano (celular) ou do histórico: atualiza na hora e, se o dia virou, pede a abertura do novo dia.
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&panelIdle())refresh().then(openDay).catch(()=>{});});
 window.addEventListener('pageshow',event=>{if(event.persisted&&panelIdle())refresh().then(openDay).catch(()=>{});});
+// Selo de pendências (#59): no celular de menos de 360 px, o número e o resto do texto ficam em partes separadas, para a tela mostrar
+// só o número com um ícone (display-mode.css). O texto do selo não muda (quem o escreve continua lendo e gravando textContent), e o
+// texto completo fica também no aria-label e no title. Nas telas maiores o selo continua com um único texto, como antes.
+(()=>{const badge=$('pending-badge');if(!badge||typeof MutationObserver!=='function'||typeof matchMedia!=='function')return; // sem DOM de verdade (testes em Node), não há selo a separar
+ const narrow=matchMedia('(max-width:359px)');
+ const split=()=>{
+  const text=badge.textContent,match=/^(\s*\d+)(.*)$/s.exec(text);
+  const parted=badge.childNodes.length===2&&badge.firstElementChild?.className==='badge-count'&&badge.lastElementChild?.className==='badge-word';
+  if(narrow.matches&&match&&!parted){const count=document.createElement('span'),word=document.createElement('span');count.className='badge-count';word.className='badge-word';count.textContent=match[1];word.textContent=match[2];badge.replaceChildren(count,word);}
+  else if(!narrow.matches&&badge.children.length)badge.textContent=text;
+  const label=badge.textContent.trim();
+  if(badge.getAttribute('aria-label')!==label)badge.setAttribute('aria-label',label);
+  if(badge.title!==label)badge.title=label;
+ };
+ new MutationObserver(split).observe(badge,{childList:true,subtree:true,characterData:true});narrow.addEventListener?.('change',split);split();
+})();
