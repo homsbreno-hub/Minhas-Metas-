@@ -877,6 +877,10 @@ class DecisionMutationTest(Base):
         ('volta-como-freelance', "_p.get('kind') == 'acao:cancel' and _antes.get(_p.get('id'), (0, ''))[1] == 'received'",
          "_db.executemany(\"INSERT INTO meta VALUES(?, 'freelance') ON CONFLICT(key) DO UPDATE SET value='freelance'\", [('income_category:' + i,) for i, v in _db.execute(\"SELECT id,amount_cents FROM ledger WHERE status='pending'\").fetchall() if i in _novos or (i in _antes and _antes[i][0] < v)])",
          'projeto-aberto', 'gravacao', r'(\d+) com tipo de renda errado'),
+        # A correção explícita do dono para cima num a receber que não é a base é mantida; aqui, a conta a desfaz.
+        ('conta-desfaz-correcao-do-dono', "_p.get('kind') == 'acao:edit' and _p.get('id') in _antes and _antes[_p['id']][1] in ('pending', 'scheduled')",
+         "_db.execute('UPDATE ledger SET amount_cents=? WHERE id=? AND amount_cents>?', (_antes[_p['id']][0], _p['id'], _antes[_p['id']][0]))",
+         'projeto-aberto', 'gravacao', r'(\d+) com a soma do trabalho diferente do total do turno'),
         ('desfazer-ressuscita', "_p.get('kind') == 'acao:undo'",
          "_db.executemany('UPDATE entry_versions SET status_override=NULL WHERE entry_id=?', [(i,) for i, v in _db.execute(\"SELECT entry_id,status_override FROM entry_versions\").fetchall() if i in _antes and _antes[i][1] != 'cancelled' and v == 'cancelled'])",
          'hora', 'gravacao', r'(\d+) com o Desfazer sem voltar ao estado de antes'),
@@ -1458,6 +1462,23 @@ class ProjectCounterRuleTest(unittest.TestCase):
         bad = self.facts({'h': (8000, 'cancelled', 'project', 'Horas de 24/12'), 'v': (8000, 'pending', 'freelance', 'Restante do turno de 24/12')})
         problems = homologar.scenario_problems(probe, {'passos': [step(bad, dict(monthly, monthly_pending_cents=109267))]})
         self.assertEqual((problems['tipo_errado'], problems['meta_mensal_mudou']), (2, 2))
+        # Decisão do responsável técnico: a correção do dono num a receber que não é a base vale nos dois sentidos. Contador de R$ 80,
+        # 70 recebidos + 10 a receber; o dono corrige os 10 para 20: o trabalho vale 90. A conta que volta a 80 reprova.
+        partial = self.facts({'r': (7000, 'received', 'project', 'Horas de 24/12'), 'a': (1000, 'pending', 'project', 'Restante de Horas')})
+        # O cenário começa com o contador aberto (sem lançamento do trabalho): nenhum dos dois é a base.
+        opened = self.facts({})
+        opened['turnos']['p1'] = dict(opened['turnos']['p1'], fim=None, situacao='open')
+        close = {'acao': 'encerrar', 'status': 200, 'evento': False, 'antes': opened, 'depois': partial}
+        def edit(after, value=2000):
+            return [close, {'acao': 'editar', 'status': 200, 'evento': True, 'antes': partial, 'depois': after, 'desfazer': 200, 'desfeito': partial,
+                            'refazer': 200, 'refeito': after, 'editado': 'a', 'valor_editado': value}]
+        kept = self.facts({'r': (7000, 'received', 'project', 'Horas de 24/12'), 'a': (2000, 'pending', 'project', 'Restante de Horas')})
+        self.assertEqual(homologar.scenario_problems(probe, {'passos': edit(kept)})['soma_errada'], 0)
+        undone = self.facts({'r': (7000, 'received', 'project', 'Horas de 24/12'), 'a': (1000, 'pending', 'project', 'Restante de Horas')})
+        self.assertEqual(homologar.scenario_problems(probe, {'passos': edit(undone)})['soma_errada'], 2)
+        # Para baixo também vale: 10 corrigidos para 5 deixam o trabalho em 75.
+        lower = self.facts({'r': (7000, 'received', 'project', 'Horas de 24/12'), 'a': (500, 'pending', 'project', 'Restante de Horas')})
+        self.assertEqual(homologar.scenario_problems(probe, {'passos': edit(lower, 500)})['soma_errada'], 0)
         # Projeto com o nome "Restante do turno", mesmo com o tipo certo, também reprova.
         named = self.facts({'h': (8000, 'cancelled', 'project', 'Horas de 24/12'), 'v': (8000, 'pending', 'project', 'Restante do turno de 24/12')})
         self.assertEqual(homologar.scenario_problems(probe, {'passos': [step(named)]})['tipo_errado'], 2)

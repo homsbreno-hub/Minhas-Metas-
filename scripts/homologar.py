@@ -759,8 +759,9 @@ def passo_cenario(app, token, banco, passo, ctx, dia):
         estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
         linha = next((r for r in estado.get("ledger", []) if r["id"] == alvos[0]), {})
         ctx["editado"] = alvos[0]
+        ctx["valor_editado"] = (linha.get("amount_cents") or 0) + passo["mais"]
         status, corpo = pedir(app, "POST", "/api/action", {"entity": "ledger", "action": "edit", "id": alvos[0], "revision": linha.get("revision", 0),
-                                                           "amount": texto((linha.get("amount_cents") or 0) + passo["mais"]),
+                                                           "amount": texto(ctx["valor_editado"]),
                                                            "request_key": "homologar-" + secrets.token_hex(8)}, token)
         try:
             evento = json.loads(corpo).get("event_id") if status == 200 else None
@@ -795,7 +796,8 @@ def cenario(app, token, banco, sonda):
                     "depois": fatos_sonda(banco), "valor_recebido": ctx.get("valor_recebido") if passo["acao"] == "receber_valor" else None,
                     "alvo": ctx.get("alvo") if passo["acao"] == "receber_valor" else None, "comanda": ctx.get("comanda"),
                     "cancelado": ctx.get("cancelado") if passo["acao"] == "cancelar" else None, "qual": passo.get("qual"),
-                    "editado": ctx.get("editado") if passo["acao"] == "editar" else None}
+                    "editado": ctx.get("editado") if passo["acao"] == "editar" else None,
+                    "valor_editado": ctx.get("valor_editado") if passo["acao"] == "editar" else None}
         if passo["acao"] == "receber_tudo":
             registro["alvo"] = ctx.get("alvo")
         if status == 200 and evento:
@@ -2139,6 +2141,7 @@ def scenario_problems(probe, answer):
     base_value = sum(start[i]['valor'] for i in base_ids)
     owner_cancelled = {}  # o que o dono cancelou e sai da conta (a base, ou o que não estava recebido), com o valor de antes
     split_base = False
+    owner_adjust = 0  # correções explícitas do dono num a receber que não é a base: valem nos dois sentidos
     for index, step in enumerate(steps):
         before, day = step['antes'], probe['relogio'][:10]
         if index < len(probe.get('passos') or ()):
@@ -2157,6 +2160,14 @@ def scenario_problems(probe, answer):
             owner_cancelled[target] = old_target.get('valor') or 0
         if step['acao'] in ('receber_valor', 'receber_tudo') and step.get('alvo') in base_ids:
             split_base = True  # base paga em parte: corrigir uma parte dela não aumenta o que o trabalho vale (nada passa do turno)
+        edited_before = (before['lancamentos'].get(step.get('editado')) or {}) if step.get('editado') else {}
+        if step['acao'] == 'editar' and step['status'] == 200 and step.get('editado') not in base_ids \
+                and edited_before.get('situacao') in ('pending', 'scheduled'):
+            # Decisão do responsável técnico ("a edição do dono é mantida"): a correção do dono entra na conta como ajuste do dono.
+            # O valor que o dono digitou (não o que ficou gravado): uma conta que desfaz a correção não pode se dar razão.
+            asked = step.get('valor_editado')
+            owner_adjust += (asked if asked is not None else (step['depois']['lancamentos'].get(step['editado']) or {}).get('valor', 0)) \
+                - edited_before.get('valor', 0)
         if step['acao'] == 'editar' and step.get('editado') in base_ids and step['status'] == 200 and not split_base:
             base_value += (step['depois']['lancamentos'].get(step['editado']) or {}).get('valor', 0) - \
                 (before['lancamentos'].get(step['editado']) or {}).get('valor', 0)
@@ -2183,7 +2194,7 @@ def scenario_problems(probe, answer):
             received = sum(r['valor'] for r in work.values() if r['situacao'] == 'received')
             if total is not None:
                 gone = sum(v for i, v in owner_cancelled.items() if (after['lancamentos'].get(i) or {}).get('situacao') == 'cancelled')
-                problems['soma_errada'] += sum(r['valor'] for r in work.values()) != max(max(total, base_value, received) - gone, 0)
+                problems['soma_errada'] += sum(r['valor'] for r in work.values()) != max(max(total, base_value, received) + owner_adjust - gone, 0)
             elif step['acao'] in ('receber_valor', 'receber_tudo'):
                 problems['soma_errada'] += sum(r['valor'] for r in work.values()) != sum(r['valor'] for r in work_before.values())
             if step['acao'] == 'cancelar' and old_target.get('situacao') != 'received':
