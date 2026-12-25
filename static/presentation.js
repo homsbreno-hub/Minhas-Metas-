@@ -146,7 +146,8 @@
     if(waiting)return {key:'confirmed',label:'Aguardando recebimento · '+brlText(waiting.amount_cents)+(waiting.due_on?' previsto para '+dayMonth(waiting.due_on):''),icon:'◷'};
     // Pago antes do trabalho: só o por hora ainda espera o turno; o de valor fixo já está resolvido.
     // Pago em parte antes (recebimento parcial): mostra o que ainda falta, em vez de "Recebido antes do trabalho".
-    if(entry.awaiting_shift&&entry.rest_cents)return {key:'confirmed',label:'Recebido em parte · '+brlText(entry.rest_cents)+' a receber'+(entry.rest_due_on?' previsto para '+dayMonth(entry.rest_due_on):''),icon:'◷'};
+    // No trabalho por hora, o turno ainda falta: o aviso continua ("falta o turno").
+    if(entry.awaiting_shift&&entry.rest_cents)return {key:'confirmed',label:'Recebido em parte'+(state&&agendaUsesShift(entry,state.workplaces)?' · falta o turno':'')+' · '+brlText(entry.rest_cents)+' a receber'+(entry.rest_due_on?' previsto para '+dayMonth(entry.rest_due_on):''),icon:'◷'};
     if(entry.awaiting_shift&&state&&!agendaUsesShift(entry,state.workplaces))return {key:'received',label:'Recebido antes do trabalho',icon:'✓'};
     return scheduleStatusOf(entry);
   };

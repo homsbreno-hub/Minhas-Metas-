@@ -447,5 +447,157 @@ class CodeReviewOfTheAccountTest(Base):
         self.assertEqual(self.active(), [('pending', 13000)])
 
 
+class CodeReviewOfTheFinalDiffTest(Base):
+    """Achados do code-review high no diff final da bateria 2 (5f37fdf..f985179), cada um com a soma feita à mão."""
+
+    def cancel(self, row):
+        key = self.key('cancelar')
+        self.store.command({'action': 'cancel', 'id': row['id'], 'revision': row['revision'], 'request_key': key})
+        return key
+
+    def row(self, ident):
+        return next(r for r in self.store.snapshot()['ledger'] if r['id'] == ident)
+
+    def linked(self, shift):
+        """Lançamentos ativos com o vínculo do turno: onde a tela mostra "Comandas"."""
+        return sorted((r['status'], r['amount_cents']) for r in self.store.snapshot()['ledger'] if r['shift_id'] == shift and r['status'] != 'cancelled')
+
+    def base_and_difference(self):
+        # R$ 80 a receber antes; turno RT166 10h–15h = 5h × R$ 22 = R$ 110, "Sim" → 80 + diferença de 30 (a diferença fica com o vínculo).
+        self.store.apply(self.card('pending', '80'))
+        base = self.store.snapshot()['ledger'][0]['id']
+        shift = self.start()
+        self.close()
+        diff = next(r for r in self.store.snapshot()['ledger'] if r['id'] != base)
+        return shift, base, diff
+
+    def test_undo_of_receiving_more_on_the_base_works_and_brings_back_the_difference(self):
+        # "Recebi outro valor" R$ 110 na base de R$ 80: vale o que entrou, 110 recebidos; a diferença de 30 sai e o vínculo passa para a
+        # base. O "Desfazer" (antes recusado com "O registro recebeu outra alteração") volta a 80 + 30 = 110, com o vínculo na diferença.
+        shift, base, diff = self.base_and_difference()
+        self.assertEqual(self.linked(shift), [('pending', 3000)])
+        row = self.row(base)
+        result = self.store.command({'action': 'receive', 'id': base, 'revision': row['revision'], 'amount': '110', 'date': WORK, 'request_key': 'maior'})
+        self.assertEqual(self.active(), [('received', 11000)])
+        self.assert_job(shift, 11000)
+        self.assertEqual(self.linked(shift), [('received', 11000)])
+        self.store.command({'action': 'undo', 'event_id': result['event_id'], 'request_key': 'desfazer-maior'})
+        self.assertEqual(self.active(), [('pending', 3000), ('pending', 8000)])
+        self.assert_job(shift, 11000)
+        self.assertEqual(self.linked(shift), [('pending', 3000)])
+
+    def test_late_ticket_on_a_job_cancelled_entirely_is_refused(self):
+        # O dono cancela a diferença (30) e depois a base (80): o cliente não vai pagar o trabalho. Comanda tardia de R$ 330: recusada,
+        # nada volta (antes, com base, criava "Restante do turno" de R$ 10). Soma: 0.
+        shift, base, diff = self.base_and_difference()
+        self.cancel(diff)
+        self.cancel(self.row(base))
+        self.assertEqual(self.active(), [])
+        with self.assertRaisesRegex(ValueError, 'O lançamento deste turno está cancelado'):
+            self.ticket(shift)
+        self.assertEqual(self.active(), [])
+        self.assert_job(shift, 0)
+
+    def test_cancelling_the_entry_with_the_link_keeps_comandas_on_the_job(self):
+        # R$ 80 recebidos antes; turno R$ 110 → diferença 30, com o vínculo. O dono cancela a diferença: o vínculo passa para o recebido
+        # ("Comandas" continua). Comanda +10 → R$ 10 a receber; 80 + 10 = 90. O "Desfazer" do cancelamento devolve 80 + 30 e o vínculo.
+        self.store.apply(self.card('payment', '80', date=BOOK))
+        shift = self.start()
+        self.close()
+        diff = next(r for r in self.store.snapshot()['ledger'] if r['status'] == 'pending')
+        key = self.cancel(diff)
+        self.assertEqual(self.linked(shift), [('received', 8000)])
+        self.undo(key)
+        self.assertEqual(self.active(), [('pending', 3000), ('received', 8000)])
+        self.assertEqual(self.linked(shift), [('pending', 3000)])
+        self.assert_job(shift, 11000)
+        self.cancel(self.row(diff['id']))
+        self.ticket(shift)
+        self.assertEqual(self.active(), [('pending', 1000), ('received', 8000)])
+        self.assert_job(shift, 9000)
+        self.assertEqual(self.linked(shift), [('received', 8000)])
+
+    def test_register_earnings_on_a_job_of_a_closed_shift_does_not_promise_a_difference(self):
+        # Bar Hora: R$ 80 a receber; turno 11h–15h = 4h × R$ 30 = R$ 120 → 80 + 40. "Registrar ganhos" de 5h (R$ 150) na agenda do dia:
+        # a pergunta não promete diferença (o turno já registrou as horas) e o "Sim" não lança nada: 80 + 40 = 120.
+        self.store.apply(self.card('pending', '80', source='Bar Hora'))
+        shift = self.start(self.hourly, '11:00')
+        self.close()
+        known = {j['id'] for j in self.store.snapshot()['schedule']}
+        self.store.command({'entity': 'agenda', 'action': 'create', 'request_key': 'agendar', 'state': 'confirmed', 'workplace_id': self.hourly, 'date': WORK})
+        job = next(j for j in self.store.snapshot()['schedule'] if j['id'] not in known)
+        self.clock.return_value = PAID
+        complete = {'entity': 'agenda', 'action': 'complete', 'id': job['id'], 'revision': job['revision'], 'start_time': '10:00', 'end_time': '15:00',
+                    'date': DUE, 'request_key': 'ganhos'}
+        asked = question(lambda: self.store.command(complete))
+        effect = asked['candidates'][0]['effect']
+        self.assertNotIn('diferença das horas', effect)
+        self.assertIn('As horas desse dia já estão no turno encerrado de 10/12', effect)
+        result = command(self.store, {**complete, 'same_job': True})
+        self.assertIn('Nada novo foi lançado', result['message'])
+        self.assertEqual(self.active(), [('pending', 4000), ('pending', 8000)])
+        self.assert_job(shift, 12000)
+        # O formulário com horas também: a pergunta não promete a diferença.
+        card = self.store.proposal({'kind': 'pending', 'source': 'Bar Hora', 'workplace_id': self.hourly, 'hours': '5', 'amounts': ['150'], 'date': DUE,
+                                    'work_date': WORK, 'label': 'Horas', 'income_category': 'freelance'})
+        self.assertNotIn('diferença das horas', question(lambda: self.store.apply(card))['candidates'][0]['effect'])
+
+    def test_correcting_a_received_value_does_not_lower_what_the_job_is_worth(self):
+        # Turno R$ 110 sem lançamento antes; "Já recebi R$ 60" → 60 + 50. O dono corrige o recebido para R$ 50 (digitou errado). Comanda
+        # +10 (turno R$ 120): 50 recebidos + 70 a receber = 120 (antes: 50 + 60 = 110, com R$ 10 do cliente perdidos).
+        shift = self.start()
+        self.close()
+        self.pay('60')
+        received = next(r for r in self.store.snapshot()['ledger'] if r['status'] == 'received')
+        self.store.command({'action': 'edit', 'id': received['id'], 'revision': received['revision'], 'amount': '50', 'request_key': self.key('corrigir')})
+        self.ticket(shift)
+        self.assertEqual(self.active(), [('pending', 7000), ('received', 5000)])
+        self.assert_job(shift, 12000)
+
+    def test_correcting_the_received_base_lowers_what_the_base_was_worth(self):
+        # R$ 150 recebidos antes (mais que o turno de R$ 110): fica 150. O dono corrige para R$ 140. Comanda +10 (turno R$ 120): o
+        # trabalho vale o que entrou, 140; nada a receber (antes: "Restante do turno" de R$ 10 pelos R$ 150 de antes da correção).
+        self.store.apply(self.card('payment', '150', date=BOOK))
+        shift = self.start()
+        self.close()
+        self.assertEqual(self.active(), [('received', 15000)])
+        base = self.store.snapshot()['ledger'][0]
+        self.store.command({'action': 'edit', 'id': base['id'], 'revision': base['revision'], 'amount': '140', 'request_key': self.key('corrigir')})
+        self.ticket(shift)
+        self.assertEqual(self.active(), [('received', 14000)])
+        self.assert_job(shift, 14000)
+
+    def test_an_entry_of_one_closed_shift_does_not_join_a_second_shift(self):
+        # Dois turnos RT166 no mesmo dia. O primeiro (10h–15h, R$ 110) fica com a base de R$ 80 + 30. No segundo (16h–18h = 2h × R$ 22 =
+        # R$ 44), "Sim" no mesmo trabalho é recusado (um lançamento é de uma conta só); "Não" lança os R$ 44. Somas: 110 e 44.
+        first, base, diff = self.base_and_difference()
+        second = self.start(time='16:00')
+        card = self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '18:00', 'payment_date': DUE})
+        asked = question(lambda: self.store.apply(card))
+        self.assertIn('Sim não é possível: esse lançamento já é do trabalho do turno encerrado de 10/12', asked['candidates'][0]['effect'])
+        with self.assertRaisesRegex(ValueError, 'já é do trabalho do turno encerrado de 10/12'):
+            self.store.apply(card, same_job=True, same_job_entry=asked['candidates'][0]['entry_id'], same_job_token=asked['token'])
+        self.assertEqual(self.store.snapshot()['active_shift']['id'], second)  # nada foi gravado: o turno continua aberto
+        answer(self.store, card, same_job=False)
+        self.assert_job(first, 11000)
+        self.assert_job(second, 4400)
+        self.assertEqual(self.active(), [('pending', 3000), ('pending', 4400), ('pending', 8000)])
+
+    def test_chat_asks_about_a_job_split_in_base_and_difference(self):
+        # Bar Hora: R$ 80 a receber + diferença de R$ 40 do turno (4h = R$ 120), as duas do dia 10/12. "recebi 150 da Bar Hora" pergunta
+        # do trabalho de 10/12 (R$ 120,00 a receber). "Não, é outro" não repete o aviso "descarte este cartão" sobre esse mesmo trabalho.
+        import chat_rules
+        self.store.apply(self.card('pending', '80', source='Bar Hora'))
+        self.start(self.hourly, '11:00')
+        self.close()
+        self.clock.return_value = PAID
+        state = self.store.snapshot()
+        asked = chat_rules.interpret('recebi 150 da Bar Hora', state)
+        self.assertEqual(asked['reply'], 'Esse recebimento de R$ 150,00 é do trabalho de 10/12 (R$ 120,00 a receber de Bar Hora)?')
+        other = chat_rules.interpret('não', state, asked['draft'])
+        self.assertNotIn('Se este recebimento for desse trabalho', other['reply'])
+        self.assertNotIn('work_date', other['proposal'])
+
+
 if __name__ == '__main__':
     unittest.main()

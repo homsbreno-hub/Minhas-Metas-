@@ -337,7 +337,7 @@ test('bateria 2 do PR #47: a pergunta esconde o aviso antigo e, ao voltar, devol
  const ui=screen(clientState());
  ui.run(`var focused=null;var form=document.createElement('dialog');form.open=true;var submit=document.createElement('button');submit.type='submit';submit.focus=()=>{focused='submit';};
   form.querySelector=sel=>sel.startsWith('button[type="submit"]')?submit:null;document.querySelectorAll=sel=>sel==='dialog[open]'?[form]:[];
-  var t=document.getElementById('toast');t.hidden=false;t.textContent='Não consegui identificar esse valor.';var timers=[];setTimeout=(fn)=>{timers.push(fn);};`);
+  var t=document.getElementById('toast');t.hidden=false;t.className='toast error';t.textContent='Não consegui identificar esse valor.';var timers=[];setTimeout=(fn)=>{timers.push(fn);};`);
  const pending=ui.run("askSameJob('Já existe R$ 200,00 da Buffet Teste para 10/12. É o mesmo trabalho?',{entry_id:'e1',amount_cents:20000,source:'Buffet Teste',status:'pending',situation:'a receber',effect:''})");
  assert.equal(ui.elements.toast.hidden,true,'o aviso antigo some');
  ui.run("document.querySelectorAll=sel=>[]");
@@ -347,6 +347,16 @@ test('bateria 2 do PR #47: a pergunta esconde o aviso antigo e, ao voltar, devol
  assert.equal(await pending,null);
  ui.run('timers.forEach(fn=>fn())');
  assert.equal(ui.run('focused'),'submit');
+});
+test('code-review da bateria 2: a pergunta nao esconde o aviso com Desfazer da acao anterior (o prazo dele ainda corre)',async()=>{
+ const ui=screen(clientState());
+ ui.run(`var t=document.getElementById('toast');t.hidden=false;t.className='toast';t.textContent='Recebido. Desfazer (8s)';document.querySelectorAll=sel=>[];`);
+ const pending=ui.run("askSameJob('Já existe R$ 200,00 da Buffet Teste para 10/12. É o mesmo trabalho?',{entry_id:'e1',amount_cents:20000,source:'Buffet Teste',status:'pending',situation:'a receber',effect:''})");
+ assert.equal(ui.elements.toast.hidden,false,'o aviso com Desfazer continua');
+ const made=ui.run("[...document.body.children]");
+ const dialog=made.find(n=>n.tag==='dialog'),buttons=[];const walk=n=>{if(n.tag==='button')buttons.push(n);(n.children||[]).forEach(walk);};walk(dialog);
+ buttons.find(b=>b.textContent==='Voltar sem gravar').listeners.click();
+ assert.equal(await pending,null);
 });
 test('revisao do PR #47: Agendar recusado pelo servidor deixa o dialogo aberto, com o que foi digitado e a mensagem nele',async()=>{
  const ui=screen(clientState());ui.run("fillAgendaPlaces('')");const el=id=>ui.run("$('"+id+"')");

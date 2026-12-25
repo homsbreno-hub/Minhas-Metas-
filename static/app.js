@@ -31,8 +31,8 @@ async function api(path,data){
 function askSameJob(question,detail){
  return new Promise(resolve=>{
   let dialog=document.getElementById('same-job-dialog');if(dialog)dialog.remove();
-  // Aviso antigo (de uma recusa ou de uma ação anterior) não fica por cima da pergunta.
-  clearTimeout(toastTimer);const oldToast=document.getElementById('toast');if(oldToast)oldToast.hidden=true;
+  // Aviso de erro antigo (de uma recusa) não fica por cima da pergunta. O aviso com "Desfazer" da ação anterior continua: o prazo dele corre.
+  const oldToast=document.getElementById('toast');if(oldToast&&!oldToast.hidden&&/\berror\b/.test(oldToast.className)){clearTimeout(toastTimer);oldToast.hidden=true;}
   // Ao voltar, o foco vai para o diálogo que continua aberto (o formulário), não para o corpo da página.
   const under=[...document.querySelectorAll('dialog[open]')].pop()||null;
   dialog=document.createElement('dialog');dialog.id='same-job-dialog';

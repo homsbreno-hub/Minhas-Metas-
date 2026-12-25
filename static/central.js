@@ -139,7 +139,9 @@ function scheduleControls(job){
  }
  // Já pago antes do trabalho: o por hora só espera o turno; o de valor fixo não tem turno e já está resolvido.
  // Editar ou cancelar a agenda não cabe mais; o recebimento é ajustado nos registros.
- if(job.awaiting_shift){root.append(node('small','muted-note',!MetaPresentation.agendaUsesShift(job,state.workplaces)?'Já recebido. Nada mais a registrar na agenda; ajustes do recebimento ficam nos registros.':job.date===state.date?'Já recebido. Inicie o turno para registrar o trabalho; nenhum valor novo entra a receber.':'Já recebido. No dia do trabalho, inicie o turno por aqui.'));return root;}
+ // Pago em parte (rest_cents): o restante continua a receber, e o texto diz isso. No por hora, o encerramento acerta o que falta para as horas.
+ if(job.awaiting_shift){const paid=job.rest_cents?'Recebido em parte: '+cash(job.rest_cents)+' continuam a receber.':'Já recebido.';
+  root.append(node('small','muted-note',!MetaPresentation.agendaUsesShift(job,state.workplaces)?paid+' Nada mais a registrar na agenda; ajustes do recebimento ficam nos registros.':job.date===state.date?paid+' Inicie o turno para registrar o trabalho; o encerramento lança só o que faltar para o valor das horas.':paid+' No dia do trabalho, inicie o turno por aqui.'));return root;}
  // Turno deste trabalho aberto: o trabalho está acontecendo; "Não trabalhei" não cabe (o servidor também recusa).
  const ownShift=state.active_shift?.agenda_id===job.id;
  const notWorked=()=>ownShift?[]:[centralButton('Não trabalhei',()=>cmd('cancel'))];

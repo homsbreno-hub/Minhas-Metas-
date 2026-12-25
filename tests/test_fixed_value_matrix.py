@@ -657,12 +657,17 @@ class FourthReviewTest(Base):
         self.close(payment_date=DUE)  # turno A: 5h × R$ 30 = R$ 150
         first = self.store.snapshot()['ledger'][0]
         self.store.apply(self.store.proposal({'kind': 'start', 'date': WORK, 'start_time': '16:00', 'workplace_id': self.hourly}))
-        answer(self.store, self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '18:00'}), same_job=True)
-        self.assertEqual(self.store.snapshot()['ledger'][0]['shift_id'], first['shift_id'])
+        card = self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '18:00'})
+        # Bateria 2: o lançamento do turno A é da conta dele; "Sim" no turno B é recusado sem gravar nada, e "Não" lança as horas de B.
+        with self.assertRaisesRegex(ValueError, 'já é do trabalho do turno encerrado de 10/12'):
+            answer(self.store, card, same_job=True)
+        self.assertEqual(next(r for r in self.store.snapshot()['ledger'] if r['id'] == first['id'])['shift_id'], first['shift_id'])
+        answer(self.store, card, same_job=False)
         event = next(e for e in self.store.export()['tables']['action_events'] if e['entity'] == 'shift' and not e['undone'] and e['entity_id'] != first['shift_id'])
         self.store.command({'action': 'undo', 'event_id': event['id'], 'request_key': 'desfazer'})
-        self.assertEqual(self.store.snapshot()['ledger'][0]['shift_id'], first['shift_id'])
-        self.assertEqual(self.ledger(), [('Bar Hora', 'pending', 15000, DUE, None)])
+        self.assertEqual(next(r for r in self.store.snapshot()['ledger'] if r['id'] == first['id'])['shift_id'], first['shift_id'])
+        # Os R$ 60 do turno B (2h × R$ 30) saem com o desfazer e ficam no histórico, cancelados; o turno A continua com R$ 150.
+        self.assertEqual(self.ledger(), [('Bar Hora', 'cancelled', 6000, WORK, None), ('Bar Hora', 'pending', 15000, DUE, None)])
 
     def test_receipt_answered_same_job_marks_the_entry_received(self):
         self.clock.return_value = WORK

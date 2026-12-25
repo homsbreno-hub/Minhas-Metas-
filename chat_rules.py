@@ -1785,13 +1785,14 @@ def _evaluate(d, msg):
         if not d.get("work_date") and not d.get("date") and not d.get("other_job"):
             # "recebi 150 da A+", sem data nenhuma: com um único trabalho em aberto desse cliente, o chat pergunta se é dele. "Sim" leva o dia do
             # trabalho ao cartão, e a confirmação faz a pergunta "É o mesmo trabalho?" (parcial, maior). "Não" segue como outro recebimento.
+            # O trabalho é contado pelo dia, não pelo lançamento: a base com a diferença do turno, ou com o restante de um parcial, é um só.
             open_rows = [r for r in _rows(state, ("pending", "scheduled")) if _key(r.get("source")) == _key(d["source"]) and r.get("work_on")]
-            if len(open_rows) == 1:
+            if len({r["work_on"] for r in open_rows}) == 1:
                 row = open_rows[0]
                 saved = {k: v for k, v in d.items() if k not in ("missing", "asked")}
                 draft = {"v": DRAFT_VERSION, "intent": "receipt_job", "saved": saved, "work_on": row["work_on"], "day": ref, "turns": 0, "misses": 0}
-                where = "programados" if row.get("status") == "scheduled" else "a receber"
-                return _result(f"Esse recebimento de {_brl(cents)} é do trabalho de {_day(row['work_on'], ref)} ({_brl(row['amount_cents'])} {where} de {row['source']})?",
+                where = "programados" if all(r.get("status") == "scheduled" for r in open_rows) else "a receber"
+                return _result(f"Esse recebimento de {_brl(cents)} é do trabalho de {_day(row['work_on'], ref)} ({_brl(sum(r['amount_cents'] for r in open_rows))} {where} de {row['source']})?",
                                draft=draft, intent="register_received", options=[_option("Sim, desse trabalho", "sim"), _option("Não, é outro", "não")])
         proposal = {"kind": "payment", **base, "date": day, "label": "Recebimento informado no chat"}
         same_day = _same_day_rows(d, state, category)
@@ -1828,8 +1829,8 @@ def _evaluate(d, msg):
             elif near:
                 notes.append(f"Atenção: há {len(near)} lançamentos em aberto de {near[0]['source']} com trabalho perto de {_day(d['work_date'], ref)}. "
                              "Se este recebimento for de um deles, descarte este cartão e escreva o dia certo do trabalho.")
-        elif not d.get("work_date"):
-            # Sem o dia do trabalho não dá para saber se quita um lançamento em aberto com outro valor (pagamento a mais, a menos
+        elif not d.get("work_date") and not d.get("other_job"):
+            # "Não, é outro" já respondeu sobre o trabalho em aberto: sem aviso de novo. Sem o dia do trabalho não dá para saber se quita um lançamento em aberto com outro valor (pagamento a mais, a menos
             # ou adiantado). Sem aviso, o cartão somaria um segundo valor ao do trabalho que já está nas metas.
             open_rows = [r for r in _rows(state, ("pending", "scheduled")) if _key(r.get("source")) == _key(d["source"])]
             if len(open_rows) == 1:

@@ -977,7 +977,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 if value > open_cents:
                     return f"Sim: os {brl(open_cents)} a receber passam a recebidos em {dm}, com os {brl(value)} que entraram."
                 return f"Sim: os {brl(open_cents)} a receber passam a recebidos em {dm}. Nada novo é lançado."
-            if status == "pending" and hours and value > total:
+            # Trabalho de um turno encerrado: o turno já registrou as horas, e a conta dele decide o que falta (o "Sim" não lança diferença).
+            if status == "pending" and hours and value > total and not row.get("_account_shift"):
                 moved = "o programado passa a a receber" if row["status"] == "scheduled" else "os já lançados ficam como estão"
                 return f"Sim: {moved} e a diferença das horas, {brl(value - total)}, entra a receber, ligada ao mesmo trabalho ({brl(value)} no total)."
             if status == "pending" and row["status"] == "scheduled":
@@ -1033,7 +1034,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 self._ledger_change(db, db.execute("SELECT * FROM ledger WHERE id=?", (row['id'],)).fetchone(), {'status': 'pending'}, key)
                 self._sync_agenda(db, row['id'], 'worked', 'ledger-agenda:' + proposal_id + ('' if key == proposal_id else ':' + key[-3:]))
             # Trabalho de um turno encerrado: o turno já registrou as horas; a conta dele decide o que falta (sem diferença por fora).
-            diff = value - total if hours and not self._account_of(db, ids) else 0
+            diff = value - total if hours and not same.get('_account_shift') else 0
             if diff > 0:
                 # Decisão 5 também no formulário com horas: a diferença das horas entra a receber, ligada ao mesmo trabalho.
                 self._create_rest(db, members[0], diff, next(keys), f"Diferença das horas de {dm}")
@@ -1077,6 +1078,10 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
         """O que "Sim" faz com cada lançamento, mostrado na pergunta do encerramento: a mesma conta do trabalho (ver Operations._account)."""
         def effect(row):
             family = row.get("_family_total", row["amount_cents"])
+            if row.get("_account_shift") and row["_account_shift"] != opened["id"]:
+                day = row["_account_day"]
+                return (f"Sim não é possível: esse lançamento já é do trabalho do turno encerrado de {day[8:10]}/{day[5:7]}. "
+                        "Responda “Não” se este turno for outro trabalho.")
             if fixed_shift:
                 diff = 0
             else:
@@ -1095,6 +1100,13 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
         em ``shift_base:``. A conta do trabalho (Operations._settle) lança só o que falta para o valor do turno por hora, ligado ao turno;
         o lançado maior que o turno fica com o próprio valor. O programado passa a a receber. Devolve (base, a receber criado ou None,
         mensagem)."""
+        other = self._account_of(db, existing.get("_family", [existing["id"]]))
+        if other and other["id"] != opened["id"]:
+            # Um lançamento é de uma conta só: juntar dois turnos encerrados no mesmo trabalho deixaria uma das contas sem refazer.
+            day = other["started_at"][:10]
+            raise ValueError(f"Esse lançamento já é do trabalho do turno encerrado de {day[8:10]}/{day[5:7]}: um lançamento só entra na conta de um turno. "
+                             "Nada foi gravado. Responda “Não”: o turno lança o valor dele. Se for o mesmo trabalho do outro turno, ajuste depois "
+                             "em Registros o valor que este turno lançar, para não contar duas vezes.")
         db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", ("shift_base:" + opened["id"], existing["id"]))
         self._open_account(db, opened["id"], existing["id"])
         before = dict(existing)
@@ -1122,8 +1134,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
         "Desfazer" (evento ``account`` com a chave da proposta) devolve os valores e a comanda. Devolve a mensagem, ou None sem mudança."""
         ids = self._shift_members(db, shift["id"])
         members = [self._effective_entry(db, r) for r in db.execute("SELECT * FROM ledger WHERE id IN (%s)" % ",".join("?" * len(ids)), tuple(ids)).fetchall()] if ids else []
-        base = db.execute("SELECT value FROM meta WHERE key=?", ("shift_base:" + shift["id"],)).fetchone()
-        if members and not base and all(r["status"] == "cancelled" for r in members):
+        # Trabalho todo cancelado (com ou sem base): o dono decidiu que o cliente não paga; a comanda não traz nada de volta.
+        if members and all(r["status"] == "cancelled" for r in members):
             raise ValueError("O lançamento deste turno está cancelado: a comanda não muda nenhum valor. Nada foi alterado.")
         settled = self._settle(db, shift, summary["total_cents"], proposal_id)
         if not settled["changed"]:

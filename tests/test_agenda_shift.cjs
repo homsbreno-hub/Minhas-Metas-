@@ -219,6 +219,16 @@ test('bateria 2 do PR #47: agenda de valor fixo paga em parte mostra o que ainda
  const paid={...job,rest_cents:undefined};
  assert.equal(p.scheduleStatus(paid,s).label,'Recebido antes do trabalho');
 });
+test('code-review da bateria 2: agenda por hora paga em parte mostra que falta o turno e o restante, e a central nao diz que nada entra a receber',()=>{
+ // Por hora, R$ 150,00 recebidos de R$ 200,00 antes do trabalho: R$ 50,00 continuam a receber e o turno ainda falta.
+ const job={...agendaJob('hourly',DAY),entry_id:'lanc-hourly',state:'worked',awaiting_shift:true,rest_cents:5000,rest_due_on:'2026-12-20'};
+ const s=baseState([job],{ledger:[{...agendaEntry('hourly','received'),amount_cents:15000}]});
+ assert.equal(p.scheduleStatus(job,s).label,'Recebido em parte · falta o turno · R$ 50,00 a receber previsto para 20/12');
+ const ui=screen(s);const flat=n=>[n,...(n.children||[]).flatMap(flat)];
+ const notes=flat(ui.run('scheduleControls(state.schedule[0])')).filter(n=>n.tag==='small').map(n=>n.textContent).join(' ').replace(/\s/g,' ');
+ assert.ok(notes.includes('Recebido em parte: R$ 50,00 continuam a receber.'),notes);
+ assert.ok(!notes.includes('nenhum valor novo entra a receber'),notes);
+});
 test('valor fixo sem lancamento nunca mostra turno e pede o valor depois do dia',()=>{
  for(const date of [BEFORE,DAY,AFTER]){const s=agendaState('fixed',date);assert.equal(p.agendaAwaitsPayment(s.schedule[0],s.ledger,s.workplaces),null);assert.equal(p.agendaShiftLabel(s.schedule[0],s),null);assert.equal(p.scheduleStatus(s.schedule[0],s).label,'Trabalho confirmado');}
  assert.deepEqual(agendaButtons('fixed',BEFORE),['Confirmar horário','Editar']);
