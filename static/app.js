@@ -168,7 +168,9 @@ function renderProposal(p){
  if(p.start_time||p.end_time)root.append(node('pre','',dateLabel(p.date||state.date)+' · '+(p.start_time||p.end_time)));
  else if(p.date)root.append(node('pre','',(p.kind==='scheduled'||p.kind==='pending'?'Pagamento previsto: ':'Data: ')+dateLabel(p.date)));
  if(p.expected_end)root.append(node('pre','','Saída prevista: '+p.expected_end));if(p.fixed_amount)root.append(node('pre','','Valor fechado: R$ '+p.fixed_amount));
- if(p.kind==='receive'||p.kind==='not_received'){const row=state.ledger.find(r=>r.id===p.entry_id);if(row)root.append(node('pre','',row.source+' · '+cash(row.amount_cents)));}
+ // Recebimento com outro valor (decisões 7 e 8): o cartão mostra o resultado, não o valor previsto. Menor é parcial; maior vale o que entrou.
+ if(p.kind==='receive'||p.kind==='not_received'){const row=state.ledger.find(r=>r.id===p.entry_id);if(row){const paid=p.kind==='receive'&&p.amounts?.length?centralMoney(String(p.amounts[0])):row.amount_cents;
+  root.append(node('pre','',row.source+' · '+(paid>0&&paid<row.amount_cents?cash(paid)+' recebidos, '+cash(row.amount_cents-paid)+' continuam a receber':paid>row.amount_cents?cash(paid)+' recebidos (eram '+cash(row.amount_cents)+' previstos)':cash(row.amount_cents))));}}
  const controls=node('div','proposal-actions');const confirm=node('button','button primary','Confirmar');confirm.type='button';confirm.disabled=centralBusy;
  confirm.addEventListener('click',()=>applyCentralProposal(p,area?area.value.split(/\n/).map(s=>s.trim()).filter(Boolean):undefined));
  const cancel=node('button','button','Descartar');cancel.type='button';cancel.disabled=centralBusy;cancel.addEventListener('click',async()=>{try{await api('/api/discard',{id:p.id});await refresh();}catch(e){toast(e.message,true);}});const edit=centralButton('Editar',()=>{if(area){area.focus();area.select();}else if(p.entry_id){const row=state.ledger.find(r=>r.id===p.entry_id);if(row)openPaymentEditor(row);}});if((area||p.entry_id)&&p.kind!=='cancel_entry')controls.append(edit);controls.append(confirm,cancel);root.append(controls);return root;

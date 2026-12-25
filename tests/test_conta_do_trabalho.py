@@ -341,10 +341,25 @@ class ChatReceiptWithoutDayTest(Base):
         self.assertEqual(asked['reply'], 'Esse recebimento de R$ 150,00 é do trabalho de 09/12 (R$ 200,00 a receber de A+ Gastronomia)?')
         other = chat_rules.interpret('não', state, asked['draft'])
         self.assertNotIn('work_date', other['proposal'])
+        # Decisão 8: "Sim" é recebimento parcial, igual à tela. O cartão já diz o resultado: R$ 150 recebidos, R$ 50 continuam a receber.
         yes = chat_rules.interpret('sim', state, asked['draft'])
-        self.assertEqual((yes['proposal']['kind'], yes['proposal']['work_date']), ('payment', '2026-12-09'))
-        answer(self.store, self.store.proposal(yes['proposal']), same_job=True)
+        self.assertEqual((yes['proposal']['kind'], yes['proposal']['amounts']), ('receive', ['150.00']))
+        self.assertIn('Recebimento parcial do trabalho de 09/12 de A+ Gastronomia: R$ 150,00 recebidos, R$ 50,00 continuam a receber, ligados ao mesmo trabalho.',
+                      yes['reply'])
+        result = self.store.apply(self.store.proposal(yes['proposal']))
+        self.assertIn('R$ 50,00 continuam a receber, ligados ao mesmo trabalho', result)
         self.assertEqual(self.active(), [('pending', 5000), ('received', 15000)])
+
+    def test_more_than_what_is_open_counts_what_came_in(self):
+        # Decisão 8 com valor maior (decisão 4): "recebi 250 da A+" sobre R$ 200 a receber → R$ 250 recebidos, nada fica a receber.
+        import chat_rules
+        self.store.apply(self.card('pending', '200', source='A+ Gastronomia', work='2026-12-09'))
+        state = self.store.snapshot()
+        asked = chat_rules.interpret('recebi 250 da A+ Gastronomia', state)
+        yes = chat_rules.interpret('sim', state, asked['draft'])
+        self.assertIn('R$ 250,00 recebidos (eram R$ 200,00 a receber); nada fica a receber.', yes['reply'])
+        self.store.apply(self.store.proposal(yes['proposal']))
+        self.assertEqual(self.active(), [('received', 25000)])
 
 
 
@@ -597,6 +612,71 @@ class CodeReviewOfTheFinalDiffTest(Base):
         other = chat_rules.interpret('não', state, asked['draft'])
         self.assertNotIn('Se este recebimento for desse trabalho', other['reply'])
         self.assertNotIn('work_date', other['proposal'])
+        # "Sim" (decisão 8): o trabalho tem dois lançamentos em aberto; o cartão leva o dia, diz o resultado, e a confirmação pergunta
+        # "É o mesmo trabalho?": 150 recebidos sobre os R$ 120 em aberto (vale o que entrou), nada a receber.
+        yes = chat_rules.interpret('sim', state, asked['draft'])
+        self.assertEqual((yes['proposal']['kind'], yes['proposal']['work_date']), ('payment', WORK))
+        self.assertIn('Ao confirmar com “Sim, é o mesmo trabalho”: R$ 150,00 recebidos (eram R$ 120,00 a receber); nada fica a receber.', yes['reply'])
+        answer(self.store, self.store.proposal(yes['proposal']), same_job=True)
+        self.assertEqual(sum(a for s, a in self.active() if s == 'received'), 15000)
+        self.assertEqual([s for s, _ in self.active()], ['received', 'received'])
+
+
+class Decision9BaseCancelledTest(Base):
+    """Decisão 9 do dono (#58): cancelar a base depois do encerramento tira o valor dela da conta. Fica só o que o dono não cancelou,
+    e nada é recriado sozinho. Somas feitas à mão."""
+
+    def cancel(self, row):
+        key = self.key('cancelar')
+        self.store.command({'action': 'cancel', 'id': row['id'], 'revision': row['revision'], 'request_key': key})
+        return key
+
+    def closed_with_base(self, kind):
+        # Base de R$ 80 (recebida antes ou a receber); turno RT166 10h–15h = 5h × R$ 22 = R$ 110, "Sim" → base 80 + diferença 30 = 110.
+        self.store.apply(self.card(kind, '80', date=BOOK if kind == 'payment' else None))
+        base = self.store.snapshot()['ledger'][0]
+        shift = self.start()
+        self.close()
+        self.assert_job(shift, 11000)
+        return shift, next(r for r in self.store.snapshot()['ledger'] if r['id'] == base['id'])
+
+    def test_cancelled_base_with_the_difference_open(self):
+        # Base cancelada (recebida ou a receber): fica só a diferença, 110 − 80 = 30. Nada novo nasce.
+        for kind in ('payment', 'pending'):
+            with self.subTest(base=kind):
+                self.setUp()
+                shift, base = self.closed_with_base(kind)
+                self.cancel(base)
+                self.assertEqual(self.active(), [('pending', 3000)])
+                self.assert_job(shift, 3000)
+
+    def test_cancelled_base_then_a_late_ticket(self):
+        # Base recebida cancelada → 30. Comanda de R$ 330 (÷ 33 = R$ 10; turno R$ 120): a diferença vai a 40 = 120 − 80. Antes, os
+        # R$ 80 cancelados voltavam dentro do a receber (R$ 120).
+        shift, base = self.closed_with_base('payment')
+        self.cancel(base)
+        self.ticket(shift)
+        self.assertEqual(self.active(), [('pending', 4000)])
+        self.assert_job(shift, 4000)
+        # Cancelar a comanda volta a 30 (110 − 80).
+        self.cancel_ticket(shift)
+        self.assertEqual(self.active(), [('pending', 3000)])
+        self.assert_job(shift, 3000)
+
+    def test_undo_of_the_base_cancellation(self):
+        # Desfazer o cancelamento logo depois: a base volta, 80 + 30 = 110. Com a comanda no meio (diferença 40): 80 + 40 = 120.
+        shift, base = self.closed_with_base('payment')
+        key = self.cancel(base)
+        self.undo(key)
+        self.assertEqual(self.active(), [('pending', 3000), ('received', 8000)])
+        self.assert_job(shift, 11000)
+        base = next(r for r in self.store.snapshot()['ledger'] if r['id'] == base['id'])
+        key = self.cancel(base)
+        self.ticket(shift)
+        self.assertEqual(self.active(), [('pending', 4000)])
+        self.undo(key)
+        self.assertEqual(self.active(), [('pending', 4000), ('received', 8000)])
+        self.assert_job(shift, 12000)
 
 
 if __name__ == '__main__':

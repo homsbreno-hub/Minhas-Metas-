@@ -358,6 +358,15 @@ test('code-review da bateria 2: a pergunta nao esconde o aviso com Desfazer da a
  buttons.find(b=>b.textContent==='Voltar sem gravar').listeners.click();
  assert.equal(await pending,null);
 });
+test('decisao 8: cartao do chat de recebimento menor mostra o parcial (R$ 150 recebidos, R$ 50 continuam a receber), e o maior o que entrou',()=>{
+ const ui=screen(clientState());
+ ui.run("state.ledger=[{id:'r1',source:'A+ Gastronomia',label:'Trabalho',amount_cents:20000,status:'pending',due_on:'2026-12-20',revision:1}]");
+ const flat=n=>[n,...(n.children||[]).flatMap(flat)];
+ const lines=amount=>flat(ui.run("renderProposal({id:'c1',status:'pending',kind:'receive',entry_id:'r1',amounts:['"+amount+"'],date:'2026-12-10'})")).filter(n=>n.tag==='pre').map(n=>n.textContent.replace(/\s/g,' '));
+ assert.ok(lines('150.00').includes('A+ Gastronomia · R$ 150,00 recebidos, R$ 50,00 continuam a receber'),lines('150.00').join(' | '));
+ assert.ok(lines('250.00').includes('A+ Gastronomia · R$ 250,00 recebidos (eram R$ 200,00 previstos)'));
+ assert.ok(lines('200.00').includes('A+ Gastronomia · R$ 200,00'));
+});
 test('revisao do PR #47: Agendar recusado pelo servidor deixa o dialogo aberto, com o que foi digitado e a mensagem nele',async()=>{
  const ui=screen(clientState());ui.run("fillAgendaPlaces('')");const el=id=>ui.run("$('"+id+"')");
  ui.run(`var avisos=[];toast=(m,e)=>avisos.push([m,!!e]);api=async(path)=>{if(path==='/api/state')return state;const e=Error('Não consegui identificar esse valor.');e.status=400;throw e;};`);

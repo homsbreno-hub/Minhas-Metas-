@@ -1782,6 +1782,25 @@ def _evaluate(d, msg):
                 return _propose("Encontrei esse valor na lista de pagamentos a receber. Confira para confirmar a entrada sem duplicar a receita.", notes,
                                 {"kind": "receive", "entry_id": matches[0]["id"], "date": day}, d, msg, "register_received")
             return _result("Há mais de um pagamento com esse valor. Use a lista de recebimentos para escolher o correto.", intent="register_received")
+        job = [r for r in _rows(state, ("pending", "scheduled")) if r["id"] in (d.get("job_rows") or [])]
+        if job and len(job) == len(d["job_rows"]):
+            # Decisão 8: "Sim, desse trabalho" é recebimento sobre o que está em aberto, igual à tela. Menor é parcial (o resto continua a
+            # receber, ligado ao mesmo trabalho); maior vale o que entrou. O cartão diz o resultado antes da confirmação.
+            open_cents = sum(r["amount_cents"] for r in job)
+            work = _day(job[0]["work_on"], ref)
+            if cents < open_cents:
+                effect = f"{_brl(cents)} recebidos, {_brl(open_cents - cents)} continuam a receber, ligados ao mesmo trabalho."
+            elif cents > open_cents:
+                effect = f"{_brl(cents)} recebidos (eram {_brl(open_cents)} a receber); nada fica a receber."
+            else:
+                effect = f"{_brl(cents)} recebidos; nada fica a receber."
+            if len(job) == 1:
+                return _propose(f"Recebimento parcial do trabalho de {work} de {job[0]['source']}: {effect}" if cents < open_cents else
+                                f"Recebimento do trabalho de {work} de {job[0]['source']}: {effect}", notes,
+                                {"kind": "receive", "entry_id": job[0]["id"], "date": day, "amounts": [d["amount"]]}, d, msg, "register_received")
+            # Trabalho com mais de um lançamento em aberto (a base e a diferença do turno): o cartão leva o dia, e a confirmação pergunta
+            # "É o mesmo trabalho?" e paga do mais antigo ao mais novo, como na tela.
+            notes.append(f"Ao confirmar com “Sim, é o mesmo trabalho”: {effect}")
         if not d.get("work_date") and not d.get("date") and not d.get("other_job"):
             # "recebi 150 da A+", sem data nenhuma: com um único trabalho em aberto desse cliente, o chat pergunta se é dele. "Sim" leva o dia do
             # trabalho ao cartão, e a confirmação faz a pergunta "É o mesmo trabalho?" (parcial, maior). "Não" segue como outro recebimento.
@@ -1790,7 +1809,8 @@ def _evaluate(d, msg):
             if len({r["work_on"] for r in open_rows}) == 1:
                 row = open_rows[0]
                 saved = {k: v for k, v in d.items() if k not in ("missing", "asked")}
-                draft = {"v": DRAFT_VERSION, "intent": "receipt_job", "saved": saved, "work_on": row["work_on"], "day": ref, "turns": 0, "misses": 0}
+                draft = {"v": DRAFT_VERSION, "intent": "receipt_job", "saved": saved, "work_on": row["work_on"], "entries": [r["id"] for r in open_rows],
+                         "day": ref, "turns": 0, "misses": 0}
                 where = "programados" if all(r.get("status") == "scheduled" for r in open_rows) else "a receber"
                 return _result(f"Esse recebimento de {_brl(cents)} é do trabalho de {_day(row['work_on'], ref)} ({_brl(sum(r['amount_cents'] for r in open_rows))} {where} de {row['source']})?",
                                draft=draft, intent="register_received", options=[_option("Sim, desse trabalho", "sim"), _option("Não, é outro", "não")])
@@ -2051,7 +2071,8 @@ def _with_draft(d, msg):
         # Resposta a "Esse recebimento é do trabalho de DD/MM?": "Sim" leva o dia ao cartão; "Não" segue como outro recebimento.
         saved = d.get("saved") if isinstance(d.get("saved"), dict) else None
         if saved and re.fullmatch(r"(?:sim|s|ss|isso|e|eh|e sim|desse|sim,? desse trabalho|desse trabalho)", answer):
-            return _evaluate({**saved, "work_date": d.get("work_on")}, msg)
+            entries = [e for e in d.get("entries") or [] if isinstance(e, str)]
+            return _evaluate({**saved, "work_date": d.get("work_on"), **({"job_rows": entries} if entries else {})}, msg)
         if saved and re.fullmatch(r"(?:nao|n|nn|outro|e outro|nao,? e outro|outro trabalho)", answer):
             return _evaluate({**saved, "other_job": True}, msg)
         return None

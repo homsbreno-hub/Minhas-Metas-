@@ -173,6 +173,8 @@ class Operations:
     #
     #   soma dos lançamentos ativos = max(total do turno, o que a base valia, o que já foi recebido) − o que o dono cancelou a receber
     #
+    # A base cancelada pelo dono, recebida ou não, também sai da conta (decisão 9): fica só o que ele não cancelou.
+    #
     # Toda mudança (encerramento, recebimento parcial ou maior, comanda incluída ou cancelada) recalcula só o "a receber que equilibra":
     # o mais novo dos a receber do trabalho criados pelo painel. Nada é somado por fora, e um lançamento cancelado pelo dono nunca volta.
 
@@ -192,9 +194,11 @@ class Operations:
     # Chaves de mudanças feitas pelo painel (não pelo dono): desfazer, conta do trabalho, parcial, encerramento, agenda e comandas.
     SYSTEM_KEYS=('undo','balance:','partial:','close:','agenda-ledger:','same-job:','rest:','tickets:','ticket-del:','linked:','reconcile:')
 
-    def _owner_adjustments(self, db, ids, since):
+    def _owner_adjustments(self, db, ids, since, base_family=()):
         """O que o dono tirou (ou pôs) do que o trabalho deve, depois de ``since`` (o encerramento do turno): a receber cancelado (o cliente
         não vai pagar) e valor editado de um a receber ou programado do trabalho. Recebido cancelado não conta: é dinheiro que não entrou.
+        A base (o lançamento que já era o trabalho, com os restantes dela) é a exceção (decisão 9 do dono): cancelada, recebida ou não, o
+        valor dela sai da conta; fica só o que o dono não cancelou, e nada é recriado sozinho.
         Recebido com o valor corrigido também não tira nada do que o trabalho deve (a conta já usa o recebido de agora); só a parte da
         base corrige o que a base valia no encerramento. Devolve (ajuste, correção de recebidos por lançamento)."""
         total=0;corrected={}
@@ -203,7 +207,7 @@ class Operations:
             if event['request_key'].startswith(self.SYSTEM_KEYS) or not event['before_json']: continue
             before,after=json.loads(event['before_json']),json.loads(event['after_json'])
             if after.get('status')=='cancelled' and before.get('status')!='cancelled':
-                if before.get('status')!='received': total+=before.get('amount_cents') or 0
+                if before.get('status')!='received' or event['entity_id'] in base_family: total+=before.get('amount_cents') or 0
             elif after.get('status')==before.get('status') and after.get('amount_cents')!=before.get('amount_cents'):
                 delta=(before.get('amount_cents') or 0)-(after.get('amount_cents') or 0)
                 if before.get('status') in ('pending','scheduled'): total+=delta
@@ -239,7 +243,7 @@ class Operations:
         else:
             # Antes do encerramento (ou turno encerrado por uma versão anterior): o que o trabalho da base vale agora.
             base_value,since=sum(r['amount_cents'] for r in active if r['id'] in family),None
-        adjusted,corrected=self._owner_adjustments(db,[r['id'] for r in rows],since) if rows and info else (0,{})
+        adjusted,corrected=self._owner_adjustments(db,[r['id'] for r in rows],since,family) if rows and info else (0,{})
         base_value-=sum(v for k,v in corrected.items() if k in family)
         received=sum(r['amount_cents'] for r in active if r['status']=='received')
         target=max(total,base_value,received)-adjusted
