@@ -3,7 +3,7 @@
  * Só o painel do dono: a consulta pública não carrega este arquivo. Os números vêm de /api/earnings, a mesma consulta que
  * gera a planilha, com os filtros aplicados na tela. Nada aqui grava lançamentos; só o acordo do cliente é salvo. */
 const EARNINGS_NO_SERVICE='__sem_classificacao__';
-let earningsReport=null,earningsSequence=0,earningsTimer=null,earningsScheduled=false,agreementEditing=null,agreementKey=null;
+let earningsReport=null,earningsClients=[],earningsSequence=0,earningsTimer=null,earningsScheduled=false,agreementEditing=null,agreementKey=null;
 const earningsOwner=()=>!document.body.classList.contains('public-access');
 const earningsDay=iso=>iso?iso.slice(8,10)+'/'+iso.slice(5,7)+'/'+iso.slice(0,4):'';
 function earningsPeriod(){return document.querySelector('input[name="earnings-period"]:checked')?.value||'month';}
@@ -24,11 +24,12 @@ async function loadEarnings(){
  $('earnings-undated-field').hidden=filters.period==='all'||filters.basis==='work';
  // Enquanto a tela não mostra o resultado destes filtros, nada é exportado: os arquivos sempre batem com a tela.
  earningsExportReady(false);$('earnings-error').hidden=true;
- if(filters.period==='range'&&(!filters.from||!filters.to)){text('earnings-caption','Escolha o início e o fim do período.');return;}
+ if(filters.period==='range'&&(!filters.from||!filters.to)){earningsReport=null;clearEarnings();text('earnings-caption','Escolha o início e o fim do período.');return;}
  $('earnings-view').setAttribute('aria-busy','true');text('earnings-caption','Consultando seus trabalhos…');
  try{
   const report=await api('/api/earnings',filters);if(sequence!==earningsSequence)return;
-  earningsReport=report;if(renderEarnings()!==false)earningsExportReady(true);
+  // Filtro trocado enquanto esta consulta voltava (consulta nova agendada): a tela mostra esta, mas nada é exportado até a nova.
+  earningsReport=report;if(renderEarnings()!==false&&!earningsScheduled)earningsExportReady(true);
  }catch(error){
   if(sequence!==earningsSequence)return;
   // Nada de números de uma consulta anterior na tela: eles podem incluir um lançamento já desfeito.
@@ -48,8 +49,10 @@ function fillEarningsOption(select,items,first){
 }
 function clearEarnings(){
  for(const id of ['earnings-received','earnings-to-receive','earnings-total'])text(id,'—');
- for(const id of ['earnings-by-client','earnings-by-service','earnings-rows','earnings-stats','earnings-agreement-list'])$(id).replaceChildren();
+ for(const id of ['earnings-by-client','earnings-by-service','earnings-rows','earnings-stats'])$(id).replaceChildren();
  $('earnings-notes').hidden=true;text('earnings-count','');
+ // Os acordos não dependem do período: continuam editáveis, só sem os valores da consulta.
+ renderAgreements();
 }
 function earningsGroupLine(item){
  const row=node('div','company-result earnings-group'),title=node('div'),values=node('div','company-values');
@@ -90,22 +93,27 @@ function earningsStats(t){
  }
 }
 function renderAgreements(){
- const list=$('earnings-agreement-list'),clients=earningsReport?.clients||[];list.replaceChildren();
+ // Sem consulta na tela, os acordos vêm da última lista de clientes (acordo atualizado por state.workplaces), sem valores do período.
+ const list=$('earnings-agreement-list'),values=!!earningsReport;
+ const clients=values?earningsReport.clients:earningsClients.filter(client=>state.workplaces.some(p=>p.id===client.id)).map(client=>{const p=state.workplaces.find(r=>r.id===client.id);return {...client,payment_days:Number.isInteger(p.payment_days)?p.payment_days:null,agreement_notes:p.agreement_notes||''};});
+ if(values)earningsClients=earningsReport.clients;
+ list.replaceChildren();
  for(const [category,title] of [['freelance','Freelance'],['project','Projeto']]){
   const group=clients.filter(client=>client.category===category);if(!group.length)continue;
   list.append(node('h4','client-group-title',title));
   for(const client of group){
-   const row=node('div','company-result earnings-agreement'),info=node('div'),values=node('div','company-values'),actions=node('div','earnings-actions');
+   const row=node('div','company-result earnings-agreement'),info=node('div'),amounts=node('div','company-values'),actions=node('div','earnings-actions');
    row.dataset.clientId=client.id;
    info.append(node('strong','',client.name),node('small','',client.pay_label),node('small','',MetaPresentation.agreementLabel(client.payment_days)));
    if(client.agreement_notes)info.append(node('small','entry-note-preview',client.agreement_notes));
-   if(client.count){values.append(node('small','','No período'),node('b','',cash(client.received_cents)));if(client.to_receive_cents)values.append(node('small','company-pending','A receber: '+cash(client.to_receive_cents)));}
-   else values.append(node('small','','Nenhum trabalho neste período'));
+   if(!values)amounts.append(node('small','','Valores do período indisponíveis'));
+   else if(client.count){amounts.append(node('small','','No período'),node('b','',cash(client.received_cents)));if(client.to_receive_cents)amounts.append(node('small','company-pending','A receber: '+cash(client.to_receive_cents)));}
+   else amounts.append(node('small','','Nenhum trabalho neste período'));
    const edit=node('button','button','Editar acordo');edit.type='button';edit.setAttribute('aria-label','Editar acordo de '+client.name);edit.addEventListener('click',()=>openAgreement(client));actions.append(edit);
-   row.append(info,values,actions);list.append(row);
+   row.append(info,amounts,actions);list.append(row);
   }
  }
- if(!clients.length)list.append(node('p','muted-note','Nenhum cliente cadastrado. Cadastre em Empresas e ajustes, com a forma de pagamento.'));
+ if(!clients.length)list.append(node('p','muted-note',values||state.workplaces.length===0?'Nenhum cliente cadastrado. Cadastre em Empresas e ajustes, com a forma de pagamento.':'Os acordos aparecem quando a consulta carregar.'));
 }
 function renderEarnings(){
  const report=earningsReport,t=report.totals,captionText=MetaPresentation.earningsCaption(report);

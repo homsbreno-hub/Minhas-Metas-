@@ -185,6 +185,16 @@ def short_date(iso):
     return f'{iso[8:10]}/{iso[5:7]}/{iso[:4]}' if iso else ''
 
 
+def date_cell(iso):
+    """Data da planilha: data do Excel quando é um dia válido; texto como veio quando não é (importação antiga fora do padrão)."""
+    if not iso:
+        return ''
+    try:
+        return xlsx.Date(iso)
+    except ValueError:
+        return str(iso)
+
+
 def month_text(iso):
     """Recebido importado só com o mês: o dia não é mostrado como se fosse conhecido."""
     return f'{iso[5:7]}/{iso[:4]} (sem dia)' if iso else ''
@@ -416,13 +426,12 @@ def spreadsheet(report, owner=''):
                                               'Duração (horas)', 'Tempo', 'Dia do trabalho', 'Recebido em', 'Previsão')]]
     for row in report['rows']:
         month = report['filters']['basis'] == 'payment' and row['received_on'] and not row['received_date_exact'] and month_text(row['received_on'])
-        cell = lambda iso: xlsx.Date(iso) if iso else ''
-        entries.append([cell(row['date']) or month or 'Sem data', row['source'], row['service'] or UNCLASSIFIED, row['label'],
+        entries.append([date_cell(row['date']) or month or 'Sem data', row['source'], row['service'] or UNCLASSIFIED, row['label'],
                         CATEGORY_LABELS.get(row['income_category'], ''), STATUS_LABELS.get(row['status'], row['status']), xlsx.Money(row['amount_cents']),
                         xlsx.Hours(row['duration_minutes']) if row['duration_minutes'] else None,
                         hours_text(row['duration_minutes']) if row['duration_minutes'] else 'Tempo não informado',
-                        cell(row['work_on']), (cell(row['received_on']) if row['received_date_exact'] else month_text(row['received_on'])) if row['status'] == 'received' else '',
-                        cell(row['due_on']) if row['status'] != 'received' else ''])
+                        date_cell(row['work_on']), (date_cell(row['received_on']) if row['received_date_exact'] else month_text(row['received_on'])) if row['status'] == 'received' else '',
+                        date_cell(row['due_on']) if row['status'] != 'received' else ''])
     return xlsx.workbook([
         ('Resumo', summary, (44, 22, 14), 0),
         ('Por cliente', [head('Cliente ou local')] + [line(item) for item in report['by_client']], widths, 1),

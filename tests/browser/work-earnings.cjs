@@ -238,6 +238,28 @@ async function run(engine,width){
   assert.match(plain(await page.locator('#earnings-rows').innerText()),/Lançamento desfeito · Sem classificação Cancelado · fora dos totais/,'o desfeito fica na lista só como cancelado, fora dos totais');
   assert.doesNotMatch(plain(await page.locator('#earnings-caption').innerText()),/Serviço Desfeito/);
 
+  // 6c. Code-review do PR #53: (a) a resposta de uma consulta que chega com outra já agendada não religa a exportação;
+  // (b) "Período" sem uma das datas não deixa números da consulta anterior; (c) com erro na consulta, os acordos seguem editáveis.
+  await page.route('**/api/earnings',slow(1500));
+  const exportWhileScheduled=await page.evaluate(async()=>{loadEarnings();scheduleEarnings(60000);await new Promise(done=>setTimeout(done,2500));
+   const disabled=document.querySelector('#earnings-xlsx').disabled;clearTimeout(earningsTimer);earningsScheduled=false;return disabled;});
+  await page.unrouteAll({behavior:'wait'});
+  assert.equal(exportWhileScheduled,true,'consulta nova agendada: a resposta antiga não religa a planilha');
+  await page.evaluate(()=>loadEarnings());await applied(page);
+  await page.locator('#earnings-filters label.choice:has(input[value="range"])').click();
+  await until(page,()=>!document.querySelector('#earnings-range').hidden);
+  await page.locator('#earnings-to').fill('');
+  await until(page,()=>document.querySelector('#earnings-caption').textContent.includes('Escolha o início e o fim'));
+  assert.deepEqual(await page.evaluate(()=>['#earnings-received','#earnings-to-receive','#earnings-total'].map(s=>document.querySelector(s).textContent)),['—','—','—'],'sem números da consulta anterior');
+  assert.equal(await page.locator('#earnings-xlsx').isDisabled(),true);
+  await page.locator('#earnings-from').fill('2026-12-10');await page.locator('#earnings-to').fill('2026-12-01');
+  await until(page,()=>!document.querySelector('#earnings-error').hidden);
+  assert.deepEqual(await page.evaluate(()=>['#earnings-received','#earnings-total'].map(s=>document.querySelector(s).textContent)),['—','—']);
+  assert.equal(await page.locator('button[aria-label="Editar acordo de Buffet Teste"]').count(),1,'com erro na consulta, o acordo continua editável');
+  assert.match(plain(await page.locator('#earnings-agreement-list').innerText()),/Buffet Teste.*Paga 30 dias depois do trabalho.*Valores do período indisponíveis/);
+  await page.locator('#earnings-filters label.choice:has(input[value="all"])').click();await applied(page);
+  assert.equal(plain(await page.locator('#earnings-total').innerText()),totalBefore);
+
   // 7. Registrar os ganhos de um trabalho da agenda: a previsão vem do acordo (dia do trabalho + prazo) e a pessoa confere.
   const yesterday=await page.evaluate(day=>MetaPresentation.isoAddDays(day,-1),today);
   const made=await post(page,'/api/action',{entity:'agenda',action:'create',request_key:'agenda-'+engine+width,state:'confirmed',workplace_id:id,date:yesterday});

@@ -759,6 +759,14 @@ class SpreadsheetDatesTest(UndatedData):
         self.assertEqual(rows['Dez a receber'][11], float(xlsx.Date('2026-12-28').serial), 'previsão também é data')
         self.assertEqual(rows['Lote dezembro'][10], '12/2026 (sem dia)', 'sem dia exato continua texto')
 
+    def test_a_date_outside_the_pattern_does_not_block_the_spreadsheet(self):
+        # Code-review do PR #53: uma data fora do padrão numa importação antiga derrubava a exportação inteira.
+        seed = [{'source': 'Importada C', 'label': 'Data fora do padrão', 'amount_cents': 4000, 'status': 'pending', 'received_on': None, 'due_on': '03/2025'}]
+        self.store = Store(Path(self.tmp.name) / 'data-estranha', {**copy.deepcopy(CONFIG), 'seed': seed})
+        _, data, _ = self.store.earnings_spreadsheet({'period': 'all'}, DAY)
+        rows = {row[3]: row for row in read_xlsx(data)['Lançamentos'][1:]}
+        self.assertEqual((rows['Data fora do padrão'][0], rows['Data fora do padrão'][11]), ('03/2025', '03/2025'))
+
     @unittest.skipUnless(__import__('importlib').util.find_spec('openpyxl'), 'openpyxl não instalado')
     def test_excel_reads_the_dates_as_dates(self):
         import openpyxl
