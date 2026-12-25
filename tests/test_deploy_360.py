@@ -720,19 +720,37 @@ class InstallTest(Base):
         self.assertNotIn('cópia do banco', str(stopped.exception))
         self.assertEqual(list(self.backups.iterdir()), [])
 
-    def test_trial_copy_left_by_a_killed_run_is_removed_by_the_next_one(self):
-        """Console fechado no meio do ensaio: a cópia do banco em conferencia/ ficava para sempre."""
-        killed = self.backups / 'antes-3.6.0-20261224T200000000000Z'
-        (killed / 'conferencia' / 'codigo' / 'data').mkdir(parents=True)
-        shutil.copy2(self.database, killed / 'conferencia' / 'codigo' / 'data' / 'metas.sqlite3')
-        shutil.copy2(self.database, killed / 'metas.sqlite3')
-        (killed / 'reversao.json').write_text('{}')
+    def test_attempts_killed_before_the_swap_are_removed_by_the_next_run(self):
+        """Console fechado no backup ou no ensaio: a pasta da tentativa, com a cópia do banco, ficava para sempre."""
+        in_trial = self.backups / 'antes-3.6.0-20261224T200000000000Z'
+        (in_trial / 'conferencia' / 'codigo' / 'data').mkdir(parents=True)
+        shutil.copy2(self.database, in_trial / 'conferencia' / 'codigo' / 'data' / 'metas.sqlite3')
+        shutil.copy2(self.database, in_trial / 'metas.sqlite3')
+        (in_trial / 'reversao.json').write_text('{}')
+        in_backup = self.backups / 'antes-3.6.0-20261224T201000000000Z'
+        in_backup.mkdir()
+        (in_backup / 'metas.sqlite3').write_bytes(self.database.read_bytes()[:4096])  # morta no meio da cópia
+        # Pasta de uma tentativa que passou da troca (com reversao.json, sem ensaio): é backup de retorno e fica.
+        kept = self.backups / 'antes-3.6.0-20261224T190000000000Z'
+        kept.mkdir()
+        (kept / 'reversao.json').write_text('{}')
         receipt = self.install()
         self.assertEqual(receipt['status'], 'instalado_aguardando_reload')
-        self.assertFalse((killed / 'conferencia').exists())
-        self.assertIn(f'Cópia do banco deixada por um ensaio interrompido apagada: {killed.resolve() / "conferencia"}', self.lines)
-        # O backup daquela tentativa (banco de antes dela e reversao.json) não é apagado sozinho.
-        self.assertTrue((killed / 'metas.sqlite3').is_file())
+        self.assertFalse(in_trial.exists())
+        self.assertFalse(in_backup.exists())
+        self.assertTrue(kept.is_dir())
+        for gone in (in_trial, in_backup):
+            self.assertIn(f'Tentativa interrompida antes da troca dos arquivos apagada, com a cópia do banco dela: {gone.resolve()}', self.lines)
+        self.assertEqual(sorted(p.resolve() for p in self.backups.iterdir()), sorted([kept.resolve(), Path(receipt['backup'])]))
+
+    def test_second_install_at_the_same_time_stops_without_changing_anything(self):
+        before = self.tree(self.root)
+        with instalar.install_lock(self.root.resolve()):
+            with self.assertRaisesRegex(instalar.InstallError, 'Outra instalação está rodando agora'):
+                self.install()
+        self.assertEqual(self.tree(self.root), before)
+        self.assertFalse(self.backups.exists())
+        self.assertEqual(self.install()['status'], 'instalado_aguardando_reload')
 
     def die_in_the_final_check(self):
         """Roda o instalador do pacote extraído e o mata com SIGTERM na subida sobre a base real (etapa 8), como um console fechado."""

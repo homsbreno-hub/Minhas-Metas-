@@ -157,10 +157,11 @@ def write_backup(db_path, backups, prefix, error):
         partial.chmod(0o600)
         os.replace(partial, final)
     except BaseException as failure:
-        try:
-            partial.unlink()
-        except OSError:
-            pass
+        for leftover in (partial, *(partial.with_name(partial.name + suffix) for suffix in ('-journal', '-wal', '-shm'))):
+            try:
+                leftover.unlink()  # a cópia parcial e os arquivos auxiliares do SQLite dela
+            except OSError:
+                pass
         if isinstance(failure, (sqlite3.Error, OSError)):
             raise error('Não foi possível fazer o backup. Nenhuma meta foi alterada.') from None
         raise

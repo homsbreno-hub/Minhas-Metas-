@@ -664,3 +664,4 @@ html[data-display-mode="desktop"] .mobile-confirm-yes:hover{background:var(--col
  * nem "Esperando você", onde cobria valores ao abrir a tela. Ele fica no fim do cabeçalho, ao lado de "Exportar registros". No Início
  * continua flutuando, com a primeira tela planejada para ele (#30). */
 html[data-display-mode="desktop"] body:is([data-view="agenda"],[data-view="records"],[data-view="analysis"],[data-view="settings"],[data-view="confirmations"]) .topbar>.display-mode-toggle{position:static;flex-shrink:0;transform:none;box-shadow:none;min-height:44px;padding:8px 14px}
+html[data-display-mode="desktop"] body:is([data-view="agenda"],[data-view="records"],[data-view="analysis"],[data-view="settings"],[data-view="confirmations"]) .topbar>.top-actions{margin-left:auto}

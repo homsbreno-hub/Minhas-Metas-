@@ -14,8 +14,8 @@ A 3.6.0 não tem migração de banco. Ordem, com parada em qualquer falha:
     precisam ficar idênticos, sem backup novo em data/backups (só uma migração faria um). Durante o ensaio há duas cópias
     do banco no disco (o backup e a do ensaio); a do ensaio é apagada no fim;
 Uma falha nas etapas 4 a 6 não mudou nada no ar: a pasta do backup desta tentativa (com a cópia do banco) é apagada, para
-não sobrar cópia órfã ocupando o disco. Uma cópia de ensaio deixada por uma execução morta no meio (console fechado) é
-apagada na execução seguinte.
+não sobrar cópia órfã ocupando o disco. A pasta de uma tentativa morta antes da troca (console fechado no backup ou no
+ensaio) é apagada na execução seguinte. Uma instalação por vez: uma segunda, em outro console, para sem mudar nada.
  7. grava o marcador ``instalacao-em-andamento.json`` na pasta do backup, troca só os arquivos do manifesto (gravação
     atômica) e confere os sha256;
  8. a aplicação nova sobe uma vez sobre a base real, as mesmas conferências são refeitas e só então o marcador sai.
@@ -26,6 +26,7 @@ em vez de responder "já está instalada". Arquivos da 3.6.0 misturados com os d
 troca) param a instalação com a indicação do backup da tentativa anterior.
 """
 import argparse
+import fcntl
 import json
 import os
 import shutil
@@ -33,7 +34,7 @@ import sqlite3
 import subprocess
 import sys
 import zipfile
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -130,13 +131,30 @@ def discard_attempt(backup):
     return not backup.exists()
 
 
-def discard_stale_trials(backups):
-    """Cópias de ensaio (``conferencia``) deixadas por uma execução morta no meio do ensaio. Devolve as pastas apagadas."""
-    stale = [attempt / 'conferencia' for attempt in sorted(backups.glob(f'antes-{VERSION}-*')) if (attempt / 'conferencia').exists()] \
-        if backups.is_dir() else []
-    for place in stale:
-        shutil.rmtree(place, ignore_errors=True)
-    return [place for place in stale if not place.exists()]
+def discard_stale_attempts(backups):
+    """Pastas de tentativas mortas antes da troca dos arquivos (console fechado): sem ``reversao.json`` (morta no backup) ou
+    ainda com a cópia do ensaio (``conferencia``; a instalação só passa à troca depois de apagá-la). Nada mudou no ar por
+    elas, e cada uma guarda uma cópia do banco. Só roda com a trava da instalação: não há outra instalação em curso.
+    Devolve as pastas apagadas."""
+    stale = [attempt for attempt in sorted(backups.glob(f'antes-{VERSION}-*')) if attempt.is_dir()
+             and ((attempt / 'conferencia').exists() or not (attempt / 'reversao.json').is_file())] if backups.is_dir() else []
+    return [attempt for attempt in stale if discard_attempt(attempt)]
+
+
+@contextmanager
+def install_lock(root):
+    """Uma instalação por vez para a mesma aplicação: trava exclusiva (flock) na própria pasta da aplicação, sem criar
+    arquivo nela. O sistema solta a trava se o processo morrer."""
+    handle = os.open(root, os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise InstallError('Outra instalação está rodando agora para esta aplicação (outro console?). Espere ela terminar e '
+                               'confira a mensagem dela. Nada foi alterado.') from None
+        yield
+    finally:
+        os.close(handle)
 
 
 def check_root(root):
@@ -383,10 +401,15 @@ def install(archive, root=DEFAULT_ROOT, backups=None, accept_divergence=False, p
     package_sha = sha256(archive.read_bytes())
     manifest, payload = read_package(archive)
     check_root(root)
+    with install_lock(root):
+        return install_locked(archive, root, backups, accept_divergence, python, out, manifest, payload, package_sha)
+
+
+def install_locked(archive, root, backups, accept_divergence, python, out, manifest, payload, package_sha):
     data = root / 'data'
     database = data / 'metas.sqlite3'
-    for place in discard_stale_trials(backups):
-        out(f'Cópia do banco deixada por um ensaio interrompido apagada: {place}')
+    for attempt in discard_stale_attempts(backups):
+        out(f'Tentativa interrompida antes da troca dos arquivos apagada, com a cópia do banco dela: {attempt}')
     attempts = install_backups(backups)
     if all((root / name).is_file() and (root / name).read_bytes() == content for name, content in payload.items()):
         if attempts and (attempts[-1] / INSTALL_MARKER).is_file():
@@ -435,6 +458,9 @@ def install(archive, root=DEFAULT_ROOT, backups=None, accept_divergence=False, p
                                 'sha256_instalado': manifest['arquivos'][name]['sha256']} for name, content in previous.items()},
         }, indent=2, ensure_ascii=False) + '\n')
         rehearsal = trial(python, root, backup, payload, before, schema_before)
+        if (backup / 'conferencia').exists():
+            # Garantia para a execução seguinte: pasta com cópia de ensaio é sempre de tentativa que parou antes da troca.
+            raise InstallError(f'Não consegui apagar a cópia do banco usada no ensaio ({backup / "conferencia"}). Nada foi alterado.')
     except BaseException as error:
         # Antes da troca nada mudou no ar: a cópia do banco desta tentativa não fica órfã. A mensagem diz o que aconteceu com ela.
         copied = any((backup / name).exists() for name in ('metas.sqlite3', 'conferencia'))

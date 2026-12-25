@@ -1,4 +1,5 @@
 """Cálculos puros. Valores em centavos; nenhuma leitura, escrita ou previsão implícita."""
+import calendar
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 import re
@@ -79,3 +80,28 @@ def goal_totals(ledger, day, start, deadline, goal_cents, monthly_target_cents):
             "gap_cents": max(0, goal_cents - received - pending), "cash_gap_cents": max(0, goal_cents - received),
             "monthly_received_cents": monthly_received, "monthly_pending_cents": monthly_pending,
             "monthly_gap_cents": max(0, monthly_target_cents - monthly_received - monthly_pending) if monthly_target_cents else None}
+
+
+def undated_month(row, basis, was_received):
+    """Mês conhecido de um lançamento sem a data do critério (AAAA-MM), ou None.
+
+    Regra do dono: um valor sem dia exato entra no período pelo mês dele. Pela data de recebimento, só o recebido importado
+    tem mês (o do recebimento). Pela data do trabalho, sem o dia trabalhado, vale o mês do recebimento ou, se ainda não
+    entrou, o da previsão. Sem nenhum mês, o lançamento não entra em período nenhum (só em "Todo o histórico").
+    Mesma regra de ``earnings.undated_month`` (PR #53) e de ``undatedMonth`` em static/presentation.js.
+    """
+    if basis == 'work':
+        known = row.get('received_on') if was_received else row.get('due_on')
+    else:
+        known = row.get('received_on') if was_received else None
+    known = str(known or '')
+    return known[:7] if re.fullmatch(r'\d{4}-(0[1-9]|1[0-2])', known[:7]) else None
+
+
+def month_overlaps(month, start, end):
+    first, last = month_bounds(int(month[:4]), int(month[5:7]))
+    return not (end < first or start > last)
+
+
+def month_bounds(year, month):
+    return f'{year:04}-{month:02}-01', f'{year:04}-{month:02}-{calendar.monthrange(year, month)[1]:02}'

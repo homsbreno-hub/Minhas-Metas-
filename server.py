@@ -221,9 +221,12 @@ class _NestedTransaction:
         self._db = db
 
     def execute(self, sql, *args):
-        if sql.strip().upper() in ("BEGIN", "BEGIN IMMEDIATE"):
+        if sql.strip().upper().startswith("BEGIN"):
             return None
         return self._db.execute(sql, *args)
+
+    def commit(self):
+        """Quem confirma é a transação de fora, no fim: um ``commit`` no meio quebraria o tudo ou nada."""
 
     def __getattr__(self, name):
         return getattr(self._db, name)
@@ -335,7 +338,12 @@ class Handler(BaseHTTPRequestHandler):
         before = store.snapshot()
         draft = store.chat_draft()
         # Rascunho parado há mais de 30 minutos: a mensagem é lida do zero e o chat avisa, uma vez, que o registro antigo ficou de lado.
-        expired = draft is None and store.drop_stale_chat_draft()
+        # Aqui só se confere; ele é apagado junto com a resposta, na mesma transação: se a resposta falhar, a repetição avisa de novo.
+        if draft is None:
+            with store.connection() as db:
+                expired = bool(db.execute("SELECT 1 FROM meta WHERE key='chat_draft'").fetchone()) and store._draft_is_stale(db)
+        else:
+            expired = False
         answer = ask_model(text, before, photos, store, self.server.agent, draft)
         reply, proposal, mode, new_draft = answer
         if expired:
@@ -347,6 +355,8 @@ class Handler(BaseHTTPRequestHandler):
         options = store._clean_options(getattr(answer, "options", None))
         # Cartão, mensagens, botões e rascunho numa única transação: uma falha no meio não deixa o cartão fora da conversa.
         with single_transaction(store) as saving:
+            if expired:
+                saving.drop_stale_chat_draft()
             # A proposta vem antes das mensagens: se for recusada, nada é gravado e o rascunho antigo continua.
             proposal_id = saving.proposal(proposal) if proposal else None
             asked = saving.message("user", text or "Fotos das comandas", photos, request_key=request_key)

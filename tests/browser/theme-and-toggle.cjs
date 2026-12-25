@@ -97,10 +97,14 @@ const helpers=()=>{
       const result=await page.evaluate(async()=>{
        const at=async y=>{scrollTo(0,y);await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));return __theme.covered();};
        const top=await at(0),end=await at(document.documentElement.scrollHeight);scrollTo(0,0);
-       return {top,end,shown:__theme.visible(document.querySelector('#display-mode-toggle'))};
+       // No cabeçalho, os botões continuam encostados à direita, logo antes do botão (não pulam para o meio da barra).
+       const actions=document.querySelector('.topbar>.top-actions').getBoundingClientRect(),toggle=document.querySelector('#display-mode-toggle').getBoundingClientRect();
+       const sameRow=toggle.top<actions.bottom&&toggle.bottom>actions.top;
+       return {top,end,shown:__theme.visible(document.querySelector('#display-mode-toggle')),gap:sameRow?Math.round(toggle.left-actions.right):null};
       });
       check(result.shown,`${label} ${name}: o botão "Versão celular" precisa continuar visível`);
       check(result.top.length===0,`${label} ${name}: o botão "Versão celular" cobre texto ao abrir a tela (${result.top.join(' | ')})`);
+      check(result.gap===null||result.gap>=0&&result.gap<=48,`${label} ${name}: os botões do cabeçalho precisam ficar junto do "Versão celular", à direita (distância de ${result.gap} px)`);
       check(result.end.length===0,`${label} ${name}: o botão "Versão celular" cobre texto no fim da página (${result.end.join(' | ')})`);
      }
      await view(page,'settings');

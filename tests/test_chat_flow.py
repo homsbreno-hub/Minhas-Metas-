@@ -1311,6 +1311,27 @@ class GuidedReviewRouteTest(RouteCase):
             self.assertEqual((self.last_card(), self.store.chat_draft()), (None, None))
         self.assertEqual(self.financial(), before)
 
+    def test_idle_step_notice_survives_a_failed_reply(self):
+        """#59: o rascunho vencido era apagado antes da resposta; se ela falhasse, a repetição não avisava mais."""
+        start = datetime(2026, 12, 23, 9, 0, tzinfo=domain.TZ)
+        with patch('domain.now', return_value=start):
+            self.walk(self.RECEIVED[:4])
+        real = Store.message
+
+        def broken(store, role, *args, **kwargs):
+            if role == 'assistant':
+                raise OSError('falha simulada no meio da resposta')
+            return real(store, role, *args, **kwargs)
+        with patch('domain.now', return_value=start + timedelta(hours=9)):
+            with patch.object(Store, 'message', broken):
+                self.assertEqual(self.say('quanto falta?', key='resposta-com-aviso')['status'], 500)
+            with self.store.connection() as db:
+                self.assertIsNotNone(db.execute("SELECT 1 FROM meta WHERE key='chat_draft'").fetchone(), 'o rascunho vencido só sai junto com a resposta')
+            self.assertEqual(self.say('quanto falta?', key='resposta-com-aviso')['status'], 200)
+            self.assertTrue(self.last_reply().startswith('Deixei de lado o registro incompleto que estava parado há mais de 30 minutos.'))
+            with self.store.connection() as db:
+                self.assertIsNone(db.execute("SELECT 1 FROM meta WHERE key='chat_draft'").fetchone())
+
     def test_ticket_totals_in_lines_pass_ahead_of_an_open_step_during_a_shift(self):
         shift = {'id': 'turno-ficticio', 'workplace_id': 'local-ficticio', 'source': 'Bar Exemplo', 'commission_divisor': 33}
         self.walk(self.RECEIVED[:4])
