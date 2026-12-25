@@ -683,6 +683,6 @@ html[data-display-mode="desktop"] .topbar>.top-actions>.button{padding-left:10px
  * (e encostava nele). Ali a saudação fica só com o nome, em até duas linhas, com reticências se ainda faltar espaço. De 360 px em
  * diante nada muda. */
 @media(max-width:359px){
-html[data-display-mode="mobile"] body:not(.public-access) .topbar .brand>.brand-greeting{font-size:0;line-height:0}
-html[data-display-mode="mobile"] body:not(.public-access) .topbar .brand>.brand-greeting strong{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;white-space:normal;overflow-wrap:anywhere;font-size:13px;line-height:1.15}
+html[data-display-mode="mobile"] body:not(.public-access) .topbar .brand>.brand-greeting{visibility:hidden;line-height:0}
+html[data-display-mode="mobile"] body:not(.public-access) .topbar .brand>.brand-greeting strong{visibility:visible;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;white-space:normal;overflow-wrap:anywhere;font-size:13px;line-height:1.15}
 }
