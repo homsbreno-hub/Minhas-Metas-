@@ -72,8 +72,9 @@ O que ele faz:
   - receber um a receber inteiro, pela lista;
   - receber um programado em parte, pelo chat;
   - exportar;
-  - criar ou ajustar a meta mensal pela tela (o mês mais adiante que a tela oferece) duas vezes: com a pasta de backups normal, a meta só muda depois de **um** backup novo, íntegro (`integrity_check`) e com todos os lançamentos; com a pasta de backups sem escrita, a meta é recusada e nada muda;
-  - lançar pelo **formulário** (Lançar trabalho, como a tela) o mesmo trabalho do mesmo cliente e dia, depois de encerrar o turno aberto (o mesmo pedido da sonda de encerrar) e também sobre o último turno já encerrado da base. É a duplicidade da #58 na ordem inversa. Uma sonda responde "Sim" e outra "Não" à pergunta "É o mesmo trabalho?".
+  - criar ou ajustar a meta mensal pela tela (o mês mais adiante que a tela oferece) duas vezes: com a pasta de backups normal, a meta só muda depois de **um** backup novo, íntegro (`integrity_check`), com todos os lançamentos e feito **antes** (com a meta como estava); com a pasta de backups sem escrita, a meta é recusada e nada muda. Se a tela não oferece mês nenhum (meta geral vencida, antes de criar a seguinte), nem na publicada, a saída diz "SEM VERIFICAÇÃO" nessa sonda, sem reprovar;
+  - lançar pelo **formulário** (Lançar trabalho, como a tela) e pelo **cartão do chat** (com o valor corrigido em "Editar") o mesmo trabalho do mesmo cliente e dia, depois de encerrar o turno aberto (o mesmo pedido da sonda de encerrar) e também sobre o último turno já encerrado da base. É a duplicidade da #58 na ordem inversa. Variações: o mesmo valor com "Sim" e com "Não"; valor R$ 10 menor com "Sim" (recebimento parcial); valor R$ 10 maior com "Sim"; e trabalho feito (a receber) sobre o programado mais recente de um trabalho já feito, com "Sim";
+  - **cenários do trabalho ligado ao turno**, passo a passo, cada passo desfeito (Desfazer) e refeito antes do seguinte: encerrar, receber parte ("Recebi outro valor"), incluir uma comanda e cancelá-la; encerrar, receber tudo, comanda e cancelar; com um valor do mesmo trabalho lançado antes, receber parte dele, encerrar, comanda e cancelar; e comanda e cancelar no último turno da RT166 já encerrado.
 
   As gravações rodam três vezes: pela candidata sobre o banco depois dela; pela publicada sobre a cópia de antes da candidata, que é a referência; e pela publicada sobre o banco depois da candidata, que é a reversão e precisa continuar gravando igual;
 - **apaga a cópia no fim**, inclusive em erro, Ctrl+C ou console fechado. Desde o primeiro sinal, ignora os seguintes. A linha "Cópia de trabalho apagada." só aparece quando a pasta sumiu de fato. Se uma execução anterior morreu e deixou uma cópia, a seguinte apaga essa cópia e avisa.
@@ -84,6 +85,7 @@ Opções:
 - `--trabalho <pasta>` escolhe onde criar a cópia temporária (o padrão é `/tmp`);
 - `--tempo-limite <segundos>` é o prazo para cada versão subir (padrão 300). Uma versão travada reprova nesse prazo.
 - `--mudancas-aprovadas <arquivo>` traz as mudanças aprovadas da versão. O padrão é o `mudancas_aprovadas.json` do pacote extraído, se houver.
+- `--versao x.y.z` é a versão da candidata quando ela é uma pasta de código. O pacote extraído traz a dele no `manifest.json`. O arquivo de mudanças precisa ser dessa versão: outra versão, arquivos de duas versões ou versão desconhecida interrompem.
 
 ## 3. Como ler o resultado
 
@@ -105,8 +107,14 @@ A saída tem uma linha por regra, `[OK]` ou `[REPROVADA]`, com contagens. Ela **
   - o turno fecha no horário pedido;
   - horas, comissão e total batem com o calculado da base (1 h × valor da hora + valor combinado + comandas ÷ divisor, arredondando meio para cima);
   - o resultado é igual ao do mesmo encerramento pela publicada.
-  A pergunta "É o mesmo trabalho?", a diferença a receber e a falta de referência da publicada só passam declaradas |
-| `gravacao` | **Candidata:** as sondas de gravação dão o resultado esperado (valor lançado, valor recebido, situação, data, desfazer, exportação com todas as linhas) e o mesmo da publicada. **Meta mensal:** um backup novo e íntegro antes da meta; sem escrita nos backups, recusa sem mudar nada (a publicada faz o mesmo). **Formulário depois do turno:** com a mudança `formulario.pergunta_mesmo_trabalho` declarada (a 3.6.0), a candidata **tem de** perguntar "É o mesmo trabalho?", com o lançamento do turno entre os candidatos; com "Sim", nenhum lançamento novo e a soma igual; com "Não", exatamente um novo, recebido, com o valor lançado; nenhum outro lançamento muda. Sem a declaração, ela faz o mesmo que a publicada. **Publicada depois da candidata (reversão):** as mesmas gravações, inclusive o encerramento, dão o mesmo que ela dá antes da candidata. Assim, uma coluna, um gatilho ou uma restrição trocada pela migração aparecem aqui |
+  O lançamento novo (o do turno ou a diferença) tem a data prevista do fim do turno (sem data de pagamento), o tipo do reaproveitado (ou o do cliente), as condições do turno (forma e valor da hora, ou o combinado) e o dia do turno, sempre, também quando a publicada não serve de referência. A pergunta "É o mesmo trabalho?", a diferença a receber (conferida centavo a centavo: total calculado menos o lançamento que já era o mesmo trabalho) e a falta de referência da publicada só passam declaradas |
+| `gravacao` | **Candidata:** as sondas de gravação dão o resultado esperado (valor lançado, valor recebido, situação, data, desfazer, exportação com todas as linhas) e o mesmo da publicada. **Meta mensal:** um backup novo e íntegro antes da meta; sem escrita nos backups, recusa sem mudar nada (a publicada faz o mesmo). **Formulário e cartão do chat:** com a mudança `formulario.pergunta_mesmo_trabalho` declarada (a 3.6.0), a candidata **tem de** perguntar "É o mesmo trabalho?", com o lançamento escolhido entre os candidatos. Depois:
+  - "Sim", mesmo valor: o a receber vira recebido na data informada; valor, data prevista, tipo, forma e dia ficam iguais; nada novo; soma igual;
+  - "Sim", valor menor (decisão 1): recebido com o valor que entrou e exatamente um restante a receber com a diferença, a mesma data prevista e o mesmo dia do trabalho;
+  - "Sim", valor maior (decisão 4): recebido com o valor que entrou; nada novo;
+  - "Sim", trabalho feito sobre o programado (decisão 2): a receber, com o mesmo valor e a mesma data prevista;
+  - "Não": exatamente um lançamento novo, recebido na data informada, com o valor lançado, sem data prevista, freelance, no dia do trabalho e com a forma do cliente; o efeito é comparado com o da publicada, que grava o mesmo sem perguntar.
+  Nenhum outro lançamento muda. Sem a declaração, a candidata faz o mesmo que a publicada. **Trabalho ligado ao turno:** com a mudança `turno.conta_unica` declarada, depois de cada passo (e de refazê-lo), com o turno encerrado, a soma dos lançamentos do trabalho (mesmo cliente e dia) é o total do turno calculado aqui (minutos × valor da hora + combinado + comissão das comandas que valem), nunca acima dele, salvo o que já foi recebido; o recebido não muda; nada cancelado volta; "Recebi outro valor" menor deixa o restante a receber (decisão 7); o Desfazer volta exatamente ao estado de antes (lançamentos e comandas); refazer dá o mesmo resultado; com total consolidado, a comanda é recusada. **Publicada depois da candidata (reversão):** as mesmas gravações, inclusive o encerramento, dão o mesmo que ela dá antes da candidata. Assim, uma coluna, um gatilho ou uma restrição trocada pela migração aparecem aqui |
 
 **Migração.** Uma migração que só acrescenta é aceita:
 
@@ -135,15 +143,16 @@ Uma mudança de comportamento que o dono aprovou não pode reprovar a versão, e
 
 | Tipo | O que fica permitido |
 |---|---|
-| `relatorio.trabalho_valores_sem_dia` | Mudar onde o valor sem dia entra no relatório por dia do trabalho |
+| `relatorio.trabalho_valores_sem_dia` | Mudar onde o valor sem dia entra no relatório por dia do trabalho. Aceita só a diferença que os valores sem dia explicam: em cada período, cada total da visão com os sem dia muda exatamente o que muda a lista dos sem dia, e a visão sem eles fica igual. Valor COM dia que mude reprova |
 | `encerramento.pergunta_mesmo_trabalho` | Perguntar "É o mesmo trabalho?" ao encerrar o turno |
 | `encerramento.programado_vira_a_receber` | O programado reaproveitado passar a "a receber" |
 | `encerramento.diferenca_a_receber` | Lançar a diferença a receber quando o pago durante o turno é menor que o turno |
 | `encerramento.publicada_sem_referencia` | Encerrar sem comparação com a publicada, quando ela encerra errado |
-| `formulario.pergunta_mesmo_trabalho` | O formulário perguntar "É o mesmo trabalho?" antes de gravar o mesmo trabalho (a publicada não pergunta). **Exige** a pergunta: sem ela, reprova |
+| `formulario.pergunta_mesmo_trabalho` | O formulário e o cartão do chat perguntarem "É o mesmo trabalho?" antes de gravar o mesmo trabalho (a publicada não pergunta). **Exige** a pergunta e confere cada valor contra o esperado: sem ela, reprova |
+| `turno.conta_unica` | O trabalho ligado ao turno com uma conta só (base, restante, diferença e comandas), conferida passo a passo contra o total calculado da base, sem comparação com a publicada |
 | `esquema.gatilho`, `esquema.visao`, `esquema.indice_financeiro` | Criar o gatilho, a visão ou o índice nomeado em `objeto` |
 
-- **Validação:** tipo desconhecido, regra errada para o tipo, decisão sem issue ou entrada repetida interrompem a homologação.
+- **Validação:** arquivo que não é um objeto com a lista `mudancas`, sem `versao`, de outra versão que a candidata, chave repetida, tipo desconhecido, regra errada para o tipo, decisão sem issue (`#número`), id repetido ou o mesmo tipo em duas entradas interrompem a homologação, com a mensagem apontando o arquivo. No CI, um teste confere que cada issue citada existe.
 - **Saída:** cada mudança declarada aparece no começo, com a decisão e quantas vezes ocorreu nesta base. Qualquer diferença que não bate com uma entrada reprova.
 - **Ciclo de vida:** o arquivo vale só para aquela versão. Quem traz a mudança declara a entrada no mesmo PR. Depois da publicação, a versão seguinte começa sem as entradas da anterior: o comportamento novo já é o da publicada.
 
@@ -151,7 +160,7 @@ Uma mudança de comportamento que o dono aprovou não pode reprovar a versão, e
 - **`RESULTADO: REPROVADO (...)`** (saída 1): **não instale**. Copie a saída inteira para quem cuida do código; ela não tem dados privados. Uma regra reprovada é um erro da candidata, ou da base, a corrigir antes do deploy.
 - **`Homologação interrompida: ...`**: o verificador não chegou a comparar, por exemplo por uma pasta errada ou falta de espaço. Nada foi instalado. A mesma linha diz se a cópia foi apagada. Corrija a causa e rode de novo.
 
-Na `main` de 24/12/2026, sem o PR #47, a regra `regra_45` reprova: o código no ar oferece turno para trabalho de valor fixo. Esse é o erro da #45 que está na produção. A regra passa a aprovar quando o #47 entrar. Na variação "pago antes do trabalho, sem agenda", a `main` também reprova `turnos_abertos`: ela conta duas vezes o mesmo trabalho, o erro tratado pela #58, que está no branch do #47. Com as mudanças da 3.6.0, a `main` reprova ainda `gravacao`: o formulário lança de novo o trabalho do turno encerrado, sem perguntar.
+Na `main` de 24/12/2026, sem o PR #47, a regra `regra_45` reprova: o código no ar oferece turno para trabalho de valor fixo. Esse é o erro da #45 que está na produção. A regra passa a aprovar quando o #47 entrar. Na variação "pago antes do trabalho, sem agenda", a `main` também reprova `turnos_abertos`: ela conta duas vezes o mesmo trabalho, o erro tratado pela #58, que está no branch do #47. Com as mudanças da 3.6.0, a `main` reprova ainda `gravacao`: o formulário lança de novo o trabalho do turno encerrado, sem perguntar, e o trabalho ligado ao turno não segue as decisões da #58 (recebimento de outro valor, comanda depois do encerramento).
 
 ## 4. Depois
 

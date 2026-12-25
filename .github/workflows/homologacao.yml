@@ -26,6 +26,7 @@ on:
 permissions:
   contents: read
   pull-requests: read
+  issues: read
 
 concurrency:
   group: homologacao-${{ github.event.pull_request.number || inputs.pr || github.ref }}
@@ -200,6 +201,8 @@ jobs:
       - name: Testes do verificador
         env:
           METAS_HOMOLOGACAO: "1"
+          # Só leitura: confere que cada decisão citada em mudancas_aprovadas.json é uma issue que existe neste repositório.
+          GH_TOKEN: ${{ github.token }}
         run: python3 -m unittest tests.test_homologar -v
       # Todas as etapas rodam mesmo depois de uma falha; o resumo no fim mostra cada uma.
       - name: Base do dono, regras (ontem, hoje e amanhã) e instalação com reversão

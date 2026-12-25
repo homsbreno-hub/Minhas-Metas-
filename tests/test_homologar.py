@@ -23,6 +23,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 import unittest
 from collections import namedtuple
@@ -109,6 +110,43 @@ Store.apply = _h_apply_recusa
 '''
 
 
+def after_write(when, code):
+    """Trecho da domain.py da candidata: depois de uma confirmação (Store.apply) ou de uma ação do painel (Store.command) que
+    satisfaz ``when``, mexe no banco com ``code``, de forma independente de como a versão grava (a decisão do dono errada por um
+    centavo, um campo trocado). Variáveis: _p (proposta ou ação), _k (resposta "É o mesmo trabalho?"), _db, _novos (lançamentos
+    criados), _antes (valor e situação de cada lançamento antes), _hoje."""
+    return f'''
+import json as _wj
+def _w_estado(self):
+    with self.connection() as _db:
+        return {{r["id"]: (r["amount_cents"], r["status"]) for r in _db.execute(
+            "SELECT l.id,l.amount_cents,COALESCE(v.status_override,l.status) AS status FROM ledger l LEFT JOIN entry_versions v ON v.entry_id=l.id")}}
+def _w_mexer(self, _p, _k, _antes):
+    _hoje = today()
+    with self.connection() as _db:
+        _novos = [r[0] for r in _db.execute("SELECT id FROM ledger") if r[0] not in _antes]
+        if {when}:
+{textwrap.indent(code, '            ')}
+_w_apply = Store.apply
+def _w_apply_mutado(self, proposal_id, *args, **kwargs):
+    with self.connection() as _db:
+        _row = _db.execute("SELECT payload FROM proposals WHERE id=?", (proposal_id,)).fetchone()
+    _p = _wj.loads(_row["payload"]) if _row else {{}}
+    _antes = _w_estado(self)
+    _r = _w_apply(self, proposal_id, *args, **kwargs)
+    _w_mexer(self, _p, kwargs, _antes)
+    return _r
+Store.apply = _w_apply_mutado
+_w_command = Store.command
+def _w_command_mutado(self, a):
+    _antes = _w_estado(self)
+    _r = _w_command(self, a)
+    _w_mexer(self, dict(a, kind="acao:" + str(a.get("action"))), {{}}, _antes)
+    return _r
+Store.command = _w_command_mutado
+'''
+
+
 class Base(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -120,12 +158,12 @@ class Base(unittest.TestCase):
         versao_publicada.extract(versao_publicada.published()[1], cls.code)
         cls.current = copy_code(REPO, cls.tmp / 'candidata')
         cls.bases = {}
-        # A 3.6.0 EXIGE a pergunta "É o mesmo trabalho?" no formulário depois do turno (#58). Sem a #58 nesta árvore (a main), os
-        # testes que não são dela usam as mudanças da 3.6.0 sem essa exigência; os do formulário conferem os dois lados.
+        # A 3.6.0 EXIGE a pergunta "É o mesmo trabalho?" no formulário e a conta única do trabalho ligado ao turno (#58). Sem a #58
+        # nesta árvore (a main), os testes que não são dela usam as mudanças da 3.6.0 sem essas duas; os da #58 conferem os dois lados.
         cls.changes = CHANGES_36
         if not HAS_58:
             data = json.loads(CHANGES_36.read_text())
-            data['mudancas'] = [m for m in data['mudancas'] if m['tipo'] != 'formulario.pergunta_mesmo_trabalho']
+            data['mudancas'] = [m for m in data['mudancas'] if m['tipo'] not in ('formulario.pergunta_mesmo_trabalho', 'turno.conta_unica')]
             cls.changes = cls.tmp / 'mudancas-sem-formulario.json'
             cls.changes.write_text(json.dumps(data))
 
@@ -162,6 +200,9 @@ class Base(unittest.TestCase):
         output = io.StringIO()
         with redirect_stdout(output):
             options.setdefault('mudancas', [self.changes])
+            # A candidata é uma pasta de código: a versão vem do próprio arquivo de mudanças (a conferência da versão tem teste próprio).
+            if options['mudancas'] and 'versao' not in options:
+                options['versao'] = json.loads(Path(options['mudancas'][0]).read_text())['versao']
             approved, report = homologar.homologar(data, published or self.code, candidate, dia=day, hora='12:00', trabalho=work, **options)
         text = output.getvalue()
         self.assertEqual(list(work.iterdir()), [], 'a cópia de trabalho precisa ser apagada')
@@ -438,8 +479,8 @@ class MutationTest(Base):
         for name in OTHER_RULES:
             self.assertTrue(self.rule(report, name)['aprovada'], name + ': ' + self.lines(report, name))
         self.assertIn('1 marca(s) de migração nova(s)', self.lines(report, 'outros_dados'))
-        # A mudança do relatório por dia do trabalho da 3.7.0 só passa declarada.
-        self.assertEqual(report['mudancas_aprovadas'].get('29-relatorio-trabalho-sem-dia'), 1)
+        # A mudança do relatório por dia do trabalho da 3.7.0 só passa declarada, e só a diferença que os valores sem dia explicam.
+        self.assertGreaterEqual(report['mudancas_aprovadas'].get('29-relatorio-trabalho-sem-dia', 0), 1)
         _, report, _ = self.run_check(folder, mudancas=[])
         self.assertFalse(self.rule(report, 'totais')['aprovada'])
 
@@ -460,7 +501,7 @@ class MutationTest(Base):
         self.assertIn('1 gatilho(s), visão(ões) ou índice(s) financeiro(s) novos não declarados', self.lines(report, 'outros_dados'))
         # Declarado, o gatilho deixa de reprovar o esquema, mas o que ele grava continua errado: lançamento e reversão reprovam.
         declared = self.tmp / 'gatilho-declarado.json'
-        declared.write_text(json.dumps({'mudancas': [{'id': 'gatilho-teste', 'tipo': 'esquema.gatilho', 'regra': 'outros_dados', 'objeto': 'homolog_t',
+        declared.write_text(json.dumps({'versao': '3.6.0', 'mudancas': [{'id': 'gatilho-teste', 'tipo': 'esquema.gatilho', 'regra': 'outros_dados', 'objeto': 'homolog_t',
                                                       'decisao': 'teste #55', 'o_que_muda': 'Gatilho de teste.'}]}))
         approved, report, _ = self.run_check(mutated, turno='hora', mudancas=[declared])
         self.assertTrue(self.rule(report, 'outros_dados')['aprovada'], self.lines(report, 'outros_dados'))
@@ -516,9 +557,15 @@ Store.export = _h_export_mutado
         self.assertIn('0 com resultado da candidata diferente do esperado, 1 diferentes da publicada', self.lines(report, 'gravacao'))
 
     # ---- 3ª revisão, achado 5: mudança aprovada declarada ---------------------------------------------------------------------
+    # Como a 3.7.0 (#29 e #59): na visão por dia do trabalho, o valor sem dia entra só no período do mês dele (recebimento ou previsão).
+    UNDATED_BY_MONTH = ('domain.py', "            if when is None:\n",
+                        "            if when is None:\n"
+                        "                _mes = str((row['received_on'] if was_received else row['due_on']) or '')[:7]\n"
+                        "                if basis == 'work' and (not _mes or end < _mes + '-01' or start > _mes + '-31'):\n"
+                        "                    continue\n")
+
     def test_report_change_passes_only_when_declared(self):
-        mutated = self.candidate('n09', replace=[('domain.py', "                unknown.append(item)\n                if include_unknown:\n",
-                                                  "                unknown.append(item)\n                if include_unknown and basis != \"work\":\n")])
+        mutated = self.candidate('n09', replace=[self.UNDATED_BY_MONTH])
         approved, report, _ = self.run_check(mutated, mudancas=[])
         self.assertFalse(approved)
         self.assertIn('|work|com sem dia]', self.lines(report, 'totais'))
@@ -526,7 +573,17 @@ Store.export = _h_export_mutado
         self.assertTrue(self.rule(report, 'totais')['aprovada'], self.lines(report, 'totais'))
         self.assertIn('pela mudança aprovada do relatório por dia do trabalho', self.lines(report, 'totais'))
         self.assertIn('[MUDANÇA APROVADA #29 e #59', text)
-        self.assertEqual(report['mudancas_aprovadas'].get('29-relatorio-trabalho-sem-dia'), 1)
+        self.assertGreater(report['mudancas_aprovadas'].get('29-relatorio-trabalho-sem-dia'), 1)  # uma por chave aceita
+
+    def test_report_change_does_not_accept_dated_values_leaking(self):
+        # 4ª revisão: declarada, a mudança aceitava qualquer diferença da visão por dia do trabalho. Valores COM dia de fora do
+        # período entrando (r1) reprovam, sozinhos e junto da mudança certa.
+        leak = ('domain.py', '            elif start <= when <= end:', '            elif start <= when <= end or (basis == "work" and include_unknown):')
+        for name, replace in (('r1', [leak]), ('r1-com-n09', [self.UNDATED_BY_MONTH, leak])):
+            with self.subTest(mutacao=name):
+                _, report, _ = self.run_check(self.candidate(name, replace=replace), mudancas=[CHANGES_37])
+                self.assertFalse(self.rule(report, 'totais')['aprovada'])
+                self.assertRegex(self.lines(report, 'totais'), r'publicada x candidata: \d+ totais[^|]*, [1-9]\d* diferentes')
 
     # ---- 3ª revisão, achado 11: disco cheio durante a sonda --------------------------------------------------------------------
     def test_disk_full_during_a_probe_is_not_a_candidate_defect(self):
@@ -642,20 +699,18 @@ class FormAndGoalProbeTest(Base):
             with self.subTest(turno=turno):
                 _, report, text = self.run_check(self.current, turno=turno, mudancas=[CHANGES_36])
                 lines = self.lines(report, 'gravacao')
-                self.assertIn('1 turno(s) aberto(s) encerrado(s) antes e 1 já encerrado(s); "Sim" e "Não" em cada): 4 sonda(s)', lines)
+                self.assertIn('formulário e cartão do chat (mesmo cliente e dia; 1 turno(s) aberto(s) encerrado(s) antes, 1 já encerrado(s) e '
+                              '2 trabalho(s) feito(s) sobre programado', lines)
+                self.assertIn('14 sonda(s)', lines)
                 self.assertRegex(lines, r'reversão[^|]*; 0 falharam')
                 if HAS_58:
                     self.assert_only(report)
                     self.assertIn('0 sem a pergunta "É o mesmo trabalho?"', lines)
                 else:
                     self.assert_only(report, 'gravacao', *(('turnos_abertos',) if turno == 'hora-pago-parcial' else ()))
-                    # No pago em parte durante o turno, a main recusa o encerramento (a turnos_abertos já reprova): sobra o turno encerrado.
-                    closing_refused = 2 if turno == 'hora-pago-parcial' else 0
-                    self.assertIn(f'{closing_refused} com o encerramento antes recusado', lines)
-                    self.assertIn(f'{4 - closing_refused} sem a pergunta "É o mesmo trabalho?"', lines)
-                    self.assertRegex(lines, r'[1-9] com lançamento duplicado; [1-9] com a soma mudando no "Sim"')
-                    self.assertIn('0 diferentes da publicada, 4 sem comparação declarada', lines)
-                    self.assertIn('Ocorreu 0 vez(es)', text)
+                    self.assertRegex(lines, r'[1-9]\d* sem a pergunta "É o mesmo trabalho\?"')
+                    self.assertRegex(lines, r'[1-9] com lançamento duplicado')
+                    self.assertRegex(lines, r'0 diferentes da publicada, [1-9]\d* sem comparação declarada')
 
     def test_m02_form_ignoring_the_shift_entry_fails(self):
         source = self.with_question()
@@ -671,10 +726,10 @@ class FormAndGoalProbeTest(Base):
                 self.assertEqual([r for r in self.failed(report) if r not in ('gravacao', 'regra_45')], [])
                 lines = self.lines(report, 'gravacao')
                 self.assertRegex(lines, r'[1-9] sem a pergunta "É o mesmo trabalho\?"|[1-9] sem o lançamento do turno entre os candidatos')
-                self.assertRegex(lines, r'[1-9] com lançamento duplicado; [1-9] com a soma mudando no "Sim"')
-        # Sem a mutação, a mesma árvore aprova a gravação.
-        _, report, _ = self.run_check(source if source != REPO else self.current, mudancas=[CHANGES_36])
-        self.assertTrue(self.rule(report, 'gravacao')['aprovada'], self.lines(report, 'gravacao'))
+                # Sem a mutação, a mesma árvore erra menos (com o #47 pronto, nada: o teste da ponta do #47 confere a aprovação).
+                _, reference, _ = self.run_check(source if source != REPO else self.current, turno=turno, mudancas=[CHANGES_36])
+                wrong = lambda found: int(re.search(r'(\d+) com resultado da candidata diferente do esperado', self.lines(found, 'gravacao')).group(1))
+                self.assertGreater(wrong(report), wrong(reference))
 
     def test_m10_goal_without_backup_fails(self):
         backup = ("                with sqlite3.connect(self.db_path) as source, sqlite3.connect(backup_path) as dest:\n"
@@ -700,14 +755,130 @@ class FormAndGoalProbeTest(Base):
                 for line in expected:
                     self.assertIn(line, self.lines(report, 'gravacao'))
         _, report, _ = self.run_check(self.current)
-        self.assertIn('meta mensal pela tela: 2 sonda(s); 0 sem mês disponível; 0 recusada(s)', self.lines(report, 'gravacao'))
+        self.assertIn('meta mensal pela tela: 2 sonda(s); 0 sem o mês que a publicada oferece; 0 recusada(s)', self.lines(report, 'gravacao'))
+
+
+@full_run
+class DecisionMutationTest(Base):
+    """4ª revisão: as decisões do dono de 25/12 (#58) erradas por um centavo, ou com um campo trocado, aprovavam. Cada mutação entra
+    por um trecho independente de como a versão grava (after_write) e precisa aumentar o problema que ela causa, na base em que o
+    caso existe. A referência é a mesma árvore sem a mutação (com a #58: esta árvore, se já tem; senão, a ponta do PR #47)."""
+
+    SIM = "_p.get('kind') == 'payment' and _k.get('same_job') is True"
+    NAO = "_p.get('kind') == 'payment' and _k.get('same_job') is False"
+    CASES = (
+        # (nome, quando, código, base, regra, contador que tem de subir)
+        ('mutA-sim-nao-recebe', SIM, "_db.execute(\"UPDATE ledger SET status='pending', received_on=NULL WHERE id=?\", (_k.get('same_job_entry'),))",
+         'fixo', 'gravacao', r'(\d+) com o lançamento escolhido no "Sim" diferente do esperado'),
+        ('d3-sim-recebido-em-outro-mes', SIM, "_db.execute(\"UPDATE ledger SET received_on=date(received_on,'-40 days') WHERE id=?\", (_k.get('same_job_entry'),))",
+         'fixo', 'gravacao', r'(\d+) com o lançamento escolhido no "Sim" diferente do esperado'),
+        ('mutB-nao-recebido-no-dia-do-trabalho', NAO, "_db.executemany(\"UPDATE ledger SET received_on=(SELECT work_on FROM job_dates WHERE entry_id=ledger.id) WHERE id=?\", [(i,) for i in _novos])",
+         'fixo', 'gravacao', r'(\d+) sem exatamente um lançamento novo certo no "Não"'),
+        ('d3c-nao-como-salario', NAO, "_db.executemany(\"UPDATE meta SET value='salary' WHERE key=?\", [('income_category:' + i,) for i in _novos])",
+         'fixo', 'gravacao', r'(\d+) sem exatamente um lançamento novo certo no "Não"'),
+        ('d1b-restante-um-centavo-a-menos', SIM, "_db.executemany(\"UPDATE ledger SET amount_cents=amount_cents-1 WHERE id=? AND status='pending'\", [(i,) for i in _novos])",
+         'hora', 'gravacao', r'(\d+) com o restante do recebimento parcial errado'),
+        ('d2b-programado-a-receber-um-centavo-a-menos', "_p.get('kind') == 'pending' and _k.get('same_job') is True",
+         "_db.execute('UPDATE ledger SET amount_cents=amount_cents-1 WHERE id=?', (_k.get('same_job_entry'),))",
+         'hora', 'gravacao', r'(\d+) com o lançamento escolhido no "Sim" diferente do esperado'),
+        ('d4-valor-maior-um-centavo-a-menos', SIM + " and _antes.get(_k.get('same_job_entry'), (0,))[0] < _db.execute('SELECT amount_cents FROM ledger WHERE id=?', (_k.get('same_job_entry'),)).fetchone()[0]",
+         "_db.execute('UPDATE ledger SET amount_cents=amount_cents-1 WHERE id=?', (_k.get('same_job_entry'),))",
+         'hora', 'gravacao', r'(\d+) com o lançamento escolhido no "Sim" diferente do esperado'),
+        ('d1d-diferenca-prevista-30-dias-depois', "_p.get('kind') == 'close' and _k.get('same_job') is True",
+         "_db.executemany(\"UPDATE ledger SET due_on=date(due_on,'+30 days') WHERE id=?\", [(i,) for i in _novos])",
+         'hora-pago-parcial', 'turnos_abertos', r'(\d+) com data prevista, tipo, forma ou recebimento do lançamento novo diferentes'),
+        ('d5-lancado-antes-diferenca-um-centavo-a-menos', "_p.get('kind') == 'close'",
+         "_db.executemany(\"UPDATE ledger SET amount_cents=amount_cents-1 WHERE id=? AND status='pending'\", [(i,) for i in _novos])",
+         'hora-lancado-antes', 'turnos_abertos', r'(\d+) com valor, horas ou comissão diferentes do calculado'),
+        ('d6a-comanda-tardia-um-centavo-a-menos', "_p.get('kind') == 'tickets' and _p.get('shift_id')",
+         "_db.executemany('UPDATE ledger SET amount_cents=amount_cents-1 WHERE id=?', [(i,) for i, v in _db.execute('SELECT id,amount_cents FROM ledger').fetchall() if i in _novos or (i in _antes and _antes[i][0] != v)])",
+         'hora', 'gravacao', r'(\d+) com a soma do trabalho diferente do total do turno'),
+        ('d6b-comanda-tardia-sem-vinculo', "_p.get('kind') == 'tickets' and _p.get('shift_id')",
+         "_db.executemany('DELETE FROM job_dates WHERE entry_id=?', [(i,) for i in _novos])",
+         'hora', 'gravacao', r'(\d+) com a soma do trabalho diferente do total do turno'),
+        ('d7-recebi-outro-valor-restante-um-centavo-a-menos', "_p.get('kind') == 'acao:receive' and _p.get('amount') is not None",
+         "_db.executemany('UPDATE ledger SET amount_cents=amount_cents-1 WHERE id=?', [(i,) for i in _novos])",
+         'hora', 'gravacao', r'(\d+) com o recebimento de outro valor errado'),
+        ('desfazer-ressuscita', "_p.get('kind') == 'acao:undo'",
+         "_db.executemany('UPDATE entry_versions SET status_override=NULL WHERE entry_id=?', [(i,) for i, v in _db.execute(\"SELECT entry_id,status_override FROM entry_versions\").fetchall() if i in _antes and _antes[i][1] != 'cancelled' and v == 'cancelled'])",
+         'hora', 'gravacao', r'(\d+) com o Desfazer sem voltar ao estado de antes'),
+    )
+
+    def source(self):
+        if HAS_58:
+            return REPO
+        try:
+            subprocess.run(['git', '-C', str(REPO), 'rev-parse', '--verify', 'origin/fix/turno-valor-fixo^{commit}'], check=True, capture_output=True)
+        except subprocess.CalledProcessError:
+            self.skipTest('nem esta árvore nem o clone têm a #58 (a ponta do PR #47)')
+        folder = self.tmp / 'candidata-47-decisoes'
+        if not folder.exists():
+            versao_publicada.extract('origin/fix/turno-valor-fixo', folder)
+        if 'SameJobQuestion' not in (folder / 'domain.py').read_text():
+            self.skipTest('a ponta do PR #47 ainda não tem a #58')
+        return folder
+
+    def count(self, report, rule, pattern):
+        found = re.search(pattern, self.lines(report, rule))
+        self.assertIsNotNone(found, f'{rule}: linha não encontrada ({pattern})')
+        return int(found.group(1))
+
+    def test_each_decision_off_by_one_cent_fails(self):
+        source = self.source()
+        reference = {}
+        for name, when, code, turno, rule, pattern in self.CASES:
+            with self.subTest(mutacao=name):
+                if turno not in reference:
+                    reference[turno] = self.run_check(source, turno=turno, mudancas=[CHANGES_36])[1]
+                folder = self.tmp / ('candidata-' + name)
+                if not folder.exists():
+                    copy_code(source, folder)
+                    with (folder / 'domain.py').open('a') as domain:
+                        domain.write(after_write(when, code))
+                approved, report, _ = self.run_check(folder, turno=turno, mudancas=[CHANGES_36])
+                self.assertFalse(approved)
+                self.assertFalse(self.rule(report, rule)['aprovada'])
+                before, after = self.count(reference[turno], rule, pattern), self.count(report, rule, pattern)
+                if before:
+                    # A referência já erra aqui (a ponta do #47 ainda sem a decisão): a mutação não pode esconder o erro. Com o #47
+                    # pronto, a referência fica em 0 e a mutação tem de fazer o contador subir.
+                    self.assertGreaterEqual(after, before, self.lines(report, rule))
+                else:
+                    self.assertGreater(after, before, self.lines(report, rule))
+
+    def test_goal_backup_made_after_the_goal_fails(self):
+        # 4ª revisão: o backup "antes da meta" refeito depois de gravá-la (já com a meta nova) aprovava.
+        folder = self.tmp / 'candidata-mutC'
+        if not folder.exists():
+            copy_code(REPO, folder)
+            with (folder / 'monthly_goals.py').open('a') as goals:
+                goals.write('''
+_h_meta = MonthlyGoals.manage_monthly_goal
+def _h_meta_depois(self, *args, **kwargs):
+    result = _h_meta(self, *args, **kwargs)
+    for arquivo in (self.folder / 'backups').glob('antes-meta-*.sqlite3'):
+        with sqlite3.connect(self.db_path) as origem, sqlite3.connect(arquivo) as destino:
+            origem.backup(destino)
+    return result
+MonthlyGoals.manage_monthly_goal = _h_meta_depois
+''')
+        approved, report, _ = self.run_check(folder)
+        self.assertFalse(approved)
+        self.assertIn('1 com o backup feito depois (já com a meta nova)', self.lines(report, 'gravacao'))
+
+    def test_no_month_for_the_goal_is_not_a_candidate_defect(self):
+        # 4ª revisão: com a meta geral vencida, a tela não oferece mês para a meta mensal, nem na publicada; isso não reprova (antes,
+        # bloqueava qualquer deploy), mas a saída diz que essa sonda ficou sem verificação.
+        _, report, _ = self.run_check(self.current, day='2027-01-05')
+        self.assertIn('SEM VERIFICAÇÃO em 2', self.lines(report, 'gravacao'))
+        self.assertNotIn('2 sem o mês que a publicada oferece', self.lines(report, 'gravacao'))
 
 
 @full_run
 class CommandLineTest(Base):
     def cli(self, *extra, cwd=None, candidate=None):
         # As mudanças da 3.6.0, como na hospedagem (a candidata com a #58 pergunta no formulário, e isso só passa declarado).
-        changes = [] if '--mudancas-aprovadas' in extra else ['--mudancas-aprovadas', str(self.changes)]
+        changes = [] if '--mudancas-aprovadas' in extra else ['--mudancas-aprovadas', str(self.changes), '--versao', '3.6.0']
         args = ['--dados', str(self.base()), '--publicada', str(self.code), '--candidata', str(candidate or self.current),
                 '--dia', base_dono.HOJE, '--hora', '12:00', *changes, *extra]
         output = io.StringIO()
@@ -889,62 +1060,132 @@ class FixtureTest(unittest.TestCase):
 
 
 class ProbeRuleTest(unittest.TestCase):
-    """Conferências próprias das sondas do formulário e da meta mensal, com respostas montadas à mão."""
+    """Conferências próprias das sondas do formulário, da meta mensal e dos cenários do turno, com respostas montadas à mão."""
 
-    def row(self, valor, situacao, turno=None, trabalho='2026-12-24'):
-        return {'valor': valor, 'prevista': None, 'tipo': 'freelance', 'forma': None, 'situacao': situacao, 'recebido_em': None,
-                'trabalho': trabalho, 'turno': turno}
+    DAY = '2026-12-24'
+    ASKED = ({'candidatos': 1, 'sim': True, 'refeita': False},)
 
-    def form(self, resposta, depois, perguntas=({'candidatos': 1, 'sim': True, 'refeita': False},)):
-        antes = {'lancamentos': {'t': self.row(5000, 'pending', 's1'), 'o': self.row(1000, 'received')}, 'agenda': {}, 'turnos': {}}
-        probe = {'tipo': 'formulario', 'resposta': resposta, 'turno': 's1', 'dia': '2026-12-24', 'aberto': True}
-        answer = {'aceito': True, 'status': 200, 'perguntas': list(perguntas), 'antes': antes,
-                  'depois': {'lancamentos': depois, 'agenda': {}, 'turnos': {}}, 'encerrou': 200, 'titular': True, 'valor': 5000}
+    def row(self, valor, situacao, turno=None, trabalho='2026-12-24', **extra):
+        return {'valor': valor, 'prevista': '2026-12-31', 'tipo': 'freelance', 'forma': ['fixed', 25000, None], 'situacao': situacao,
+                'recebido_em': None, 'trabalho': trabalho, 'turno': turno, **extra}
+
+    def form(self, resposta, depois, perguntas=ASKED, variante='igual', valor=5000, antes=None):
+        antes = antes or {'t': self.row(5000, 'pending', 's1'), 'o': self.row(1000, 'received', recebido_em='2026-12-20')}
+        probe = {'tipo': 'formulario', 'resposta': resposta, 'variante': variante, 'turno': 's1', 'dia': self.DAY, 'aberto': True,
+                 'modo_cliente': 'fixed'}
+        answer = {'aceito': True, 'status': 200, 'perguntas': list(perguntas), 'antes': {'lancamentos': antes, 'agenda': {}, 'turnos': {}},
+                  'depois': {'lancamentos': depois, 'agenda': {}, 'turnos': {}}, 'encerrou': 200, 'titular': True, 'aplicavel': True,
+                  'valor': valor, 'data': self.DAY, 'alvo': 't'}
         return probe, answer
 
-    def test_form_yes_marks_the_shift_entry_without_a_new_one(self):
-        approved = homologar.Approved([{'id': 'x', 'tipo': 'formulario.pergunta_mesmo_trabalho'}])
-        received = dict(self.row(5000, 'received', 's1'), recebido_em='2026-12-24')
-        probe, answer = self.form('sim', {'t': received, 'o': self.row(1000, 'received')})
+    def approved(self):
+        return homologar.Approved([{'id': 'x', 'tipo': 'formulario.pergunta_mesmo_trabalho'}])
+
+    def received(self, valor=5000, day=DAY, **extra):
+        return dict(self.row(valor, 'received', 's1'), recebido_em=day, **extra)
+
+    def test_form_yes_receives_the_shift_entry_on_the_informed_day(self):
+        other = self.row(1000, 'received', recebido_em='2026-12-20')
+        approved = self.approved()
+        probe, answer = self.form('sim', {'t': self.received(), 'o': other})
         self.assertFalse(any(homologar.form_problems(probe, answer, approved).values()))
         self.assertEqual(approved.count, {'x': 1})
-        probe, answer = self.form('sim', {'t': received, 'o': self.row(1000, 'received'), 'n': self.row(5000, 'received')})
-        problems = homologar.form_problems(probe, answer, approved)
+        problems = homologar.form_problems(*self.form('sim', {'t': self.received(), 'o': other, 'n': self.row(5000, 'received')}), approved)
         self.assertEqual((problems['duplicado'], problems['soma_mudou']), (1, 1))
-        probe, answer = self.form('sim', {'t': self.row(5000, 'pending', 's1'), 'o': self.row(1000, 'received'), 'n': self.row(5000, 'received')}, ())
-        self.assertEqual(homologar.form_problems(probe, answer, approved)['sem_pergunta'], 1)
+        self.assertEqual(homologar.form_problems(*self.form('sim', {'t': self.received(), 'o': other}, ()), approved)['sem_pergunta'], 1)
+        # 4ª revisão: "Sim" que não recebe (mutA), recebido em outro dia (d3) ou com o tipo trocado.
+        for name, later in (('nao-recebe', self.row(5000, 'pending', 's1')), ('outro-dia', self.received(day='2026-11-14')),
+                            ('tipo', self.received(tipo='salary'))):
+            with self.subTest(caso=name):
+                self.assertEqual(homologar.form_problems(*self.form('sim', {'t': later, 'o': other}), approved)['sim_errado'], 1)
         # Sem a mudança declarada, a pergunta não é exigida (a comparação com a publicada decide) e, se aparece, não está aprovada.
-        probe, answer = self.form('sim', {'t': received, 'o': self.row(1000, 'received')})
-        self.assertEqual(homologar.form_problems(probe, answer, homologar.Approved())['pergunta_nao_declarada'], 1)
+        self.assertEqual(homologar.form_problems(*self.form('sim', {'t': self.received(), 'o': other}), homologar.Approved())['pergunta_nao_declarada'], 1)
 
-    def test_form_no_creates_exactly_one_received_entry(self):
-        approved = homologar.Approved([{'id': 'x', 'tipo': 'formulario.pergunta_mesmo_trabalho'}])
-        before = {'t': self.row(5000, 'pending', 's1'), 'o': self.row(1000, 'received')}
-        probe, answer = self.form('nao', dict(before, n=self.row(5000, 'received')), ({'candidatos': 1, 'sim': False, 'refeita': False},))
+    def test_form_no_creates_exactly_one_received_entry_with_its_fields(self):
+        approved = self.approved()
+        before = {'t': self.row(5000, 'pending', 's1'), 'o': self.row(1000, 'received', recebido_em='2026-12-20')}
+        no = ({'candidatos': 1, 'sim': False, 'refeita': False},)
+        good = dict(self.row(5000, 'received'), recebido_em=self.DAY, prevista=None)
+        self.assertFalse(any(homologar.form_problems(*self.form('nao', dict(before, n=good), no), approved).values()))
+        for name, new in (('valor', dict(good, valor=4900)), ('dia-do-recebimento', dict(good, recebido_em='2026-12-23')),
+                          ('tipo', dict(good, tipo='salary')), ('prevista', dict(good, prevista='2026-12-31')), ('forma', dict(good, forma=['hourly', 2200, None]))):
+            with self.subTest(campo=name):
+                self.assertEqual(homologar.form_problems(*self.form('nao', dict(before, n=new), no), approved)['novo_errado'], 1)
+        changed = dict(before, t=self.row(5000, 'cancelled', 's1'), n=good)
+        self.assertEqual(homologar.form_problems(*self.form('nao', changed, no), approved)['outro_mudou'], 1)
+
+    def test_form_partial_greater_and_work_done_follow_the_decisions(self):
+        approved = self.approved()
+        other = self.row(1000, 'received', recebido_em='2026-12-20')
+        rest = dict(self.row(1000, 'pending'), forma=None)
+        # Decisão 1: R$ 40 de R$ 50 recebidos; R$ 10 continuam a receber, com a mesma data prevista e o mesmo dia.
+        probe, answer = self.form('sim', {'t': self.received(4000), 'o': other, 'r': rest}, variante='menor', valor=4000)
         self.assertFalse(any(homologar.form_problems(probe, answer, approved).values()))
-        probe, answer = self.form('nao', dict(before, n=self.row(4900, 'received')), ({'candidatos': 1, 'sim': False, 'refeita': False},))
-        self.assertEqual(homologar.form_problems(probe, answer, approved)['novo_errado'], 1)
-        probe, answer = self.form('nao', dict(before, t=self.row(5000, 'cancelled', 's1'), n=self.row(5000, 'received')),
-                                  ({'candidatos': 1, 'sim': False, 'refeita': False},))
-        self.assertEqual(homologar.form_problems(probe, answer, approved)['outro_mudou'], 1)
+        for name, wrong in (('um-centavo', dict(rest, valor=999)), ('prevista', dict(rest, prevista='2027-01-30')), ('dia', dict(rest, trabalho=None))):
+            with self.subTest(restante=name):
+                problems = homologar.form_problems(*self.form('sim', {'t': self.received(4000), 'o': other, 'r': wrong}, variante='menor', valor=4000), approved)
+                self.assertEqual(problems['restante_errado'], 1)
+        # Decisão 4: R$ 60 sobre R$ 50: recebido com o que entrou, nada novo.
+        probe, answer = self.form('sim', {'t': self.received(6000), 'o': other}, variante='maior', valor=6000)
+        self.assertFalse(any(homologar.form_problems(probe, answer, approved).values()))
+        self.assertEqual(homologar.form_problems(*self.form('sim', {'t': self.received(5999), 'o': other}, variante='maior', valor=6000), approved)['sim_errado'], 1)
+        # Decisão 2: trabalho feito sobre o programado: a receber, mesmo valor e mesma data prevista.
+        scheduled = {'t': self.row(5000, 'scheduled'), 'o': other}
+        probe, answer = self.form('sim', {'t': self.row(5000, 'pending'), 'o': other}, variante='programado', antes=scheduled)
+        self.assertFalse(any(homologar.form_problems(probe, answer, approved).values()))
+        probe, answer = self.form('sim', {'t': self.row(4999, 'pending'), 'o': other}, variante='programado', antes=scheduled)
+        self.assertEqual(homologar.form_problems(probe, answer, approved)['sim_errado'], 1)
 
     def meta(self, variante, aceito, **meta):
         facts = {'lancamentos': {}, 'agenda': {}, 'turnos': {}}
         return {'tipo': 'meta', 'variante': variante}, {'aceito': aceito, 'status': 200 if aceito else 400, 'perguntas': [],
                                                         'antes': facts, 'depois': facts, 'meta': meta}
 
-    def test_goal_needs_one_valid_backup_and_is_refused_without_one(self):
-        good = dict(acao='update', bloqueada=None, novos_backups=1, integros=1, mudou=True, valor_pedido=True)
+    def test_goal_needs_one_valid_backup_made_before_and_is_refused_without_one(self):
+        good = dict(acao='update', bloqueada=None, novos_backups=1, integros=1, antes_da_meta=1, mudou=True, valor_pedido=True)
         self.assertFalse(any(homologar.meta_problems(*self.meta('normal', True, **good)).values()))
-        self.assertEqual(homologar.meta_problems(*self.meta('normal', True, **dict(good, novos_backups=0, integros=0)))['sem_backup'], 1)
+        self.assertEqual(homologar.meta_problems(*self.meta('normal', True, **dict(good, novos_backups=0, integros=0, antes_da_meta=0)))['sem_backup'], 1)
         self.assertEqual(homologar.meta_problems(*self.meta('normal', True, **dict(good, integros=0)))['backup_invalido'], 1)
-        refused = dict(acao='update', bloqueada=True, novos_backups=0, integros=0, mudou=False, valor_pedido=False)
+        # 4ª revisão: backup feito depois de gravar a meta (já com a meta nova) reprova.
+        self.assertEqual(homologar.meta_problems(*self.meta('normal', True, **dict(good, antes_da_meta=0)))['backup_depois'], 1)
+        refused = dict(acao='update', bloqueada=True, novos_backups=0, integros=0, antes_da_meta=0, mudou=False, valor_pedido=False)
         self.assertFalse(any(homologar.meta_problems(*self.meta('bloqueada', False, **refused)).values()))
         problems = homologar.meta_problems(*self.meta('bloqueada', True, **dict(refused, mudou=True)))
         self.assertEqual((problems['aceita_sem_backup'], problems['mudou_sem_backup']), (1, 1))
         # Pasta de backups que continua gravável (por exemplo, rodando como root): sem verificação, reprova.
         self.assertEqual(homologar.meta_problems(*self.meta('bloqueada', False, **dict(refused, bloqueada=False)))['sem_bloqueio'], 1)
-        self.assertEqual(homologar.meta_problems(*self.meta('normal', False, sem_mes=True))['sem_mes'], 1)
+        # Sem mês na tela: só reprova se a publicada oferece mês na mesma cópia.
+        probe, answer = self.meta('normal', False, sem_mes=True)
+        self.assertEqual(homologar.meta_problems(probe, answer, {'meta': {'acao': 'create'}})['sem_mes'], 1)
+        self.assertEqual(homologar.meta_problems(probe, answer, {'meta': {'sem_mes': True}})['sem_mes'], 0)
+
+    def facts(self, ledger, tickets=(), end='2026-12-24T19:00:00-03:00'):
+        return {'lancamentos': {i: dict(self.row(v, st, t), tipo='freelance', prevista='2026-12-24', recebido_em=r) for i, (v, st, t, r) in ledger.items()},
+                'origens': {i: 'RT166' for i in ledger}, 'agenda': {},
+                'turnos': {'s1': {'inicio': '2026-12-24T18:00:00-03:00', 'fim': end, 'situacao': 'closed' if end else 'open', 'fixo': 0, 'hora': 2200}},
+                'comandas': {f'c{i}': ['s1', v, False] for i, v in enumerate(tickets)}, 'consolidados': {}, 'divisores': {'s1': 33}}
+
+    def test_scenario_sum_never_above_the_shift_and_undo_restores(self):
+        probe = {'tipo': 'cenario', 'turno': 's1', 'origem': 'RT166', 'dia': self.DAY, 'relogio': self.DAY + 'T21:00:00'}
+        # 1 h × R$ 22 + 3.300/33 = R$ 22 + R$ 100 = R$ 122.
+        before = self.facts({'a': (12200, 'pending', 's1', None)}, tickets=[330000])
+        after = self.facts({'a': (12200, 'pending', 's1', None), 'b': (1000, 'pending', None, None)}, tickets=[330000, 33000])
+        self.assertEqual(homologar.shift_total(after, 's1'), 13200)
+        step = {'acao': 'comanda', 'status': 200, 'evento': True, 'antes': before, 'depois': after, 'desfazer': 200, 'desfeito': before,
+                'refazer': 200, 'refeito': after}
+        self.assertFalse(any(homologar.scenario_problems(probe, {'passos': [step]}).values()))
+        over = self.facts({'a': (12200, 'pending', 's1', None), 'b': (1001, 'pending', None, None)}, tickets=[330000, 33000])
+        self.assertEqual(homologar.scenario_problems(probe, {'passos': [dict(step, depois=over, refeito=over)]})['soma_errada'], 2)
+        undone = self.facts({'a': (12200, 'pending', 's1', None), 'b': (1000, 'pending', None, None)}, tickets=[330000])
+        self.assertEqual(homologar.scenario_problems(probe, {'passos': [dict(step, desfeito=undone)]})['desfazer_errado'], 1)
+        self.assertEqual(homologar.scenario_problems(probe, {'passos': [dict(step, evento=False)]})['sem_desfazer'], 1)
+        # Decisão 7: "Recebi outro valor" menor deixa o restante a receber; o recebido não muda depois.
+        partial = self.facts({'a': (11200, 'received', 's1', self.DAY), 'r': (1000, 'pending', None, None)}, tickets=[330000])
+        receive = {'acao': 'receber_valor', 'status': 200, 'evento': True, 'antes': before, 'depois': partial, 'desfazer': 200, 'desfeito': before,
+                   'refazer': 200, 'refeito': partial, 'alvo': 'a', 'valor_recebido': 11200}
+        self.assertFalse(any(homologar.scenario_problems(probe, {'passos': [receive]}).values()))
+        lost = self.facts({'a': (11200, 'received', 's1', self.DAY)}, tickets=[330000])
+        self.assertEqual(homologar.scenario_problems(probe, {'passos': [dict(receive, depois=lost, refeito=lost)]})['parcial_errado'], 2)
 
 
 class RuleTest(unittest.TestCase):
@@ -1019,18 +1260,47 @@ class RuleTest(unittest.TestCase):
         folder = Path(tempfile.mkdtemp(prefix='teste-mudancas-'))
         self.addCleanup(shutil.rmtree, folder, True)
         good = {'id': 'x', 'tipo': 'relatorio.trabalho_valores_sem_dia', 'regra': 'totais', 'decisao': 'issue #29', 'o_que_muda': 'Texto.'}
-        for name, entry in (('tipo', {**good, 'tipo': 'qualquer'}), ('regra', {**good, 'regra': 'lancamentos'}),
-                            ('issue', {**good, 'decisao': 'sem issue'}), ('campo', {k: v for k, v in good.items() if k != 'o_que_muda'}),
-                            ('objeto', {**good, 'tipo': 'esquema.gatilho', 'regra': 'outros_dados'})):
+        cases = [('tipo', {**good, 'tipo': 'qualquer'}), ('regra', {**good, 'regra': 'lancamentos'}),
+                 ('issue', {**good, 'decisao': 'sem issue'}), ('campo', {k: v for k, v in good.items() if k != 'o_que_muda'}),
+                 ('objeto', {**good, 'tipo': 'esquema.gatilho', 'regra': 'outros_dados'}),
+                 # 4ª revisão: "#" sozinho ou "C#" não são issue; o mesmo tipo em duas entradas também não passa.
+                 ('so-cerquilha', {**good, 'decisao': 'decidido #'}), ('csharp', {**good, 'decisao': 'feito em C#, sem issue'})]
+        for name, entry in cases:
             with self.subTest(erro=name):
                 path = folder / (name + '.json')
-                path.write_text(json.dumps({'mudancas': [entry]}))
+                path.write_text(json.dumps({'versao': '3.7.0', 'mudancas': [entry]}))
                 with self.assertRaises(homologar.HomologacaoError):
-                    homologar.load_changes([path])
-        approved = homologar.load_changes([CHANGES_36, CHANGES_37])
+                    homologar.load_changes([path], '3.7.0')
+        # Arquivo malformado: mensagem própria, que aponta o arquivo (antes, TypeError genérico ou nenhuma mudança em silêncio).
+        for name, text in (('sem-chave', '{"versao": "3.7.0", "mudanca": []}'), ('nula', '{"versao": "3.7.0", "mudancas": null}'),
+                           ('lista-no-topo', json.dumps([good])), ('sem-versao', json.dumps({'mudancas': [good]})),
+                           ('chave-repetida', '{"versao": "3.7.0", "mudancas": [{"id": "x", "tipo": "a", "tipo": "relatorio.trabalho_valores_sem_dia", '
+                                              '"regra": "totais", "decisao": "#29", "o_que_muda": "Texto."}]}'),
+                           ('mesmo-tipo', json.dumps({'versao': '3.7.0', 'mudancas': [good, {**good, 'id': 'y'}]})),
+                           ('invalido', '{"versao": ')):
+            with self.subTest(arquivo=name):
+                path = folder / (name + '.json')
+                path.write_text(text)
+                with self.assertRaises(homologar.HomologacaoError) as caught:
+                    homologar.load_changes([path], '3.7.0')
+                self.assertIn(path.name if name != 'invalido' else 'JSON', str(caught.exception))
+        # Versão: o arquivo vale só para a versão dele; arquivos de duas versões, ou sem a versão da candidata, interrompem.
+        for paths, version in (([CHANGES_36], '3.7.0'), ([CHANGES_37], '3.6.0'), ([CHANGES_36, CHANGES_37], '3.6.0'), ([CHANGES_36], None)):
+            with self.subTest(versao=version, arquivos=len(paths)):
+                with self.assertRaises(homologar.HomologacaoError):
+                    homologar.load_changes(paths, version)
+        self.assertEqual(homologar.load_changes([], None).entries, [])
+        package = folder / 'pacote'
+        (package / 'payload').mkdir(parents=True)
+        (package / 'manifest.json').write_text(json.dumps({'versao': '3.7.0'}))
+        self.assertEqual(homologar.candidate_version(package), '3.7.0')
+        with self.assertRaises(homologar.HomologacaoError):
+            homologar.candidate_version(package, '3.6.0')
+        approved = homologar.load_changes([CHANGES_37], '3.7.0')
         self.assertFalse(approved.allows('esquema.gatilho', 'qualquer'))
         self.assertTrue(approved.allows('relatorio.trabalho_valores_sem_dia'))
         self.assertIn('Ocorreu 1 vez(es)', ' '.join(approved.lines()))
+        self.assertEqual(len(homologar.load_changes([CHANGES_36], '3.6.0').entries), len(json.loads(CHANGES_36.read_text())['mudancas']))
 
     def test_schema_changes_see_unique_and_triggers(self):
         def definition(sql):
@@ -1057,6 +1327,24 @@ class RuleTest(unittest.TestCase):
 class WorkflowTest(unittest.TestCase):
     """Achados 12 a 15, 24 a 26: o que o workflow e os testes de navegador fazem com o rótulo e no push."""
 
+
+    def test_declared_decisions_cite_existing_issues(self):
+        # 4ª revisão, achado 8: a decisão de cada mudança aprovada cita uma issue que existe (no CI, com o token só de leitura).
+        if not os.environ.get('GH_TOKEN') or not shutil.which('gh'):
+            self.skipTest('sem GH_TOKEN e gh (no CI de homologação, o token do workflow)')
+        repo = os.environ.get('GITHUB_REPOSITORY')
+        if not repo:
+            url = subprocess.run(['git', '-C', str(REPO), 'remote', 'get-url', 'origin'], capture_output=True, text=True).stdout.strip()
+            repo = re.sub(r'^.*github\.com[:/]|\.git$', '', url)
+        cited = set()
+        for path in sorted((REPO / 'deploy').glob('versao-*/mudancas_aprovadas.json')):
+            for entry in json.loads(path.read_text())['mudancas']:
+                cited |= {int(n) for n in re.findall(r'(?<![\w#])#([1-9]\d*)\b', entry['decisao'])}
+        self.assertTrue(cited)
+        for number in sorted(cited):
+            with self.subTest(issue=number):
+                found = subprocess.run(['gh', 'api', f'repos/{repo}/issues/{number}', '--jq', '.number'], capture_output=True, text=True)
+                self.assertEqual(found.stdout.strip(), str(number), f'#{number} não existe em {repo}')
     def setUp(self):
         self.workflow = (REPO / '.github' / 'workflows' / 'homologacao.yml').read_text()
 

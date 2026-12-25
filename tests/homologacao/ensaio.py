@@ -90,6 +90,12 @@ def mudancas_da_versao():
     return [arquivo] if arquivo and arquivo.is_file() else []
 
 
+def versao_da_candidata():
+    """Versão da próxima versão (deploy/versao-y sem publicação): a candidata, que é o código desta árvore."""
+    pasta = versao_publicada.candidate()
+    return pasta.name.removeprefix('versao-') if pasta else None
+
+
 def regras(pasta, publicada, dados, variacoes):
     hoje = date.fromisoformat(base_dono.HOJE)
     rodadas = [(f'base do dono, painel {nome}', dados, dia.isoformat()) for nome, dia in
@@ -98,7 +104,7 @@ def regras(pasta, publicada, dados, variacoes):
     aprovado = True
     for nome, base, dia in rodadas:
         print(f'\n-- {nome}: {dia}', flush=True)
-        ok, _ = homologar.homologar(base, publicada, REPO, dia=dia, hora='12:00', trabalho=pasta, mudancas=mudancas_da_versao(),
+        ok, _ = homologar.homologar(base, publicada, REPO, dia=dia, hora='12:00', trabalho=pasta, mudancas=mudancas_da_versao(), versao=versao_da_candidata(),
                                     out=lambda line: print('    ' + line, flush=True))
         aprovado = aprovado and ok
     return aprovado

@@ -20,8 +20,8 @@
       "id": "58-diferenca-a-receber",
       "tipo": "encerramento.diferenca_a_receber",
       "regra": "turnos_abertos",
-      "decisao": "#58, decisão 1 do dono em 25/12/2026",
-      "o_que_muda": "Pagamento de parte do trabalho lançado durante o turno por hora: com \"Sim\", ele fica como está e a diferença até o total do turno entra a receber, ligada ao turno."
+      "decisao": "#58, decisões 1 e 5 do dono em 25/12/2026",
+      "o_que_muda": "Turno por hora com lançamento do mesmo trabalho feito antes (decisão 5) ou durante o turno (decisão 1), menor que o turno: com \"Sim\", esse lançamento fica como está e a diferença até o total do turno entra a receber, ligada ao turno. A homologação confere a diferença centavo a centavo (total calculado da base menos o lançamento), a data prevista, o tipo, a forma e o dia do trabalho."
     },
     {
       "id": "58-publicada-sem-referencia",
@@ -34,8 +34,15 @@
       "id": "58-formulario-pergunta-mesmo-trabalho",
       "tipo": "formulario.pergunta_mesmo_trabalho",
       "regra": "gravacao",
-      "decisao": "#58, decisão 3 do dono em 25/12/2026 (pergunta antes de qualquer registro)",
-      "o_que_muda": "Lançar pelo formulário um trabalho do mesmo cliente e dia de um lançamento que já existe (inclusive o do turno encerrado) pergunta \"É o mesmo trabalho?\" antes de gravar: com \"Sim\", nada novo é lançado; com \"Não\", um lançamento novo. A homologação exige a pergunta."
+      "decisao": "#58, decisões 1 a 4 do dono em 25/12/2026 (pergunta antes de qualquer registro)",
+      "o_que_muda": "Lançar pelo formulário ou pelo cartão do chat um trabalho do mesmo cliente e dia de um lançamento que já existe (inclusive o do turno encerrado) pergunta \"É o mesmo trabalho?\" antes de gravar. Com \"Sim\": o a receber vira recebido na data informada (valor igual); com valor menor, recebido com o valor que entrou e o restante a receber, com a mesma data prevista e o mesmo dia do trabalho; com valor maior, recebido com o valor que entrou; trabalho feito sobre um programado passa a a receber, com o mesmo valor e a mesma data prevista. Com \"Não\", um lançamento novo, recebido na data informada. A homologação exige a pergunta e confere cada valor contra o esperado."
+    },
+    {
+      "id": "58-conta-unica-do-turno",
+      "tipo": "turno.conta_unica",
+      "regra": "gravacao",
+      "decisao": "#58, decisões 1, 5, 6 e 7 do dono em 25/12/2026",
+      "o_que_muda": "O trabalho ligado ao turno tem uma conta só: base, restante, diferença e comandas. A soma nunca passa do total do turno (salvo o que já foi recebido), o que foi recebido não muda e nada cancelado volta. \"Recebi outro valor\" menor deixa o restante a receber (decisão 7); comanda incluída ou cancelada depois do encerramento muda só o que falta receber (decisão 6). A publicada não faz essa conta: a homologação confere cada passo, com o Desfazer e o refazer, contra o total calculado da base."
     }
   ]
 }

@@ -27,6 +27,8 @@ Conteúdo (cada item existe na base real do dono, com outros nomes e valores):
   trabalho de hoje já recebido ontem sem agenda; ``pago-antes-agenda`` é o mesmo, com o trabalho na agenda (concluído pelo
   recebimento) e o turno aberto por ela; ``hora-pago-parcial`` é um turno por hora na RT166, ligado à agenda de hoje, com um
   pagamento de parte do trabalho lançado durante o turno (decisão 1 do dono na #58: a diferença entra a receber);
+  ``hora-lancado-antes`` é um turno por hora na RT166, ligado à agenda de hoje, com R$ 80 programados do mesmo trabalho lançados
+  antes do turno e comandas que levam o turno acima disso (decisão 5: a diferença entra a receber);
 - um recebido no começo do mês por um trabalho do último dia do mês anterior (a meta do mês conta pelo recebimento);
 - meta geral até 31/12/2026 e meta do mês.
 """
@@ -41,7 +43,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 HOJE = '2026-12-24'
-TURNOS = ('fixo', 'fixo-sem-vinculo', 'hora', 'pago-antes', 'pago-antes-agenda', 'hora-pago-parcial')
+TURNOS = ('fixo', 'fixo-sem-vinculo', 'hora', 'pago-antes', 'pago-antes-agenda', 'hora-pago-parcial', 'hora-lancado-antes')
 ORIGIN = 'https://exemplo.test'
 SENHA_FICTICIA = 'senha-apenas-ficticia-123'
 
@@ -200,6 +202,15 @@ elif turno == "hora-pago-parcial":  # RT166 por hora pela agenda; durante o turn
     import sqlite3 as _sqlite
     with _sqlite.connect(str(data / "metas.sqlite3")) as _db:
         _db.execute("INSERT INTO meta VALUES(?,?)", ("shift_entries:" + store.snapshot(H)["active_shift"]["id"], "[]"))
+elif turno == "hora-lancado-antes":  # RT166: R$ 80 programados do trabalho de hoje, lançados ANTES do turno; turno por hora pela agenda
+    fixar(H + "T17:00:00")
+    # Programado (não conclui a agenda, que continua confirmada para o turno), com pagamento previsto para depois de amanhã.
+    lancar(kind="scheduled", income_category="freelance", source="RT166", workplace_id=rt, label="Combinado antes do turno",
+           amounts=["80,00"], date=days["mais2"], work_date=H)
+    fixar(H + "T20:30:00")
+    lancar(kind="start", date=H, start_time="18:00", workplace_id=rt, fixed_amount="", expected_end="23:00", agenda_id=rt_hoje["id"])
+    # Comandas: o turno passa dos R$ 80 (2.326,61 / 33 = 70,503 de comissão, arredonda para 70,50).
+    lancar(kind="tickets", amounts=["1.500,00", "826,61"])
 else:  # por hora na RT166, ligado à agenda de hoje, com comandas cuja comissão arredonda (680,63 / 33 = 20,6252)
     fixar(H + "T20:30:00")
     lancar(kind="start", date=H, start_time="18:00", workplace_id=rt, fixed_amount="", expected_end="23:00", agenda_id=rt_hoje["id"])
