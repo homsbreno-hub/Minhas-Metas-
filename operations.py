@@ -588,6 +588,7 @@ class Operations:
                 db.execute('UPDATE action_events SET undone=1 WHERE id=?',(partial['id'],))
             result=self._ledger_change(db,row,before if before is not None else {'status':'cancelled'},a['request_key'])
             removed=self._remove_created_workplace(db,row['id']) if before is None else None
+            self._undo_tickets(db,event['request_key'],a['request_key'])
             if before is None: self._undo_workplace_change(db,'proposal:'+event['request_key'])
         else:
             removed=None
@@ -625,6 +626,19 @@ class Operations:
         # O cliente criado junto sai com o lançamento, ou fica (já em uso) e a resposta diz qual dos dois.
         return {'undone':True,**({removed[0]+'_workplace':removed[1]} if removed else {})}
 
+    def _undo_tickets(self, db, key, undo_key):
+        """Desfazer a mudança de valor de uma comanda num turno encerrado (ver Store._resettle_shift) também desfaz a comanda: a incluída
+        fica cancelada (no histórico) e a cancelada volta a contar."""
+        mark=db.execute('SELECT value FROM meta WHERE key=?',('ticket_undo:'+key,)).fetchone()
+        if not mark: return
+        info=json.loads(mark['value'])
+        from domain import TZ
+        for index,ticket in enumerate(info.get('added') or []):
+            db.execute('INSERT OR IGNORE INTO ticket_cancellations VALUES(?,?,?)',(ticket,datetime.now(TZ).isoformat(),f'undo-ticket:{undo_key}:{index}'))
+        if info.get('cancelled'):
+            db.execute('DELETE FROM ticket_cancellations WHERE ticket_id=? AND request_key=?',(info['cancelled'],key))
+        db.execute('DELETE FROM meta WHERE key=?',('ticket_undo:'+key,))
+
     def _undo_close(self, db, event, a):
         """Desfaz o encerramento de um turno: o turno volta aberto, o lançamento criado sai (cancelado, no histórico, sem o vínculo) ou
         o reaproveitado perde só o vínculo e volta à situação de antes, e a agenda volta como estava. Recusa se algo mudou depois."""
@@ -640,11 +654,11 @@ class Operations:
             current=db.execute('SELECT revision FROM agenda WHERE id=?',(ident,)).fetchone()
             if not current or current['revision']!=old['after']: raise ActionValidationError('A agenda mudou depois do encerramento. Confira antes de desfazer.')
         db.execute("UPDATE shifts SET status='open',ended_at=NULL,fixed_cents=? WHERE id=?",(info['fixed_cents'],shift['id']))
+        db.execute('DELETE FROM meta WHERE key=?',('shift_base:'+shift['id'],))
         db.execute('DELETE FROM shift_settlements WHERE shift_id=? AND request_key=?',(shift['id'],event['request_key']))
         if rest:
             # Diferença do turno lançada sobre um pagamento feito durante ele: sai (cancelada, no histórico, sem o vínculo).
             self._ledger_change(db,rest,{'status':'cancelled','shift_id':None},'undo-close-rest:'+a['request_key'])
-            db.execute('DELETE FROM meta WHERE key=?',('shift_paid:'+shift['id'],))
         if info['created']:
             self._ledger_change(db,entry,{'status':'cancelled','shift_id':None},'undo-close:'+a['request_key'])
         else:

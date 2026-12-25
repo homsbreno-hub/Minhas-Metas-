@@ -95,11 +95,14 @@ class CounterByClientTest(ClientCase):
             self.act(kind='close', date=DAY, end_time='12:00')
         self.assertEqual(self.financial(), before)
         closed = answer(self.store, next(p['id'] for p in self.store.snapshot(DAY)['pending_proposals'] if p['kind'] == 'close'), same_job=True)
-        self.assertIn('nada novo foi lançado', closed)
+        # Decisão do dono (25/12, item 5): o contador de 4h × R$ 80 = R$ 320 sobre os R$ 280 já lançados deixa R$ 40 a receber, ligados
+        # ao contador. Total R$ 320, o valor do contador; os R$ 280 ficam como estão (o programado passa a a receber).
+        self.assertEqual(closed, 'Contador encerrado: R$ 320,00 no total. Os R$ 280,00 já lançados são do mesmo trabalho e ficam como estão (a receber); '
+                                 'a diferença de R$ 40,00 entra a receber, prevista para 10/12.')
         state = self.store.snapshot(DAY)
-        self.assertEqual([(r['id'], r['label'], r['status'], r['amount_cents'], r['due_on'], r['income_category'], bool(r['shift_id'])) for r in state['ledger']],
-                         [(booked['id'], 'Etapa 1', 'pending', 28000, '2026-12-20', 'project', True)])
-        self.assertEqual(state['pending_cents'], 28000, 'o trabalho conta uma vez só na meta geral')
+        self.assertEqual(sorted((r['label'], r['status'], r['amount_cents'], r['due_on'], r['income_category'], bool(r['shift_id'])) for r in state['ledger']),
+                         [('Etapa 1', 'pending', 28000, '2026-12-20', 'project', False), ('Horas de 10/12 — 4h00 — diferença', 'pending', 4000, DAY, 'project', True)])
+        self.assertEqual(state['pending_cents'], 32000, 'o trabalho conta uma vez só na meta geral: 280 + 40 = 320')
         # Outro dia, dois lançamentos: "Sim" precisa dizer qual; sem isso, a pergunta volta e nada é gravado.
         for value in ('100', '150'):
             self.act(kind='pending', income_category='project', workplace_id=project, source='Cliente Exemplo', amounts=[value], date='2026-12-20', work_date='2026-12-11', label='x', same_job=False)

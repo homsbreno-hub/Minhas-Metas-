@@ -2170,7 +2170,9 @@ class ReviewDuplicateTest(unittest.TestCase):
                 moved['ledger'][0]['work_on'] = '2026-12-21'
                 refused = run(text, moved)
                 self.assertEqual((refused['intent'], refused['proposal']), ('register_duplicate', None))
-                self.assertTrue(refused['reply'].startswith('O trabalho de 20/12 da agenda de Bar Exemplo já tem lançamento: R$ 200,00, recebido. Não criei outro'), refused['reply'])
+                self.assertEqual(refused['reply'], 'O trabalho de 20/12 da agenda de Bar Exemplo já tem lançamento (R$ 200,00, recebido, com o trabalho em 21/12). '
+                                                   'Com os dias diferentes, o painel não consegue perguntar se é o mesmo trabalho; por isso não criei outro. '
+                                                   'Mesmo trabalho: corrija o dia em Registros. Outro trabalho: use “Registrar freelance”.')
         # Outro dia, outra empresa e agenda que já teve o turno (awaiting_shift falso) seguem o caminho normal.
         self.assertEqual(run('trabalhei no bar exemplo dia 21/12 por 200, pagam dia 05/01', state)['proposal']['kind'], 'pending')
         self.assertEqual(run('trabalhei no evento alfa dia 20/12 por 200, pagam dia 05/01', state)['proposal']['kind'], 'pending')

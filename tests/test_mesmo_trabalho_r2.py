@@ -115,6 +115,8 @@ class PartialReceiptTest(Base):
                 card = self.card('payment', value)
                 self.assertEqual(answer(self.store, card, same_job=True), message)
                 self.assertEqual(self.rows(), rows)
+                # Decisão do dono (25/12, item 4): vale o que entrou. 200 previstos e 250 recebidos: R$ 250 recebidos, nada a receber.
+                self.assertEqual((self.totals()['recebido'], self.totals()['a receber']), (int(value) * 100, 0))
                 # "Já recebi" com "Sim" também tem "Desfazer" (achado: antes não tinha).
                 self.undo(self.event_of(card))
                 self.assertEqual(self.rows(), [('scheduled', 20000, DUE, None, WORK)])
@@ -258,7 +260,7 @@ class ShiftFromTheAgendaWithAPaymentDuringItTest(Base):
     def test_yes_keeps_the_payment_and_adds_the_difference(self):
         # 10h às 15h = 5h × R$ 22 = R$ 110; comandas R$ 330 ÷ 33 = R$ 10; turno = R$ 120. Pago R$ 80 → R$ 40 a receber. Total R$ 120.
         job, card, message = self.run_case(True)
-        self.assertEqual(message, 'Turno encerrado: R$ 120,00 no total. Os R$ 80,00 registrados durante o turno são do mesmo trabalho e ficam como estão '
+        self.assertEqual(message, 'Turno encerrado: R$ 120,00 no total. Os R$ 80,00 já lançados são do mesmo trabalho e ficam como estão '
                                   '(recebido em 10/12); a diferença de R$ 40,00 entra a receber, prevista para 20/12.')
         self.assertEqual(self.rows(), [('pending', 4000, DUE, None, WORK), ('received', 8000, None, WORK, WORK)])
         totals = self.totals()
@@ -271,31 +273,40 @@ class ShiftFromTheAgendaWithAPaymentDuringItTest(Base):
         self.assertEqual(self.rows(), [('received', 8000, None, WORK, WORK)])
         self.assertIsNotNone(self.store.snapshot()['active_shift'])
 
-    def test_a_late_ticket_never_counts_the_payment_twice(self):
-        # Revisão: comanda esquecida depois do encerramento com "Sim". Enquanto o pagamento feito durante o turno estiver ativo, a
-        # comanda é recusada sem mudar nada (a diferença é ajustada em Registros); nada conta duas vezes.
+    def test_a_late_ticket_adds_its_commission_to_receive_and_its_undo_restores_everything(self):
+        # Decisão do dono (25/12, item 6): comanda da RT166 incluída depois do encerramento com pagamento ligado. A comissão da comanda
+        # (R$ 330 ÷ 33 = R$ 10, divisor do dia) soma ao a receber do turno; os R$ 80 recebidos não mudam. 80 + 50 = R$ 130, o turno.
         self.run_case(True)
         shift = next(r['shift_id'] for r in self.store.snapshot()['ledger'] if r['shift_id'])
         before = self.financial()
-        with self.assertRaisesRegex(ValueError, r'^Este turno foi encerrado junto com o pagamento de R\$ 80,00 feito durante ele.*passaria a R\$ 130,00'):
-            self.store.apply(self.store.proposal({'kind': 'tickets', 'shift_id': shift, 'amounts': ['330'], 'ticket_times': ['14:00']}))
-        self.assertEqual(self.financial(), before)
-        # Pagamento cancelado: o turno inteiro fica a receber. 5h × 22 + 660 ÷ 33 = 110 + 20 = R$ 130.
-        paid = next(r for r in self.store.snapshot()['ledger'] if r['status'] == 'received')
-        self.store.command({'action': 'cancel', 'id': paid['id'], 'revision': paid['revision'], 'request_key': 'cancelar-pagamento'})
-        self.store.apply(self.store.proposal({'kind': 'tickets', 'shift_id': shift, 'amounts': ['330'], 'ticket_times': ['14:00']}))
-        self.assertEqual(self.rows(), [('pending', 13000, DUE, None, WORK)])
-        # Lançamento do turno cancelado: a comanda não muda valor nenhum e é recusada.
-        rest = self.store.snapshot()['ledger'][0] if self.store.snapshot()['ledger'][0]['status'] == 'pending' else next(r for r in self.store.snapshot()['ledger'] if r['status'] == 'pending')
-        self.store.command({'action': 'cancel', 'id': rest['id'], 'revision': rest['revision'], 'request_key': 'cancelar-diferenca'})
-        with self.assertRaisesRegex(ValueError, 'O lançamento deste turno está cancelado'):
-            self.store.apply(self.store.proposal({'kind': 'tickets', 'shift_id': shift, 'amounts': ['110'], 'ticket_times': ['14:30']}))
+        card = self.store.proposal({'kind': 'tickets', 'shift_id': shift, 'amounts': ['330'], 'ticket_times': ['14:00']})
+        message = self.store.apply(card)
+        self.assertEqual(message, 'Comanda registrada no turno encerrado (R$ 130,00 no total). A receber deste turno: R$ 50,00.')
+        self.assertEqual(self.rows(), [('pending', 5000, DUE, None, WORK), ('received', 8000, None, WORK, WORK)])
+        totals = self.totals()
+        self.assertEqual(totals['recebido'] + totals['a receber'], 13000)
+        # Desfazer a comanda volta exatamente ao estado anterior: R$ 40 a receber e a comanda fora da conta (cancelada, no histórico).
+        self.undo(self.event_of(card))
+        self.assertEqual(self.rows(), [('pending', 4000, DUE, None, WORK), ('received', 8000, None, WORK, WORK)])
+        after = self.financial()
+        self.assertEqual([(r['id'], r['amount_cents'], r['status']) for r in after['ledger']], [(r['id'], r['amount_cents'], r['status']) for r in before['ledger']])
+        with self.store.connection() as db:
+            self.assertEqual(self.store.shift_summary(db, db.execute('SELECT * FROM shifts WHERE id=?', (shift,)).fetchone())['total_cents'], 12000)
 
-    def test_no_is_another_job(self):
-        _, _, message = self.run_case(False)
-        self.assertIn('R$ 110,00 pelo trabalho + R$ 10,00 de comissão = R$ 120,00 a receber', message)
-        self.assertEqual(self.rows(), [('pending', 12000, DUE, None, WORK), ('received', 8000, None, WORK, WORK)])  # 80 + 120 = R$ 200
-
+    def test_late_tickets_after_the_difference_was_received_create_a_new_amount_to_receive(self):
+        # Diferença de R$ 40 já recebida: a comissão de uma comanda nova (R$ 330 ÷ 33 = R$ 10) vira um a receber novo, ligado ao turno.
+        # 80 + 40 recebidos + 10 a receber = R$ 130. Cancelar essa comanda tira os R$ 10 (cancelado, no histórico); nada recebido muda.
+        self.run_case(True)
+        rest = next(r for r in self.store.snapshot()['ledger'] if r['status'] == 'pending')
+        self.store.command({'action': 'receive', 'id': rest['id'], 'revision': rest['revision'], 'date': WORK, 'request_key': 'recebi-diferenca'})
+        shift = rest['shift_id']
+        message = self.store.apply(self.store.proposal({'kind': 'tickets', 'shift_id': shift, 'amounts': ['330'], 'ticket_times': ['14:00']}))
+        self.assertIn('R$ 10,00 da comissão entram a receber, ligados ao turno de 10/12, previstos para 20/12. O que já foi recebido não muda.', message)
+        self.assertEqual(self.rows(), [('pending', 1000, DUE, None, WORK), ('received', 4000, DUE, WORK, WORK), ('received', 8000, None, WORK, WORK)])
+        with self.store.connection() as db:
+            ticket = db.execute("SELECT id FROM tickets WHERE shift_id=? ORDER BY created_at DESC LIMIT 1", (shift,)).fetchone()['id']
+        self.store.apply(self.store.proposal({'kind': 'ticket_delete', 'ticket_id': ticket}))
+        self.assertEqual(self.rows(), [('received', 4000, DUE, WORK, WORK), ('received', 8000, None, WORK, WORK)])  # R$ 120, o turno
 
 class SeveralEntriesAndStaleAnswersTest(Base):
     """Decisão 3: com mais de um lançamento no dia a pergunta mostra todos; resposta velha de outro aparelho é recusada e refeita."""
@@ -384,6 +395,44 @@ class HourlyJobPaidBeforeThenScheduledTest(Base):
         self.store.apply(self.store.proposal({'kind': 'start', 'date': WORK, 'start_time': '10:00', 'workplace_id': self.hourly, 'agenda_id': job}))
         self.store.apply(self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '15:00', 'payment_date': DUE}))
         self.assertEqual(self.rows(), [('received', 15000, DUE, BOOK, WORK)])  # R$ 150 recebidos, nada novo
+
+
+class EntryBeforeTheShiftTest(Base):
+    """Decisão do dono (25/12, item 5): turno por hora sobre um valor lançado antes, com "Sim": a diferença fica a receber, pela mesma
+    regra do pagamento lançado durante o turno; o total nunca passa do valor do turno e nada conta duas vezes."""
+
+    def close_over(self, amount, kind='payment'):
+        self.store.apply(self.card(kind, amount, source='Bar Hora', date=BOOK if kind == 'payment' else DUE))  # lançado antes do turno
+        self.clock.return_value = WORK
+        self.store.apply(self.store.proposal({'kind': 'start', 'date': WORK, 'start_time': '10:00', 'workplace_id': self.hourly}))
+        return answer(self.store, self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '15:00', 'payment_date': DUE}), same_job=True)
+
+    def test_value_launched_before_and_smaller_than_the_shift(self):
+        # 10h às 15h = 5h × R$ 30 = R$ 150. Lançados antes R$ 80 (recebidos): R$ 80 + R$ 70 a receber = R$ 150.
+        message = self.close_over('80')
+        self.assertIn('a diferença de R$ 70,00 entra a receber', message)
+        self.assertEqual(self.rows(), [('pending', 7000, DUE, None, WORK), ('received', 8000, None, BOOK, WORK)])
+        self.assertEqual(self.totals()['recebido'] + self.totals()['a receber'], 15000)
+
+    def test_value_launched_before_and_bigger_than_the_shift(self):
+        # Lançados antes R$ 200 a receber, turno de R$ 150: nada a receber é criado e o lançado mantém o próprio valor (R$ 200).
+        message = self.close_over('200', kind='pending')
+        self.assertTrue(message.startswith('Turno encerrado e ligado ao trabalho que já existia: R$ 200,00 da Bar Hora, a receber'), message)
+        self.assertEqual(self.rows(), [('pending', 20000, DUE, None, WORK)])
+        self.assertEqual(self.totals()['a receber'], 20000)
+
+    def test_rt166_paid_more_than_the_shift_and_a_late_ticket(self):
+        # RT166: R$ 200 recebidos antes; turno 10h às 15h = 5h × R$ 22 = R$ 110. Nada a receber é criado. Comanda tardia de R$ 330 (÷ 33 =
+        # R$ 10): o turno vai a R$ 120, ainda abaixo dos R$ 200 recebidos; nada muda e nada conta duas vezes.
+        self.store.apply(self.card('payment', '200', source='RT166', date=BOOK))
+        self.clock.return_value = WORK
+        self.store.apply(self.store.proposal({'kind': 'start', 'date': WORK, 'start_time': '10:00', 'workplace_id': 'rt166'}))
+        answer(self.store, self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '15:00', 'payment_date': DUE}), same_job=True)
+        self.assertEqual(self.rows(), [('received', 20000, None, BOOK, WORK)])
+        shift = self.store.snapshot()['ledger'][0]['shift_id']
+        self.store.apply(self.store.proposal({'kind': 'tickets', 'shift_id': shift, 'amounts': ['330'], 'ticket_times': ['14:00']}))
+        self.assertEqual(self.rows(), [('received', 20000, None, BOOK, WORK)])
+        self.assertEqual((self.totals()['recebido'], self.totals()['a receber']), (20000, 0))
 
 
 class ScheduledEntryDuringTheShiftTest(Base):

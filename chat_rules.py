@@ -1764,8 +1764,10 @@ def _evaluate(d, msg):
     if elsewhere:
         # O trabalho da agenda desse dia já tem lançamento, com outro dia de trabalho: o painel não teria como perguntar.
         state_label = {"received": "recebido", "pending": "a receber", "scheduled": "programado"}.get(elsewhere["status"], elsewhere["status"])
-        return _result(_clip(f"O trabalho de {_day(d['work_date'], ref)} da agenda de {elsewhere['source']} já tem lançamento: {_brl(elsewhere['amount_cents'])}, "
-                             f"{state_label}. Não criei outro, para não contar em dobro. Para mudar valor ou data, edite esse lançamento na lista."),
+        where = f"com o trabalho em {_day(elsewhere['work_on'], ref)}" if elsewhere.get("work_on") else "sem o dia do trabalho"
+        return _result(_clip(f"O trabalho de {_day(d['work_date'], ref)} da agenda de {elsewhere['source']} já tem lançamento ({_brl(elsewhere['amount_cents'])}, "
+                             f"{state_label}, {where}). Com os dias diferentes, o painel não consegue perguntar se é o mesmo trabalho; por isso não criei outro. "
+                             "Mesmo trabalho: corrija o dia em Registros. Outro trabalho: use “Registrar freelance”."),
                        intent="register_duplicate")
     cents = _parse_number(d["amount"])
     if intent == "received":
@@ -1846,8 +1848,11 @@ def _evaluate(d, msg):
             # lançamento contaria o mesmo dinheiro em dobro. Com o dia do trabalho, a pergunta "É o mesmo trabalho?" decide (acima).
             where = "agendado" if twin.get("status") == "scheduled" else "lançado como a receber"
             details = [twin["source"], _brl(twin["amount_cents"])] + (["pagamento em " + _day(twin["due_on"], ref)] if twin.get("due_on") else [])
-            return _result(_clip(f"Esse lançamento já está {where}: {' · '.join(details)}. Não criei outro, para não contar em dobro. Quando o dinheiro entrar, "
-                                 f"escreva “recebi {_brl(twin['amount_cents'])} de {twin['source']}”. Para mudar valor ou data, edite o lançamento na lista."),
+            return _result(_clip(f"Esse lançamento já está {where}: {' · '.join(details)}. Sem o dia do trabalho, o painel não consegue perguntar se é o "
+                                 f"mesmo trabalho; por isso não criei outro. Mesmo: quando o dinheiro entrar, escreva “recebi {_brl(twin['amount_cents'])} de "
+                                 f"{twin['source']}”. "
+                                 + ("Outro trabalho: diga o dia dele, como “… do trabalho de 20/12”." if category == "freelance" else
+                                    "Outro valor: use “Incluir salário” ou “Incluir projeto” no botão ＋.")),
                            intent="register_duplicate")
     if d.get("work_date") and d.get("date") and d["date"] < d["work_date"]:
         notes.append(f"Atenção: o pagamento ({_day(d['date'], ref)}) ficou antes do dia do trabalho ({_day(d['work_date'], ref)}). Se estiver trocado, toque em Editar.")
