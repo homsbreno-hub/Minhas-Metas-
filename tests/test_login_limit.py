@@ -80,8 +80,13 @@ class LoginCase(unittest.TestCase):
         return inner
 
     def attempts(self):
+        """Contagens por endereço ou aparelho; a soma de todos os endereços fica em global_attempts()."""
         with closing(sqlite3.connect(self.auth.path)) as db:
-            return db.execute('SELECT count,expires FROM attempts ORDER BY expires').fetchall()
+            return db.execute('SELECT count,expires FROM attempts WHERE bucket<>? ORDER BY expires', (cloud_app.GLOBAL_BUCKET,)).fetchall()
+
+    def global_attempts(self):
+        with closing(sqlite3.connect(self.auth.path)) as db:
+            return db.execute('SELECT count,expires FROM attempts WHERE bucket=?', (cloud_app.GLOBAL_BUCKET,)).fetchall()
 
     def sessions(self):
         with closing(sqlite3.connect(self.auth.path)) as db:
@@ -335,7 +340,8 @@ class HttpLoginCase(LoginCase):
             env['REMOTE_ADDR'] = remote
 
         def start(status, response_headers):
-            result.update(status=int(status.split()[0]), headers=dict(response_headers))
+            result.update(status=int(status.split()[0]), headers=dict(response_headers),
+                          cookies=[value for key, value in response_headers if key == 'Set-Cookie'])
         result['body'] = json.loads(b''.join(self.app(env, start)))
         return result
 
@@ -365,42 +371,340 @@ class HttpMessagesTest(HttpLoginCase):
         self.assertTrue(self.auth.valid(cookie[SESSION_COOKIE].value))
 
 
-class ClientAddressTest(HttpLoginCase):
-    def test_address_comes_from_the_connection_and_never_from_visitor_headers(self):
-        env = {'REMOTE_ADDR': ADDRESS, 'HTTP_X_FORWARDED_FOR': '192.0.2.1, 192.0.2.2', 'HTTP_X_REAL_IP': '192.0.2.3',
-               'HTTP_FORWARDED': 'for=192.0.2.4', 'HTTP_CLIENT_IP': '192.0.2.5'}
-        self.assertEqual(cloud_app.client_address(env), ADDRESS)
-        self.assertEqual(cloud_app.client_address({'HTTP_X_FORWARDED_FOR': '192.0.2.1'}), 'unknown')
-        self.assertTrue(cloud_app.client_address.__doc__ and 'REMOTE_ADDR' in cloud_app.client_address.__doc__)
+BALANCER = '10.0.0.5'  # endereço interno do balanceador, como o REMOTE_ADDR que a hospedagem entrega
+OWNER_REAL = '198.51.100.50'
+DEVICE_COOKIE = cloud_app.DEVICE_COOKIE
 
-    def test_changing_a_forwarded_header_does_not_escape_the_limit(self):
+
+def behind(real, forwarded=None):
+    """Cabeçalhos de uma requisição que passou pelo balanceador: ele põe o endereço real em X-Real-IP e o acrescenta
+    ao fim de X-Forwarded-For (depois do que o visitante tiver escrito ali)."""
+    chain = real if forwarded is None else forwarded + ', ' + real
+    return {'HTTP_X_REAL_IP': real, 'HTTP_X_FORWARDED_FOR': chain}
+
+
+def cookie_value(response, name):
+    for header in response['cookies']:
+        jar = SimpleCookie()
+        jar.load(header)
+        if name in jar:
+            return jar[name].value, header
+    return None, None
+
+
+class ClientAddressTest(unittest.TestCase):
+    """client_address: de onde sai o endereço que conta as tentativas."""
+
+    def address(self, trust=True, remote=BALANCER, **headers):
+        return cloud_app.client_address({'REMOTE_ADDR': remote, **headers}, trust)
+
+    def test_without_trusted_proxy_the_address_is_the_connection_and_headers_are_ignored(self):
+        forged = {'HTTP_X_FORWARDED_FOR': '192.0.2.1, 192.0.2.2', 'HTTP_X_REAL_IP': '192.0.2.3', 'HTTP_FORWARDED': 'for=192.0.2.4', 'HTTP_CLIENT_IP': '192.0.2.5'}
+        self.assertEqual(self.address(False, ADDRESS, **forged), ADDRESS)
+        self.assertEqual(self.address(False, BALANCER, **forged), BALANCER)  # modo local: nem o endereço interno liga o cabeçalho
+        self.assertEqual(self.address(False, '127.0.0.1', **forged), '127.0.0.1')
+        self.assertEqual(cloud_app.client_address({'HTTP_X_FORWARDED_FOR': '192.0.2.1'}, True), 'unknown')
+
+    def test_public_connection_never_trusts_headers(self):
+        """Quem chega direto, sem passar pelo balanceador, não escolhe o próprio endereço."""
+        self.assertEqual(self.address(remote=ADDRESS, **behind('192.0.2.3')), ADDRESS)
+
+    def test_behind_the_balancer_the_real_ip_is_used(self):
+        self.assertEqual(self.address(**behind(ADDRESS)), ADDRESS)
+        self.assertEqual(self.address(HTTP_X_REAL_IP=ADDRESS), ADDRESS)  # sem X-Forwarded-For
+        self.assertEqual(self.address(HTTP_X_FORWARDED_FOR=ADDRESS), ADDRESS)  # sem X-Real-IP
+        self.assertEqual(self.address(HTTP_X_REAL_IP=' %s ' % ADDRESS, HTTP_X_FORWARDED_FOR='%s ,  %s' % (OTHER_ADDRESS, ADDRESS)), ADDRESS)
+        for internal in ('127.0.0.1', '172.20.1.2', '192.168.0.9', '::1', 'fd00::5'):
+            self.assertEqual(self.address(remote=internal, **behind(ADDRESS)), ADDRESS, internal)
+        # Rede de operadora (CGNAT, Tailscale) não é o balanceador da hospedagem: quem vem dela escolheria o próprio endereço.
+        self.assertEqual(self.address(remote='100.64.3.4', **behind(ADDRESS)), '100.64.3.4')
+
+    def test_visitor_text_before_the_balancer_entry_is_ignored(self):
+        self.assertEqual(self.address(**behind(ADDRESS, forwarded='192.0.2.1, lixo, 192.0.2.2')), ADDRESS)
+        # Saltos internos depois do balanceador são pulados; o primeiro de fora da hospedagem, da direita para a esquerda, vale.
+        self.assertEqual(self.address(HTTP_X_REAL_IP=ADDRESS, HTTP_X_FORWARDED_FOR='192.0.2.9, %s, 10.1.2.3, 172.16.0.1' % ADDRESS), ADDRESS)
+
+    def test_missing_malformed_or_contradictory_headers_share_one_count(self):
+        untrusted = cloud_app.UNTRUSTED_FORWARD
+        cases = [
+            {},  # o balanceador não mandou nada
+            {'HTTP_X_REAL_IP': ''},
+            {'HTTP_X_REAL_IP': 'lixo'},
+            {'HTTP_X_REAL_IP': '%s, %s' % (ADDRESS, OTHER_ADDRESS)},  # dois cabeçalhos juntados
+            {'HTTP_X_REAL_IP': '198.51.100.7 203.0.113.20'},
+            {'HTTP_X_REAL_IP': '198.51.100.7:4433'},
+            {'HTTP_X_REAL_IP': 'fe80::1%eth0'},
+            {'HTTP_X_REAL_IP': '1' * 400},
+            {'HTTP_X_REAL_IP': '198.051.100.7'},
+            {'HTTP_X_REAL_IP': ADDRESS, 'HTTP_X_FORWARDED_FOR': OTHER_ADDRESS},  # os dois discordam
+            {'HTTP_X_REAL_IP': ADDRESS, 'HTTP_X_FORWARDED_FOR': ADDRESS + ', lixo'},  # salto confiável malformado
+            {'HTTP_X_REAL_IP': ADDRESS, 'HTTP_X_FORWARDED_FOR': ''},
+            {'HTTP_X_FORWARDED_FOR': 'lixo'},
+            {'HTTP_X_FORWARDED_FOR': ', '.join(['192.0.2.1'] * 400)},
+            {'HTTP_X_REAL_IP': 'lixo', 'HTTP_X_FORWARDED_FOR': ADDRESS},  # X-Real-IP estragado não é trocado pelo outro
+        ]
+        for headers in cases:
+            self.assertEqual(self.address(**headers), untrusted, headers)
+
+    def test_ipv6_counts_by_its_64_network_and_mapped_ipv4_as_ipv4(self):
+        first, second = '2001:db8:1:2::10', '2001:db8:1:2:ffff::99'
+        self.assertEqual(self.address(**behind(first)), '2001:db8:1:2::/64')
+        self.assertEqual(self.address(**behind(second)), '2001:db8:1:2::/64')
+        self.assertEqual(self.address(**behind('[2001:db8:1:3::1]')), '2001:db8:1:3::/64')
+        self.assertEqual(self.address(HTTP_X_REAL_IP=first, HTTP_X_FORWARDED_FOR=second), '2001:db8:1:2::/64')
+        self.assertEqual(self.address(**behind('::ffff:198.51.100.7')), ADDRESS)
+        self.assertEqual(self.address(False, remote=first), '2001:db8:1:2::/64')
+
+    def test_diagnosis_reports_states_without_other_peoples_addresses(self):
+        report = cloud_app.address_report({'REMOTE_ADDR': BALANCER, **behind(OWNER_REAL, forwarded='192.0.2.1')}, True)
+        self.assertEqual(report, {'conexao': 'interna (balanceador)', 'confia_no_proxy': True, 'x_real_ip': 'valido', 'x_forwarded_for': 'valido',
+                                  'saltos_x_forwarded_for': 2, 'endereco_da_contagem': OWNER_REAL})
+        local = cloud_app.address_report({'REMOTE_ADDR': '127.0.0.1', 'HTTP_X_REAL_IP': 'lixo'}, False)
+        self.assertEqual((local['confia_no_proxy'], local['x_real_ip'], local['x_forwarded_for'], local['endereco_da_contagem']),
+                         (False, 'malformado', 'ausente', '127.0.0.1'))
+        empty = cloud_app.address_report({'REMOTE_ADDR': BALANCER, 'HTTP_X_REAL_IP': OWNER_REAL, 'HTTP_X_FORWARDED_FOR': ' , '}, True)
+        self.assertEqual((empty['x_forwarded_for'], empty['saltos_x_forwarded_for'], empty['endereco_da_contagem']),
+                         ('malformado', 0, cloud_app.UNTRUSTED_FORWARD))
+
+
+class BehindBalancerTest(HttpLoginCase):
+    """Na hospedagem: REMOTE_ADDR é o balanceador, igual para todos os visitantes."""
+
+    def enter_from(self, password, real, forwarded=None, **extra):
+        return self.enter(password, BALANCER, **behind(real, forwarded), **extra)
+
+    def test_wrong_passwords_from_other_visitors_do_not_block_the_owner(self):
+        for visitor in ('203.0.113.1', '203.0.113.2', '2001:db8:9::1'):
+            for _ in range(6):
+                self.assertIn(self.enter_from(WRONG, visitor)['body']['error'], (WRONG_MESSAGE, BLOCKED_MESSAGE))
+        entered = self.enter_from(PASSWORD, OWNER_REAL)
+        self.assertEqual((entered['status'], entered['body']), (200, {'ok': True}))
+
+    def test_five_errors_from_one_real_address_block_only_that_address(self):
+        for _ in range(5):
+            self.assertEqual(self.enter_from(WRONG, OTHER_ADDRESS)['body'], {'error': WRONG_MESSAGE})
+        self.assertEqual(self.enter_from(PASSWORD, OTHER_ADDRESS)['body'], {'error': BLOCKED_MESSAGE})
+        self.assertEqual(self.enter_from(PASSWORD, OWNER_REAL)['status'], 200)
+        self.assertEqual(self.global_attempts()[0][0], 5)
+
+    def test_forged_x_real_ip_that_changes_every_time_falls_in_one_shared_count(self):
+        """O visitante escreve X-Real-IP; se o balanceador não o substituísse, X-Forwarded-For (acrescentado por ele) discorda."""
         for index in range(5):
-            self.assertEqual(self.enter(WRONG, HTTP_X_FORWARDED_FOR='192.0.2.%d' % index)['body'], {'error': WRONG_MESSAGE})
-        self.assertEqual(self.enter(PASSWORD, HTTP_X_FORWARDED_FOR='192.0.2.99')['body'], {'error': BLOCKED_MESSAGE})
+            forged = {'HTTP_X_REAL_IP': '192.0.2.%d' % index, 'HTTP_X_FORWARDED_FOR': '192.0.2.%d, %s' % (index, OTHER_ADDRESS)}
+            self.assertEqual(self.enter(WRONG, BALANCER, **forged)['body'], {'error': WRONG_MESSAGE})
+        forged = {'HTTP_X_REAL_IP': '192.0.2.99', 'HTTP_X_FORWARDED_FOR': '192.0.2.99, ' + OTHER_ADDRESS}
+        self.assertEqual(self.enter(PASSWORD, BALANCER, **forged)['body'], {'error': BLOCKED_MESSAGE})
+        self.assertEqual(self.enter_from(PASSWORD, OWNER_REAL)['status'], 200)
 
-    def test_forging_the_owner_address_in_a_header_does_not_block_the_owner(self):
+    def test_forging_the_owner_address_before_the_balancer_entry_does_not_block_the_owner(self):
         for _ in range(6):
-            self.enter(WRONG, HTTP_X_FORWARDED_FOR=OTHER_ADDRESS, HTTP_X_REAL_IP=OTHER_ADDRESS)
-        self.assertEqual(self.enter(PASSWORD, OTHER_ADDRESS)['status'], 200)
+            self.enter_from(WRONG, OTHER_ADDRESS, forwarded=OWNER_REAL)
+        self.assertEqual(self.enter_from(PASSWORD, OWNER_REAL)['status'], 200)
+
+    def test_changing_the_forwarded_list_does_not_escape_the_limit(self):
+        for index in range(5):
+            self.assertEqual(self.enter_from(WRONG, OTHER_ADDRESS, forwarded='192.0.2.%d' % index)['body'], {'error': WRONG_MESSAGE})
+        self.assertEqual(self.enter_from(PASSWORD, OTHER_ADDRESS, forwarded='192.0.2.99')['body'], {'error': BLOCKED_MESSAGE})
+
+    def test_many_real_addresses_reach_the_global_limit_but_not_the_owner_device(self):
+        first = self.enter_from(PASSWORD, OWNER_REAL)
+        device, header = cookie_value(first, DEVICE_COOKIE)
+        self.assertTrue(device)
+        self.assertIn('HttpOnly', header)
+        self.assertIn('Secure', header)
+        self.assertIn('SameSite=Strict', header)
+        self.assertIn('Max-Age=%d' % cloud_app.DEVICE_SECONDS, header)
+        for index in range(cloud_app.LOGIN_GLOBAL_ATTEMPTS):
+            self.assertEqual(self.enter_from(WRONG, '203.0.113.%d' % index)['body'], {'error': WRONG_MESSAGE})
+        self.assertEqual(self.global_attempts()[0][0], cloud_app.LOGIN_GLOBAL_ATTEMPTS)
+        # Um endereço novo, sem aparelho conhecido, encontra o limite global; o aparelho do dono entra.
+        self.assertEqual(self.enter_from(PASSWORD, '203.0.113.200')['body'], {'error': BLOCKED_MESSAGE})
+        hashed = len(self.hashed)
+        self.assertEqual(self.enter_from(PASSWORD, '203.0.113.201', HTTP_COOKIE='%s=%s' % (DEVICE_COOKIE, device))['status'], 200)
+        self.assertEqual(len(self.hashed), hashed + 1)
+        # Um cookie inventado não é aparelho conhecido.
+        self.assertEqual(self.enter_from(PASSWORD, OWNER_REAL, HTTP_COOKIE='%s=inventado-1234567890' % DEVICE_COOKIE)['body'], {'error': BLOCKED_MESSAGE})
+
+    def test_known_device_has_its_own_count_of_five(self):
+        device, _ = cookie_value(self.enter_from(PASSWORD, OWNER_REAL), DEVICE_COOKIE)
+        with_device = {'HTTP_COOKIE': '%s=%s' % (DEVICE_COOKIE, device)}
+        for _ in range(5):  # o endereço do dono bloqueado por outra pessoa não atinge o aparelho
+            self.enter_from(WRONG, OWNER_REAL)
+        self.assertEqual(self.enter_from(PASSWORD, OWNER_REAL)['body'], {'error': BLOCKED_MESSAGE})
+        renewed = self.enter_from(PASSWORD, OWNER_REAL, **with_device)
+        self.assertEqual(renewed['status'], 200)
+        self.assertEqual(cookie_value(renewed, DEVICE_COOKIE)[0], device, 'o aparelho conhecido mantém o cookie e renova o prazo')
+        for _ in range(5):
+            self.assertEqual(self.enter_from(WRONG, '203.0.113.77', **with_device)['body'], {'error': WRONG_MESSAGE})
+        self.assertEqual(self.enter_from(PASSWORD, '203.0.113.78', **with_device)['body'], {'error': BLOCKED_MESSAGE})
+        self.assertEqual(self.global_attempts()[0][0], 5, 'as falhas do aparelho conhecido não entram na soma global')
+
+    def test_device_that_expires_while_the_password_is_checked_gets_a_new_cookie(self):
+        device, _ = cookie_value(self.enter_from(PASSWORD, OWNER_REAL), DEVICE_COOKIE)
+
+        def expire(checking):
+            with closing(sqlite3.connect(self.auth.path)) as db, db:
+                db.execute('UPDATE devices SET expires=1')
+        self.during_hash = expire
+        renewed = self.enter_from(PASSWORD, OWNER_REAL, HTTP_COOKIE='%s=%s' % (DEVICE_COOKIE, device))
+        self.during_hash = None
+        fresh, _ = cookie_value(renewed, DEVICE_COOKIE)
+        self.assertEqual(renewed['status'], 200)
+        self.assertNotEqual(fresh, device)
+        with closing(sqlite3.connect(self.auth.path)) as db:
+            self.assertEqual(db.execute('SELECT digest FROM devices').fetchall(), [(hashlib.sha256(fresh.encode()).hexdigest(),)])
+
+    def test_login_still_sends_the_session_cookie_last(self):
+        entered = self.enter_from(PASSWORD, OWNER_REAL)
+        self.assertEqual(len(entered['cookies']), 2)
+        self.assertTrue(entered['cookies'][-1].startswith(SESSION_COOKIE + '='))
+        self.assertTrue(self.auth.valid(cookie_value(entered, SESSION_COOKIE)[0]))
+
+    def occupy(self, real, count=5, started=0.0):
+        with closing(sqlite3.connect(self.auth.path)) as db, db:
+            bucket = hashlib.sha256((SALT.hex() + real).encode()).hexdigest()
+            for index in range(count):
+                db.execute('INSERT INTO checking VALUES(?,?,?)', ('vaga-%s-%d' % (real, index), bucket, started))
+
+    def test_simultaneous_check_slots_are_per_real_address(self):
+        with patch.object(cloud_app.time, 'time', return_value=1.0):
+            self.occupy(OTHER_ADDRESS)
+            self.assertEqual(self.enter_from(PASSWORD, OTHER_ADDRESS)['body'], {'error': BUSY_MESSAGE})
+            self.assertEqual(self.enter_from(PASSWORD, OWNER_REAL)['status'], 200)
+
+    def test_global_cap_of_simultaneous_checks_spares_the_known_device(self):
+        device, _ = cookie_value(self.enter_from(PASSWORD, OWNER_REAL), DEVICE_COOKIE)
+        with patch.object(cloud_app.time, 'time', return_value=1.0):
+            for index in range(cloud_app.LOGIN_GLOBAL_CHECKS):
+                self.occupy('203.0.113.%d' % index, count=1)
+            self.assertEqual(self.enter_from(PASSWORD, '203.0.113.150')['body'], {'error': BUSY_MESSAGE})
+            self.assertEqual(self.enter_from(PASSWORD, OWNER_REAL, HTTP_COOKIE='%s=%s' % (DEVICE_COOKIE, device))['status'], 200)
+
+    def test_owner_reads_the_address_diagnosis_and_visitors_do_not(self):
+        session, _ = cookie_value(self.enter_from(PASSWORD, OWNER_REAL), SESSION_COOKIE)
+        result = {}
+
+        def get(cookie):
+            env = {'PATH_INFO': '/api/acesso/endereco', 'REQUEST_METHOD': 'GET', 'HTTP_HOST': 'example.test', 'wsgi.url_scheme': 'https',
+                   'HTTP_COOKIE': cookie, 'REMOTE_ADDR': BALANCER, **behind(OWNER_REAL)}
+            body = b''.join(self.app(env, lambda status, headers: result.update(status=int(status.split()[0]))))
+            return result['status'], json.loads(body)
+        status, report = get('%s=%s' % (SESSION_COOKIE, session))
+        self.assertEqual((status, report['endereco_da_contagem'], report['confia_no_proxy']), (200, OWNER_REAL, True))
+        self.assertEqual(get('')[0], 401)
+
+
+class LocalModeTest(HttpLoginCase):
+    """Fora da hospedagem nada muda: REMOTE_ADDR, mesmo que alguém escreva os cabeçalhos."""
+
+    def test_insecure_local_server_ignores_proxy_headers(self):
+        app = CloudApplication(self.folder, 'http://127.0.0.1:8123', allow_insecure_local=True)
+        self.assertFalse(app.trust_proxy)
+        self.app, self.auth = app, app.auth
+        for index in range(5):
+            env = {'HTTP_HOST': '127.0.0.1:8123', 'HTTP_ORIGIN': 'http://127.0.0.1:8123', 'wsgi.url_scheme': 'http', **behind('192.0.2.%d' % index)}
+            self.assertEqual(self.enter(WRONG, '127.0.0.1', **env)['body'], {'error': WRONG_MESSAGE})
+        env = {'HTTP_HOST': '127.0.0.1:8123', 'HTTP_ORIGIN': 'http://127.0.0.1:8123', 'wsgi.url_scheme': 'http', **behind('192.0.2.99')}
+        self.assertEqual(self.enter(PASSWORD, '127.0.0.1', **env)['body'], {'error': BLOCKED_MESSAGE})
+
+    def test_deployment_setting_turns_the_headers_off_and_other_values_fall_back_to_off(self):
+        (self.folder / 'deployment.json').write_text(json.dumps({'origin': 'https://example.test', 'trust_proxy_headers': False}))
+        app = CloudApplication(self.folder, 'https://example.test')
+        self.assertFalse(app.trust_proxy)
+        (self.folder / 'deployment.json').write_text(json.dumps({'origin': 'https://example.test'}))
+        self.assertTrue(CloudApplication(self.folder, 'https://example.test').trust_proxy)
+        # Um "false" entre aspas (ou qualquer outro valor) não derruba o site: desliga os cabeçalhos e avisa no log de erros.
+        for value in ('false', 'sim', None, 0, 1):
+            (self.folder / 'deployment.json').write_text(json.dumps({'origin': 'https://example.test', 'trust_proxy_headers': value}))
+            with patch('sys.stderr', new_callable=io.StringIO) as log:
+                self.assertFalse(CloudApplication(self.folder, 'https://example.test').trust_proxy, value)
+            self.assertIn('trust_proxy_headers', log.getvalue())
+
+    def test_with_headers_turned_off_the_balancer_is_one_shared_address(self):
+        (self.folder / 'deployment.json').write_text(json.dumps({'origin': 'https://example.test', 'trust_proxy_headers': False}))
+        self.app = CloudApplication(self.folder, 'https://example.test')
+        self.auth = self.app.auth
+        for index in range(5):
+            self.enter(WRONG, BALANCER, **behind('203.0.113.%d' % index))
+        self.assertEqual(self.enter(PASSWORD, BALANCER, **behind(OWNER_REAL))['body'], {'error': BLOCKED_MESSAGE})
 
     def test_login_route_takes_the_address_only_from_client_address(self):
         seen = []
 
-        def fixed(environ):
-            seen.append(environ.get('REMOTE_ADDR'))
+        def fixed(environ, trust_proxy=False):
+            seen.append((environ.get('REMOTE_ADDR'), trust_proxy))
             return 'endereco-ficticio'
         with patch.object(cloud_app, 'client_address', fixed):
             for index in range(5):
                 self.enter(WRONG, '198.51.100.%d' % index)
             blocked = self.enter(PASSWORD, '198.51.100.200')
         self.assertEqual(blocked['body'], {'error': BLOCKED_MESSAGE})
-        self.assertEqual(len(seen), 6)
+        self.assertEqual(seen, [('198.51.100.%d' % index, True) for index in range(5)] + [('198.51.100.200', True)])
         self.assertEqual(self.enter(PASSWORD, '198.51.100.200')['status'], 200)
 
     def test_request_without_address_still_counts_in_a_shared_bucket(self):
         for _ in range(5):
             self.enter(WRONG, None)
         self.assertEqual(self.enter(PASSWORD, None)['body'], {'error': BLOCKED_MESSAGE})
+
+
+class LogoutTest(HttpLoginCase):
+    def post_exit(self, cookie, **headers):
+        result = {}
+        env = {'PATH_INFO': '/sair', 'REQUEST_METHOD': 'POST', 'HTTP_HOST': 'example.test', 'wsgi.url_scheme': 'https', 'HTTP_COOKIE': cookie,
+               'wsgi.input': io.BytesIO(b'{}'), 'CONTENT_LENGTH': '2', 'HTTP_ORIGIN': 'https://example.test', 'CONTENT_TYPE': 'application/json',
+               'HTTP_X_META_REQUEST': '1', 'REMOTE_ADDR': ADDRESS, **headers}
+
+        def start(status, response_headers):
+            result.update(status=int(status.split()[0]), cookies=[value for key, value in response_headers if key == 'Set-Cookie'])
+        result['body'] = json.loads(b''.join(self.app(env, start)))
+        return result
+
+    def session(self):
+        return cookie_value(self.enter(PASSWORD), SESSION_COOKIE)[0]
+
+    def test_exit_with_a_valid_session_ends_it(self):
+        token = self.session()
+        result = self.post_exit('%s=%s' % (SESSION_COOKIE, token))
+        self.assertEqual((result['status'], result['body']), (200, {'ok': True}))
+        self.assertEqual(result['cookies'], ['%s=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0' % SESSION_COOKIE])
+        self.assertFalse(self.auth.valid(token))
+
+    def test_exit_forgets_the_device(self):
+        entered = self.enter(PASSWORD)
+        token, device = cookie_value(entered, SESSION_COOKIE)[0], cookie_value(entered, DEVICE_COOKIE)[0]
+        for expired in (False, True):
+            if expired:
+                entered = self.enter(PASSWORD)
+                token, device = cookie_value(entered, SESSION_COOKIE)[0], cookie_value(entered, DEVICE_COOKIE)[0]
+                with closing(sqlite3.connect(self.auth.path)) as db, db:
+                    db.execute('UPDATE sessions SET expires=0')
+            result = self.post_exit('%s=%s; %s=%s' % (SESSION_COOKIE, token, DEVICE_COOKIE, device))
+            self.assertEqual(result['status'], 200)
+            self.assertEqual(result['cookies'], ['%s=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0' % DEVICE_COOKIE,
+                                                 '%s=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0' % SESSION_COOKIE])
+            with closing(sqlite3.connect(self.auth.path)) as db:
+                self.assertEqual(db.execute('SELECT COUNT(*) FROM devices').fetchone()[0], 0)
+
+    def test_exit_with_an_expired_session_succeeds_and_points_to_the_password(self):
+        token = self.session()
+        with closing(sqlite3.connect(self.auth.path)) as db, db:
+            db.execute('UPDATE sessions SET expires=0')
+        self.assertFalse(self.auth.valid(token))
+        for cookie in ('%s=%s' % (SESSION_COOKIE, token), '%s=inexistente' % SESSION_COOKIE, ''):
+            result = self.post_exit(cookie)
+            self.assertEqual((result['status'], result['body']), (200, {'ok': True, 'next': '/entrar'}), cookie)
+            self.assertEqual(result['cookies'], ['%s=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0' % SESSION_COOKIE])
+        self.assertEqual(self.sessions(), 0)
+
+    def test_exit_from_another_site_is_still_refused(self):
+        for headers in ({'HTTP_ORIGIN': 'https://outro.test'}, {'HTTP_X_META_REQUEST': ''}, {'CONTENT_TYPE': 'text/plain'}):
+            result = self.post_exit('', **headers)
+            self.assertEqual((result['status'], result['cookies']), (403, []), headers)
+
+    def test_other_posts_without_session_are_still_refused(self):
+        result = self.post_exit('', PATH_INFO='/api/command')
+        self.assertEqual((result['status'], result['body']), (401, {'error': 'Entre no seu painel para alterar registros.'}))
 
 
 if __name__ == '__main__':

@@ -1,0 +1,122 @@
+/* Entrar e sair do painel no navegador, com o cloud_app.py de verdade (issue #11).
+ * Uso, a partir da raiz do repositório (mesmo Playwright de tests/browser/landing.cjs):
+ *   NODE_PATH="$HOME/Library/Caches/metas-browser/node_modules" node tests/browser/login-saida.cjs
+ * Base, senha e pasta temporárias e fictícias; o servidor escuta só em 127.0.0.1. Nenhum dado real.
+ * Em WebKit e Chrome, celular (390 px, "Sair" em "Empresas e ajustes") e computador (1440 px, "Sair" no cabeçalho):
+ * - com a sessão válida, "Sair" encerra a sessão e leva à apresentação, como antes;
+ * - com a sessão já vencida no servidor, "Sair" leva à tela de senha, limpa o cookie e não mostra "Não foi possível sair";
+ * - depois de sair, a senha correta entra de novo.
+ */
+const {webkit,chromium}=require('playwright');
+const {spawn,execFileSync}=require('node:child_process');
+const path=require('node:path'),readline=require('node:readline');
+const assert=require('node:assert/strict');
+const root=path.resolve(__dirname,'../..');
+const PASSWORD='senha-apenas-ficticia-123';
+
+const SERVER=`
+import copy,hashlib,json,sys,tempfile
+from pathlib import Path
+from socketserver import ThreadingMixIn
+from wsgiref.simple_server import make_server,WSGIRequestHandler,WSGIServer
+sys.path.insert(0,${JSON.stringify(root)})
+from domain import Store
+from cloud_app import CloudApplication
+class Quiet(WSGIRequestHandler):
+    def log_message(self,*args):pass
+# O painel pede uns vinte arquivos de uma vez: um servidor de uma linha só, com fila de 5, recusa conexões no Chrome.
+class Threaded(ThreadingMixIn,WSGIServer):
+    daemon_threads=True
+    request_queue_size=64
+config=json.loads(Path(${JSON.stringify(path.join(root,'config.example.json'))}).read_text());config.update(owner='Pessoa fictícia',seed=[],schedule=[])
+folder=Path(tempfile.mkdtemp(prefix='metas-saida-'))
+Store(folder,copy.deepcopy(config));(folder/'config.json').write_text(json.dumps(config))
+salt=bytes(range(16));password=${JSON.stringify(PASSWORD)}
+(folder/'owner-auth.json').write_text(json.dumps({'salt':salt.hex(),'iterations':600000,'password_hash':hashlib.pbkdf2_hmac('sha256',password.encode(),salt,600000).hex()}))
+holder={}
+# O WebKit não guarda cookie Secure (nem com o prefixo __Host-) em http://127.0.0.1. Só neste teste, o nome e o Secure
+# são trocados na ida e na volta; os atributos verdadeiros do cookie são conferidos em tests/test_login_limit.py.
+def plain_cookies(env,start):
+    env=dict(env);env['HTTP_COOKIE']=env.get('HTTP_COOKIE','').replace('metas-local-','__Host-metas-')
+    def adapted(status,headers,*rest):
+        return start(status,[(k,v.replace('__Host-metas-','metas-local-').replace('; Secure','')) if k=='Set-Cookie' else (k,v) for k,v in headers],*rest)
+    return holder['app'](env,adapted)
+server=make_server('127.0.0.1',0,plain_cookies,server_class=Threaded,handler_class=Quiet)
+holder['app']=CloudApplication(folder,f'http://127.0.0.1:{server.server_port}',allow_insecure_local=True)
+print(json.dumps({'port':server.server_port,'folder':str(folder)}),flush=True)
+server.serve_forever()
+`;
+
+function startServer(){
+ const child=spawn('python3',['-c',SERVER],{cwd:root,stdio:['ignore','pipe','inherit']});
+ return new Promise((resolve,reject)=>{
+  child.once('exit',code=>reject(Error('servidor local terminou: '+code)));
+  readline.createInterface({input:child.stdout}).once('line',line=>resolve({child,...JSON.parse(line)}));
+ });
+}
+// Vence todas as sessões no banco de acesso, como se as 12 horas tivessem passado.
+const expireSessions=folder=>execFileSync('python3',['-c','import sqlite3,sys\nwith sqlite3.connect(sys.argv[1]) as db:db.execute("UPDATE sessions SET expires=0")',path.join(folder,'access.sqlite3')]);
+
+const cases=[['webkit',390,844],['webkit',1440,900],['chromium',390,844],['chromium',1440,900]];
+
+(async()=>{
+ const {child,port,folder}=await startServer();
+ const origin=`http://127.0.0.1:${port}`,results=[];
+ try{
+  for(const [engine,width,height] of cases){
+   const mobile=width<1024,label=`${engine} ${width}`;
+   const browser=await (engine==='webkit'?webkit:chromium).launch(engine==='webkit'?{}:{channel:'chrome'});
+   try{
+    const context=await browser.newContext({viewport:{width,height},isMobile:mobile,hasTouch:mobile,reducedMotion:'reduce',locale:'pt-BR'});
+    const page=await context.newPage(),errors=[];
+    page.on('pageerror',error=>errors.push(error.message));
+    // No Chrome, o corpo da resposta de POST /entrar (e de /sair) é abandonado quando a página já navega: esperado, como em landing.cjs.
+    page.on('requestfailed',request=>{const text=request.method()+' '+request.url()+' '+(request.failure()?.errorText||'');if(!/^POST \S+\/(entrar|sair) net::ERR_ABORTED$/.test(text))errors.push('falhou: '+text);});
+    const toasts=[];
+    await page.exposeFunction('__saidaToast',text=>toasts.push(text));
+    const session=async()=>(await context.cookies(origin)).find(cookie=>cookie.name==='metas-local-session');
+    const enter=async()=>{
+     await page.goto(origin+'/entrar');
+     await page.locator('#owner-password').fill(PASSWORD);
+     await page.locator('.login-submit').click();
+     await page.waitForURL(origin+'/');
+     await page.waitForSelector('body.cloud-owner',{state:'attached'});
+     assert(await session(),`${label}: a entrada deveria criar a sessão`);
+     // Registra qualquer aviso que aparecer (o texto de "Não foi possível sair" vem por toast).
+     await page.evaluate(()=>{const original=window.toast;window.toast=(text,error)=>{window.__saidaToast(String(text));return original(text,error);};});
+    };
+    const exit=async()=>{
+     if(mobile&&await page.locator('.view-nav [data-open-view="settings"]').isVisible())await page.locator('.view-nav [data-open-view="settings"]').click();
+     const button=mobile?page.locator('#mobile-account button:not([id])',{hasText:'Sair'}):page.locator('.top-actions>button:not([id])',{hasText:'Sair'});
+     await button.click();
+     await page.locator('#mobile-confirm-dialog .mobile-confirm-yes').click();
+    };
+
+    // 1. Sessão válida: sai e vai para a apresentação.
+    await enter();
+    await exit();
+    await page.waitForURL(origin+'/');
+    await page.waitForSelector('.site-header');
+    assert.equal(await session(),undefined,`${label}: o cookie da sessão deveria sair`);
+
+    // 2. Sessão vencida no servidor: sair leva à senha, sem aviso de falha.
+    await enter();
+    expireSessions(folder);
+    await exit();
+    await page.waitForURL(origin+'/entrar',{timeout:5000});
+    assert(await page.locator('#owner-password').isVisible(),`${label}: a tela de senha deveria aparecer`);
+    assert.equal(await session(),undefined,`${label}: o cookie vencido deveria ser limpo`);
+    assert.deepEqual(toasts.filter(text=>/sair/i.test(text)),[],`${label}: não deveria aparecer "Não foi possível sair"`);
+
+    // 3. A senha correta entra de novo.
+    await page.locator('#owner-password').fill(PASSWORD);
+    await page.locator('.login-submit').click();
+    await page.waitForURL(origin+'/');
+    await page.waitForSelector('body.cloud-owner',{state:'attached'});
+    assert.deepEqual(errors,[],`${label}: erros de script`);
+    results.push({engine,width,checks:['sair com sessão válida','sair com sessão vencida','entrar de novo']});
+   }finally{await browser.close();}
+  }
+  console.log(JSON.stringify({cases:results.length,results}));
+ }finally{child.kill();}
+})().catch(error=>{console.error(error);process.exitCode=1;});

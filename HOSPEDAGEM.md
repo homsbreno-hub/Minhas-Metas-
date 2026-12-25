@@ -43,12 +43,41 @@ A portabilidade está documentada; uma migração real para outro provedor ainda
 
 Cinco senhas erradas vindas do mesmo endereço bloqueiam novas tentativas desse endereço por 15 minutos, contados da quinta falha. Tentativas feitas durante o bloqueio são recusadas sem conferir a senha e não mudam o prazo; passado o prazo, a senha correta volta a funcionar e a contagem recomeça. Sessões já abertas não são afetadas. O cálculo da senha acontece fora de qualquer transação de gravação do `access.sqlite3`; a gravação do resultado é curta e confere o limite de novo, para que tentativas simultâneas não passem de cinco.
 
-O endereço vem de uma única função, `client_address` em `cloud_app.py`, que hoje devolve `REMOTE_ADDR`. Pendência a conferir na hospedagem em uso, ainda não verificada:
+Sair com a sessão já vencida também funciona: o servidor limpa o cookie e o painel vai para a tela de senha (`/entrar`), em vez de mostrar "Não foi possível sair".
 
-1. O que chega em `REMOTE_ADDR` nas requisições reais: o endereço do visitante ou o do proxy/balanceador da hospedagem. Se for o do proxy, todos os visitantes dividem a mesma contagem e cinco erros de qualquer pessoa bloqueiam a entrada do proprietário por 15 minutos, podendo ser repetidos a cada novo prazo.
-2. Nesse caso, qual cabeçalho o proxy preenche com o endereço real, se ele substitui ou apenas acrescenta ao valor enviado pelo visitante (e qual posição da lista é a confiável) e se a aplicação pode ser alcançada sem passar pelo proxy.
+### De onde vem o endereço (issue #11)
 
-Só depois dessa conferência trocar a origem do endereço, e somente em `client_address`. Não usar `X-Forwarded-For`, `X-Real-IP` ou `Forwarded` sem essa confirmação: um cabeçalho controlado pelo visitante permite escapar do limite a cada tentativa ou bloquear o endereço de outra pessoa.
+O endereço vem de uma única função, `client_address` em `cloud_app.py`. No PythonAnywhere, `REMOTE_ADDR` é o endereço interno do balanceador, igual para todos os visitantes: usado sozinho, cinco erros de qualquer pessoa bloqueavam o dono. A documentação da hospedagem ("How do I get the IP address of a visitor?", help.pythonanywhere.com, página WebAppClientIPAddresses) diz que o balanceador põe o endereço de onde recebeu a requisição em `X-Real-IP` e que, de `X-Forwarded-For`, só o último item é garantido; o resto da lista pode ter sido escrito por qualquer um.
+
+Regra aplicada:
+
+1. Os cabeçalhos só são lidos quando a conexão vem de uma rede interna (10/8, 172.16/12, 192.168/16, 127/8, 169.254/16, ::1, fc00::/7, fe80::/10; a rede de operadora 100.64/10 fica de fora de propósito), ou seja, do balanceador. Quem chega por um endereço público continua contado pelo `REMOTE_ADDR`, escreva o que escrever nos cabeçalhos.
+2. Vale `X-Real-IP`, se for um único endereço bem formado. Se `X-Forwarded-For` também veio, o último salto dele que não é da hospedagem precisa ser o mesmo endereço. Sem `X-Real-IP`, vale esse salto.
+3. Cabeçalho ausente, com lista, espaço, porta ou zona IPv6, ou os dois discordando: a tentativa vai para uma contagem única de "encaminhado sem endereço confiável". Quem forja cai sempre nela: não abre contagens novas e não atinge o dono.
+4. IPv6 conta pela rede /64, que a pessoa costuma controlar inteira.
+5. No servidor local (`allow_insecure_local`) os cabeçalhos nunca são lidos. Para desligá-los na hospedagem sem mudar código, acrescente `"trust_proxy_headers": false` em `data/deployment.json` e faça Reload: tudo volta a ser contado pelo `REMOTE_ADDR`. Qualquer valor que não seja `true` ou `false` sem aspas também desliga os cabeçalhos (o site continua no ar) e deixa um aviso no "Error log".
+
+Proteção para o caso de o cabeçalho poder ser forjado (ou de alguém usar muitos endereços de verdade):
+
+- **Limite global:** 50 senhas erradas em sequência, somadas de todos os endereços, sem 15 minutos de pausa entre elas, bloqueiam por 15 minutos as entradas sem aparelho conhecido. No máximo 10 conferências de senha ao mesmo tempo entre todos os endereços. Com o cálculo PBKDF2 de 600 mil rodadas e senha de 12 caracteres ou mais, isso mantém a adivinhação inviável mesmo trocando de endereço a cada tentativa.
+- **Aparelho conhecido:** cada entrada correta grava no navegador o cookie `__Host-metas-device` (número aleatório, `HttpOnly`, `Secure`, `SameSite=Strict`, 400 dias; no banco fica só o sha256). Ele não dá acesso a nada: só faz a contagem daquele navegador ser própria (cinco erros dele bloqueiam só ele) e o deixa fora do limite global. Assim, nem o limite global nem um endereço bloqueado por outra pessoa impedem o dono de entrar no aparelho de sempre. "Sair" esquece o aparelho (apaga o cookie e o registro): depois de sair num computador emprestado, ele não fica como conhecido. A próxima entrada correta no aparelho de sempre o torna conhecido de novo.
+- **Sessão válida:** nunca passa pela senha, então nenhum bloqueio afeta quem já está no painel.
+- Limitação: num aparelho sem o cookie (novo, com os cookies apagados ou depois de "Sair"), o limite global vale como para qualquer visitante. Quem tem muitos endereços pode mantê-lo atingido enquanto continuar tentando (50 erros a cada 15 minutos), e esse aparelho só entra 15 minutos depois de o ataque parar. Nesse caso, entre por um aparelho conhecido. Antes desta correção, cinco erros de qualquer pessoa bloqueavam o dono em todos os aparelhos.
+
+### Como conferir na hospedagem qual endereço chega
+
+Não anote endereços IP reais em arquivos do repositório, issues ou PRs: registre só "confere" ou "não confere".
+
+1. Depois do Reload, entre no painel pelo computador e abra `https://<seu domínio>/api/acesso/endereco` (só o dono vê; sem sessão, responde 401).
+2. O esperado: `"conexao": "interna (balanceador)"`, `"confia_no_proxy": true`, `"x_real_ip": "valido"`, `"x_forwarded_for": "valido"` e, em `"endereco_da_contagem"`, o endereço público da sua conexão (compare com o que o roteador ou um site de "qual é meu IP" mostra, sem copiar o número para lugar nenhum).
+3. Repita pelo celular fora do Wi-Fi (4G/5G): `"endereco_da_contagem"` muda para o endereço da rede móvel. Se aparecer `encaminhado-sem-endereco-confiavel`, os cabeçalhos não chegaram como a documentação descreve: as entradas continuam seguras (contagem única + limite global + aparelho conhecido), mas avise quem cuida do código.
+4. Teste de cabeçalho forjado, no console do navegador (F12) com o painel aberto:
+
+   ```js
+   fetch('/api/acesso/endereco',{headers:{'X-Real-IP':'192.0.2.1','X-Forwarded-For':'192.0.2.1'}}).then(r=>r.json()).then(console.log)
+   ```
+
+   O esperado é `"endereco_da_contagem"` igual ao do passo 2 (o balanceador substituiu `X-Real-IP` e acrescentou o endereço real ao fim de `X-Forwarded-For`; `"saltos_x_forwarded_for"` vira 2). Se mostrar `192.0.2.1`, o cabeçalho pode ser forjado: ponha `"trust_proxy_headers": false` em `data/deployment.json`, faça Reload e avise quem cuida do código. Se mostrar `encaminhado-sem-endereco-confiavel`, a forja foi detectada e isolada; registre como "isolado".
 
 ## Ciclo mensal pelo painel
 

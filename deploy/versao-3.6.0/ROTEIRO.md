@@ -110,6 +110,8 @@ No navegador (só o dono), sem salvar nada de teste:
 2. **Início no computador:** com a janela larga (1024 px ou mais), confira a primeira tela do Início como descrita no PR da issue #30. Recarregue a página com Ctrl+Shift+R (ou Cmd+Shift+R) se ainda aparecer o layout antigo: o navegador pode ter guardado o CSS e o JS da 3.5.0.
 3. **Celular:** o Início continua como na 3.5.0, sem rolagem para o lado e sem nada cobrindo o total e o anel.
 4. **Log de erros:** aba Web → "Error log", sem erro novo depois do Reload.
+5. **Endereço do limite de senha (issue #11), se o pacote tiver a correção:** siga "Como conferir na hospedagem qual endereço chega" em `HOSPEDAGEM.md` (computador, celular fora do Wi-Fi e o teste de cabeçalho forjado no console). Anote só "confere", "isolado" ou "não confere", nunca o número do IP. Se o cabeçalho forjado aparecer como endereço da contagem, ponha `"trust_proxy_headers": false` em `data/deployment.json`, faça Reload e avise quem cuida do código; não é preciso reverter a versão.
+6. **Sair com a sessão vencida (issue #11), se o pacote tiver a correção:** "Sair" continua levando à apresentação. A sessão vencida não dá para provocar sem esperar 12 horas; ela está coberta pelos testes (`tests/test_login_limit.py`, `tests/test_cloud_exit.cjs` e `tests/browser/login-saida.cjs`).
 
 Se algo estiver errado, reverta.
 
