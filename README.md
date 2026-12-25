@@ -96,6 +96,12 @@ NODE_PATH="$HOME/Library/Caches/metas-browser/node_modules" node scripts/landing
 NODE_PATH="$HOME/Library/Caches/metas-browser/node_modules" node tests/browser/landing.cjs
 ```
 
+Entrar e sair do painel, inclusive "Sair" com a sessão já vencida (issue #11), têm o teste `tests/browser/login-saida.cjs`, que sobe o `cloud_app.py` em 127.0.0.1 com base e senha fictícias (WebKit e Chrome, 390 e 1440 px):
+
+```sh
+NODE_PATH="$HOME/Library/Caches/metas-browser/node_modules" node tests/browser/login-saida.cjs
+```
+
 O gerador falha se o texto fotografado ou as páginas públicas tiverem nomes reais, se a landing não repetir os números da captura ou se `width`/`height` das imagens no HTML não acompanharem a captura. Abra as três imagens e confira a olho antes de publicar.
 
 A trava de nomes usa duas listas, lidas pelo gerador e por `tests/test_landing.py`: `scripts/landing_demo/termos-proibidos.txt`, no Git, só com termos que já estão no código; e `scripts/landing_demo/termos-privados.txt`, fora do Git (`.gitignore`), com valores reais do proprietário, um por linha (ou o arquivo indicado em `LANDING_PRIVATE_TERMS`). Sem o arquivo privado, o gerador avisa e o teste correspondente aparece como pulado. O balão da abertura do dia na landing repete o texto que `chat_rules.day_opening` gera para a base fictícia; `tests/test_landing.py` confere.
