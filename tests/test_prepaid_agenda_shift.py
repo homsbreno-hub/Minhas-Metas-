@@ -10,7 +10,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from cloud_app import CloudApplication, SESSION_COOKIE
-from domain import Store
+from domain import Store, money
+from same_job_answer import answer, command, legacy_fixed_shift, question
 
 CONFIG = json.loads((Path(__file__).parents[1] / 'config.example.json').read_text())
 CONFIG.update(owner='Pessoa fictícia', seed=[], schedule=[], monthly_goals={'2026-12': 50000})
@@ -40,8 +41,9 @@ class Scenario(unittest.TestCase):
 
     def book(self, key, amount='200', state='confirmed', day=WORK):
         known = {job['id'] for job in self.store.snapshot()['schedule']}
-        self.store.command({'entity': 'agenda', 'action': 'create', 'request_key': key, 'state': state, 'workplace_id': self.place,
-                            'date': day, **({'amount': amount, 'payment_date': DUE} if amount else {})})
+        # Outro trabalho com valor no mesmo local e dia: o agendamento pergunta "É o mesmo trabalho?" (issue #58); aqui é outro ("Não").
+        command(self.store, {'entity': 'agenda', 'action': 'create', 'request_key': key, 'state': state, 'workplace_id': self.place,
+                             'date': day, 'same_job': False, **({'amount': amount, 'payment_date': DUE} if amount else {})})
         return next(job['id'] for job in self.store.snapshot()['schedule'] if job['id'] not in known)
 
     def job(self, ident=None):
@@ -73,7 +75,11 @@ class Scenario(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'valor fixo'):
                 self.store.apply(self.store.proposal({**payload, 'agenda_id': agenda or self.job_id}))
             self.assertEqual(kept(), before)
-        return self.store.apply(self.store.proposal(payload))
+        # Turno só por hora (regra do dono): o botão geral também recusa o valor fixo. O turno de valor fixo que ficou aberto numa
+        # versão anterior continua podendo ser encerrado; é ele que estes cenários encerram.
+        with self.assertRaisesRegex(ValueError, 'valor fixo'):
+            self.store.apply(self.store.proposal(payload))
+        return legacy_fixed_shift(self.store, self.place, WORK, time, money(amount) if amount else 15000)  # sem valor: o do local
 
     def refused_link(self, agenda=None, amount='200', time='10:00'):
         """Turno pela agenda num local de valor fixo: recusado (issue #45), sem gravar nada."""
@@ -87,7 +93,7 @@ class Scenario(unittest.TestCase):
 
     def close(self, time='15:00', same_job=True, entry=None):
         # Issue #58: o turno do dia é o mesmo trabalho do lançamento que já existe (a resposta da pergunta "É o mesmo trabalho?").
-        return self.store.apply(self.closing(time), same_job=same_job, same_job_entry=entry)
+        return answer(self.store, self.closing(time), same_job=same_job, same_job_entry=entry)
 
     def tables(self):
         return self.store.export()['tables']
@@ -190,7 +196,7 @@ class ShiftAfterEarlyPaymentTest(Scenario):
                     self.store.apply(closing)
                 self.assertEqual(self.tables(), before)
                 self.assertEqual(self.store.snapshot()['active_shift']['status'], 'open')
-                self.store.apply(closing, same_job=same_job)
+                answer(self.store, closing, same_job=same_job)
                 rows = sorted((r['status'], r['amount_cents'], bool(r['shift_id'])) for r in self.store.snapshot()['ledger'])
                 self.assertEqual(rows, expected)
                 self.assert_totals(20000, 25000 if same_job is False else 0)
@@ -494,10 +500,10 @@ class ManualEntryForThePaidJobTest(Scenario):
                 with self.assertRaisesRegex(ValueError, r'^Já existe R\$ 200,00 da Buffet fictício para 05/12\. É o mesmo trabalho\?$'):
                     self.store.apply(proposal)
                 self.assertEqual(self.tables(), before)
-                self.assertIn('nada novo foi lançado', self.store.apply(proposal, same_job=True))
+                self.assertIn('nada novo foi lançado', answer(self.store, proposal, same_job=True))
         self.assertEqual([(r['status'], r['amount_cents']) for r in self.store.snapshot()['ledger']], [('received', 20000)])
         self.assert_totals(20000, 0)
-        self.store.apply(self.register('pending', label='Outro trabalho do dia'), same_job=False)
+        answer(self.store, self.register('pending', label='Outro trabalho do dia'), same_job=False)
         self.assertEqual(sorted((r['status'], r['amount_cents']) for r in self.store.snapshot()['ledger']), [('pending', 20000), ('received', 20000)])
         self.assert_totals(20000, 20000)
 
@@ -513,7 +519,7 @@ class ManualEntryForThePaidJobTest(Scenario):
         self.pay()
         self.start(linked=True)
         self.close()
-        self.store.apply(self.register(amounts=['80'], label='Segundo trabalho do dia'), same_job=False)  # "Não": outro trabalho
+        answer(self.store, self.register(amounts=['80'], label='Segundo trabalho do dia'), same_job=False)  # "Não": outro trabalho
         self.assertEqual(sorted((r['status'], r['amount_cents']) for r in self.store.snapshot()['ledger']), [('pending', 8000), ('received', 20000)])
         self.assert_totals(20000, 8000)
 
@@ -690,11 +696,14 @@ class TwoPaidJobsOnTheSameDayTest(Scenario):
         # trabalho, e o recebido fica como está (soma conferida: R$ 350 recebidos, nada a receber).
         self.pay_both()
         self.start(linked=False, amount='200', time='08:00')
-        with self.assertRaisesRegex(ValueError, 'É o mesmo trabalho'):
-            self.close('12:00', same_job=None)
-        with self.assertRaisesRegex(ValueError, 'É o mesmo trabalho'):
-            self.close('12:00')  # "Sim" sem dizer qual dos dois: a pergunta volta
-        self.assertIn('recebido em 04/12', self.close('12:00', entry=self.entry()['id']))
+        card = self.closing('12:00')
+        with self.assertRaisesRegex(ValueError, r'^Já existem 2 lançamentos da Buffet fictício para 05/12\. Algum deles é o mesmo trabalho\?$'):
+            self.store.apply(card)
+        asked = question(lambda: self.store.apply(card))
+        self.assertEqual(sorted(c['amount_cents'] for c in asked['candidates']), [15000, 20000])  # a pergunta mostra os dois
+        with self.assertRaisesRegex(ValueError, 'mesmo trabalho'):
+            self.store.apply(card, same_job=True, same_job_token=asked['token'])  # "Sim" sem dizer qual dos dois: a pergunta volta
+        self.assertIn('recebido em 04/12', answer(self.store, card, same_job=True, same_job_entry=self.entry()['id']))
         self.assertEqual(self.rows(), [('received', 15000, False), ('received', 20000, True)])
         self.assertEqual((self.job()['awaiting_shift'], self.job(self.other)['awaiting_shift']), (False, True))
         self.start(linked=False, amount='150', time='13:00')
@@ -777,7 +786,7 @@ class PaidAfterTheWorkDayTest(Scenario):
         self.clock.return_value = ASKED
         for kind in ('pending', 'payment'):
             with self.subTest(kind=kind):
-                self.store.apply(self.store.proposal({'kind': kind, 'source': 'Buffet fictício', 'label': 'Hora extra ' + kind,
+                answer(self.store, self.store.proposal({'kind': kind, 'source': 'Buffet fictício', 'label': 'Hora extra ' + kind,
                                                       'date': ASKED, 'work_date': WORK, 'amounts': ['50'], 'income_category': 'freelance'}), same_job=False)
         self.assertEqual(sorted((r['status'], r['amount_cents']) for r in self.store.snapshot()['ledger']),
                          [('pending', 5000), ('received', 5000), ('received', 20000)])
@@ -837,7 +846,8 @@ class EarlyPaymentHttpTest(Scenario):
         linked = self.act('iniciar-pela-agenda', kind='start', date=WORK, start_time='10:00', workplace_id=self.place, fixed_amount='250', agenda_id=self.job_id)
         self.assertEqual(linked['status'], 400)  # valor fixo não usa turno pela agenda (issue #45)
         started = self.act('iniciar', kind='start', date=WORK, start_time='10:00', workplace_id=self.place, fixed_amount='250')
-        self.assertEqual(started['status'], 200)
+        self.assertEqual(started['status'], 400)  # turno só por hora: o botão geral também recusa o valor fixo
+        legacy_fixed_shift(self.store, self.place, WORK, '10:00', 25000)  # turno aberto por uma versão anterior
         before = self.tables()
         # Issue #58, pela API: sem a resposta, 400 com a pergunta e o lançamento existente; nada muda.
         asked = self.act('encerrar', kind='close', date=WORK, end_time='15:00', payment_date=ASKED)
@@ -851,7 +861,13 @@ class EarlyPaymentHttpTest(Scenario):
         card = next(p['id'] for p in self.store.snapshot()['pending_proposals'] if p['kind'] == 'close')
         wrong = self.http('/api/apply', {'id': card, 'revision': 0, 'same_job': 'sim'})
         self.assertEqual((wrong['status'], wrong['body']['error']), (400, 'Responda se é o mesmo trabalho.'))
-        closed = self.http('/api/apply', {'id': card, 'revision': 0, 'same_job': True, 'same_job_entry': question['entry_id']})
+        # Resposta sem a prova da pergunta, ou com uma prova inventada: a pergunta volta e nada muda.
+        unproven = self.http('/api/apply', {'id': card, 'revision': 0, 'same_job': True, 'same_job_entry': question['entry_id']})
+        forged = self.http('/api/apply', {'id': card, 'revision': 0, 'same_job': True, 'same_job_entry': question['entry_id'], 'same_job_token': 'f' * 40})
+        self.assertEqual((unproven['status'], unproven['body']['question']['stale']), (400, False))
+        self.assertEqual((forged['status'], forged['body']['question']['stale']), (400, True))
+        self.assertEqual(self.tables()['ledger'], before['ledger'])
+        closed = self.http('/api/apply', {'id': card, 'revision': 0, 'same_job': True, 'same_job_entry': question['entry_id'], 'same_job_token': question['token']})
         self.assertEqual(closed['status'], 200)
         self.assertEqual(closed['body']['message'], 'Turno encerrado e ligado ao trabalho que já existia: R$ 200,00 da Buffet fictício, recebido em 04/12. '
                                                     'Valor, data prevista e situação ficaram iguais; nada novo foi lançado.')

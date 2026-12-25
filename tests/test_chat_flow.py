@@ -21,6 +21,7 @@ import domain
 import server
 from cloud_app import CloudAgent, CloudApplication, SESSION_COOKIE
 from domain import Store
+from same_job_answer import answer
 
 CONFIG = json.loads((Path(__file__).parents[1] / 'config.example.json').read_text())
 CONFIG.update(owner='Pessoa fictícia', seed=[], schedule=[], monthly_goals={'2026-12': 300000})
@@ -49,7 +50,7 @@ class StoreCase(unittest.TestCase):
         payload = {'kind': kind, 'source': source, 'amounts': [amount], 'date': day, 'label': 'Registro fictício', 'income_category': category}
         if work:
             payload['work_date'] = work
-        self.store.apply(self.store.proposal(payload), same_job=same_job)
+        answer(self.store, self.store.proposal(payload), same_job=same_job)
         return self.store.snapshot()['ledger'][0]
 
     def entry(self, ident):
@@ -460,6 +461,16 @@ class RouteCase(unittest.TestCase):
         card = card or self.last_card()
         return self.request('/api/apply', {'id': card['id'], 'revision': card.get('revision', 0)})
 
+    def answered(self, card, same_job, entry=None):
+        """Confirma o cartão; o painel pergunta "É o mesmo trabalho?" (issue #58) e a resposta volta com a prova da pergunta."""
+        asked = self.confirm(card)
+        self.assertEqual(asked['status'], 400, asked['body'])
+        question = asked['body']['question']
+        chosen = (entry or question['entry_id']) if same_job else None
+        done = self.request('/api/apply', {'id': card['id'], 'revision': card.get('revision', 0), 'same_job': same_job, 'same_job_entry': chosen,
+                                           'same_job_token': question['token']})
+        return done, asked['body']
+
     def place(self):
         return next(p['id'] for p in self.state()['workplaces'] if p['name'] == 'Bar Exemplo')
 
@@ -667,27 +678,47 @@ class ReviewRouteTest(RouteCase):
         self.assertEqual([(r['status'], r['received_on'], r['due_on']) for r in state['ledger']], [('scheduled', None, '2027-01-10')])
         self.assertEqual(state['received_cents'], 0)
 
-    def test_job_confirmed_on_the_agenda_is_not_launched_a_second_time(self):
+    def test_job_confirmed_on_the_agenda_asks_before_a_second_launch(self):
+        # Issue #58 (decisão de 25/12): o chat não decide sozinho. O cartão avisa o que já existe e a confirmação pergunta.
         self.store.command({'entity': 'agenda', 'action': 'create', 'request_key': 'trabalho-ficticio', 'state': 'confirmed', 'workplace_id': self.place(),
                             'date': '2026-12-20', 'amount': '200', 'payment_date': '2026-12-30'})
         before = self.state()
         self.assertEqual((before['pending_cents'], len(before['ledger'])), (20000, 1))
         self.say('trabalhei no Bar Exemplo dia 20/12 por 200, pagam dia 30/12')
-        self.assertIsNone(self.last_card())
-        self.assertIn('Esse trabalho já está agendado: Bar Exemplo · R$ 200,00 · trabalho em 20/12 · pagamento em 30/12. Não criei outro', self.last_reply())
-        after = self.state()
-        self.assertEqual((after['pending_cents'], len(after['ledger']), after['pending_proposals']), (20000, 1, []))
-        self.assertEqual((after['schedule'][0]['state'], after['schedule'][0]['entry_id']), ('confirmed', before['schedule'][0]['entry_id']))
+        card = self.last_card()
+        self.assertIn('Já existe R$ 200,00 de Bar Exemplo (programado) para o trabalho de 20/12.', self.last_reply())
+        # Sem resposta: nada muda. "Sim": o programado passa a a receber (trabalho feito), com o mesmo valor e a mesma previsão.
+        done, asked = self.answered(card, True)
+        self.assertEqual(asked['question']['candidates'][0]['effect'], 'Sim: o programado passa a a receber, com o mesmo valor e a mesma data prevista. Nada novo é lançado.')
+        self.assertEqual(done['status'], 200, done['body'])
+        self.assertEqual(done['body']['message'], 'É o mesmo trabalho: R$ 200,00 da Bar Exemplo passou de programado para a receber, previsto para 30/12. '
+                                                  'Valor e data prevista ficaram iguais; nada novo foi lançado.')
+        after = done['body']['state']
+        self.assertEqual([(r['status'], r['amount_cents'], r['due_on']) for r in after['ledger']], [('pending', 20000, '2026-12-30')])
+        self.assertEqual((after['pending_cents'], after['received_cents']), (20000, 0))  # um trabalho de R$ 200, contado uma vez
+        self.assertEqual((after['schedule'][0]['state'], after['schedule'][0]['entry_id']), ('worked', before['schedule'][0]['entry_id']))
+        self.assertIn('event_id', done['body'])  # Desfazer
+
+    def test_job_confirmed_on_the_agenda_and_another_job_of_the_day(self):
+        # "Não": é outro trabalho do mesmo dia. R$ 200 programados + R$ 250 a receber = R$ 450 nas metas.
+        self.store.command({'entity': 'agenda', 'action': 'create', 'request_key': 'trabalho-ficticio', 'state': 'confirmed', 'workplace_id': self.place(),
+                            'date': '2026-12-20', 'amount': '200', 'payment_date': '2026-12-30'})
+        self.say('trabalhei no Bar Exemplo dia 20/12 por 250, pagam dia 30/12')
+        done, _ = self.answered(self.last_card(), False)
+        state = done['body']['state']
+        self.assertEqual(sorted((r['status'], r['amount_cents']) for r in state['ledger']), [('pending', 25000), ('scheduled', 20000)])
+        self.assertEqual(state['pending_cents'], 45000)
 
     def test_job_scheduled_by_chat_is_not_duplicated_when_it_is_reported_as_done(self):
         self.say('agendar freela de 300 no bar exemplo dia 26/12, pagam dia 30/12')
         self.assertEqual(self.confirm()['status'], 200)
         with patch('domain.today', return_value='2026-12-27'):
             self.say('fiz o freela de 300 no bar exemplo ontem, pagam dia 30/12')
-            self.assertIsNone(self.last_card())
-            self.assertIn('Esse trabalho já está agendado', self.last_reply())
+            self.assertIn('Já existe R$ 300,00 de Bar Exemplo (programado) para o trabalho de 26/12.', self.last_reply())
+            done, _ = self.answered(self.last_card(), True)  # "Sim": o programado passa a a receber; nada novo
             state = self.state()
-        self.assertEqual((len(state['ledger']), state['pending_cents']), (1, 30000))
+        self.assertEqual([(r['status'], r['amount_cents'], r['due_on']) for r in state['ledger']], [('pending', 30000, '2026-12-30')])
+        self.assertEqual(state['pending_cents'], 30000)
 
     def test_cancel_and_relaunch_asks_the_income_type_again(self):
         self.say('recebi 2500 da Empresa Fictícia hoje')
@@ -733,10 +764,22 @@ class ReviewRouteTest(RouteCase):
                             'date': '2026-12-20', 'amount': '200', 'payment_date': '2026-12-30'})
         self.say('recebi 180 do bar exemplo hoje pelo freela do dia 20/12')
         card = self.last_card()
-        self.assertEqual((card['kind'], card['amounts'], card['date']), ('receive', ['180.00'], TODAY))
-        state = self.confirm(card)['body']['state']
-        self.assertEqual([(r['amount_cents'], r['status'], r['received_on']) for r in state['ledger']], [(18000, 'received', TODAY)])
-        self.assertEqual((state['received_cents'], state['pending_cents'], state['schedule'][0]['state']), (18000, 0, 'worked'))
+        self.assertEqual((card['kind'], card['amounts'], card['date'], card['work_date']), ('payment', ['180.00'], TODAY, '2026-12-20'))
+        # Recebimento parcial (decisão do dono, 25/12): R$ 180 recebidos e R$ 20 continuam a receber, ligados ao mesmo trabalho.
+        before = self.state()
+        done, asked = self.answered(card, True)
+        self.assertEqual(asked['question']['candidates'][0]['effect'], 'Sim: recebimento parcial. R$ 180,00 ficam recebidos em 23/12 e R$ 20,00 continuam a '
+                                                                       'receber, previstos para 30/12, ligados ao mesmo trabalho.')
+        state = done['body']['state']
+        self.assertEqual(sorted((r['amount_cents'], r['status'], r['received_on'], r['due_on'], r['work_on']) for r in state['ledger']),
+                         [(2000, 'pending', None, '2026-12-30', '2026-12-20'), (18000, 'received', TODAY, '2026-12-30', '2026-12-20')])
+        self.assertEqual((state['received_cents'], state['pending_cents'], state['schedule'][0]['state']), (18000, 2000, 'worked'))  # 180 + 20 = 200
+        # "Desfazer" volta exatamente ao estado anterior: R$ 200 programados e a agenda confirmada.
+        undone = self.request('/api/action', {'action': 'undo', 'event_id': done['body']['event_id'], 'request_key': 'desfazer-parcial'})
+        self.assertEqual(undone['status'], 200, undone['body'])
+        after = self.state()
+        self.assertEqual([(r['amount_cents'], r['status']) for r in after['ledger'] if r['status'] != 'cancelled'], [(20000, 'scheduled')])
+        self.assertEqual((after['received_cents'], after['pending_cents'], after['schedule'][0]['state']), (before['received_cents'], 20000, 'confirmed'))
 
     def test_same_message_sent_twice_keeps_a_single_card(self):
         self.say('recebi 180 do bar exemplo ontem')
@@ -819,29 +862,35 @@ class ChatAndAgendaReviewRouteTest(RouteCase):
     def reopened(self):
         return Store(self.tmp.name, copy.deepcopy(CONFIG)).snapshot()
 
-    def test_job_paid_before_is_refused_by_the_chat_without_a_card_and_the_guided_flow_ends_clean(self):
+    def test_job_paid_before_asks_in_the_chat_and_the_guided_flow_ends_clean(self):
         job = self.book(amount='200', payment_date='2026-12-30', date=TODAY)  # pago no dia, antes do turno
         self.say('recebi 200 do bar exemplo hoje')
         self.confirm()
         self.assertEqual(self.jobs(), [('worked', job['entry_id'], True)])
         before = self.store.export()['tables']
-        # O Bar Exemplo é de valor fixo: sem turno, o trabalho pago antes já está registrado (issue #45).
-        refusal = 'Esse trabalho já foi pago antes (R$ 200,00 em 23/12) e já está registrado. Não criei outro lançamento'
+        # Issue #58: o chat não decide sozinho. O cartão avisa o recebido do dia e a confirmação pergunta; sem resposta, nada muda.
+        note = 'Já existe R$ 200,00 de Bar Exemplo (recebido) para o trabalho de 23/12.'
         for text in ('trabalhei no Bar Exemplo dia 23/12 por 200, pagam dia 05/01', 'recebi 200 do bar exemplo hoje pelo freela do dia 23/12'):
             with self.subTest(text=text):
                 self.say(text)
-                self.assertIsNone(self.last_card())
-                self.assertTrue(self.last_reply().startswith(refusal), self.last_reply())
+                card = self.last_card()
+                self.assertIn(note, self.last_reply())
                 self.assertNotIn('turno', self.last_reply())
+                asked = self.confirm(card)
+                self.assertEqual((asked['status'], asked['body']['error']), (400, 'Já existe R$ 200,00 da Bar Exemplo para 23/12. É o mesmo trabalho?'))
+                self.request('/api/discard', {'id': card['id']})
+        self.assertEqual({k: v for k, v in self.store.export()['tables'].items() if k not in ('messages', 'meta', 'proposals')},
+                         {k: v for k, v in before.items() if k not in ('messages', 'meta', 'proposals')})
+        # O passo a passo chega ao cartão com o mesmo aviso; "Sim" não lança nada (o recebido fica: R$ 200 recebidos, nada a receber).
         for text in ('fazer um registro', 'Freelance', 'Bar Exemplo', 'Valor fixo por trabalho', 'Trabalho feito, vão me pagar', '200', 'Outra data', '23/12', 'Outra data', '05/01'):
             self.assertEqual(self.say(text)['status'], 200, text)
         self.say('Sem descrição')
-        state = self.state()
-        self.assertIsNone(self.last_card())
-        self.assertTrue(self.last_reply().startswith(refusal), self.last_reply())
-        self.assertEqual((state['pending_proposals'], state['chat_options'], self.store.chat_draft()), ([], [], None))  # nada fica preso
-        self.assertEqual({k: v for k, v in self.store.export()['tables'].items() if k not in ('messages', 'meta')},
-                         {k: v for k, v in before.items() if k not in ('messages', 'meta')})
+        card = self.last_card()
+        self.assertIn(note, self.last_reply())
+        done, _ = self.answered(card, True)
+        state = done['body']['state']
+        self.assertEqual([(r['status'], r['amount_cents']) for r in state['ledger']], [('received', 20000)])
+        self.assertEqual((state['received_cents'], state['pending_cents'], state['chat_options'], self.store.chat_draft()), (20000, 0, [], None))
         # A próxima mensagem começa do zero.
         self.say('recebi 90 do bar exemplo hoje')
         self.assertEqual(self.last_card()['kind'], 'payment')
@@ -850,9 +899,13 @@ class ChatAndAgendaReviewRouteTest(RouteCase):
         job = self.book(amount='100', payment_date='2026-12-30', date='2026-12-28')
         self.say('recebi 120 do Bar Exemplo hoje pelo freela do dia 28/12')
         card = self.last_card()
-        self.assertEqual((card['kind'], card.get('entry_id'), card.get('amounts')), ('receive', job['entry_id'], ['120.00']), card)
-        self.assertIn('Esse trabalho estava lançado com R$ 100,00; o recebimento fica com R$ 120,00.', self.last_reply())
-        state = self.confirm(card)['body']['state']
+        self.assertEqual((card['kind'], card.get('work_date'), card.get('amounts')), ('payment', '2026-12-28', ['120.00']), card)
+        self.assertIn('Já existe R$ 100,00 de Bar Exemplo (programado) para o trabalho de 28/12.', self.last_reply())
+        # "Sim": o programado passa a recebido com os R$ 120 que entraram (eram R$ 100); nada novo.
+        done, _ = self.answered(card, True)
+        self.assertEqual(done['body']['message'], 'É o mesmo trabalho: a Bar Exemplo pagou R$ 120,00 (eram R$ 100,00 previstos), marcados como recebidos em 23/12. '
+                                                  'Nada novo foi lançado.')
+        state = done['body']['state']
         self.assertEqual([(r['id'], r['status'], r['amount_cents']) for r in state['ledger']], [(job['entry_id'], 'received', 12000)])
         self.assertEqual((state['received_cents'], state['pending_cents']), (12000, 0))
         self.assertEqual(self.jobs(state), [('worked', job['entry_id'], True)])  # pago antes: o turno do dia 28 ainda é esperado
@@ -865,7 +918,9 @@ class ChatAndAgendaReviewRouteTest(RouteCase):
                       'e escreva “recebi R$ 120,00 de Bar Exemplo pelo freela do dia 28/12”.', self.last_reply())
         self.request('/api/discard', {'id': self.last_card()['id']})
         self.say('recebi R$ 120,00 de Bar Exemplo pelo freela do dia 28/12')
-        self.assertEqual((self.last_card()['kind'], self.last_card()['entry_id']), ('receive', job['entry_id']))
+        # Com o dia do trabalho, a confirmação pergunta "É o mesmo trabalho?" e mostra o lançamento da agenda.
+        self.assertEqual((self.last_card()['kind'], self.last_card()['work_date']), ('payment', '2026-12-28'))
+        self.assertEqual(self.confirm()['body']['question']['entry_id'], job['entry_id'])
 
     def test_cancel_through_chat_cancels_jobs_paid_before_and_undo_restores_them(self):
         job = self.book(amount='200', payment_date='2026-12-30', date=TODAY)  # pago no dia, antes do turno
@@ -1209,6 +1264,7 @@ class GuidedReviewRouteTest(RouteCase):
         return self.request('/api/proposal-edit', {'id': card['id'], 'revision': revision, 'changes': changes})
 
     def test_free_text_shift_and_restart_work_with_an_abandoned_step_by_step(self):
+        self.store.add_workplace({'name': 'Quiosque Hora', 'mode': 'hourly', 'amount': '30'})  # turno só para cliente por hora
         before = self.financial()
         self.walk(self.RECEIVED[:5])  # parou na pergunta do valor
         self.say('recebi 90 do Bar Exemplo ontem')
@@ -1218,7 +1274,7 @@ class GuidedReviewRouteTest(RouteCase):
         self.assertEqual((self.store.chat_draft(), self.state()['chat_options']), (None, []))
         self.request('/api/discard', {'id': card['id']})
         self.walk(self.RECEIVED[:7])  # parou na pergunta da descrição
-        self.say('entrei 18h10 no Bar Exemplo')
+        self.say('entrei 18h10 no Quiosque Hora')
         shift = self.last_card()
         self.assertEqual((shift['kind'], shift['start_time'], 'label' in shift), ('start', '18:10', False))
         self.assertEqual(self.last_reply(), 'Confira o horário de início remunerado do turno.\nSeu registro continua. Quer acrescentar uma descrição?')

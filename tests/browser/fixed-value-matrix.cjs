@@ -14,10 +14,12 @@ const root=path.resolve(__dirname,'../..');
 const SEED=String.raw`
 import json, sys, sqlite3
 sys.path.insert(0, 'tests/browser')
+sys.path.insert(0, 'tests')
 import fixed_clock
 fixed_clock.install(sys.argv[3])  # o mesmo relógio fixado do servidor e do navegador
 from datetime import date, timedelta
 from domain import Store, today
+from same_job_answer import answer, legacy_fixed_shift
 cfg = json.load(open('config.json'))
 store = Store(sys.argv[1], cfg)
 day = date.fromisoformat(today())
@@ -49,16 +51,32 @@ elif sys.argv[2] == 'samejob':
     pid = place('Central Fixa', 'fixed', '250')
     store.apply(store.proposal({'kind': 'payment', 'source': 'Central Fixa', 'workplace_id': pid, 'amounts': ['200'], 'date': iso(0), 'work_date': iso(0),
                                 'label': 'Pago antes', 'income_category': 'freelance'}))
-    store.apply(store.proposal({'kind': 'start', 'date': iso(0), 'start_time': '00:00', 'workplace_id': pid, 'fixed_amount': '250'}))
+    legacy_fixed_shift(store, pid, iso(0), '00:00', 25000)  # turno de valor fixo aberto antes da regra "turno só por hora"
 elif sys.argv[2] == 'midnight':
     place('Bar Noite', 'hourly', '30')
+elif sys.argv[2] == 'partial':
+    # Decisão do dono (25/12): R$ 200 programados pela agenda para ontem; "Já recebi R$ 150" do mesmo trabalho é recebimento parcial.
+    pid = place('Buffet Parcial', 'fixed', '200')
+    jobs['parcial'] = book(pid, iso(-1), '200')
+elif sys.argv[2] == 'several':
+    # Dois trabalhos a receber do mesmo cliente ontem (R$ 100 de manhã e R$ 200 à tarde): a pergunta mostra os dois.
+    pid = place('Buffet Dois', 'fixed', '100')
+    for amount, label in (('100', 'Manhã'), ('200', 'Tarde')):
+        answer(store, store.proposal({'kind': 'pending', 'source': 'Buffet Dois', 'workplace_id': pid, 'amounts': [amount], 'date': due, 'work_date': iso(-1),
+                                      'label': label, 'income_category': 'freelance'}), same_job=False)
+elif sys.argv[2] == 'back':
+    # "Voltar sem gravar": trabalho de ontem na agenda, sem valor, e R$ 150 a receber do mesmo cliente e dia; e R$ 90 a receber hoje.
+    pid = place('Bar Volta', 'hourly', '30')
+    for amount, when in (('150', iso(-1)), ('90', iso(0))):
+        store.apply(store.proposal({'kind': 'pending', 'source': 'Bar Volta', 'workplace_id': pid, 'amounts': [amount], 'date': due, 'work_date': when,
+                                    'label': 'Trabalho fictício', 'income_category': 'freelance'}))
+    jobs['ontem'] = book(pid, iso(-1))  # depois dos lançamentos: a agenda fica sem lançamento e pede "Registrar ganhos"
+    store.apply(store.proposal({'kind': 'start', 'date': iso(0), 'start_time': '00:00', 'workplace_id': pid}))
 else:
     # Turno de valor fixo aberto pela agenda na versão anterior: o vínculo com a agenda fica gravado, como na base do dono.
     pid = place('Central Fixa', 'fixed', '250')
     jobs['fixo aberto'] = book(pid, iso(0), '250')
-    store.apply(store.proposal({'kind': 'start', 'date': iso(0), 'start_time': '00:00', 'workplace_id': pid, 'fixed_amount': '250'}))
-    with sqlite3.connect(store.db_path) as db:
-        db.execute('INSERT INTO shift_agenda VALUES(?,?)', (store.snapshot()['active_shift']['id'], jobs['fixo aberto']))
+    legacy_fixed_shift(store, pid, iso(0), '00:00', 25000, jobs['fixo aberto'])
 print(json.dumps({'jobs': jobs, 'today': iso(0), 'due': due}))
 `;
 
@@ -229,10 +247,107 @@ async function midnight(engine,width){
   return {engine,width,midnight:'R$ 35,00 em 30/11'};
  }finally{await browser.close();server.child.kill();fs.rmSync(base.data,{recursive:true,force:true});}
 }
+async function openFresh(kind,engine,width){
+ const base=seed(kind),server=await startServer(base.data);
+ const browser=await (engine==='webkit'?webkit:chromium).launch(engine==='webkit'?{headless:true}:{headless:true,channel:'chrome'});
+ const page=await openPage(browser,width,base.clock),errors=[];
+ page.on('pageerror',e=>errors.push(e.message));
+ await page.goto(server.origin+'/');await ready(page,errors);
+ return {base,server,browser,page,errors,state:()=>page.evaluate(()=>fetch('/api/state').then(r=>r.json())),
+  done:async()=>{await browser.close();server.child.kill();fs.rmSync(base.data,{recursive:true,force:true});}};
+}
+async function received(page,client,value,workDate){
+ // "Registrar freelance" > "Já recebi": cliente, valor e dia do trabalho; o recebimento é hoje.
+ await page.locator('#quick-add').click();await page.locator('#quick-receive').click();
+ await page.locator('#job-client').selectOption({label:client});
+ await page.locator('#job-value').fill(value);await page.locator('#job-work-date').fill(workDate);await page.locator('#job-label').fill('Recebimento fictício');
+ await page.locator('#job-form button[type="submit"]').click();
+ await until(page,()=>!!document.querySelector('#same-job-dialog[open]'));
+}
+async function partialReceipt(engine,width){
+ // R$ 200 programados; "Já recebi R$ 150" e "Sim": R$ 150 recebidos + R$ 50 a receber (mesma previsão) = R$ 200. "Desfazer" volta tudo.
+ const run=await openFresh('partial',engine,width),{page,base}=run;
+ try{
+  const work=(await run.state()).ledger[0].work_on;
+  await received(page,'Buffet Parcial','150,00',work);
+  assert.equal(plain(await page.locator('#same-job-title').innerText()),'Já existe R$ 200,00 da Buffet Parcial para '+dm(work)+'. É o mesmo trabalho?');
+  assert.match(plain(await page.locator('#same-job-dialog').innerText()),/Sim: recebimento parcial\. R\$ 150,00 ficam recebidos em \d\d\/\d\d e R\$ 50,00 continuam a receber, previstos para \d\d\/\d\d, ligados ao mesmo trabalho\./);
+  assert.deepEqual(await visibleWidthsOf(page),[],'a pergunta cabe na tela');
+  await page.locator('#same-job-dialog button',{hasText:'Sim, é o mesmo trabalho'}).click();
+  await until(page,()=>!centralBusy&&state.ledger.some(r=>r.status==='received'));
+  assert.match(plain(await page.locator('#toast').innerText()),/recebimento parcial\. R\$ 150,00 da Buffet Parcial ficaram recebidos .* R\$ 50,00 continuam a receber/);
+  let after=await run.state();
+  assert.deepEqual(after.ledger.map(r=>[r.status,r.amount_cents,r.due_on,r.work_on]).sort(),[['pending',5000,base.due,work],['received',15000,base.due,work]]);
+  assert.deepEqual([after.monthly_received_cents,after.monthly_pending_cents],[15000,5000]);  // 150 + 50 = R$ 200, contados uma vez
+  await page.evaluate(()=>showView('records'));
+  const records=plain(await page.evaluate(()=>document.querySelector('[data-view="records"]')?.innerText||document.body.innerText));
+  assert.match(records,/Restante de Trabalho agendado de/);
+  // Desfazer (10 s): volta aos R$ 200 programados.
+  await page.locator('#toast .undo-button').click();
+  await until(page,()=>!centralBusy&&!state.ledger.some(r=>r.status==='received'));
+  after=await run.state();
+  assert.deepEqual(after.ledger.filter(r=>r.status!=='cancelled').map(r=>[r.status,r.amount_cents]),[['scheduled',20000]]);
+  assert.deepEqual([after.received_cents,after.pending_cents],[0,20000]);
+  assert.deepEqual(run.errors,[],'sem erros de script');
+  return {engine,width,partial:'150 recebidos + 50 a receber; desfeito'};
+ }finally{await run.done();}
+}
+async function severalEntries(engine,width){
+ // Dois a receber no dia (R$ 100 e R$ 200): a pergunta mostra os dois; "Sim, é este: R$ 200,00" quita a tarde. Total R$ 300.
+ const run=await openFresh('several',engine,width),{page}=run;
+ try{
+  const work=(await run.state()).ledger[0].work_on;
+  await received(page,'Buffet Dois','200,00',work);
+  assert.equal(plain(await page.locator('#same-job-title').innerText()),'Já existem 2 lançamentos da Buffet Dois para '+dm(work)+'. Algum deles é o mesmo trabalho?');
+  const buttons=(await page.locator('#same-job-dialog button').allInnerTexts()).map(plain);
+  assert.deepEqual(buttons,['Sim, é este: R$ 100,00','Sim, é este: R$ 200,00','Não, nenhum deles: é outro trabalho','Voltar sem gravar']);
+  assert.deepEqual(await visibleWidthsOf(page),[],'a pergunta cabe na tela');
+  await page.locator('#same-job-dialog button',{hasText:'Sim, é este: R$ 200,00'}).click();
+  await until(page,()=>!centralBusy&&state.ledger.some(r=>r.status==='received'));
+  const after=await run.state();
+  assert.deepEqual(after.ledger.map(r=>[r.label,r.status,r.amount_cents]).sort(),[['Manhã','pending',10000],['Tarde','received',20000]]);
+  assert.deepEqual([after.received_cents,after.pending_cents],[20000,10000]);
+  assert.deepEqual(run.errors,[],'sem erros de script');
+  return {engine,width,several:'2 lançamentos; a tarde quitada'};
+ }finally{await run.done();}
+}
+async function goBack(engine,width){
+ // "Voltar sem gravar" não é erro: sem "precisa de conferência", sem "Tentar de novo", sem cartão pendurado em Esperando você.
+ const run=await openFresh('back',engine,width),{page}=run;
+ try{
+  const before=JSON.stringify((await run.state()).ledger);
+  // 1. Pela agenda: "Registrar ganhos" do trabalho de ontem, com R$ 150 a receber do mesmo dia.
+  await page.evaluate(()=>showView('confirmations'));
+  await page.locator('#due-list button',{hasText:'Registrar ganhos'}).first().click();
+  await page.locator('#central-start').fill('10:00');await page.locator('#central-end').fill('15:00');
+  await page.locator('#central-submit').click();
+  await until(page,()=>!!document.querySelector('#same-job-dialog[open]'));
+  await page.keyboard.press('Escape');
+  await until(page,()=>!centralBusy&&!document.querySelector('#same-job-dialog'));
+  assert.equal(plain(await page.locator('#toast').innerText()),'Nada foi gravado.');
+  assert.equal(await page.locator('#toast').evaluate(n=>n.classList.contains('error')),false);
+  assert.equal(await page.locator('#central-error').isVisible(),false);
+  assert.equal(await page.locator('#central-dialog').isVisible(),true,'o diálogo continua aberto com o que foi digitado');
+  await page.locator('#central-dialog .close-dialog').click();
+  // 2. Encerrar o turno de hoje, com R$ 90 a receber do mesmo dia: "Voltar sem gravar".
+  await page.evaluate(()=>showView('agenda'));await page.locator('#shift-button').click();await page.locator('#shift-submit').click();
+  await until(page,()=>!!document.querySelector('#same-job-dialog[open]'));
+  await page.locator('#same-job-dialog button',{hasText:'Voltar sem gravar'}).click();
+  await until(page,()=>!centralBusy&&!document.querySelector('#same-job-dialog'));
+  assert.equal(plain(await page.locator('#toast').innerText()),'Nada foi gravado.');
+  const after=await run.state();
+  assert.deepEqual(after.pending_proposals,[],'nenhum cartão "Encerrar turno" fica esperando');
+  assert.ok(after.active_shift,'o turno continua aberto');
+  assert.equal(JSON.stringify(after.ledger),before,'nada foi gravado');
+  assert.deepEqual(run.errors,[],'sem erros de script');
+  return {engine,width,back:'agenda e turno sem erro'};
+ }finally{await run.done();}
+}
 const visibleWidthsOf=page=>page.evaluate(()=>[...document.querySelectorAll('dialog[open],dialog[open] button')].filter(e=>e.getClientRects().length).filter(e=>{const r=e.getBoundingClientRect();return r.left< -1||r.right>innerWidth+1;}).map(e=>e.id||e.className||e.tagName));
 
 (async()=>{
  const results=[];
- for(const [engine,width] of [['webkit',390],['webkit',1440],['chromium',390],['chromium',1440]]){results.push(await matrix(engine,width));results.push(await legacyShift(engine,width));for(const answer of ['sim','não'])results.push(await sameJob(engine,width,answer));results.push(await midnight(engine,width));}
+ for(const [engine,width] of [['webkit',390],['webkit',1440],['chromium',390],['chromium',1440]]){results.push(await matrix(engine,width));results.push(await legacyShift(engine,width));for(const answer of ['sim','não'])results.push(await sameJob(engine,width,answer));results.push(await midnight(engine,width));
+  results.push(await partialReceipt(engine,width));results.push(await severalEntries(engine,width));results.push(await goBack(engine,width));}
  console.log(JSON.stringify({clock:CLOCK,cases:results.length,results}));
 })().catch(e=>{console.error(e);process.exitCode=1;});

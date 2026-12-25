@@ -657,6 +657,20 @@ dialog{
 dialog::backdrop{
   background:var(--color-overlay);
   backdrop-filter:blur(3px)}
+/* Pergunta "É o mesmo trabalho?" (issue #58): um bloco por lançamento do dia, com o que "Sim" faz com ele. */
+.same-job{
+  display:grid;
+  gap:10px}
+.same-job h2{
+  margin:0}
+.same-job-option{
+  display:grid;
+  gap:6px;
+  border:1px solid var(--line);
+  border-radius:12px;
+  padding:10px}
+.same-job-option small{
+  overflow-wrap:anywhere}
 .dialog-heading{
   display:flex;
   justify-content:space-between;

@@ -1104,7 +1104,10 @@ def _shift(msg):
             return _shift_pick(msg.state, clocks[0][1])
         return _shift_proposal(msg.state, place, clocks[0][1], close and len(clocks) > 1)
     if clocks and close:
-        return _result("Vou encerrar o turno com as comandas registradas e deixar o total a receber. Confira a saída.",
+        active = msg.state.get("active_shift") or {}
+        reply = ("Vou registrar a saída do trabalho de valor fixo. Confira a saída." if active.get("fixed_cents") and not active.get("rate_cents") else
+                 "Vou encerrar o turno com as comandas registradas e deixar o total a receber. Confira a saída.")
+        return _result(reply,
                        {"kind": "close", "date": msg.state["date"], "end_time": clocks[0][1]}, intent="shift_close")
     if clocks:
         return None
@@ -1128,10 +1131,14 @@ def _counter_places(state):
 
 
 def _shift_proposal(state, place, time, more=False):
-    """Cartão de início do contador num cliente cadastrado; projeto de valor fixo não usa contador."""
+    """Cartão de início do contador num cliente cadastrado que paga por hora. Valor fixo não tem turno nem contador (regra do dono,
+    issue #45), nem com o nome digitado: o trabalho fica aguardando o recebimento."""
     if place.get("place_category") == "project" and place.get("place_mode") == "fixed":
         return _result(f"{place['name']} é projeto de valor fixo: cada entrega é um lançamento, sem contador. Para lançar, toque em “Fazer um registro”.",
                        intent="shift_start", options=_START_OPTIONS[:1])
+    if place.get("place_mode") == "fixed":
+        return _result(f"{place['name']} é de valor fixo: trabalho de valor fixo não tem turno e fica aguardando o recebimento. "
+                       "Para lançar o valor, toque em “Fazer um registro”.", intent="shift_start", options=_START_OPTIONS[:1])
     reply = "Confira o horário de início remunerado do turno." + (" Depois de confirmar, envie a saída." if more else "")
     return _result(reply, {"kind": "start", "date": state["date"], "start_time": time, "workplace_id": place["workplace_id"]}, intent="shift_start")
 
@@ -1624,6 +1631,28 @@ def _matching_open_rows(d, state):
             and not (work and r.get("work_on") and r["work_on"] != work)]
 
 
+def _same_day_rows(d, state):
+    """Lançamentos ativos (recebidos, a receber ou programados) do mesmo cliente e dia de trabalho: a confirmação vai perguntar."""
+    if not d.get("work_date"):
+        return []
+    # Também o lançamento ligado ao trabalho da agenda desse cliente e dia (pago antes do trabalho, sem dia do trabalho próprio).
+    linked = {job.get("entry_id") for job in state.get("schedule") or [] if job.get("entry_id") and job.get("date") == d["work_date"]
+              and _key(job.get("place")) == _key(d["source"]) and job.get("state") in ("confirmed", "worked")}
+    return [r for r in _rows(state, ("received", "pending", "scheduled")) if _key(r.get("source")) == _key(d["source"])
+            and (r.get("work_on") == d["work_date"] or r.get("id") in linked)]
+
+
+def _same_day_note(rows, work_date, ref):
+    """Aviso no cartão: o que já existe no dia e que a confirmação pergunta se é o mesmo trabalho."""
+    situation = {"received": "recebido", "pending": "a receber", "scheduled": "programado"}
+    if len(rows) == 1:
+        row = rows[0]
+        what = f"{_brl(row['amount_cents'])} de {row['source']} ({situation.get(row['status'], row['status'])})"
+        return f"Já existe {what} para o trabalho de {_day(work_date, ref)}. Ao confirmar, o painel pergunta se é o mesmo trabalho; “Não” registra outro."
+    return (f"Já existem {len(rows)} lançamentos de {rows[0]['source']} para o trabalho de {_day(work_date, ref)}. Ao confirmar, o painel pergunta se "
+            "algum deles é o mesmo trabalho; “Não” registra outro.")
+
+
 def _open_twin(d, state):
     """Lançamento em aberto que já registra esse trabalho: mesma empresa e mesmo dia de trabalho (ou mesmo valor e previsão)."""
     key, cents = _key(d["source"]), _parse_number(d["amount"])
@@ -1675,39 +1704,12 @@ def _job_uses_shift(job, state):
     return mode == "hourly" and (place or {}).get("mode") == "hourly"
 
 
-def _paid_before_work(d, state, category):
-    """Recebimento do trabalho da agenda que foi pago antes e ainda espera o turno (awaiting_shift no retrato).
-
-    Outro lançamento desse trabalho contaria o valor duas vezes; o servidor também recusa. Devolve o lançamento
-    recebido ({} se ele não estiver no retrato) ou None.
-    """
-    if category != "freelance" or not d.get("work_date"):
-        return None
-    for job in state.get("schedule") or []:
-        if job.get("awaiting_shift") is True and job.get("date") == d["work_date"] and _key(job.get("place")) == _key(d["source"]):
-            row = next((r for r in _rows(state, ("received",)) if r.get("id") == job.get("entry_id")), {})
-            return {**row, "_uses_shift": _job_uses_shift(job, state)}
-    return None
-
-
 def _agenda_waiting(d, state, category):
     """O trabalho confirmado da agenda desse local e dia (o recebimento adiantado é ligado a ele na confirmação), ou None."""
     if category != "freelance" or not d.get("work_date"):
         return None
     return next((job for job in state.get("schedule") or [] if job.get("state") == "confirmed" and job.get("date") == d["work_date"]
                  and _key(job.get("place")) == _key(d["source"])), None)
-
-
-def _paid_before_reply(paid, ref):
-    """Resposta sem cartão para o trabalho pago antes: diz o que já está registrado e o próximo passo."""
-    detail = f" ({_brl(paid['amount_cents'])} em {_day(paid['received_on'], ref)})" if paid.get("amount_cents") and paid.get("received_on") else ""
-    if not paid.get("_uses_shift", True):
-        # Valor fixo (issue #45): não há turno; o trabalho pago antes já está registrado.
-        return _result(_clip(f"Esse trabalho já foi pago antes{detail} e já está registrado. Não criei outro lançamento, para não contar em dobro."),
-                       intent="register_duplicate")
-    return _result(_clip(f"Esse trabalho já foi pago antes{detail} e está na agenda esperando o turno. Não criei outro lançamento, para não contar em dobro. "
-                         "Para registrar o trabalho, inicie o turno desse dia pela agenda. Se for outro trabalho do mesmo dia, lance depois de encerrar o turno."),
-                   intent="register_duplicate")
 
 
 def _evaluate(d, msg):
@@ -1755,34 +1757,31 @@ def _evaluate(d, msg):
         day = d.get("date") or ref
         if not d.get("date"):
             notes.append(f"Considerei a data de hoje ({_dm(ref)}). Se foi outro dia, toque em Editar.")
-        matches = _matching_open_rows(d, state)
-        if len(matches) == 1:
-            return _propose("Encontrei esse valor na lista de pagamentos a receber. Confira para confirmar a entrada sem duplicar a receita.", notes,
-                            {"kind": "receive", "entry_id": matches[0]["id"], "date": day}, d, msg, "register_received")
+        # O valor igual na lista de a receber identifica o lançamento quando não há dia do trabalho para o painel perguntar: sem o dia
+        # dito, ou com o dia dito e um lançamento em aberto sem dia (lançado sem data do trabalho). O cartão confirma esse recebimento.
+        matches = [] if _same_day_rows(d, state) else [r for r in _matching_open_rows(d, state) if not d.get("work_date") or not r.get("work_on")]
         if matches:
+            if len(matches) == 1:
+                return _propose("Encontrei esse valor na lista de pagamentos a receber. Confira para confirmar a entrada sem duplicar a receita.", notes,
+                                {"kind": "receive", "entry_id": matches[0]["id"], "date": day}, d, msg, "register_received")
             return _result("Há mais de um pagamento com esse valor. Use a lista de recebimentos para escolher o correto.", intent="register_received")
-        same_job = [r for r in _rows(state, ("pending", "scheduled")) if d.get("work_date") and _key(r.get("source")) == _key(d["source"]) and r.get("work_on") == d["work_date"]]
-        if len(same_job) == 1:
-            # O trabalho desse dia já está lançado com outro valor: o recebimento quita esse lançamento, em vez de somar um segundo.
-            notes.append(f"Esse trabalho estava lançado com {_brl(same_job[0]['amount_cents'])}; o recebimento fica com {_brl(cents)}.")
-            return _propose("Encontrei esse trabalho na lista de pagamentos a receber. Confira para confirmar a entrada sem duplicar a receita.", notes,
-                            {"kind": "receive", "entry_id": same_job[0]["id"], "date": day, "amounts": [d["amount"]]}, d, msg, "register_received")
         proposal = {"kind": "payment", **base, "date": day, "label": "Recebimento informado no chat"}
+        same_day = _same_day_rows(d, state)
         if d.get("work_date"):
-            # Trabalho da agenda já pago antes, com o dia no passado ou ainda por vir: outro recebimento contaria em dobro.
-            paid = _paid_before_work(d, state, category)
-            if paid is not None:
-                return _paid_before_reply(paid, ref)
-            if d["work_date"] <= day:
-                proposal["work_date"] = d["work_date"]
-            elif (waiting_job := _agenda_waiting(d, state, category)) is not None:
-                # Pago antes de um trabalho que está na agenda: o dia vai no cartão para a confirmação ligar a agenda ("pago
-                # antes · falta o turno"), e o turno desse dia reaproveita este valor em vez de lançar o trabalho de novo.
-                proposal["work_date"] = d["work_date"]
+            # O dia do trabalho vai sempre no cartão, também no pagamento antecipado sem agenda: é por ele que o painel acha o mesmo
+            # trabalho (turno, agenda ou outro lançamento do dia) e pergunta na confirmação, em vez de o chat decidir sozinho (issue #58).
+            proposal["work_date"] = d["work_date"]
+            if same_day:
+                notes.append(_same_day_note(same_day, d["work_date"], ref))
+            elif d["work_date"] > day and (waiting_job := _agenda_waiting(d, state, category)) is not None:
+                # Pago antes de um trabalho que está na agenda: a confirmação liga a agenda ("pago antes"), e o turno desse dia
+                # pergunta se é o mesmo trabalho em vez de lançar o valor de novo.
                 notes.append(f"Fica ligado ao trabalho de {_day(d['work_date'], ref)} da agenda, como pago antes."
                              + (" No dia, inicie o turno pela agenda." if _job_uses_shift(waiting_job, state) else ""))
-        other_job = next((r for r in _rows(state, ("pending", "scheduled")) if _key(r.get("source")) == _key(d["source"]) and r["amount_cents"] == cents), None)
-        if other_job:
+        other_job = None if same_day else next((r for r in _rows(state, ("pending", "scheduled")) if _key(r.get("source")) == _key(d["source"]) and r["amount_cents"] == cents), None)
+        if same_day:
+            pass
+        elif other_job:
             # Mesmo valor em aberto, mas de outro dia de trabalho: pode ser outro serviço ou o dia dito errado. A pessoa decide.
             notes.append(f"Atenção: há {_brl(cents)} a receber de {other_job['source']} com trabalho em {_day(other_job.get('work_on'), ref)}. "
                          f"Se for esse, descarte este cartão e escreva “recebi {_brl(cents)} de {other_job['source']}”.")
@@ -1820,20 +1819,24 @@ def _evaluate(d, msg):
         if any(_key(r.get("source")) == _key(d["source"]) and r["amount_cents"] == cents and r.get("received_on") == day for r in _rows(state, ("received",))):
             notes.append(f"Atenção: já existe um recebimento igual em {_day(day, ref)}. Confirme só se for outro pagamento.")
         return _propose("Confira esse novo recebimento antes de atualizar as metas.", notes, proposal, d, msg, "register_received")
-    twin = _open_twin(d, state)
-    if twin:
-        # O trabalho já está agendado ou a receber: um segundo lançamento contaria o mesmo dinheiro em dobro.
-        where = "agendado" if twin.get("status") == "scheduled" else "lançado como a receber"
-        details = [twin["source"], _brl(twin["amount_cents"])] + (["trabalho em " + _day(twin["work_on"], ref)] if twin.get("work_on") else []) \
-            + (["pagamento em " + _day(twin["due_on"], ref)] if twin.get("due_on") else [])
-        return _result(_clip(f"Esse trabalho já está {where}: {' · '.join(details)}. Não criei outro, para não contar em dobro. Quando o dinheiro entrar, escreva "
-                             f"“recebi {_brl(twin['amount_cents'])} de {twin['source']}”. Para mudar valor ou data, edite o lançamento na lista."), intent="register_duplicate")
+    same_day = _same_day_rows(d, state) if d.get("work_date") else []
+    if same_day:
+        # Já há lançamento desse cliente e dia: o chat não decide sozinho. O cartão segue e a confirmação pergunta "É o mesmo trabalho?",
+        # com todos os lançamentos do dia; "Não" registra um trabalho novo (issue #58).
+        notes.append(_same_day_note(same_day, d["work_date"], ref))
+    else:
+        twin = _open_twin(d, state)
+        if twin:
+            # Sem o dia do trabalho (salário, ou mesmo valor e previsão), o painel não tem como perguntar na confirmação: um segundo
+            # lançamento contaria o mesmo dinheiro em dobro. Com o dia do trabalho, a pergunta "É o mesmo trabalho?" decide (acima).
+            where = "agendado" if twin.get("status") == "scheduled" else "lançado como a receber"
+            details = [twin["source"], _brl(twin["amount_cents"])] + (["pagamento em " + _day(twin["due_on"], ref)] if twin.get("due_on") else [])
+            return _result(_clip(f"Esse lançamento já está {where}: {' · '.join(details)}. Não criei outro, para não contar em dobro. Quando o dinheiro entrar, "
+                                 f"escreva “recebi {_brl(twin['amount_cents'])} de {twin['source']}”. Para mudar valor ou data, edite o lançamento na lista."),
+                           intent="register_duplicate")
     if d.get("work_date") and d.get("date") and d["date"] < d["work_date"]:
         notes.append(f"Atenção: o pagamento ({_day(d['date'], ref)}) ficou antes do dia do trabalho ({_day(d['work_date'], ref)}). Se estiver trocado, toque em Editar.")
     if intent == "pending":
-        paid = _paid_before_work(d, state, category)
-        if paid is not None:
-            return _paid_before_reply(paid, ref)
         if d.get("no_forecast"):
             notes.append("Sem previsão: deixei para hoje, assim aparece em Esperando você.")
         elif d["date"] < ref:

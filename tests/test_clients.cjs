@@ -13,15 +13,15 @@ test('forma de pagamento: a linha mostra o que vale para cada tipo de cliente',(
  assert.equal(p.clientPayLabel(hourlyProject),'Por hora: R$ 80,00/h');
  assert.equal(p.clientPayLabel(fixedProject),'Valor fixo por entrega: R$ 1.500,00');
  assert.equal(p.clientPayLabel(variesProject),'Valor fixo por entrega: varia a cada trabalho');
- assert.equal(p.clientPayLabel(fixedBuffet),'Valor fixo por turno: R$ 180,00');
- assert.equal(p.clientPayLabel(oldPlace),'Valor fixo por turno: varia a cada trabalho');
+ assert.equal(p.clientPayLabel(fixedBuffet),'Valor fixo por trabalho: R$ 180,00');
+ assert.equal(p.clientPayLabel(oldPlace),'Valor fixo por trabalho: varia a cada trabalho');
  assert.equal(p.clientPayLabel(null),'');
  assert.equal(p.clientCategory(oldPlace),'freelance','cadastro sem tipo é freelance');
 });
 
-test('contador: freelance (por hora ou fixo por turno) e projeto por hora; projeto de valor fixo fica de fora',()=>{
+test('contador: só cliente por hora, freelance ou projeto; valor fixo não tem turno (regra do dono)',()=>{
  const counter=[hourlyProject,fixedProject,variesProject,hourlyBar,fixedBuffet,oldPlace].filter(p.usesCounter).map(place=>place.id);
- assert.deepEqual(counter,['p1','b1','b2','b3']);
+ assert.deepEqual(counter,['p1','b1']);
  assert.equal(p.usesCounter(undefined),false);
 });
 
@@ -41,7 +41,7 @@ function fakeElement(tag='div'){
  const n={tag,className:'',textContent:'',value:'',label:'',hidden:false,required:false,disabled:false,children:[],dataset:{},style:{},listeners:{},attributes:{},open:false,
   append(...items){n.children.push(...items);},replaceChildren(...items){n.children=items;},addEventListener(type,fn){n.listeners[type]=fn;},setAttribute(k,v){n.attributes[k]=v;},removeAttribute(){},
   validationMessage:'',setCustomValidity(text){n.validationMessage=text;},
-  closest(){return n.wrapper||(n.wrapper=fakeElement('label'));},showModal(){n.open=true;},close(){n.open=false;},focus(){},select(){},remove(){},after(){},reset(){},
+  closest(){return n.wrapper||(n.wrapper=fakeElement('label'));},showModal(){n.open=true;},close(){n.open=false;},focus(){},select(){},remove(){},after(){},reset(){},contains(){return false;},
   classList:{add(name){n.className+=' '+name;},remove(){},contains(){return false;}},querySelector(){return null;},querySelectorAll(){return [];},
   get options(){return n.children;}};
  return n;
@@ -78,18 +78,17 @@ test('tela: o contador lista freelance e projeto por hora, nada vem escolhido e 
  const ui=screen(clientState());ui.run('renderPlaces()');
  const select=ui.elements['shift-place'];
  assert.deepEqual(select.children.map(n=>n.tag==='optgroup'?[n.label,n.children.map(o=>o.textContent)]:n.textContent),
-  ['Escolha o trabalho',['Freelance',['Bar Teste','Buffet Teste']],['Projeto por hora',['Cliente Exemplo']]]);
+  ['Escolha o trabalho',['Freelance',['Bar Teste']],['Projeto por hora',['Cliente Exemplo']]]);  // Buffet Teste (valor fixo) não tem turno
  assert.equal(select.value,'');
  ui.run('updateShiftPlace()');
  assert.equal(ui.elements['shift-pay-line'].textContent,'Escolha o trabalho para ver como ele paga.');
  select.value='p1';ui.run('updateShiftPlace()');
  assert.equal(ui.elements['shift-pay-line'].textContent,'Projeto · Por hora: R$ 80,00/h');
  assert.equal(ui.elements['fixed-amount-field'].hidden,true);
- select.value='b2';ui.run('updateShiftPlace()');
- assert.equal(ui.elements['shift-pay-line'].textContent,'Freelance · Valor fixo por turno: R$ 180,00');
- assert.equal(ui.elements['fixed-amount-field'].hidden,false);
- assert.equal(ui.elements['shift-fixed'].value,'180,00');
- assert.doesNotMatch(ui.elements['shift-rule'].textContent,/RT166/);
+
+ select.value='b2';ui.run('updateShiftPlace()');  // valor fixo vindo de um turno antigo: o texto não promete turno
+ assert.equal(ui.elements['shift-pay-line'].textContent,'Freelance · Valor fixo por trabalho: R$ 180,00');
+ assert.doesNotMatch(ui.elements['shift-rule'].textContent,/RT166|este turno/);
 });
 
 test('tela: a agenda continua so com clientes de freelance',()=>{
@@ -166,7 +165,7 @@ test('tela: cliente cadastrado mostra Por hora / Valor fixo marcado pelo cadastr
  assert.equal(checked('job-mode'),'fixed');
  assert.equal(ui.elements['job-new-client'].hidden,false,'a escolha continua visível');
  assert.deepEqual([ui.elements['job-rate-field'].hidden,ui.elements['job-varies-field'].hidden,ui.elements['job-value'].value],[true,true,'180,00']);
- assert.equal(ui.elements['job-client-pay'].textContent.replace(/\s/g,' '),'Valor fixo por turno: R$ 180,00');
+ assert.equal(ui.elements['job-client-pay'].textContent.replace(/\s/g,' '),'Valor fixo por trabalho: R$ 180,00');
  // Sem troca, o lançamento vai como antes e o cadastro não muda.
  Object.assign(ui.elements['job-label'],{value:'Evento'});
  await submit(ui,'job-form');
@@ -258,20 +257,76 @@ test('revisao #45: trocar o cliente no Agendar freelance nao apaga o valor combi
  select.value='b1';ui.run('updateAgendaPay(true)');  // por hora não tem valor fechado
  assert.equal(ui.elements['agenda-amount'].value,'');
 });
-test('issue #58: pergunta "E o mesmo trabalho?" reenvia o mesmo pedido com a resposta; Voltar nao grava nada',async()=>{
+test('issue #58: pergunta "E o mesmo trabalho?" reenvia o mesmo pedido com a resposta e a prova; Voltar nao grava nada',async()=>{
  const ui=screen(clientState());
- ui.run(`var sent=[];var answer=true;apiOnce=async(path,data)=>{sent.push([path,JSON.parse(JSON.stringify(data))]);
-  if(!('same_job' in data)){const e=Error('Já existe R$ 200,00 da Buffet Teste para 10/12. É o mesmo trabalho?');e.status=400;e.question={entry_id:'e1',amount_cents:20000,source:'Buffet Teste',status:'pending',due_on:'2026-12-15',situation:'a receber'};throw e;}
+ ui.run(`var sent=[];var answer='e1';apiOnce=async(path,data)=>{sent.push([path,JSON.parse(JSON.stringify(data))]);
+  if(!('same_job' in data)){const e=Error('Já existe R$ 200,00 da Buffet Teste para 10/12. É o mesmo trabalho?');e.status=400;e.question={entry_id:'e1',token:'t1',candidates:[{entry_id:'e1',amount_cents:20000,source:'Buffet Teste',status:'pending',due_on:'2026-12-15',situation:'a receber',effect:'Sim: nada novo é lançado.'}]};throw e;}
   return {message:'ok'};};askSameJob=async()=>answer;`);
- for(const [value,expected] of [[true,true],[false,false]]){
+ for(const [value,expected] of [["'e1'",{same_job:true,same_job_entry:'e1',same_job_token:'t1'}],['false',{same_job:false,same_job_entry:null,same_job_token:'t1'}]]){
   ui.run('sent.length=0;answer='+value);
   const result=await ui.run("api('/api/apply',{id:'cartao',revision:0})");
   assert.equal(result.message,'ok');
-  assert.deepEqual(JSON.parse(JSON.stringify(ui.run('sent'))),[['/api/apply',{id:'cartao',revision:0}],['/api/apply',{id:'cartao',revision:0,same_job:expected,same_job_entry:'e1'}]]);
+  assert.deepEqual(JSON.parse(JSON.stringify(ui.run('sent'))),[['/api/apply',{id:'cartao',revision:0}],['/api/apply',{id:'cartao',revision:0,...expected}]]);
  }
  ui.run('sent.length=0;answer=null');
- await assert.rejects(ui.run("api('/api/action',{action:'complete',id:'j1'})"),/Nada foi gravado/);
+ await assert.rejects(ui.run("api('/api/action',{action:'complete',id:'j1'})"),error=>error.cancelled===true&&error.message==='Nada foi gravado.');
  assert.equal(ui.run('sent.length'),1,'Voltar não reenvia');
+});
+test('issue #58: resposta velha (os lancamentos mudaram em outro aparelho) faz a pergunta de novo, com a prova nova',async()=>{
+ const ui=screen(clientState());
+ ui.run(`var sent=[],asked=[];apiOnce=async(path,data)=>{sent.push(JSON.parse(JSON.stringify(data)));
+  const q=t=>{const e=Error('Já existem 2 lançamentos da Buffet Teste para 10/12. Algum deles é o mesmo trabalho?');e.status=400;e.question={entry_id:'e1',token:t,stale:t==='t2',candidates:[{entry_id:'e1'},{entry_id:'e2'}]};return e;};
+  if(!('same_job' in data))throw q('t1');if(data.same_job_token==='t1')throw q('t2');return {message:'ok'};};askSameJob=async(message,question)=>{asked.push(question.token);return 'e2';};`);
+ assert.equal((await ui.run("api('/api/apply',{id:'cartao'})")).message,'ok');
+ assert.deepEqual(JSON.parse(JSON.stringify(ui.run('asked'))),['t1','t2']);
+ assert.deepEqual(JSON.parse(JSON.stringify(ui.run('sent'))).map(d=>[d.same_job_entry,d.same_job_token]),[[undefined,undefined],['e2','t1'],['e2','t2']]);
+});
+test('issue #58: a pergunta mostra todos os lancamentos do dia, cada um com o que "Sim" faz, e "Nao" e "Voltar"',async()=>{
+ const ui=screen(clientState());
+ const question={entry_id:'e1',token:'t',candidates:[
+  {entry_id:'e1',amount_cents:10000,source:'Buffet Teste',label:'Manhã',status:'pending',due_on:'2026-12-15',situation:'a receber',effect:'Sim: esse lançamento passa a recebido em 10/12. Nada novo é lançado.'},
+  {entry_id:'e2',amount_cents:20000,source:'Buffet Teste',label:'Tarde',status:'pending',due_on:'2026-12-15',situation:'a receber',effect:'Sim: recebimento parcial. R$ 150,00 ficam recebidos em 10/12 e R$ 50,00 continuam a receber, previstos para 15/12, ligados ao mesmo trabalho.'}]};
+ ui.run('var made=[];const realCreate=document.createElement;document.createElement=tag=>{const n=realCreate(tag);made.push(n);return n;};');
+ const pending=ui.run('askSameJob("Já existem 2 lançamentos da Buffet Teste para 10/12. Algum deles é o mesmo trabalho?",'+JSON.stringify(question)+')');
+ const dialog=ui.run("made.find(n=>n.tag==='dialog')");
+ const box=dialog.children[0],texts=node=>[node.textContent,...node.children.flatMap(texts)];
+ const all=texts(box).filter(Boolean).map(t=>t.replace(/\s/g,' '));
+ assert.ok(all.includes('R$ 100,00 da Buffet Teste · a receber, previsto para 15/12'),all.join(' | '));
+ assert.ok(all.includes('R$ 200,00 da Buffet Teste · a receber, previsto para 15/12'));
+ assert.ok(all.some(t=>t.includes('recebimento parcial. R$ 150,00 ficam recebidos')));
+ const buttons=box.children.flatMap(n=>n.tag==='button'?[n]:n.children.filter(c=>c.tag==='button'));
+ assert.deepEqual(buttons.map(b=>b.textContent.replace(/\s/g,' ')),['Sim, é este: R$ 100,00','Sim, é este: R$ 200,00','Não, nenhum deles: é outro trabalho','Voltar sem gravar']);
+ buttons[1].listeners.click();
+ assert.equal(await pending,'e2');
+});
+test('issue #58: Voltar na pergunta, pela central, nao mostra erro nem "Tentar de novo" e o dialogo fica aberto',async()=>{
+ const ui=screen(clientState());
+ ui.run(`var avisos=[],recusas=[];toast=(m,e)=>avisos.push([m,!!e]);api=async(path)=>{if(path==='/api/state')return state;const e=Error('Nada foi gravado.');e.cancelled=true;throw e;};$('central-error').hidden=true;$('central-dialog').open=true;`);
+ const saved=await ui.run("centralCommand({entity:'agenda',action:'complete',id:'j1',revision:0},m=>recusas.push(m))");
+ assert.equal(saved,false);
+ assert.deepEqual(JSON.parse(JSON.stringify(ui.run('avisos'))),[['Nada foi gravado.',false]]);
+ assert.deepEqual(JSON.parse(JSON.stringify(ui.run('recusas'))),['Nada foi gravado.']);
+ assert.equal(ui.elements['central-error'].hidden,true);
+ assert.equal(ui.elements['central-dialog'].open,true);
+});
+test('issue #58: a mensagem do servidor (por exemplo "É o mesmo trabalho") vale mais que o texto fixo da acao',async()=>{
+ const ui=screen(clientState());
+ ui.run(`var avisos=[];centralNotice=(m)=>avisos.push(m);api=async(path)=>path==='/api/state'?state:{state:{},message:'É o mesmo trabalho: R$ 220,00 da Buffet Teste, recebido em 24/12, ficou ligado a este trabalho da agenda. Nada novo foi lançado.'};`);
+ assert.equal(await ui.run("centralCommand({entity:'agenda',action:'complete',id:'j1',revision:0})"),true);
+ assert.deepEqual(JSON.parse(JSON.stringify(ui.run('avisos'))),['É o mesmo trabalho: R$ 220,00 da Buffet Teste, recebido em 24/12, ficou ligado a este trabalho da agenda. Nada novo foi lançado.']);
+});
+test('revisao do PR #47: Agendar recusado pelo servidor deixa o dialogo aberto, com o que foi digitado e a mensagem nele',async()=>{
+ const ui=screen(clientState());ui.run("fillAgendaPlaces('')");const el=id=>ui.run("$('"+id+"')");
+ ui.run(`var avisos=[];toast=(m,e)=>avisos.push([m,!!e]);api=async(path)=>{if(path==='/api/state')return state;const e=Error('Não consegui identificar esse valor.');e.status=400;throw e;};`);
+ el('agenda-place').value='b2';el('agenda-amount').value='abc';el('agenda-date').value='2026-12-29';el('schedule-dialog').open=true;
+ await ui.run("submitSchedule({preventDefault(){},submitter:{disabled:false}})");
+ assert.equal(el('schedule-dialog').open,true);
+ assert.equal(el('agenda-amount').value,'abc');
+ assert.deepEqual([el('schedule-error').hidden,el('schedule-error').textContent],[false,'Não consegui identificar esse valor.']);
+ // Gravado: o diálogo fecha.
+ ui.run("api=async(path)=>path==='/api/state'?state:{state:{}};");
+ await ui.run("submitSchedule({preventDefault(){},submitter:{disabled:false}})");
+ assert.equal(el('schedule-dialog').open,false);
 });
 test('issue #58: recusa do servidor na central mostra a mensagem real, sem "precisa de conferencia"',async()=>{
  const ui=screen(clientState());

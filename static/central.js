@@ -40,20 +40,27 @@ function centralNotice(message,result,before){
   const tick=()=>{const seconds=Math.max(0,Math.ceil((new Date(result.undo_until).getTime()-Date.now())/1000));undo.textContent='Desfazer ('+seconds+'s)';undo.disabled=!seconds||centralBusy;if(seconds)centralUndoTimer=setTimeout(tick,250);else{undo.remove();toastTimer=setTimeout(()=>box.hidden=true,1500);}};tick();
  }else toastTimer=setTimeout(()=>box.hidden=true,6500);
 }
-async function centralCommand(a){
- if(centralBusy)return;centralBusy=true;centralEpoch++;const before=centralSnapshot();
+// Devolve true quando a ação foi gravada. Recusa do servidor ou "Voltar" na pergunta "É o mesmo trabalho?" devolvem false e chamam
+// onRefusal(mensagem), para o diálogo que pediu mostrar a mensagem nele mesmo, sem perder o que foi digitado.
+async function centralCommand(a,onRefusal){
+ if(centralBusy)return false;centralBusy=true;centralEpoch++;const before=centralSnapshot();
  a={...a,request_key:a.request_key||crypto.randomUUID()};
  centralExit(a);optimisticCommand(a);updateEverywhere();$('due-section').setAttribute('aria-busy','true');
  try{
   const result=await api('/api/action',a);state={...state,...result.state};centralBusy=false;updateEverywhere();$('central-error').hidden=true;
-  centralNotice(centralImpact(a,before),result,before);if($('central-dialog').open)$('central-dialog').close();
+  // Mensagem do servidor quando o resultado depende do caso (por exemplo, "É o mesmo trabalho": nada novo foi lançado).
+  centralNotice(result.message||centralImpact(a,before),result,before);if($('central-dialog').open)$('central-dialog').close();
+  return true;
  }catch(error){
   state=before;centralBusy=false;updateEverywhere();
   try{const canonical=await api('/api/state');if(!centralBusy){state=canonical;updateEverywhere();}}catch{}
+  // "Voltar" ou Esc na pergunta: a pessoa desistiu, nada falhou. Sem erro, sem "Tentar de novo"; o diálogo continua aberto.
+  if(error.cancelled){toast(error.message);onRefusal?.(error.message);return false;}
   // Recusa do servidor (dados a corrigir): a mensagem real aparece na hora, no diálogo aberto e no aviso, sem "precisa de conferência".
-  if(error.status===400||error.status===409){toast(error.message,true);if($('central-dialog').open)text('central-preview',error.message);return;}
+  if(error.status===400||error.status===409){toast(error.message,true);if($('central-dialog').open)text('central-preview',error.message);onRefusal?.(error.message);return false;}
   const box=$('central-error');box.hidden=false;box.replaceChildren(node('span','','Não foi possível confirmar a ação. '+error.message),centralButton('Tentar de novo',()=>centralCommand(a)),centralButton('Atualizar',()=>refresh().then(()=>box.hidden=true).catch(e=>toast(e.message,true))));
   toast('A ação precisa de conferência. Veja o aviso em Esperando você.',true);
+  return false;
  }finally{$('due-section').removeAttribute('aria-busy');}
 }
 async function undoCentral(result,before){
@@ -130,14 +137,17 @@ function scheduleControls(job){
  // Já pago antes do trabalho: o por hora só espera o turno; o de valor fixo não tem turno e já está resolvido.
  // Editar ou cancelar a agenda não cabe mais; o recebimento é ajustado nos registros.
  if(job.awaiting_shift){root.append(node('small','muted-note',!MetaPresentation.agendaUsesShift(job,state.workplaces)?'Já recebido. Nada mais a registrar na agenda; ajustes do recebimento ficam nos registros.':job.date===state.date?'Já recebido. Inicie o turno para registrar o trabalho; nenhum valor novo entra a receber.':'Já recebido. No dia do trabalho, inicie o turno por aqui.'));return root;}
- if(job.date<state.date){root.append(centralButton('Registrar ganhos',()=>openAgendaEditor(job,true),true),centralButton('Não trabalhei',()=>cmd('cancel')));}
- else if(MetaPresentation.shiftConflict(job,state))root.append(centralButton(job.start_time?'Editar horário':'Confirmar horário',()=>openAgendaEditor(job)),centralButton('Editar',()=>openAgendaEditor(job)),centralButton('Não trabalhei',()=>cmd('cancel')));
+ // Turno deste trabalho aberto: o trabalho está acontecendo; "Não trabalhei" não cabe (o servidor também recusa).
+ const ownShift=state.active_shift?.agenda_id===job.id;
+ const notWorked=()=>ownShift?[]:[centralButton('Não trabalhei',()=>cmd('cancel'))];
+ if(job.date<state.date){root.append(centralButton('Registrar ganhos',()=>openAgendaEditor(job,true),true),...notWorked());}
+ else if(MetaPresentation.shiftConflict(job,state))root.append(centralButton(job.start_time?'Editar horário':'Confirmar horário',()=>openAgendaEditor(job)),centralButton('Editar',()=>openAgendaEditor(job)),...notWorked());
  else if(job.state==='possible')root.append(centralButton('Confirmar trabalho',()=>cmd('confirm'),true),centralButton('Definir local e valor',()=>openAgendaEditor(job)),centralButton('Descartar',()=>cmd('cancel')));
  else root.append(centralButton(job.start_time?'Editar horário':'Confirmar horário',()=>openAgendaEditor(job)),centralButton('Editar',()=>openAgendaEditor(job)));
  return root;
 }
 function openAgendaEditor(job,complete=false){
- const fields=$('central-fields');fields.replaceChildren();text('central-dialog-title',complete?'Como foi o turno?':'Detalhes do trabalho');
+ const fields=$('central-fields');fields.replaceChildren();text('central-dialog-title',complete?(MetaPresentation.agendaUsesShift(job,state.workplaces)?'Como foi o turno?':'Como foi o trabalho?'):'Detalhes do trabalho');
  const select=centralField(fields,'Local','select','','central-place');const empty=node('option','','Selecione o local');empty.value='';select.append(empty);for(const p of state.workplaces.filter(p=>MetaPresentation.clientCategory(p)==='freelance')){const option=node('option','',p.name);option.value=p.id;select.append(option);}select.value=job.workplace_id||'';select.required=true;
  // "Por hora / Valor fixo" depois do cliente, como no agendamento (issue #45). Trabalho que já tem lançamento mantém a forma com que foi
  // lançado (o servidor recusa mudar); sem lançamento, trocar a forma muda o cadastro do cliente na mesma transação da edição.
@@ -197,7 +207,9 @@ async function applyCentralProposal(p,amounts){
  if(p.kind==='receive')optimisticCommand({action:'receive',id:p.entry_id,date:p.date,amount:amounts?.[0]||p.amounts?.[0]});
  state.pending_proposals=(state.pending_proposals||[]).filter(r=>r.id!==p.id);updateEverywhere();
  try{const result=await api('/api/apply',{id:p.id,revision:p.revision||0,...(amounts?{amounts}:{})});state={...state,...result.state};centralBusy=false;updateEverywhere();centralNotice(result.message,result,before);}
- catch(error){state=before;centralBusy=false;updateEverywhere();try{const canonical=await api('/api/state');if(!centralBusy){state=canonical;updateEverywhere();}}catch{}toast(error.message+' Confira o painel atualizado antes de repetir.',true);}
+ catch(error){state=before;centralBusy=false;updateEverywhere();try{const canonical=await api('/api/state');if(!centralBusy){state=canonical;updateEverywhere();}}catch{}
+  if(error.cancelled){toast('Nada foi gravado. O cartão continua na conversa para você confirmar depois ou descartar.');return;}
+  toast(error.message+' Confira o painel atualizado antes de repetir.',true);}
 }
 document.addEventListener('DOMContentLoaded',()=>{
  $('pending-badge').addEventListener('click',()=>{showView('confirmations');$('central-title').focus({preventScroll:true});});

@@ -243,17 +243,20 @@ class EarlyPaymentThroughChatTest(flow.ChatAndAgendaReviewRouteTest):
         entry = state['ledger'][0]
         self.assertEqual((entry['status'], entry['amount_cents'], entry['work_on']), ('received', 12000, '2026-12-28'))
         self.assertEqual(self.jobs(state), [('worked', entry['id'], True)])  # pago antes: o turno do dia 28 ainda é esperado
-        # Repetir o recebimento desse trabalho já pago antes não cria outro valor.
+        # Repetir o recebimento desse trabalho já pago antes: o cartão avisa e a confirmação pergunta "É o mesmo trabalho?" (issue
+        # #58); "Sim" não cria outro valor (R$ 120 recebidos, uma vez).
         self.say('recebi 120 do Bar Exemplo hoje pelo freela do dia 28/12')
-        self.assertIn('Esse trabalho já foi pago antes', self.last_reply())
-        self.assertIsNone(self.last_card())
-        self.assertEqual(len(self.state()['ledger']), 1)
+        self.assertIn('Já existe R$ 120,00 de Bar Exemplo (recebido) para o trabalho de 28/12.', self.last_reply())
+        done, _ = self.answered(self.last_card(), True)
+        self.assertEqual(done['status'], 200, done['body'])
+        self.assertEqual([(r['status'], r['amount_cents']) for r in self.state()['ledger']], [('received', 12000)])
 
-    def test_payment_for_a_future_day_without_agenda_stays_a_plain_receipt(self):
+    def test_payment_for_a_future_day_without_agenda_keeps_the_work_day(self):
+        # Variante 1 da #58 (revisão do PR #47): sem agenda, o pagamento antecipado leva o dia do trabalho, para o turno desse dia
+        # perguntar se é o mesmo trabalho em vez de contar o valor de novo.
         self.say('recebi 120 do Bar Exemplo hoje pelo freela do dia 28/12')
         card = self.last_card()
-        self.assertEqual(card['kind'], 'payment')
-        self.assertNotIn('work_date', card)
+        self.assertEqual((card['kind'], card['work_date']), ('payment', '2026-12-28'))
         self.assertNotIn('Fica ligado', self.last_reply())
 
     def test_day_said_wrong_near_the_scheduled_job_warns_how_to_settle_it(self):
@@ -264,7 +267,8 @@ class EarlyPaymentThroughChatTest(flow.ChatAndAgendaReviewRouteTest):
                       'descarte este cartão e escreva “recebi R$ 120,00 de Bar Exemplo pelo freela do dia 28/12”.', self.last_reply())
         self.request('/api/discard', {'id': self.last_card()['id']})
         self.say('recebi R$ 120,00 de Bar Exemplo pelo freela do dia 28/12')
-        self.assertEqual((self.last_card()['kind'], self.last_card()['entry_id']), ('receive', job['entry_id']))
+        self.assertEqual((self.last_card()['kind'], self.last_card()['work_date']), ('payment', '2026-12-28'))
+        self.assertEqual(self.confirm()['body']['question']['entry_id'], job['entry_id'])  # a confirmação pergunta sobre esse trabalho
 
     def test_open_job_far_from_the_day_said_gets_no_warning(self):
         self.book(amount='100', payment_date='2026-12-30', date='2026-12-28')

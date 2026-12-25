@@ -4,6 +4,7 @@ Sem turno, ele fica aguardando o recebimento: a agenda continua confirmada e lig
 dia do trabalho, o recebimento aparece na lista pela data prevista e, ao ser confirmado, conclui a agenda sem criar outro
 lançamento. Com turno (pelo botão geral), o fechamento reaproveita o mesmo lançamento.
 """
+from same_job_answer import answer
 from test_prepaid_agenda_shift import DUE, WORK, Scenario
 
 
@@ -55,12 +56,18 @@ class ShiftMessagesTest(Scenario):
     """Valor fixo registra chegada e saída sem falar em estimativa correndo; por hora continua como antes."""
 
     def test_fixed_shift_messages(self):
-        message = self.start(linked=True)
-        self.assertEqual(message, 'Chegada na Buffet fictício registrada às 10:00. Valor combinado: R$ 200,00.')
-        self.assertNotIn('estimativa', message.lower())
-        message = self.close()  # o trabalho agendado é o mesmo: valor e previsão ficam
-        self.assertEqual(message, 'Turno encerrado e ligado ao trabalho que já existia: R$ 200,00 da Buffet fictício, a receber, previsto para 10/12. '
-                                  'Valor, data prevista e situação ficaram iguais; nada novo foi lançado.')
+        # Turno só por hora (regra do dono): o início de valor fixo é recusado pelo botão geral, com o caminho certo e sem gravar nada.
+        self.clock.return_value = WORK
+        with self.assertRaisesRegex(ValueError, r'^Buffet fictício é de valor fixo: trabalho de valor fixo não tem turno e fica aguardando o recebimento\. '
+                                                r'Para lançar o valor, use “Fazer um registro”\. Nada foi iniciado\.$'):
+            self.store.apply(self.store.proposal({'kind': 'start', 'date': WORK, 'start_time': '10:00', 'workplace_id': self.place, 'fixed_amount': '200'}))
+        self.assertIsNone(self.store.snapshot()['active_shift'])
+        # O turno de valor fixo que ficou aberto numa versão anterior encerra no trabalho agendado: valor e previsão ficam, e o
+        # programado passa a a receber (decisão do dono, 25/12).
+        self.start(linked=True)
+        message = self.close()
+        self.assertEqual(message, 'Turno encerrado e ligado ao trabalho que já existia: R$ 200,00 da Buffet fictício, que passou de programado para a receber, '
+                                  'previsto para 10/12. Valor e data prevista ficaram iguais; nada novo foi lançado.')
         # Sem lançamento no dia, o turno fixo lança o valor combinado.
         self.restart()
         job = self.job()
@@ -93,7 +100,7 @@ class ReviewFindingsTest(Scenario):
     def test_closing_without_a_forecast_keeps_the_due_date_of_the_reused_entry(self):
         # ALTO 2: sem previsão informada, o lançamento reaproveitado continua com a data prevista dele, não a de hoje.
         self.start(linked=False)
-        self.store.apply(self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '15:00'}), same_job=True)
+        answer(self.store, self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '15:00'}), same_job=True)
         state = self.store.snapshot()
         self.assertEqual([(r['status'], r['amount_cents'], r['due_on']) for r in state['ledger']], [('pending', 20000, DUE)])
         self.assertEqual(state['due'], [])
@@ -129,7 +136,7 @@ class ReviewFindingsTest(Scenario):
         with self.store.connection() as db:
             db.execute('INSERT INTO shift_agenda VALUES(?,?)', (shift['id'], self.job_id))
         self.assertEqual(self.store.snapshot()['active_shift']['agenda_id'], self.job_id)
-        self.store.apply(self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '15:00'}), same_job=True)
+        answer(self.store, self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '15:00'}), same_job=True)
         state = self.store.snapshot()
         self.assertEqual([(r['status'], r['amount_cents'], r['due_on'], bool(r['shift_id'])) for r in state['ledger']], [('pending', 20000, DUE, True)])
         self.assertEqual(self.job()['state'], 'worked')

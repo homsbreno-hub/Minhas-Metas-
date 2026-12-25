@@ -11,29 +11,41 @@ async function api(path,data){
  const sending=data!==undefined;
  try{return await apiOnce(path,data);}
  catch(error){
-  // Issue #58: já existe lançamento do mesmo cliente e dia. A pessoa responde e o mesmo pedido segue com a resposta.
+  // Issue #58: já existe lançamento do mesmo cliente e dia. A pessoa responde e o mesmo pedido segue com a resposta e a prova da
+  // pergunta (token). Se os lançamentos do dia mudarem antes da resposta (outro aparelho), o servidor refaz a pergunta.
   if(!sending||!error.question||'same_job' in data)throw error;
-  const answer=await askSameJob(error.message,error.question);
-  if(answer===null)throw Error('Nada foi gravado: o registro ficou para você conferir.');
-  return apiOnce(path,{...data,same_job:answer,same_job_entry:error.question.entry_id});
+  let asked=error;
+  for(let round=0;round<3;round++){
+   const answer=await askSameJob(asked.message,asked.question);
+   if(answer===null){const back=Error('Nada foi gravado.');back.cancelled=true;throw back;}
+   try{return await apiOnce(path,{...data,same_job:answer!==false,same_job_entry:answer||null,same_job_token:asked.question.token});}
+   catch(next){if(!next.question)throw next;asked=next;}
+  }
+  throw asked;
  }
 }
-// Pergunta "É o mesmo trabalho?": Sim usa o lançamento existente (valor, data prevista e situação ficam iguais); Não registra um trabalho
-// novo; Voltar não grava nada. Devolve true, false ou null.
+// Pergunta "É o mesmo trabalho?": mostra todos os lançamentos do dia, cada um com o que "Sim" faz com ele (texto do servidor).
+// Devolve o id do lançamento escolhido, false ("Não": trabalho novo) ou null (Voltar ou Esc: nada é gravado).
 function askSameJob(question,detail){
  return new Promise(resolve=>{
   let dialog=document.getElementById('same-job-dialog');if(dialog)dialog.remove();
   dialog=document.createElement('dialog');dialog.id='same-job-dialog';
   const box=node('div','same-job');const title=node('h2','',question);title.id='same-job-title';dialog.setAttribute('aria-labelledby','same-job-title');
-  const when=detail.status==='received'&&detail.received_on?' recebido em '+dateLabel(detail.received_on):detail.due_on?' '+detail.situation+', previsto para '+dateLabel(detail.due_on):' '+detail.situation;
-  const note=node('p','muted-note','O que já existe: '+cash(detail.amount_cents)+' da '+detail.source+','+when+'. “Sim” usa esse lançamento e não muda valor, data prevista nem situação. “Não” registra um trabalho novo.');
+  const candidates=detail.candidates?.length?detail.candidates:[detail],single=candidates.length===1;
   // O aviso (toast) pode ter ido para dentro desta pergunta enquanto ela estava aberta: volta para a página antes de ela sair.
   const finish=value=>{const toastBox=document.getElementById('toast');if(toastBox&&dialog.contains(toastBox))document.body.append(toastBox);dialog.close();dialog.remove();resolve(value);};
-  const yes=node('button','button primary full','Sim, é o mesmo trabalho');yes.type='button';yes.addEventListener('click',()=>finish(true));
-  const no=node('button','button full','Não, é outro trabalho');no.type='button';no.addEventListener('click',()=>finish(false));
+  box.append(title,node('p','muted-note',single?'O que já existe:':'O que já existe neste dia (escolha qual é o mesmo trabalho):'));
+  const yesButtons=[];
+  for(const row of candidates){
+   const when=row.status==='received'&&row.received_on?'recebido em '+dateLabel(row.received_on):row.due_on?row.situation+', previsto para '+dateLabel(row.due_on):row.situation;
+   const item=node('div','same-job-option');item.append(node('strong','',cash(row.amount_cents)+' da '+row.source+' · '+when),node('small','',(row.label?row.label+'. ':'')+(row.effect||'')));
+   const yes=node('button','button primary full',single?'Sim, é o mesmo trabalho':'Sim, é este: '+cash(row.amount_cents));yes.type='button';yes.addEventListener('click',()=>finish(row.entry_id));
+   item.append(yes);yesButtons.push(yes);box.append(item);
+  }
+  const no=node('button','button full',single?'Não, é outro trabalho':'Não, nenhum deles: é outro trabalho');no.type='button';no.addEventListener('click',()=>finish(false));
   const back=node('button','button quiet full','Voltar sem gravar');back.type='button';back.addEventListener('click',()=>finish(null));
   dialog.addEventListener('cancel',e=>{e.preventDefault();finish(null);});
-  box.append(title,note,yes,no,back);dialog.append(box);document.body.append(dialog);dialog.showModal();yes.focus();
+  box.append(node('p','muted-note','“Não” registra um trabalho novo. “Voltar” não grava nada.'),no,back);dialog.append(box);document.body.append(dialog);dialog.showModal();yesButtons[0].focus();
  });
 }
 async function apiOnce(path,data){
@@ -85,8 +97,10 @@ function statusBadge(presentation){const badge=node('span','pill status-chip sta
 function addLine(parent,label,value,note,presentation){const row=node('div','data-line');const left=node('span','',label);if(note)left.append(node('small','',note));if(presentation){row.dataset.status=presentation.key;left.append(statusBadge(presentation));}row.append(left,node('b','',value));parent.append(row);return row;}
 function simulate(){if(!state)return;const parsed=MetaPresentation.moneyCents($('simulation').value);if(parsed===null){text('sim-total','Valor inválido');text('sim-gap','Use até duas casas decimais');return;}const extra=parsed;const total=state.mapped_cents+extra;text('sim-total',cash(total));text('sim-gap',cash(Math.max(0,state.goal_cents-total)));}
 const directRequestKeys=new Map();
-async function directAction(payload){if(centralBusy)throw Error('Aguarde a confirmação em andamento.');const before=centralSnapshot();centralBusy=true;centralEpoch++;try{const signature=JSON.stringify(payload);if(!directRequestKeys.has(signature))directRequestKeys.set(signature,crypto.randomUUID());const {id}=await api('/api/propose',{...payload,request_key:directRequestKeys.get(signature)});const result=await api('/api/apply',{id,revision:0});state={...state,...result.state};centralBusy=false;updateEverywhere();centralNotice(result.message,result,before);directRequestKeys.delete(signature);}finally{centralBusy=false;}}
-function actionButton(label,payload,primary=false){const b=node('button','button'+(primary?' primary':''),label);b.type='button';b.addEventListener('click',async()=>{b.disabled=true;try{await directAction(payload);}catch(e){toast(e.message,true);b.disabled=false;}});return b;}
+async function directAction(payload){if(centralBusy)throw Error('Aguarde a confirmação em andamento.');const before=centralSnapshot();centralBusy=true;centralEpoch++;try{const signature=JSON.stringify(payload);if(!directRequestKeys.has(signature))directRequestKeys.set(signature,crypto.randomUUID());const {id}=await api('/api/propose',{...payload,request_key:directRequestKeys.get(signature)});let result;try{result=await api('/api/apply',{id,revision:0});}catch(error){
+ // Voltar (ou Esc) na pergunta "É o mesmo trabalho?": a proposta criada é descartada e não vira um cartão em Esperando você.
+ if(error.cancelled){directRequestKeys.delete(signature);try{await apiOnce('/api/discard',{id});}catch{}}throw error;}state={...state,...result.state};centralBusy=false;updateEverywhere();centralNotice(result.message,result,before);directRequestKeys.delete(signature);}finally{centralBusy=false;}}
+function actionButton(label,payload,primary=false){const b=node('button','button'+(primary?' primary':''),label);b.type='button';b.addEventListener('click',async()=>{b.disabled=true;try{await directAction(payload);}catch(e){toast(e.message,!e.cancelled);b.disabled=false;}});return b;}
 function renderDue(){renderCentral();}
 function paymentTick(row){return paymentControls(row,true);}
 function renderLedger(rows){const list=$('ledger');list.replaceChildren();text('ledger-count',rows.length+' '+(rows.length===1?'lançamento':'lançamentos'));if(!rows.length)list.append(node('p','muted-note','Nenhum lançamento nos filtros selecionados.'));for(const row of rows){const item=node('div','ledger-item');const presentation=MetaPresentation.status(row,state.date);item.dataset.status=presentation.key;const left=node('div');left.append(node('strong','',row.source),node('small','',row.label));if(row.work_on)left.append(node('small','','Trabalho: '+dateLabel(row.work_on)));left.append(node('small','',row.status==='cancelled'?'Cancelado · histórico preservado':row.status==='received'?(row.received_date_exact?'Recebido em '+dateLabel(row.received_on):'Dia do crédito não informado · posição em '+dateLabel(row.received_on)):'Pagamento previsto: '+dateLabel(row.due_on)));left.append(paymentTick(row));const right=node('div','ledger-money');right.append(node('b','',cash(row.amount_cents)),statusBadge(presentation));item.append(left,right);list.append(item);}}
@@ -157,7 +171,7 @@ function updateShiftPlace(){
  $('fixed-amount-field').hidden=!fixed;if(fixed)$('shift-fixed').value=place.amount_cents?(place.amount_cents/100).toFixed(2).replace('.',','):'';
  if($('shift-pay-line'))text('shift-pay-line',place?(MetaPresentation.clientCategory(place)==='project'?'Projeto · ':'Freelance · ')+MetaPresentation.clientPayLabel(place):'Escolha o trabalho para ver como ele paga.');
  // A regra da comissão só aparece para o cliente que tem comissão cadastrada.
- text('shift-rule',!place?'O contador usa a forma de pagamento cadastrada do trabalho escolhido.':place.commission_divisor?place.name+': '+cash(place.amount_cents)+'/h + total com serviço '+MetaPresentation.commissionFormula(state.active_shift?.commission_divisor??MetaPresentation.commissionDivisor(place,$("shift-date").value||state.date))+'.':place.mode==='hourly'?'A estimativa vai somar '+cash(place.amount_cents)+' por hora trabalhada.':'Usaremos o valor fixo combinado para este turno.');
+ text('shift-rule',!place?'O contador usa a forma de pagamento cadastrada do trabalho escolhido.':place.commission_divisor?place.name+': '+cash(place.amount_cents)+'/h + total com serviço '+MetaPresentation.commissionFormula(state.active_shift?.commission_divisor??MetaPresentation.commissionDivisor(place,$("shift-date").value||state.date))+'.':place.mode==='hourly'?'A estimativa vai somar '+cash(place.amount_cents)+' por hora trabalhada.':'Valor fixo: trabalho de valor fixo não tem turno e fica aguardando o recebimento.');
 }
 function updateJobCategory(){
  const category=$('job-category').value,freelance=category==='freelance';
@@ -206,7 +220,7 @@ function updateJobClient(){
  $('job-client-field').hidden=!client;$('job-client').required=client;
  const typed=!client||!!choice.fresh;$('job-source-field').hidden=!typed;$('job-source').required=typed;text('job-source-label',client?'Nome do cliente':'Origem');
  $('job-new-client').hidden=!asks;$('job-varies-field').hidden=!asks||!terms||mode!=='fixed';$('job-rate-field').hidden=!asks||!mode||(mode==='fixed'&&(!terms||$('job-varies').checked));$('job-rate').required=!$('job-rate-field').hidden;
- text('job-rate-label',mode==='hourly'?'Valor da hora (R$)':'Valor combinado por '+(category==='project'?'entrega':'turno')+' (R$)');
+ text('job-rate-label',mode==='hourly'?'Valor da hora (R$)':'Valor combinado por '+(category==='project'?'entrega':'trabalho')+' (R$)');
  const clash=client?freshNameClash(choice):null,clashText=clash?'“'+clash.name+'” já está cadastrado'+(MetaPresentation.clientCategory(clash)===category?' ('+MetaPresentation.clientPayLabel(clash)+'). Escolha-o na lista de clientes.':' como '+(MetaPresentation.clientCategory(clash)==='project'?'projeto':'freelance')+'. Cada nome tem um tipo só; use outro nome.'):'';
  $('job-source').setCustomValidity(clashText);
  const pay=$('job-client-pay');pay.hidden=!client||!(choice.place||choice.legacy||clash);pay.textContent=clash?clashText:choice.place?MetaPresentation.clientPayLabel(choice.place)+(commission?'. Paga comissão: informe o valor em reais, com a comissão.':'')+(change?'. Isso muda a forma de pagamento de '+choice.place.name+' daqui em diante: este lançamento e os próximos seguem a nova forma. Lançamentos antigos não mudam.':''):choice.legacy?'Ainda sem forma de pagamento: diga como ele paga e o cadastro é feito junto.':'';
@@ -255,10 +269,10 @@ $('job-hours-toggle').addEventListener('click',()=>{jobByValue=!jobByValue;updat
 $('job-source').addEventListener('change',()=>{const known=MetaPresentation.incomeCategory({source:$('job-source').value});if(known!=='freelance'&&known!==$('job-category').value&&$('job-category').dataset.userEdited!=='true'){const fresh=$('job-client').value==='new';$('job-category').value=known;if($('job-work-date').dataset.userEdited!=='true')$('job-work-date').value='';updateJobCategory();fillJobClients(known);if(fresh&&known!=='salary')$('job-client').value='new';updateJobClient();}});
 $('new-job').addEventListener('click',openJob);$('schedule-job').addEventListener('click',openJob);
 $('job-status').addEventListener('change',()=>text('job-date-label',$('job-status').value==='payment'?'Data em que recebeu':'Data prevista do pagamento'));
-$('job-form').addEventListener('submit',async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{await directAction(jobPayload());$('job-dialog').close();$('job-form').reset();}catch(err){toast(err.message,true);}finally{b.disabled=false;}});
+$('job-form').addEventListener('submit',async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{await directAction(jobPayload());$('job-dialog').close();$('job-form').reset();}catch(err){toast(err.message,!err.cancelled);}finally{b.disabled=false;}});
 $('shift-button').addEventListener('click',()=>{const close=!!state.active_shift;for(const id of ['shift-dialog-title','shift-submit'])text(id,close?'Encerrar turno':'Iniciar turno');text('shift-time-label',close?'Hora real da saída':'Hora que começa a contar');$('shift-location-fields').hidden=close;$('expected-end-field').hidden=close;$('shift-date').value=state.date;$('shift-time').value=new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',timeZone:'America/Sao_Paulo'});updateShiftPlace();$('shift-dialog').showModal();});
 $('shift-place').addEventListener('change',updateShiftPlace);
-$('shift-form').addEventListener('submit',async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;const close=!!state.active_shift;try{await directAction({kind:close?'close':'start',date:$('shift-date').value,[close?'end_time':'start_time']:$('shift-time').value,workplace_id:$('shift-place').value,fixed_amount:$('shift-fixed').value,expected_end:close?null:$('shift-expected').value});$('shift-dialog').close();}catch(err){toast(err.message,true);}finally{b.disabled=false;}});
+$('shift-form').addEventListener('submit',async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;const close=!!state.active_shift;try{await directAction({kind:close?'close':'start',date:$('shift-date').value,[close?'end_time':'start_time']:$('shift-time').value,workplace_id:$('shift-place').value,fixed_amount:$('shift-fixed').value,expected_end:close?null:$('shift-expected').value});$('shift-dialog').close();}catch(err){toast(err.message,!err.cancelled);}finally{b.disabled=false;}});
 // Novo cliente e "Alterar forma de pagamento": uma decisão por vez. O campo de valor só aparece depois de escolher como paga,
 // e mostra só o que se aplica (valor da hora ou valor combinado).
 let clientEditing=null,clientRequestKey=null;
@@ -268,7 +282,7 @@ function updateClientDialog(){
  const category=clientEditing?MetaPresentation.clientCategory(clientEditing):radioValue('place-category')||'freelance',mode=radioValue('place-mode'),varies=$('place-varies').checked;
  $('place-amount-field').hidden=!mode||(mode==='fixed'&&varies);$('place-varies-field').hidden=mode!=='fixed';
  $('place-amount').required=!$('place-amount-field').hidden;
- text('place-amount-label',mode==='hourly'?'Valor da hora (R$)':'Valor combinado por '+(category==='project'?'entrega':'turno')+' (R$)');
+ text('place-amount-label',mode==='hourly'?'Valor da hora (R$)':'Valor combinado por '+(category==='project'?'entrega':'trabalho')+' (R$)');
  $('place-amount').placeholder=mode==='hourly'?'80,00':category==='project'?'1.500,00':'180,00';
  text('place-note',clientEditing?'A mudança vale só para o que for lançado depois. Lançamentos antigos e um contador já aberto continuam com o valor da época.':category==='project'?'Projeto por hora usa o contador de iniciar e encerrar. Projeto de valor fixo é lançado entrega por entrega.':'Novos clientes começam sem comissão por comanda.');
 }

@@ -169,14 +169,14 @@
   // Clientes (issue #34): tipo e forma de pagamento do cadastro. Cadastro sem tipo (base antiga) é freelance.
   const brlText=cents=>{const digits=String(Math.round(cents)).padStart(3,'0');return 'R$ '+digits.slice(0,-2).replace(/\B(?=(\d{3})+(?!\d))/g,'.')+','+digits.slice(-2);};
   const clientCategory=place=>place&&place.category==='project'?'project':'freelance';
-  // Linha da forma de pagamento: "Por hora: R$ 80,00/h", "Valor fixo por entrega: R$ 500,00", "Valor fixo por turno: a combinar".
+  // Linha da forma de pagamento: "Por hora: R$ 80,00/h", "Valor fixo por entrega: R$ 500,00", "Valor fixo por trabalho: R$ 250,00".
   const clientPayLabel=place=>{
     if(!place)return '';
     if(place.mode==='hourly')return 'Por hora: '+brlText(place.amount_cents)+'/h';
-    return 'Valor fixo por '+(clientCategory(place)==='project'?'entrega':'turno')+': '+(place.amount_cents>0?brlText(place.amount_cents):'varia a cada trabalho');
+    return 'Valor fixo por '+(clientCategory(place)==='project'?'entrega':'trabalho')+': '+(place.amount_cents>0?brlText(place.amount_cents):'varia a cada trabalho');
   };
-  // Clientes que usam o contador: freelance (por hora ou valor fixo por turno) e projeto por hora.
-  const usesCounter=place=>!!place&&(clientCategory(place)==='freelance'||place.mode==='hourly');
+  // Clientes que usam o contador: só os que pagam por hora, freelance ou projeto (regra do dono, issue #45: valor fixo não tem turno).
+  const usesCounter=place=>!!place&&place.mode==='hourly';
   // Horas escritas como 3:30, 3h30, 3h, 3,5 ou 3.5: minutos inteiros de 1 a 24 horas, ou null.
   const hoursMinutes=value=>{
     const raw=String(value==null?'':value).trim().toLowerCase().replace(/\s+/g,'');

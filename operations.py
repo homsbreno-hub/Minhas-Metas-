@@ -69,7 +69,10 @@ class Operations:
             # Ainda espera o trabalho, ou consta concluída por um lançamento que depois foi cancelado.
             linked=payload.get('entry_id')
             return payload.get('state')=='confirmed' or (payload.get('state')=='worked' and linked!=entry_id and status(linked)=='cancelled')
-        found=[(row,payload) for row,payload in jobs if eligible(payload) and place_key(payload.get('place'))==place_key(source) and payload.get('date')==work_on and (not agenda_id or row['id']==agenda_id)]
+        # Agenda com turno aberto ligado espera o encerramento: um lançamento feito durante o turno não é ligado a ela; o encerramento
+        # pergunta se é o mesmo trabalho (issue #58), para as horas e a comissão do turno não se perderem.
+        running={r['agenda_id'] for r in db.execute("SELECT sa.agenda_id FROM shift_agenda sa JOIN shifts s ON s.id=sa.shift_id WHERE s.status='open'")}
+        found=[(row,payload) for row,payload in jobs if eligible(payload) and row['id'] not in running and place_key(payload.get('place'))==place_key(source) and payload.get('date')==work_on and (not agenda_id or row['id']==agenda_id)]
         # Como no fechamento do turno: primeiro a agenda que ainda espera o trabalho. A concluída cujo lançamento
         # foi cancelado só volta a ser destino quando não há nenhuma confirmada no mesmo local e dia.
         matches=[(row,payload) for row,payload in found if payload.get('state')=='confirmed'] or found
@@ -141,21 +144,38 @@ class Operations:
             if row['status']!='cancelled' and (category is None or row['income_category']==category): found.append(row)
         return found
 
-    def _same_job(self, db, a, candidates, source, work_on):
+    @staticmethod
+    def _same_job_token(context, candidates):
+        """Prova da pergunta "É o mesmo trabalho?" (issue #58): amarra a resposta ao pedido (``context``: a proposta ou a ação) e ao
+        estado dos lançamentos do dia que a pergunta mostrou (id, revisão, situação, valor e datas). Qualquer mudança nesses
+        lançamentos, ou um lançamento novo no dia, troca a prova: a resposta dada antes não vale e a pergunta é refeita. Sem gravar
+        nada no banco (a 3.6.0 não muda o banco)."""
+        seen=[[r['id'],r['revision'],r['status'],r['amount_cents'],r['due_on'],r['received_on']] for r in candidates]
+        return hashlib.sha256(json.dumps(['mesmo-trabalho',context,seen]).encode()).hexdigest()[:40]
+
+    def _same_job(self, db, a, candidates, source, work_on, context, effect=None):
         """Decisão do dono (issue #58): com lançamento do mesmo cliente e dia, o novo registro precisa da resposta "É o mesmo trabalho?".
 
-        ``same_job`` true usa o lançamento existente (``same_job_entry`` diz qual); false registra um trabalho novo; sem resposta, a
-        pergunta volta para a tela e nada é gravado. Devolve o lançamento escolhido ou None (trabalho novo).
+        A resposta só vale com a prova da pergunta (``same_job_token``) e sobre os mesmos lançamentos que a pergunta mostrou:
+        ``same_job`` true com ``same_job_entry`` (um dos lançamentos) usa esse lançamento; false registra um trabalho novo. Sem resposta,
+        sem prova, com um lançamento que não está entre os do dia ou com o dia mudado depois da pergunta (outro aparelho), a pergunta
+        volta para a tela e nada é gravado. Devolve o lançamento escolhido ou None (trabalho novo, ou nenhum no dia).
         """
-        if not candidates: return None
         answer=a.get('same_job')
-        if answer is False: return None
-        chosen=next((row for row in candidates if row['id']==a.get('same_job_entry')),None) if answer is True else None
-        if answer is True and chosen is None and len(candidates)==1: chosen=candidates[0]
-        if chosen is None:
-            from domain import SameJobQuestion
-            raise SameJobQuestion(candidates[0] if answer is None else next(iter(candidates)),source,work_on)
-        return chosen
+        if answer is not None and not isinstance(answer,bool): raise ActionValidationError('Responda se é o mesmo trabalho.')
+        if not candidates:
+            # "Sim" respondido sobre um lançamento que deixou de existir no dia (outro aparelho): nada é presumido.
+            if answer is True and a.get('same_job_token'):
+                raise ActionValidationError('Os lançamentos desse dia mudaram depois da pergunta (outra ação ou outro aparelho) e o lançamento escolhido '
+                                            'não está mais ativo. Nada foi gravado. Confira os registros e registre de novo.')
+            return None
+        token=self._same_job_token(context,candidates)
+        if answer is not None and a.get('same_job_token')==token:
+            if answer is False: return None
+            chosen=next((row for row in candidates if row['id']==a.get('same_job_entry')),None)
+            if chosen: return chosen
+        from domain import SameJobQuestion
+        raise SameJobQuestion(candidates,source,work_on,token,stale=answer is not None and bool(a.get('same_job_token')),effect=effect)
 
     def _paid_before_work(self, db, agenda_id, payload):
         """Agenda concluída só porque o lançamento foi recebido até o dia do trabalho, antes de o trabalho ser registrado.
@@ -369,6 +389,9 @@ class Operations:
                     raise ActionValidationError(f"Este trabalho já está registrado: {brl(row['amount_cents'])}, {situation}, em “{row['label']}”. Para não contar duas vezes, nada novo foi lançado; para mudar o valor ou a data, edite esse lançamento em Registros.")
             if before['state'] in ('cancelled','worked'): raise ActionValidationError('Este trabalho já foi concluído ou descartado.')
             if kind=='cancel':
+                # "Não trabalhei" com o turno deste trabalho aberto: o turno diz que o trabalho está acontecendo.
+                if db.execute("SELECT 1 FROM shift_agenda sa JOIN shifts s ON s.id=sa.shift_id WHERE sa.agenda_id=? AND s.status='open'",(row['id'],)).fetchone():
+                    raise ActionValidationError('O turno deste trabalho está aberto. Encerre o turno antes; se o trabalho não aconteceu, encerre e desfaça o encerramento ou cancele o lançamento. Nada foi alterado.')
                 after['state']='cancelled'
                 if before.get('entry_id'):
                     entry=db.execute('SELECT * FROM ledger WHERE id=?',(before['entry_id'],)).fetchone()
@@ -394,6 +417,12 @@ class Operations:
                     after.pop('entry_id')  # vínculo órfão de base antiga: o valor combinado precisa de um lançamento real
                 if not after.get('entry_id') and after['state']=='confirmed' and after.get('agreed_cents') and after.get('due_on'):
                     if not after.get('workplace_id') and after.get('place')=='Local a definir': raise ActionValidationError('Selecione o local antes de confirmar o valor combinado.')
+                    # Issue #58: o valor da agenda vira um programado; com lançamento do mesmo cliente e dia, pergunta antes.
+                    same=self._same_job(db,a,self._same_day_entries(db,after['place'],after['date'],category='freelance'),after['place'],after['date'],
+                                        'action:'+key,self._agenda_effect('schedule'))
+                    if same:
+                        if self._agenda_refuses(db,a,same,row['id']): raise ActionValidationError(self._already_on_agenda(same))
+                        return self._agenda_takes(db,row,before,after,same,key)
                     entry=uuid.uuid4().hex;after['entry_id']=entry
                     db.execute('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)',(entry,after['place'],'Trabalho agendado de '+after['date'],after['agreed_cents'],'scheduled',None,after['due_on'],None,datetime.now(TZ).isoformat(),'agenda-confirm:'+key))
                     db.execute('INSERT INTO job_dates VALUES(?,?)',(entry,after['date']))
@@ -402,6 +431,15 @@ class Operations:
                 if entry:
                     effective=self._effective_entry(db,entry)
                     if effective['status']!='scheduled': raise ActionValidationError('Este trabalho já tem ganhos registrados. Edite pelos registros.')
+                    if before.get('entry_id')==after.get('entry_id') and (after.get('date'),place_key(after.get('place')))!=(before.get('date'),place_key(before.get('place'))):
+                        # Trabalho levado para outro dia ou cliente onde já há lançamento: pergunta (issue #58). "Sim": o programado próprio
+                        # desta agenda é o mesmo trabalho em dobro e sai (cancelado, no histórico); a agenda fica com o lançamento escolhido.
+                        same=self._same_job(db,a,self._same_day_entries(db,after['place'],after['date'],exclude={entry['id']},category='freelance'),after['place'],after['date'],
+                                            'action:'+key,self._agenda_effect('schedule'))
+                        if same:
+                            if self._agenda_refuses(db,a,same,row['id']): raise ActionValidationError(self._already_on_agenda(same))
+                            self._ledger_change(db,entry,{'status':'cancelled'},'agenda-ledger:'+key)
+                            return self._agenda_takes(db,row,before,after,same,key)
                     if before.get('entry_id')==after.get('entry_id'):
                         # Só o que este pedido mudou vai para o lançamento. Valor e previsão são comparados com o lançamento
                         # (é o que a tela mostra): editados ou remarcados pela lista, não voltam aos dados antigos da agenda
@@ -434,20 +472,22 @@ class Operations:
                 if db.execute("SELECT 1 FROM shift_agenda sa JOIN shifts s ON s.id=sa.shift_id WHERE sa.agenda_id=? AND s.status='open'",(row['id'],)).fetchone():
                     raise ActionValidationError('O turno deste trabalho ainda está aberto. Encerre o turno: o encerramento registra o trabalho. Nada foi lançado.')
                 # Issue #58: lançamento do mesmo cliente e dia (fora o desta agenda) só com a resposta "é o mesmo trabalho?".
-                same=self._same_job(db,a,self._same_day_entries(db,place['name'],before['date'],exclude={before.get('entry_id')},category='freelance'),place['name'],before['date'])
+                same=self._same_job(db,a,self._same_day_entries(db,place['name'],before['date'],exclude={before.get('entry_id')},category='freelance'),place['name'],before['date'],
+                                    'action:'+key,self._agenda_effect('complete'))
+                if same and self._agenda_refuses(db,a,same,row['id']): raise ActionValidationError(self._already_on_agenda(same))
                 if same:
-                    # "Sim": a agenda fica com o lançamento existente, que não muda; o agendado próprio desta agenda, se houver, é o mesmo
-                    # trabalho em dobro e sai (cancelado, no histórico).
+                    # "Sim": a agenda fica com o lançamento existente; o agendado próprio desta agenda, se houver, é o mesmo trabalho em
+                    # dobro e sai (cancelado, no histórico).
                     own=db.execute('SELECT * FROM ledger WHERE id=?',(before['entry_id'],)).fetchone() if before.get('entry_id') else None
                     if own and self._effective_entry(db,own)['status']=='scheduled': self._ledger_change(db,own,{'status':'cancelled'},'agenda-ledger:'+key)
-                    # O trabalho aconteceu: o programado escolhido passa a "a receber", como no encerramento do turno.
+                    # O trabalho aconteceu: o programado escolhido passa a "a receber" (decisão do dono, 25/12), como no encerramento do turno.
                     chosen=db.execute('SELECT * FROM ledger WHERE id=?',(same['id'],)).fetchone()
                     if same['status']=='scheduled': self._ledger_change(db,chosen,{'status':'pending'},'same-job:'+key)
                     after.update(state='worked',entry_id=same['id'],place=place['name'],workplace_id=place['id'])
                     revision=row['revision']+1
                     db.execute('UPDATE agenda SET payload=?,revision=? WHERE id=?',(json.dumps(after),revision,row['id']))
                     # A marca _same_job fica só no evento: o desfazer devolve a agenda e o agendado próprio, sem cancelar o lançamento existente.
-                    return self._record_change(db,'agenda',row['id'],before,{**after,'_same_job':True},revision,key)
+                    return {**self._record_change(db,'agenda',row['id'],before,{**after,'_same_job':True},revision,key),'message':self._same_job_message(same,'complete')}
                 due=iso_day(a.get('date'));ident=uuid.uuid4().hex
                 entry=db.execute('SELECT * FROM ledger WHERE id=?',(before['entry_id'],)).fetchone() if before.get('entry_id') else None
                 if entry:
@@ -462,6 +502,64 @@ class Operations:
             revision=row['revision']+1
             db.execute('UPDATE agenda SET payload=?,revision=? WHERE id=?',(json.dumps(after),revision,row['id']))
             return self._record_change(db,'agenda',row['id'],before,after,revision,key)
+
+    @staticmethod
+    def _agenda_effect(kind):
+        """O que "Sim" faz com cada lançamento, na pergunta da agenda: "Registrar ganhos" (complete) ou agendamento com valor (schedule)."""
+        def effect(row):
+            if kind=='complete' and row['status']=='scheduled':
+                return 'Sim: o programado passa a a receber, com o mesmo valor e a mesma data prevista, e fica ligado a este trabalho. Nada novo é lançado.'
+            if kind=='complete':
+                return 'Sim: este trabalho fica ligado a esse lançamento; valor, data prevista e situação ficam iguais. Nada novo é lançado.'
+            return 'Sim: a agenda fica ligada a esse lançamento, que continua como está (valor, data prevista e situação). Nenhum programado novo é lançado.'
+        return effect
+
+    @staticmethod
+    def _already_on_agenda(same):
+        from domain import brl
+        return (f"Esse lançamento ({brl(same['amount_cents'])} da {same['source']}) já está ligado a outro trabalho da agenda. Para não aparecer duas vezes, "
+                "descarte este trabalho, ou responda “Não” se for outro trabalho. Nada foi alterado.")
+
+    @staticmethod
+    def _same_job_message(same,kind):
+        from domain import brl, SITUATION
+        due=f", previsto para {same['due_on'][8:10]}/{same['due_on'][5:7]}" if same.get('due_on') else ''
+        if same['status']=='received':
+            state='recebido'+(f" em {same['received_on'][8:10]}/{same['received_on'][5:7]}" if same.get('received_on') else '')
+        else:
+            state=SITUATION.get(same['status'],same['status'])+due
+        if kind=='complete' and same['status']=='scheduled':
+            return f"É o mesmo trabalho: {brl(same['amount_cents'])} da {same['source']} passou de programado para a receber{due}{',' if due else ''} e ficou ligado a este trabalho da agenda. Nada novo foi lançado."
+        if kind=='complete':
+            return f"É o mesmo trabalho: {brl(same['amount_cents'])} da {same['source']}, {state}, ficou ligado a este trabalho da agenda. Nada novo foi lançado."
+        return f"Agenda ligada ao lançamento que já existia: {brl(same['amount_cents'])} da {same['source']}, {state}. Nenhum programado novo foi lançado."
+
+    def _agenda_refuses(self,db,a,same,agenda_id):
+        """Recusas do "Sim" na agenda: com troca da forma do cliente no mesmo pedido (como no lançamento), ou com o lançamento já
+        ligado a outro trabalho ativo da agenda (o mesmo trabalho apareceria duas vezes). Devolve essa outra agenda, ou None."""
+        if a.get('workplace_change') is not None:
+            raise ActionValidationError('Este agendamento muda a forma de pagamento do cliente, mas é o mesmo trabalho de um lançamento que já existe: nada foi '
+                                        'alterado. Para mudar só a forma, use Ajustes; para agendar um trabalho novo, responda “Não”.')
+        for row in db.execute('SELECT * FROM agenda WHERE id!=? AND instr(payload,?)>0',(agenda_id or '',same['id'])).fetchall():
+            payload=json.loads(row['payload'])
+            if payload.get('entry_id')==same['id'] and payload.get('state') in ('possible','confirmed','worked'): return payload
+        return None
+
+    def _agenda_takes(self,db,row,before,after,same,key):
+        """Agendamento ou edição com "Sim" (issue #58): a agenda passa a apontar para o lançamento existente, que não muda. Programado:
+        a agenda fica confirmada com o valor e a previsão dele; a receber ou recebido: o trabalho já está registrado (concluída). O
+        recebido até o dia do trabalho fica como pago antes, esperando o turno se o trabalho for por hora."""
+        after={**after,'entry_id':same['id'],'agreed_cents':same['amount_cents']}
+        if same['status']=='scheduled':
+            after['due_on']=same['due_on']
+        else:
+            after['state']='worked'
+        revision=row['revision']+1
+        db.execute('UPDATE agenda SET payload=?,revision=? WHERE id=?',(json.dumps(after),revision,row['id']))
+        if same['status']=='received' and (same.get('received_on') or '')<=after['date']:
+            # Mesmo registro que o vínculo do pagamento antecipado (ver _linked_payment): a agenda mostra "Recebido antes do trabalho".
+            self._record_change(db,'agenda',row['id'],before,after,revision,'linked:'+same['id']+':'+row['id'])
+        return {**self._record_change(db,'agenda',row['id'],before,{**after,'_same_job':True},revision,key),'message':self._same_job_message(same,'schedule')}
 
     def _undo(self, db, a):
         from domain import TZ
@@ -479,6 +577,14 @@ class Operations:
             if before is not None: self._refuse_revived_duplicate(db,row,before,event)
             self._restore_agendas(db,'ledger-agenda:'+event['request_key']+':')
             if before is None: self._restore_agendas(db,'linked:'+row['id']+':',exact='linked:'+row['id'])
+            partial=db.execute('SELECT * FROM action_events WHERE request_key=? AND undone=0',('partial:'+event['request_key'],)).fetchone() if before is not None else None
+            if partial:
+                # Recebimento parcial ("Sim" com valor menor): o restante lançado junto sai, se ainda não mudou.
+                rest=db.execute('SELECT * FROM ledger WHERE id=?',(partial['entity_id'],)).fetchone()
+                if self._effective_entry(db,rest)['revision']!=partial['revision'] or self._effective_entry(db,rest)['status']!='pending':
+                    raise ActionValidationError('O restante deste recebimento já mudou. Confira os registros antes de desfazer.')
+                self._ledger_change(db,rest,{'status':'cancelled'},'undo-partial:'+a['request_key'])
+                db.execute('UPDATE action_events SET undone=1 WHERE id=?',(partial['id'],))
             result=self._ledger_change(db,row,before if before is not None else {'status':'cancelled'},a['request_key'])
             removed=self._remove_created_workplace(db,row['id']) if before is None else None
             if before is None: self._undo_workplace_change(db,'proposal:'+event['request_key'])
@@ -507,7 +613,11 @@ class Operations:
                 if current['revision'] or current['status'] not in ('pending','scheduled'): raise ActionValidationError('O pagamento deste trabalho já mudou. Confira os registros.')
                 self._ledger_change(db,ledger,{'status':'cancelled'},'undo-entry:'+a['request_key'])
             self._undo_workplace_change(db,'agenda:'+event['request_key'])
-            restored=before if before is not None else {**after,'state':'cancelled'}
+            if json.loads(event['after_json']).get('_same_job') and after.get('entry_id'):
+                # Vínculo de pago antes gravado pelo "Sim" (ver _agenda_takes): sai junto e libera a chave.
+                db.execute("UPDATE action_events SET undone=1,request_key=request_key||':desfeito:'||id WHERE entity='agenda' AND entity_id=? AND undone=0 AND request_key=?",
+                           (row['id'],'linked:'+after['entry_id']+':'+row['id']))
+            restored=before if before is not None else {**{k:v for k,v in after.items() if k!='_same_job'},'state':'cancelled'}
             db.execute('UPDATE agenda SET payload=?,revision=revision+1 WHERE id=?',(json.dumps(restored),row['id']))
             result=self._record_change(db,'agenda',row['id'],after,restored,row['revision']+1,a['request_key'])
         db.execute('UPDATE action_events SET undone=1 WHERE id IN (?,?)',(event['id'],result['event_id']))
@@ -521,13 +631,19 @@ class Operations:
         if db.execute("SELECT 1 FROM shifts WHERE status='open'").fetchone(): raise ActionValidationError('Há um turno aberto. Encerre-o antes de desfazer este encerramento.')
         shift=db.execute('SELECT * FROM shifts WHERE id=?',(info['shift_id'],)).fetchone()
         entry=db.execute('SELECT * FROM ledger WHERE id=?',(info['entry_id'],)).fetchone()
-        if not shift or shift['status']!='closed' or not entry or self._effective_entry(db,entry)['revision']!=info['entry_revision']:
+        rest=db.execute('SELECT * FROM ledger WHERE id=?',(info.get('rest_id'),)).fetchone() if info.get('rest_id') else None
+        if not shift or shift['status']!='closed' or not entry or self._effective_entry(db,entry)['revision']!=info['entry_revision'] \
+                or (info.get('rest_id') and (not rest or self._effective_entry(db,rest)['revision'])):
             raise ActionValidationError('O lançamento deste turno mudou depois do encerramento. Confira os registros antes de desfazer.')
         for ident,old in info['agendas'].items():
             current=db.execute('SELECT revision FROM agenda WHERE id=?',(ident,)).fetchone()
             if not current or current['revision']!=old['after']: raise ActionValidationError('A agenda mudou depois do encerramento. Confira antes de desfazer.')
         db.execute("UPDATE shifts SET status='open',ended_at=NULL,fixed_cents=? WHERE id=?",(info['fixed_cents'],shift['id']))
         db.execute('DELETE FROM shift_settlements WHERE shift_id=? AND request_key=?',(shift['id'],event['request_key']))
+        if rest:
+            # Diferença do turno lançada sobre um pagamento feito durante ele: sai (cancelada, no histórico, sem o vínculo).
+            self._ledger_change(db,rest,{'status':'cancelled','shift_id':None},'undo-close-rest:'+a['request_key'])
+            db.execute('DELETE FROM meta WHERE key=?',('shift_paid:'+shift['id'],))
         if info['created']:
             self._ledger_change(db,entry,{'status':'cancelled','shift_id':None},'undo-close:'+a['request_key'])
         else:
@@ -630,6 +746,16 @@ class Operations:
         if a.get('payment_date'): payload['due_on']=iso_day(a['payment_date'])
         if state=='confirmed' and payload.get('agreed_cents'):
             if not payload.get('due_on'): raise ActionValidationError('Informe a previsão de recebimento do valor combinado.')
+            # Issue #58: o agendamento com valor vira um programado; com lançamento do mesmo cliente e dia, pergunta antes.
+            same=self._same_job(db,a,self._same_day_entries(db,payload['place'],date,category='freelance'),payload['place'],date,'action:'+key,self._agenda_effect('schedule'))
+            if same:
+                if self._agenda_refuses(db,a,same,None):
+                    # Já está na agenda: "Sim" não cria outra agenda para o mesmo trabalho (nada é gravado).
+                    from domain import brl
+                    return {'message':f"É o mesmo trabalho: {brl(same['amount_cents'])} da {same['source']} já está na agenda de {date[8:10]}/{date[5:7]}. Nada novo foi agendado."}
+                ident=uuid.uuid4().hex
+                db.execute('INSERT INTO agenda VALUES(?,?,0)',(ident,json.dumps(payload)))
+                return self._agenda_takes(db,{'id':ident,'revision':-1},None,payload,same,key)
             entry=uuid.uuid4().hex;payload['entry_id']=entry
             db.execute('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)',(entry,payload['place'],'Trabalho agendado de '+date,payload['agreed_cents'],'scheduled',None,payload['due_on'],None,datetime.now(TZ).isoformat(),key))
             db.execute('INSERT INTO job_dates VALUES(?,?)',(entry,date))

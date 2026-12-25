@@ -222,6 +222,8 @@ test('cliente por hora com lancamento ligado nao muda: turno no dia e ganhos dep
  assert.deepEqual(agendaButtons('hourly',DAY,{active_shift:liveShift()}),['Confirmar horário','Editar']);
  assert.deepEqual(agendaButtons('hourly',AFTER),['Registrar ganhos','Não trabalhei']);
  assert.ok(waitingCards('hourly',AFTER).includes('Como foi o turno?'));
+ // Turno deste trabalho aberto (pela agenda, ainda aberto no dia seguinte): "Não trabalhei" sai; o servidor também recusa.
+ assert.deepEqual(agendaButtons('hourly',AFTER,{active_shift:liveShift({workplace_id:'bar-ficticio',rate_cents:3000,fixed_cents:0,agenda_id:'hourly'})}),['Registrar ganhos']);
  // O botão escolhe o trabalho e abre o diálogo do turno com o local dele.
  const ui=screen(agendaState('hourly',DAY));const root=ui.run('scheduleControls(state.schedule[0])');
  root.children[0].listeners.click();
@@ -251,7 +253,7 @@ test('revisao #45: Editar da agenda mostra como o cliente paga; por hora nao ped
  assert.equal(ui.elements['central-preview'].textContent,'Por hora: R$ 30,00/h. No dia, o turno soma as horas trabalhadas.');
  ui=screen(agendaState('fixed',BEFORE));ui.run('openAgendaEditor(state.schedule[0])');
  assert.deepEqual([field(ui,'central-amount').closest('label').hidden,field(ui,'central-payment').closest('label').hidden],[false,false]);
- assert.match(ui.elements['central-preview'].textContent,/^Valor fixo por turno: R\$ 150,00\. Com o valor e a previsão de recebimento, o trabalho fica aguardando o recebimento, sem turno\./);
+ assert.match(ui.elements['central-preview'].textContent,/^Valor fixo por trabalho: R\$ 150,00\. Com o valor e a previsão de recebimento, o trabalho fica aguardando o recebimento, sem turno\./);
  // Trabalho por hora que já tem valor combinado continua podendo editá-lo.
  ui=screen(agendaState('hourly',BEFORE));ui.run('openAgendaEditor(state.schedule[0])');
  assert.equal(field(ui,'central-amount').closest('label').hidden,false);

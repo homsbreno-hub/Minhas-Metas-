@@ -16,6 +16,7 @@ import ai_agent
 import chat_rules
 import server
 from domain import Store
+from same_job_answer import answer, legacy_fixed_shift, question
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((ROOT / 'config.example.json').read_text())
@@ -37,7 +38,8 @@ class ClientCase(unittest.TestCase):
         return ident
 
     def act(self, same_job=None, entry=None, **payload):
-        return self.store.apply(self.store.proposal(payload), same_job=same_job, same_job_entry=entry)
+        # Resposta de "É o mesmo trabalho?" (issue #58) com a prova da pergunta, como a tela.
+        return answer(self.store, self.store.proposal(payload), same_job=same_job, same_job_entry=entry)
 
     def ledger(self, day=DAY):
         return self.store.snapshot(day)['ledger']
@@ -92,7 +94,7 @@ class CounterByClientTest(ClientCase):
         with self.assertRaisesRegex(ValueError, r'^Já existe R\$ 280,00 da Cliente Exemplo para 10/12\. É o mesmo trabalho\?$'):
             self.act(kind='close', date=DAY, end_time='12:00')
         self.assertEqual(self.financial(), before)
-        closed = self.store.apply(next(p['id'] for p in self.store.snapshot(DAY)['pending_proposals'] if p['kind'] == 'close'), same_job=True)
+        closed = answer(self.store, next(p['id'] for p in self.store.snapshot(DAY)['pending_proposals'] if p['kind'] == 'close'), same_job=True)
         self.assertIn('nada novo foi lançado', closed)
         state = self.store.snapshot(DAY)
         self.assertEqual([(r['id'], r['label'], r['status'], r['amount_cents'], r['due_on'], r['income_category'], bool(r['shift_id'])) for r in state['ledger']],
@@ -103,8 +105,11 @@ class CounterByClientTest(ClientCase):
             self.act(kind='pending', income_category='project', workplace_id=project, source='Cliente Exemplo', amounts=[value], date='2026-12-20', work_date='2026-12-11', label='x', same_job=False)
         self.act(kind='start', date='2026-12-11', start_time='08:00', workplace_id=project)
         before = self.financial()
-        with self.assertRaisesRegex(ValueError, 'É o mesmo trabalho'):
-            self.act(kind='close', date='2026-12-11', end_time='09:00', same_job=True)
+        card = self.store.proposal({'kind': 'close', 'date': '2026-12-11', 'end_time': '09:00'})
+        asked = question(lambda: self.store.apply(card))
+        self.assertEqual(len(asked['candidates']), 2)
+        with self.assertRaisesRegex(ValueError, 'mesmo trabalho'):
+            self.store.apply(card, same_job=True, same_job_token=asked['token'])  # "Sim" sem dizer qual
         self.assertEqual(self.financial(), before)
         # Só lançamentos do mesmo tipo são candidatos a "mesmo trabalho".
         with self.store.connection() as db:
@@ -125,8 +130,10 @@ class CounterByClientTest(ClientCase):
         self.assertEqual((entry['amount_cents'], entry['income_category'], entry['label']), (12000, 'freelance', 'Turno de 10/12 — 4h00'))
         self.assertEqual({k: self.terms(entry['id'])[k] for k in ('mode', 'rate_cents', 'minutes')}, {'mode': 'hourly', 'rate_cents': 3000, 'minutes': 240})
         self.assertEqual(self.store.snapshot(DAY)['monthly_pending_cents'], 12000)
-        # Freelance de valor fixo por turno continua como antes.
-        self.act(kind='start', date=DAY, start_time='23:00', workplace_id='aplus', fixed_amount='180')
+        # Freelance de valor fixo não tem turno (regra do dono); o turno de valor fixo aberto numa versão anterior encerra como antes.
+        with self.assertRaisesRegex(ValueError, 'valor fixo'):
+            self.act(kind='start', date=DAY, start_time='23:00', workplace_id='aplus', fixed_amount='180')
+        legacy_fixed_shift(self.store, 'aplus', DAY, '23:00', 18000)
         self.act(kind='close', date='2026-12-11', end_time='02:00', payment_date='2026-12-11')
         fixed = self.ledger('2026-12-11')[0]
         self.assertEqual((fixed['amount_cents'], fixed['income_category']), (18000, 'freelance'))

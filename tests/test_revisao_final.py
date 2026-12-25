@@ -14,7 +14,8 @@ from unittest.mock import patch
 
 import server
 from cloud_app import CloudApplication
-from domain import Store
+from domain import Store, money
+from same_job_answer import command, legacy_fixed_shift
 from test_chat_flow import CONFIG, TODAY, RouteCase
 
 PLACE = 'Bar Exemplo'
@@ -30,7 +31,16 @@ class Case(RouteCase):
     def apply(self, payload, **answer):
         card = self.request('/api/propose', payload)
         self.assertEqual(card['status'], 200, card['body'])
-        return self.request('/api/apply', {'id': card['body']['id'], **answer})
+        return self.answer(card['body']['id'], **answer)
+
+    def answer(self, card, same_job=None, same_job_entry=None):
+        """Confirma como a tela: sem resposta; se o painel pergunta "É o mesmo trabalho?" (issue #58), responde com a prova da pergunta."""
+        done = self.request('/api/apply', {'id': card})
+        if same_job is None or done['status'] == 200 or 'question' not in done['body']:
+            return done
+        asked = done['body']['question']
+        entry = (same_job_entry or asked['entry_id']) if same_job else None
+        return self.request('/api/apply', {'id': card, 'same_job': same_job, 'same_job_entry': entry, 'same_job_token': asked['token']})
 
     def ok(self, payload):
         done = self.apply(payload)
@@ -54,11 +64,13 @@ class Case(RouteCase):
         return self.state()['schedule'][-1]
 
     def shift(self, amount='200', agenda=None, day=WORK, **answer):
-        # answer: a resposta de "É o mesmo trabalho?" (issue #58), same_job e same_job_entry, enviada na confirmação.
+        # answer: a resposta de "É o mesmo trabalho?" (issue #58), same_job e same_job_entry, enviada na confirmação com a prova.
+        # O local é de valor fixo: turno só por hora (regra do dono), o início é recusado; o turno aberto numa versão anterior encerra.
         start = {'kind': 'start', 'date': day, 'start_time': '10:00', 'workplace_id': self.place_id(), 'fixed_amount': amount}
         if agenda:
             start['agenda_id'] = agenda
-        self.ok(start)
+        self.assertEqual(self.apply(start)['status'], 400)
+        legacy_fixed_shift(self.store, self.place_id(), day, '10:00', money(amount))
         return self.apply({'kind': 'close', 'date': day, 'end_time': '15:00'}, **answer)
 
     def active(self, state=None):
@@ -123,7 +135,7 @@ class CloseReusesTheSameJobTest(Case):
         asked = self.shift()
         self.assertEqual((asked['status'], asked['body']['question']['entry_id']), (400, paid['id']))
         card = next(p['id'] for p in self.state()['pending_proposals'] if p['kind'] == 'close')
-        self.assertEqual(self.request('/api/apply', {'id': card, 'same_job': False})['status'], 200)
+        self.assertEqual(self.request('/api/apply', {'id': card, 'same_job': False, 'same_job_token': asked['body']['question']['token']})['status'], 200)
         rows = self.active()
         self.assertEqual(next(r for r in rows if r['id'] == paid['id'])['status'], 'received')
         self.assertIsNone(next(r for r in rows if r['id'] == paid['id'])['shift_id'])
@@ -144,14 +156,16 @@ class CloseReusesTheSameJobTest(Case):
                              'income_category': 'freelance'}, same_job=False)
         self.assertEqual(second['status'], 200)
         chosen = next(r for r in self.active() if r['amount_cents'] == 15000)
-        start = {'kind': 'start', 'date': WORK, 'start_time': '10:00', 'workplace_id': self.place_id(), 'fixed_amount': '150'}
-        self.ok(start)
-        # "Sim" sem dizer qual dos dois: a pergunta volta e nada é gravado.
-        vague = self.apply({'kind': 'close', 'date': WORK, 'end_time': '15:00'}, same_job=True)
-        self.assertEqual(vague['status'], 400)
-        self.assertIn('É o mesmo trabalho', vague['body']['error'])
+        legacy_fixed_shift(self.store, self.place_id(), WORK, '10:00', 15000)
+        # A pergunta mostra os dois; "Sim" sem dizer qual: a pergunta volta e nada é gravado.
+        asked = self.apply({'kind': 'close', 'date': WORK, 'end_time': '15:00'})
+        self.assertEqual((asked['status'], len(asked['body']['question']['candidates'])), (400, 2))
+        self.assertEqual(asked['body']['error'], 'Já existem 2 lançamentos da Bar Exemplo para 23/12. Algum deles é o mesmo trabalho?')
         card = next(p['id'] for p in self.state()['pending_proposals'] if p['kind'] == 'close')
-        self.assertEqual(self.request('/api/apply', {'id': card, 'same_job': True, 'same_job_entry': chosen['id']})['status'], 200)
+        token = asked['body']['question']['token']
+        vague = self.request('/api/apply', {'id': card, 'same_job': True, 'same_job_token': token})
+        self.assertEqual(vague['status'], 400)
+        self.assertEqual(self.request('/api/apply', {'id': card, 'same_job': True, 'same_job_entry': chosen['id'], 'same_job_token': token})['status'], 200)
         rows = sorted((r['amount_cents'], bool(r['shift_id'])) for r in self.active())
         self.assertEqual(rows, [(15000, True), (20000, False)])
 
@@ -395,8 +409,9 @@ class LargeBaseTest(unittest.TestCase):
         place = store.add_workplace({'name': PLACE, 'mode': 'fixed', 'amount': '100'})
         total = 60
         for i in range(total):
-            store.command({'entity': 'agenda', 'action': 'create', 'request_key': f'agenda-{i}', 'state': 'confirmed', 'workplace_id': place,
-                           'date': f'2026-12-{1 + i % 28:02}', 'amount': '100', 'payment_date': DUE})
+            # Mais de um trabalho no mesmo dia: o agendamento pergunta "É o mesmo trabalho?" (issue #58); aqui é outro ("Não").
+            command(store, {'entity': 'agenda', 'action': 'create', 'request_key': f'agenda-{i}', 'state': 'confirmed', 'workplace_id': place,
+                            'date': f'2026-12-{1 + i % 28:02}', 'amount': '100', 'payment_date': DUE, 'same_job': False})
         # Base antiga: lançamentos recebidos por fora, com a agenda ainda confirmada (a reconciliação conclui na abertura).
         with store.connection() as db:
             db.execute("UPDATE ledger SET status='received',received_on='2026-12-20'")
