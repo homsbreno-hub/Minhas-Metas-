@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -36,6 +37,13 @@ import homologar  # noqa: E402
 import versao_publicada  # noqa: E402
 
 HAS_45 = '_job_pay_mode' in (REPO / 'operations.py').read_text()
+# Issue #58 ("É o mesmo trabalho?"): sem ela, o encerramento de um turno sem agenda não reaproveita o recebido antes do
+# trabalho e conta o mesmo trabalho duas vezes (o erro que está na produção).
+HAS_58 = 'SameJobQuestion' in (REPO / 'domain.py').read_text()
+# As classes que rodam o verificador inteiro (cerca de 50 execuções, alguns minutos) rodam no job de homologação do CI, que
+# define METAS_HOMOLOGACAO=1. Na suíte geral (workflow "Testes"), só as regras, o workflow e a base rodam.
+FULL = os.environ.get('METAS_HOMOLOGACAO') == '1'
+full_run = unittest.skipUnless(FULL, 'rode com METAS_HOMOLOGACAO=1 (job de homologação do CI)')
 OTHER_RULES = ('abertura', 'acesso', 'totais', 'lancamentos', 'outros_dados', 'agenda', 'turnos_abertos')
 # Nada disso pode aparecer na saída: nomes de clientes, textos de lançamentos e valores da base fictícia.
 SECRETS = ('Central Freela', 'A+ Gastronomia', 'Esfiharia', 'RT166', 'Buffet', 'Projeto Exemplo', 'Empresa Exemplo', 'Pessoa fictícia',
@@ -115,13 +123,18 @@ class Base(unittest.TestCase):
             cls.bases[turno] = (folder, hashlib.sha256((folder / 'metas.sqlite3').read_bytes()).hexdigest())
         return cls.bases[turno][0]
 
-    def candidate(self, name, wsgi='', domain='', cloud=''):
+    def candidate(self, name, wsgi='', domain='', cloud='', replace=()):
+        """Cópia desta árvore com trechos acrescentados e trocas de texto (arquivo, trecho, troca)."""
         folder = self.tmp / ('candidata-' + name)
         if not folder.exists():
             copy_code(REPO, folder)
             for file, text in (('wsgi.py', wsgi), ('domain.py', domain), ('cloud_app.py', cloud)):
                 with (folder / file).open('a') as code:
                     code.write(text)
+            for file, old, new in replace:
+                source = (folder / file).read_text()
+                self.assertIn(old, source, f'mutação sem o trecho em {file}')
+                (folder / file).write_text(source.replace(old, new))
         return folder
 
     def run_check(self, candidate, day=base_dono.HOJE, turno='fixo', published=None, **options):
@@ -152,6 +165,7 @@ class Base(unittest.TestCase):
             self.assertEqual(rule['aprovada'], expected, f'{name}: {" | ".join(rule["linhas"])}')
 
 
+@full_run
 class NothingChangesTest(Base):
     def test_every_rule_approves_and_rule_45_follows_the_code(self):
         for day in ('2026-12-23', base_dono.HOJE, '2026-12-25'):
@@ -164,15 +178,32 @@ class NothingChangesTest(Base):
                 self.assertIn('1 tentado(s), 0 recusado(s); 0 com lançamento duplicado', self.lines(report, 'turnos_abertos'))
                 self.assertIn('candidata x publicada (valor, situação, previsão, tipo, horas, comissão e agenda): 0 diferente(s)',
                               self.lines(report, 'turnos_abertos'))
-                self.assertIn('15 lançamentos na cópia', self.rule(report, 'lancamentos')['linhas'])
+                self.assertIn('16 lançamentos na cópia', self.rule(report, 'lancamentos')['linhas'])
 
     def test_hourly_open_shift_and_fixed_shift_without_link(self):
-        # Achados 3 e 18: turno por hora aberto (RT166) e turno fixo sem vínculo, com valor diferente do agendado.
-        for turno in ('hora', 'fixo-sem-vinculo'):
+        # Achados 3 e 18 (1ª rodada) e 4 (2ª): turno por hora aberto (RT166), turno fixo sem vínculo com valor diferente do
+        # agendado e turno de um trabalho pago antes pela agenda (o recebido é reaproveitado, nada novo).
+        for turno in ('hora', 'fixo-sem-vinculo', 'pago-antes-agenda'):
             with self.subTest(turno=turno):
                 _, report, _ = self.run_check(self.current, turno=turno)
                 self.assert_only(report)
-                self.assertIn('1 tentado(s), 0 recusado(s)', self.lines(report, 'turnos_abertos'))
+                self.assertIn('1 tentado(s), 0 recusado(s); 0 com lançamento duplicado', self.lines(report, 'turnos_abertos'))
+
+    def test_paid_before_without_agenda_is_reused(self):
+        # Achado 4 (2ª rodada): sem agenda, o recebido antes do trabalho é o mesmo trabalho. Sem a #58 (a main de hoje), o
+        # encerramento cria outro lançamento: o verificador reprova a contagem dupla. Com a #58, aprova; e a mutação m03 (o
+        # encerramento ignora o recebido) reprova.
+        if HAS_58:
+            _, report, _ = self.run_check(self.current, turno='pago-antes')
+            self.assert_only(report)
+            mutated = self.candidate('m03', replace=[('domain.py',
+                "self._same_job(db,a,self._same_day_entries(db,summary['source'],day_iso,category='freelance'),summary['source'],day_iso)",
+                "self._same_job(db,a,[r for r in self._same_day_entries(db,summary['source'],day_iso,category='freelance') if r['status']!='received'],summary['source'],day_iso)")])
+            approved, report, _ = self.run_check(mutated, turno='pago-antes')
+        else:
+            approved, report, _ = self.run_check(self.current, turno='pago-antes')
+        self.assertFalse(approved)
+        self.assertIn('1 com lançamento duplicado ou fora do previsto', self.lines(report, 'turnos_abertos'))
 
     def test_base_is_created_by_the_350_code_even_when_the_published_one_is_newer(self):
         # Achado 8: a base nasce do commit fixo da 3.5.0 e uma publicada mais nova (aqui, esta árvore) a abre depois.
@@ -192,6 +223,7 @@ class NothingChangesTest(Base):
         self.assertIn('8 erradas (das quais 8 ausentes)', lines)
 
 
+@full_run
 class MutationTest(Base):
     # ---- lançamento muda ao abrir -------------------------------------------------------------------------------------
     def assert_ledger_change(self, name, sql, field):
@@ -283,6 +315,71 @@ class MutationTest(Base):
                 self.assert_closing(name, sql, 'candidata x publicada (valor, situação, previsão, tipo, horas, comissão e agenda): 1 diferente(s)',
                                     turno='hora')
 
+    # ---- 2ª rodada, achados 5, 6 e 9: comissão, relatório e meta do mês na virada -------------------------------------
+    def test_commission_rounded_down_fails(self):
+        mutated = self.candidate('m04', replace=[('calculations.py', 'rounding=ROUND_HALF_UP)) if commission_divisor',
+                                                  'rounding=__import__("decimal").ROUND_DOWN)) if commission_divisor')])
+        approved, report, _ = self.run_check(mutated)
+        self.assertFalse(approved)
+        # O turno de ontem (2.035,00 / 33 = 61,667): o detalhe mostrado muda.
+        self.assertRegex(self.lines(report, 'lancamentos'), r'na tela, publicada x candidata: [^|]*1 com o detalhe do turno')
+        # O turno por hora aberto (680,63 / 33 = 20,625): o encerramento grava outro valor.
+        approved, report, _ = self.run_check(mutated, turno='hora')
+        self.assertFalse(approved)
+        self.assertIn('candidata x publicada (valor, situação, previsão, tipo, horas, comissão e agenda): 1 diferente(s)',
+                      self.lines(report, 'turnos_abertos'))
+
+    def test_undated_value_moving_month_in_the_report_fails(self):
+        mutated = self.candidate('m09a', replace=[('domain.py', 'known_month = row["received_on"][:7]',
+            'known_month = (__import__("datetime").date.fromisoformat(row["received_on"]) - __import__("datetime").timedelta(days=1)).isoformat()[:7]')])
+        approved, report, _ = self.run_check(mutated)
+        self.assertFalse(approved)
+        self.assertFalse(self.rule(report, 'totais')['aprovada'])
+        self.assertIn('relatorio[', self.lines(report, 'totais'))
+
+    def test_monthly_goal_by_work_month_fails(self):
+        mutated = self.candidate('m05a', replace=[('calculations.py', 'r["status"] == "received" and r["received_on"][:7] == month and r["received_on"] <= day',
+                                                   'r["status"] == "received" and (r.get("work_on") or r["received_on"])[:7] == month and r["received_on"] <= day')])
+        approved, report, _ = self.run_check(mutated)
+        self.assertFalse(approved)
+        self.assertIn('monthly_received_cents', self.lines(report, 'totais'))
+
+    # ---- 2ª rodada, achado 1: migração que só acrescenta é aceita; mudança em dado que existia, não -----------------
+    def test_additive_migration_is_accepted(self):
+        for name, sql in (('tabela-nova', 'CREATE TABLE extra_teste(id TEXT PRIMARY KEY, valor INTEGER NOT NULL); CREATE INDEX extra_teste_valor ON extra_teste(valor);'),
+                          ('coluna-nova', "ALTER TABLE workplaces ADD COLUMN notes TEXT NOT NULL DEFAULT ''; ALTER TABLE shifts ADD COLUMN origem TEXT;"),
+                          ('marca-de-migracao', "INSERT INTO meta VALUES('schema_teste','1'); INSERT INTO meta VALUES('auto_backup:antes-teste.sqlite3','{}');")):
+            with self.subTest(migracao=name):
+                _, report, _ = self.run_check(self.candidate(name, wsgi=on_open(sql)))
+                self.assert_only(report)
+
+    def test_migration_that_changes_existing_data_fails(self):
+        for name, sql, rule, expected in (
+                ('meta-nova', "INSERT INTO meta VALUES('qualquer_coisa','1');", 'outros_dados', '1 nova(s) fora das marcas de migração'),
+                ('meta-alterada', "UPDATE meta SET value='0' WHERE key='seeded';", 'outros_dados', '1 chave(s) alterada(s)'),
+                ('coluna-preenchida', "ALTER TABLE workplaces ADD COLUMN notes TEXT; UPDATE workplaces SET mode='hourly' WHERE id='aplus';",
+                 'lancamentos', 'tabelas financeiras diferentes: workplaces')):
+            with self.subTest(migracao=name):
+                approved, report, _ = self.run_check(self.candidate(name, wsgi=on_open(sql)))
+                self.assertFalse(approved)
+                self.assertFalse(self.rule(report, rule)['aprovada'])
+                self.assertIn(expected, self.lines(report, rule))
+
+    def test_370_candidate_with_its_migration(self):
+        # A 3.7.0 (PR #53) cria entry_details e client_agreements e grava schema_trabalhos: tudo isso é acréscimo.
+        try:
+            subprocess.run(['git', '-C', str(REPO), 'rev-parse', '--verify', 'origin/feat/meus-trabalhos-e-ganhos^{commit}'],
+                           check=True, capture_output=True)
+        except subprocess.CalledProcessError:
+            self.skipTest('o branch do PR #53 não está neste clone')
+        folder = self.tmp / 'candidata-370'
+        if not folder.exists():
+            versao_publicada.extract('origin/feat/meus-trabalhos-e-ganhos', folder)
+        _, report, _ = self.run_check(folder)
+        for name in OTHER_RULES:
+            self.assertTrue(self.rule(report, name)['aprovada'], name + ': ' + self.lines(report, name))
+        self.assertIn('1 marca(s) de migração nova(s)', self.lines(report, 'outros_dados'))
+
     # ---- achado 5: por hora fora do dia do painel ----------------------------------------------------------------------
     def test_hourly_job_without_shift_on_its_own_day_fails(self):
         approved, report, _ = self.run_check(self.candidate('hora-fora-do-dia', domain=refuse_start('2026-12-23')), day='2026-12-23')
@@ -290,6 +387,23 @@ class MutationTest(Base):
         self.assertIn('cada um no dia dele: 2; 2 sem turno', self.lines(report, 'regra_45'))
 
     # ---- achado 10: dados sem sessão -----------------------------------------------------------------------------------
+    def test_login_problems_fail(self):
+        # Achado 2 (2ª rodada): o dono precisa entrar com a senha certa, a errada não entra e o painel não vai para visitante.
+        for name, replace, expected in (
+                ('sem-tentativas', [('cloud_app.py', "CREATE TABLE IF NOT EXISTS checking(id TEXT PRIMARY KEY,bucket TEXT NOT NULL,started REAL NOT NULL);",
+                                     "CREATE TABLE IF NOT EXISTS checking(id TEXT PRIMARY KEY,bucket TEXT NOT NULL,started REAL NOT NULL);DROP TABLE IF EXISTS attempts;")],
+                 'o dono não conseguiu entrar com a senha certa'),
+                ('senha-errada', [('cloud_app.py', "        return hmac.compare_digest(digest,self.credentials['password_hash'])", "        return True")],
+                 'entrou com a senha errada'),
+                ('painel-aberto', [('cloud_app.py', "PUBLIC_ASSETS={'/landing.css'",
+                                    "PUBLIC_ASSETS={'/app.js':('app.js','text/javascript; charset=utf-8'),'/landing.css'")],
+                 '1 arquivo(s) do painel entregue(s) sem sessão')):
+            with self.subTest(mutacao=name):
+                approved, report, _ = self.run_check(self.candidate(name, replace=replace))
+                self.assertFalse(approved)
+                self.assertFalse(self.rule(report, 'acesso')['aprovada'])
+                self.assertIn('candidata: ' + expected, self.lines(report, 'acesso'))
+
     def test_state_without_session_fails(self):
         approved, report, _ = self.run_check(self.candidate('aberta', cloud='\nCloudAuth.valid = lambda self, token, now=None: True\n'))
         self.assertFalse(approved)
@@ -310,7 +424,7 @@ class MutationTest(Base):
 
     # ---- achado 17: candidata lenta ou travada -------------------------------------------------------------------------
     def test_slow_candidate_fails(self):
-        approved, report, _ = self.run_check(self.candidate('lenta', wsgi='\nimport time as _t\n_t.sleep(9)\n'))
+        approved, report, _ = self.run_check(self.candidate('lenta', wsgi='\nimport time as _t\n_t.sleep(20)\n'))
         self.assertFalse(approved)
         self.assertIn('MAIS LENTA', self.lines(report, 'abertura'))
 
@@ -322,6 +436,7 @@ class MutationTest(Base):
         self.assertLess(time.monotonic() - started, 60)
 
 
+@full_run
 class CommandLineTest(Base):
     def cli(self, *extra, cwd=None, candidate=None):
         args = ['--dados', str(self.base()), '--publicada', str(self.code), '--candidata', str(candidate or self.current),
@@ -368,10 +483,27 @@ class CommandLineTest(Base):
         self.assertIn('Nada foi testado', text)
         self.assertEqual(list(work.iterdir()), [])
 
+    def test_disk_full_while_copying_has_its_own_message(self):
+        # Achado 8 (2ª rodada): disco cheio na própria cópia do banco.
+        work = self.tmp / 'trabalho-disco-cheio'
+        work.mkdir()
+        self.base()
+
+        def full(source, target):
+            raise sqlite3.OperationalError('database or disk is full')
+
+        with patch.object(homologar, 'backup_database', side_effect=full):
+            code, text = self.cli('--trabalho', str(work))
+        self.assertEqual(code, 1)
+        self.assertIn('Faltou espaço em disco', text)
+        self.assertIn('não é um defeito da candidata', text)
+        self.assertNotIn('OperationalError', text)
+        self.assertEqual(list(work.iterdir()), [])
+
     def test_child_arguments_go_through_a_private_file(self):
         # Achado 22: nada das sondas na linha de comando do filho; o arquivo é 0600.
         seen = []
-        real = subprocess.run
+        real = subprocess.Popen
 
         def spy(command, *args, **kwargs):
             if homologar.CHILD in command:
@@ -382,7 +514,7 @@ class CommandLineTest(Base):
         work = self.tmp / 'trabalho-args'
         work.mkdir()
         self.base()  # criada antes: só os filhos do verificador passam pelo espião
-        with patch.object(homologar.subprocess, 'run', side_effect=spy):
+        with patch.object(homologar.subprocess, 'Popen', side_effect=spy):
             self.cli('--trabalho', str(work))
         self.assertTrue(seen)
         for command, mode, size in seen:
@@ -392,6 +524,7 @@ class CommandLineTest(Base):
         self.assertTrue(any(size > 1000 for _, _, size in seen), 'as sondas foram pelo arquivo')
 
 
+@full_run
 class ProcessTest(Base):
     """O verificador como processo: sinais, filho órfão e cópias antigas (achados 11 e 21)."""
 
@@ -416,23 +549,26 @@ class ProcessTest(Base):
         work = self.tmp / 'trabalho-sinal'
         work.mkdir()
         slow = self.candidate('sinal', wsgi='\nimport time as _t\n_t.sleep(30)\n')
-        for first, second in ((signal.SIGINT, signal.SIGINT), (signal.SIGTERM, signal.SIGHUP), (signal.SIGHUP, signal.SIGINT)):
-            with self.subTest(sinais=(first.name, second.name)):
-                process = self.start(work, slow)
-                self.assertTrue(self.wait_for_child(work), 'o filho não começou')
-                os.kill(process.pid, first)
-                for _ in range(5):
-                    time.sleep(0.01)
-                    try:
-                        os.kill(process.pid, second)
-                    except ProcessLookupError:
-                        break
-                out, _ = process.communicate(timeout=60)
-                self.assertEqual(process.returncode, 1)
-                self.assertEqual(list(work.iterdir()), [], 'a cópia ficou no disco')
-                self.assertIn('A cópia temporária foi apagada.', out)
-                time.sleep(0.5)
-                self.assertEqual(self.children(work), [], 'ficou um filho vivo')
+        # Segundo sinal logo depois do primeiro (sem espera) e repetido; várias vezes cada par (achado 7 da 2ª rodada).
+        pairs = ((signal.SIGINT, signal.SIGINT), (signal.SIGTERM, signal.SIGHUP), (signal.SIGHUP, signal.SIGINT), (signal.SIGTERM, signal.SIGTERM))
+        for first, second in pairs:
+            for attempt in range(3):
+                with self.subTest(sinais=(first.name, second.name), vez=attempt):
+                    process = self.start(work, slow)
+                    self.assertTrue(self.wait_for_child(work), 'o filho não começou')
+                    os.kill(process.pid, first)
+                    for _ in range(20):
+                        try:
+                            os.kill(process.pid, second)
+                        except ProcessLookupError:
+                            break
+                        time.sleep(0.002)
+                    out, _ = process.communicate(timeout=60)
+                    self.assertEqual(process.returncode, 1)
+                    self.assertEqual(list(work.iterdir()), [], 'a cópia ficou no disco')
+                    self.assertIn('A cópia temporária foi apagada.', out)
+                    # Achado 10: o verificador espera o filho morrer antes de sair.
+                    self.assertEqual(self.children(work), [], 'ficou um filho vivo depois do fim do verificador')
 
     def test_dead_verifier_leaves_no_orphan_and_the_next_run_removes_its_copy(self):
         work = self.tmp / 'trabalho-morto'
@@ -467,7 +603,7 @@ class FixtureTest(unittest.TestCase):
     def test_any_today(self):
         for day in ('2026-11-30', '2026-12-01', '2026-12-14', '2027-01-02', '2027-03-01'):
             with self.subTest(hoje=day):
-                self.assertEqual(base_dono.criar(self.code, self.tmp / ('dados-' + day), hoje=day)['lancamentos'], 15)
+                self.assertEqual(base_dono.criar(self.code, self.tmp / ('dados-' + day), hoje=day)['lancamentos'], 16)
 
     def test_failure_leaves_nothing(self):
         broken = self.tmp / 'codigo-quebrado'
@@ -537,6 +673,18 @@ class RuleTest(unittest.TestCase):
         facts['lancamentos']['e1']['forma'] = ['hourly', 2200, None, 'c1']
         self.assertEqual(homologar.expected_mode(facts, job), 'hourly')
 
+    def test_table_comparison_counts_only_existing_columns_and_data(self):
+        before = {'colunas': ['id', 'mode'], 'linhas': [{'id': 'a', 'mode': 'fixed'}]}
+        self.assertFalse(homologar.table_changed(before, {'colunas': ['id', 'mode', 'notes'], 'linhas': [{'id': 'a', 'mode': 'fixed', 'notes': ''}]}))
+        self.assertTrue(homologar.table_changed(before, {'colunas': ['id', 'mode'], 'linhas': [{'id': 'a', 'mode': 'hourly'}]}))
+        self.assertTrue(homologar.table_changed(before, {'colunas': ['id'], 'linhas': [{'id': 'a'}]}))
+        # Tabela financeira que não existia (a 3.5.0 criou entry_terms): só pode nascer vazia.
+        self.assertFalse(homologar.table_changed(None, {'colunas': ['entry_id'], 'linhas': []}))
+        self.assertTrue(homologar.table_changed(None, {'colunas': ['entry_id'], 'linhas': [{'entry_id': 'x'}]}))
+        meta = lambda **values: {'colunas': ['key', 'value'], 'linhas': [{'key': k, 'value': v} for k, v in values.items()]}
+        self.assertEqual(homologar.meta_changes(meta(seeded='1'), meta(seeded='1', schema_trabalhos='1')), (0, 0, 0, 1))
+        self.assertEqual(homologar.meta_changes(meta(seeded='1'), meta(seeded='0', outra='1')), (1, 0, 1, 0))
+
     def test_ledger_changes_count_each_field(self):
         before = {'a': {'valor': 1, 'prevista': '2026-12-01', 'forma': None, 'tipo': 'freelance', 'situacao': 'pending', 'recebido_em': None, 'trabalho': None}}
         after = {'a': {**before['a'], 'valor': 2, 'tipo': 'salary'}, 'b': dict(before['a'])}
@@ -551,15 +699,25 @@ class WorkflowTest(unittest.TestCase):
         self.workflow = (REPO / '.github' / 'workflows' / 'homologacao.yml').read_text()
 
     def test_label_events_and_bases(self):
-        self.assertRegex(self.workflow, r'types:\s*\[opened, synchronize, reopened, labeled, unlabeled\]')
+        # A homologação em si não roda em evento de rótulo; o workflow de rótulos a dispara só para muda-computador e deploy.
+        self.assertRegex(self.workflow, r'types:\s*\[opened, synchronize, reopened\]')
+        self.assertIn('workflow_dispatch:', self.workflow)
+        labels = (REPO / '.github' / 'workflows' / 'homologacao-rotulos.yml').read_text()
+        self.assertRegex(labels, r'types:\s*\[labeled, unlabeled\]')
+        self.assertIn("if: github.event.label.name == 'muda-computador' || github.event.label.name == 'deploy'", labels)
+        self.assertIn('gh workflow run homologacao.yml', labels)
         self.assertIn('MOBILE_BASE_REF=HEAD', self.workflow)          # rótulo: ainda confere a ida e volta celular/computador
         self.assertIn('MOBILE_BASE_REF="$GITHUB_SHA"', self.workflow)  # push na main
         self.assertIn('GITHUB_STEP_SUMMARY', self.workflow)
         self.assertNotRegex(self.workflow, r'muda-computador[^\n]*\n[^\n]*exit 0')
 
-    def test_mobile_layout_runs_on_macos_too(self):
+    def test_mobile_layout_runs_on_macos_only_when_needed(self):
+        # Custo (2ª rodada, achado 3): macOS só no push para a main, no disparo manual e em PR com o rótulo deploy.
         self.assertIn('macos-latest', self.workflow)
         self.assertRegex(self.workflow, r'macos[\s\S]*tests/browser/mobile-layout\.cjs')
+        self.assertIn("if: needs.contexto.outputs.macos == 'true'", self.workflow)
+        self.assertIn('*,deploy,*) deploy=true', self.workflow)
+        self.assertRegex(self.workflow, r'navegador-macos:[\s\S]*?timeout-minutes: 10')
 
     def test_mobile_layout_baseline_variable_and_zero_checks(self):
         source = (REPO / 'tests' / 'browser' / 'mobile-layout.cjs').read_text()

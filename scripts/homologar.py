@@ -27,13 +27,16 @@ Relógio: as versões veem o mesmo instante (``--dia`` e ``--hora``; padrão: ag
 
 Regras (cada uma aprovada ou reprovada):
  - abertura: integridade, chaves estrangeiras, /health, tempo de abertura (a candidata não pode ser muito mais lenta);
- - acesso: sem sessão, /api/state responde 401 sem dados e um envio responde 401;
+ - acesso: o dono entra pelo login com a senha (fictícia, gerada para a cópia) e a senha errada não entra; sem sessão,
+   /api/state responde 401 sem dados, um envio responde 401 e os arquivos do painel não saem; o banco de acesso não perde
+   tabela, coluna nem índice;
  - totais: recebido, programado, a receber, quanto falta, metas do mês e gerais (valores, situação, encerramento, início e
-   prazo) e "Esperando você", iguais na publicada, na candidata e na reversão;
- - lancamentos: nenhum lançamento muda de valor, data prevista, forma, tipo, situação, recebimento ou dia do trabalho,
-   nem aparece ou some, em nenhuma abertura; tabelas financeiras idênticas;
- - outros_dados: notas, mensagens, propostas, metas gravadas, vínculo turno-agenda, fotos e histórico idênticos; nenhuma
-   tabela, coluna ou índice removido;
+   prazo), "Esperando você" e o relatório do período (mês a mês e inteiro), iguais na publicada, na candidata e na reversão;
+ - lancamentos: nenhum lançamento muda de valor, data prevista, forma, tipo, situação, recebimento, dia do trabalho ou
+   detalhe do turno (horas, comissão, total), nem aparece ou some, em nenhuma abertura; nas tabelas financeiras, nenhum dado
+   que existia muda (uma migração pode acrescentar colunas com valor padrão e tabelas que nascem vazias);
+ - outros_dados: notas, mensagens, propostas, metas gravadas, vínculo turno-agenda, fotos e histórico como estavam (em meta,
+   só as marcas de migração ``schema_*`` e ``auto_backup:*`` podem aparecer); nenhuma tabela, coluna ou índice removido;
  - agenda: cada trabalho com a mesma situação e o mesmo vínculo nas duas versões;
  - regra_45: trabalho de valor fixo não tem turno (o servidor recusa o turno pela agenda, mesmo com valor informado) e a
    tela recebe a forma de cada trabalho (``pay_mode``); trabalho por hora tem turno no dia dele (o servidor aceita). A forma
@@ -86,6 +89,11 @@ PROBE_TIME = 20             # segundos a mais por sonda
 SLOW_FACTOR, SLOW_MARGIN = 3, 5.0   # candidata reprovada quando leva mais que 3x a publicada + 5 s para abrir
 FICTITIOUS_AGREED = '150.00'        # valor fictício para a sonda do trabalho fixo sem valor: a recusa tem de ser pela forma
 PREFIX = 'homologar-'
+# Arquivos do painel: um visitante sem sessão não pode recebê-los.
+PANEL_FILES = ['/app.js', '/tokens.css', '/style.css', '/presentation.js', '/central.js', '/work.js', '/monthly.js', '/general.js',
+               '/cloud.js', '/cloud.css', '/experience.js', '/assistant.js', '/display-mode.js']
+# Chaves novas que uma migração pode gravar em meta: a marca do esquema e o registro do backup automático feito antes dela.
+NEW_META_ALLOWED = ('schema_', 'auto_backup:')
 _last = {'pasta': None, 'apagada': None}
 # Pela linha de comando, depois de apagar a cópia os sinais continuam ignorados até o fim (só falta a última linha da saída).
 _IGNORE_AFTER_CLEANUP = False
@@ -111,15 +119,25 @@ args = json.loads(Path(sys.argv[1]).read_text())
 tree = Path(args["arvore"]).resolve()
 result = {"ok": False}
 TZ = ZoneInfo("America/Sao_Paulo")
-PAI = os.getppid()
+PAI = int(args["pai"])  # o pid do verificador vem no arquivo de argumentos: lido aqui, o pai já podia ter morrido
+
+
+def vivo(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
 
 
 def vigia():
     """Morre junto com o verificador: sem ele, ninguém apagaria a cópia."""
     while True:
-        if os.getppid() != PAI:
+        if os.getppid() != PAI or not vivo(PAI):
             os._exit(3)
-        time.sleep(0.3)
+        time.sleep(0.2)
 
 
 threading.Thread(target=vigia, daemon=True).start()
@@ -177,16 +195,62 @@ def pedir(app, metodo, caminho, corpo=None, token=None):
     if token:
         environ["HTTP_COOKIE"] = args["cookie"] + "=" + token
     resposta = {}
-    corpo_resposta = b"".join(app(environ, lambda status, headers: resposta.update(status=status)))
+    corpo_resposta = b"".join(app(environ, lambda status, headers: resposta.update(status=status, headers=headers)))
+    pedir.cabecalhos = resposta.get("headers") or []
     return int(resposta.get("status", "0").split()[0]), corpo_resposta
 
 
+def entrar(app, senha):
+    """Login do dono como a tela faz, com a senha fictícia desta cópia (gerada na hora; a senha real não é usada nem copiada).
+    Devolve (status, token ou None)."""
+    try:
+        status, _ = pedir(app, "POST", "/entrar", {"password": senha})
+    except Exception:
+        return 500, None
+    for nome, valor in pedir.cabecalhos:
+        if nome.lower() == "set-cookie" and valor.startswith(args["cookie"] + "="):
+            token = valor.split(";", 1)[0].split("=", 1)[1]
+            return status, token or None
+    return status, None
+
+
 def sessao(app):
-    """Sessão do dono criada direto no banco de acesso da CÓPIA (a senha real não é usada nem copiada)."""
-    token = secrets.token_urlsafe(32)
-    with sqlite3.connect(str(app.auth.path)) as db:
-        db.execute("INSERT INTO sessions VALUES(?,?)", (hashlib.sha256(token.encode()).hexdigest(), time.time() + 3600))
+    """Sessão do dono pelo login com a senha fictícia da cópia."""
+    status, token = entrar(app, args["senha"])
+    if status != 200 or not token:
+        raise SystemExit("o login do dono falhou: " + str(status))
     return token
+
+
+def relatorios(app, token, state):
+    """Relatório do período (Meus trabalhos e ganhos), mês a mês e no período inteiro, por recebimento e por trabalho, com e
+    sem os valores sem dia exato. Só totais; a lista por cliente vai na ordem dos nomes, sem os nomes."""
+    inicio, fim = state.get("goal_start"), state.get("deadline")
+    if not inicio or not fim:
+        return {}
+    periodos = [(inicio, fim)]
+    mes = _dt.date.fromisoformat(inicio).replace(day=1)
+    while mes.isoformat() <= fim:
+        proximo = (mes + _dt.timedelta(days=32)).replace(day=1)
+        periodos.append((mes.isoformat(), (proximo - _dt.timedelta(days=1)).isoformat()))
+        mes = proximo
+    saida = {}
+    # Por recebimento, com e sem os valores sem dia exato (é o que a meta usa). Por dia do trabalho, só os valores com dia
+    # exato: a 3.7.0 (#29) corrige de propósito onde o valor sem dia entra nessa visão.
+    for de, ate in periodos:
+        for base, sem_dia, grupos in (("payment", True, ("totals", "undated")), ("payment", False, ("totals", "undated")), ("work", False, ("totals",))):
+            nome = "relatorio[" + de + ".." + ate + "|" + base + "|" + ("com" if sem_dia else "sem") + " sem dia]"
+            status, corpo = pedir(app, "POST", "/api/report", {"from": de, "to": ate, "basis": base, "include_undated": sem_dia}, token)
+            if status != 200:
+                saida[nome] = "status " + str(status)
+                continue
+            dados = json.loads(corpo)
+            for grupo in grupos:
+                for chave, valor in (dados.get(grupo) or {}).items():
+                    saida[nome + "." + grupo + "." + chave] = valor
+            empresas = sorted(dados.get("companies") or [], key=lambda c: str(c.get("source")))
+            saida[nome + ".clientes"] = json.dumps([{k: v for k, v in c.items() if k != "source"} for c in empresas], sort_keys=True)
+    return saida
 
 
 def escalar(valor):
@@ -219,7 +283,10 @@ def resumo(state):
     for row in state.get("ledger", []):
         lancamentos[row["id"]] = {"valor": row.get("amount_cents"), "prevista": row.get("due_on"), "situacao": row.get("status"),
                                   "tipo": row.get("income_category"), "recebido_em": row.get("received_on"),
-                                  "trabalho": row.get("work_on"), "exata": row.get("received_date_exact")}
+                                  "trabalho": row.get("work_on"), "exata": row.get("received_date_exact"),
+                                  "detalhe": escalar({k: (row.get("shift_detail") or {}).get(k) for k in
+                                                      ("minutes", "hourly_cents", "commission_cents", "total_cents", "sales_cents")}
+                                                     if row.get("shift_detail") else None)}
     agenda = {}
     for job in state.get("schedule", []):
         agenda[job["id"]] = {"situacao": job.get("state"), "lancamento": job.get("entry_id"), "data": job.get("date"),
@@ -274,19 +341,28 @@ def abrir():
         raise SystemExit("a aplicação não abriu a cópia da homologação")
     status, corpo = pedir(app, "GET", "/health")
     result["health"] = status == 200 and json.loads(corpo).get("status") == "ok"
-    # Sem sessão: nada de dados, nada de gravação.
+    result["tempo"] = round(time.monotonic() - inicio, 3)  # abertura: importar a wsgi.py (o Store abre a base) e /health
+    # Sem sessão: nada de dados, nada de gravação, nada dos arquivos do painel.
     status, corpo = pedir(app, "GET", "/api/state")
     try:
         vazou = isinstance(json.loads(corpo), dict) and any(k in json.loads(corpo) for k in ("ledger", "schedule", "received_cents"))
     except ValueError:
         vazou = False
     envio, _ = pedir(app, "POST", "/api/action", {"entity": "ledger", "action": "notes", "id": "x", "request_key": "homologar-sem-sessao"})
-    result["acesso"] = {"estado": status, "vazou": vazou, "envio": envio}
-    status, corpo = pedir(app, "GET", "/api/state", token=sessao(app))
+    estaticos = sum(1 for caminho in args["estaticos_do_painel"] if pedir(app, "GET", caminho)[0] == 200)
+    # Login como a tela faz: a senha errada não entra; a certa entra e a sessão dela abre os dados.
+    errada, token_errado = entrar(app, args["senha"] + "-errada")
+    certa, token = entrar(app, args["senha"])
+    result["acesso"] = {"estado": status, "vazou": vazou, "envio": envio, "estaticos": estaticos,
+                        "senha_errada": errada, "entrou_com_errada": bool(token_errado), "senha_certa": certa, "entrou": bool(token)}
+    if not token:
+        raise SystemExit("o login do dono falhou")
+    status, corpo = pedir(app, "GET", "/api/state", token=token)
     if status != 200:
         raise SystemExit("/api/state respondeu " + str(status))
-    result["resumo"] = resumo(json.loads(corpo))
-    result["tempo"] = round(time.monotonic() - inicio, 3)
+    state = json.loads(corpo)
+    result["resumo"] = resumo(state)
+    result["resumo"]["totais"].update(relatorios(app, token, state))
 
 
 def sondar():
@@ -297,6 +373,7 @@ def sondar():
     base = Path(args["pasta_sondas"])
     dados = Path(args["dados"])
     respostas = []
+    acesso = None  # banco de acesso com a sessão do primeiro login: as outras cópias reaproveitam essa sessão (o login custa)
     for i, sonda in enumerate(args["sondas"]):
         pasta = base / ("sonda-" + secrets.token_hex(6))
         pasta.mkdir(mode=0o700)
@@ -310,8 +387,15 @@ def sondar():
                     db.execute("UPDATE shifts SET status='closed',ended_at=started_at WHERE status='open'")
             fixar(sonda["relogio"])
             antes = fatos_sonda(pasta / "metas.sqlite3")
+            if acesso:
+                shutil.copy2(str(acesso[0]), str(pasta / "access.sqlite3"))
             app = cloud_app.create_app(pasta, args["origem"])
-            token = sessao(app)
+            if acesso:
+                token = acesso[1]
+            else:
+                token = sessao(app)
+                acesso = (base / "acesso.sqlite3", token)
+                shutil.copy2(str(pasta / "access.sqlite3"), str(acesso[0]))
             status, corpo = pedir(app, "POST", "/api/propose", dict(sonda["pedido"], request_key="homologar-" + secrets.token_hex(8)), token)
             perguntas = 0
             if status == 200:
@@ -449,9 +533,12 @@ def prepare(work, database, config, published, candidate):
     backup_database(database, data / 'metas.sqlite3')
     shutil.copy2(config, data / 'config.json')
     (data / 'deployment.json').write_text(json.dumps({'origin': ORIGIN}))
-    # Acesso fictício: ninguém entra com senha nesta cópia; a homologação cria a própria sessão no banco de acesso da cópia.
-    (data / 'owner-auth.json').write_text(json.dumps({'salt': secrets.token_hex(16), 'iterations': 600000,
-                                                      'password_hash': secrets.token_hex(32)}))
+    # Acesso fictício: senha gerada agora, que só vale nesta cópia (o hash real não é lido nem copiado). As versões entram com
+    # ela pelo login, como a tela faz.
+    password = secrets.token_urlsafe(24)
+    salt = secrets.token_bytes(16)
+    (data / 'owner-auth.json').write_text(json.dumps({'salt': salt.hex(), 'iterations': 600000, 'password_hash': hashlib.pbkdf2_hmac(
+        'sha256', password.encode(), salt, 600000).hex()}))
     root_config = published.parent / 'config.json' if published.name == 'payload' else published / 'config.json'
     trees = {}
     for name, source in (('publicada', published), ('candidata', candidate)):
@@ -460,7 +547,7 @@ def prepare(work, database, config, published, candidate):
         shutil.copy2(root_config if root_config.is_file() else config, tree / 'config.json')
         (tree / 'data').symlink_to(data, target_is_directory=True)
         trees[name] = tree
-    return data, trees
+    return data, trees, password
 
 
 def run_child(work, tree, data, action, extra, limit):
@@ -468,18 +555,31 @@ def run_child(work, tree, data, action, extra, limit):
     output = work / f'{action}-{tree.name}-{token}.json'
     arguments_file = work / f'args-{action}-{tree.name}-{token}.json'
     arguments = {'arvore': str(tree), 'dados': str(data), 'acao': action, 'saida': str(output), 'cookie': SESSION_COOKIE,
-                 'origem': ORIGIN, **extra}
+                 'origem': ORIGIN, 'pai': os.getpid(), 'estaticos_do_painel': PANEL_FILES, **extra}
     arguments_file.touch(mode=0o600)
     arguments_file.write_text(json.dumps(arguments))
     env = {k: v for k, v in os.environ.items() if not k.startswith(('OPENAI_', 'META_AI_', 'PYTHON'))}
     started = time.monotonic()
+    # Grupo de processos próprio: o filho não recebe o Ctrl+C do console (quem decide é o verificador) e, em qualquer saída
+    # daqui (fim, prazo, sinal), o grupo inteiro é encerrado e esperado antes de seguir.
+    process = subprocess.Popen([sys.executable, '-I', '-B', '-c', CHILD, str(arguments_file)], cwd=str(tree), env=env,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    timed_out = False
     try:
-        subprocess.run([sys.executable, '-I', '-B', '-c', CHILD, str(arguments_file)], cwd=str(tree), env=env,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=limit)
+        process.wait(timeout=limit)
     except subprocess.TimeoutExpired:
-        return {'ok': False, 'erro': f'tempo esgotado ({limit} s)', 'parede': time.monotonic() - started}
+        timed_out = True
     finally:
+        if process.poll() is None:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except OSError:
+                process.kill()
+        process.wait()
         arguments_file.unlink(missing_ok=True)
+    if timed_out:
+        output.unlink(missing_ok=True)
+        return {'ok': False, 'erro': f'tempo esgotado ({limit} s)', 'parede': time.monotonic() - started}
     try:
         result = json.loads(output.read_text())
     except (OSError, ValueError):
@@ -514,13 +614,13 @@ def read_facts(database):
         integrity = db.execute('PRAGMA integrity_check').fetchone()[0]
         foreign = len(db.execute('PRAGMA foreign_key_check').fetchall())
 
-        def table_digest(table):
+        def table_rows(table):
             columns = [r[1] for r in db.execute(f'PRAGMA table_info("{table}")')]
             listed = ', '.join('"' + c + '"' for c in columns)
-            return _digest(db.execute(f'SELECT {listed} FROM "{table}" ORDER BY {listed}'))
+            return {'colunas': columns, 'linhas': [dict(zip(columns, row)) for row in db.execute(f'SELECT {listed} FROM "{table}"')]}
 
-        financial = {table: table_digest(table) for table in FINANCIAL_TABLES if table in names}
-        others = {table: table_digest(table) for table in OTHER_TABLES if table in names}
+        financial = {table: table_rows(table) for table in FINANCIAL_TABLES if table in names}
+        others = {table: table_rows(table) for table in OTHER_TABLES if table in names}
         schema = {table: sorted(r[1] for r in db.execute(f'PRAGMA table_info("{table}")')) for table in names if not table.startswith('sqlite_')}
         indexes = sorted(r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_%'"))
         terms = {r['entry_id']: [r['mode'], r['rate_cents'], r['minutes'], r['workplace_id']] for r in db.execute('SELECT * FROM entry_terms')} if 'entry_terms' in names else {}
@@ -540,7 +640,7 @@ def read_facts(database):
             tickets = db.execute('SELECT COUNT(*),COALESCE(SUM(total_cents),0) FROM tickets WHERE shift_id=? AND id NOT IN '
                                  '(SELECT ticket_id FROM ticket_cancellations)' if 'ticket_cancellations' in names else
                                  'SELECT COUNT(*),COALESCE(SUM(total_cents),0) FROM tickets WHERE shift_id=?', (r['id'],)).fetchone()
-            open_shifts[r['id']] = {'linha': [r[k] for k in r.keys()], 'agenda': link[0] if link else None, 'comandas': list(tickets),
+            open_shifts[r['id']] = {'linha': {k: r[k] for k in r.keys()}, 'agenda': link[0] if link else None, 'comandas': list(tickets),
                                     **{k: r[k] for k in r.keys()}}
         edits = {}
         if 'action_events' in names:
@@ -587,21 +687,30 @@ def reused_entry(facts, shift):
     def open_entry(ident):
         return ident if ident and ident in ledger and ledger[ident]['situacao'] in ('scheduled', 'pending') else None
 
+    def paid_before(ident):
+        """Recebido até o dia do trabalho e ainda sem turno: pago antes do trabalho, é o mesmo trabalho."""
+        row = ledger.get(ident) if ident else None
+        return ident if row and row['situacao'] == 'received' and not row['turno'] and (row['recebido_em'] or '9999') <= day else None
+
+    same_place = lambda job: job.get('date') == day and place_key(job.get('place')) == place_key(shift['source'])
     if shift['agenda']:
         jobs = [job for ident, job in facts['agenda'].items() if ident == shift['agenda']]
     else:
-        jobs = [job for job in facts['agenda'].values() if job.get('state') == 'confirmed' and job.get('date') == day
-                and place_key(job.get('place')) == place_key(shift['source'])
+        jobs = [job for job in facts['agenda'].values() if job.get('state') == 'confirmed' and same_place(job)
                 and (not job.get('entry_id') or (expected_mode(facts, job) or mode) == mode)]
     for job in jobs:
-        if open_entry(job.get('entry_id')):
+        if open_entry(job.get('entry_id')) or paid_before(job.get('entry_id')):
             return job['entry_id']
     if jobs:
         return None
+    # Sem trabalho confirmado: o trabalho do mesmo cliente e dia já pago antes (agenda concluída pelo recebimento).
+    for job in facts['agenda'].values():
+        if job.get('state') == 'worked' and same_place(job) and paid_before(job.get('entry_id')):
+            return job['entry_id']
     linked = {job.get('entry_id') for job in facts['agenda'].values() if job.get('entry_id')}
     for ident, row in sorted(ledger.items(), key=lambda item: (item[1]['criado'] or '', item[0])):
-        if not row['turno'] and open_entry(ident) and row['trabalho'] == day and place_key(row['origem']) == place_key(shift['source']) \
-                and ident not in linked:
+        if not row['turno'] and (open_entry(ident) or paid_before(ident)) and row['trabalho'] == day \
+                and place_key(row['origem']) == place_key(shift['source']) and ident not in linked:
             return ident
     return None
 
@@ -630,20 +739,53 @@ def rule_opening(openings, facts):
     return not (bad or worse or failed or unhealthy or slow), lines
 
 
-def rule_access(openings):
+def read_access_schema(path):
+    """Esquema do banco de acesso (sessões e tentativas de login) da cópia, ou None antes de a aplicação criá-lo."""
+    if not path.is_file():
+        return None
+    with closing(sqlite3.connect('file:' + str(path) + '?mode=ro', uri=True, timeout=30)) as db:
+        names = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+        return {'esquema': {t: sorted(r[1] for r in db.execute(f'PRAGMA table_info("{t}")')) for t in names},
+                'indices': sorted(r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_%'"))}
+
+
+def schema_removals(before, after):
+    """(tabelas, colunas, índices) que existiam antes e sumiram. Acréscimos não contam."""
+    tables = len(set(before['esquema']) - set(after['esquema']))
+    columns = sum(len(set(cols) - set(after['esquema'][t])) for t, cols in before['esquema'].items() if t in after['esquema'])
+    return tables, columns, len(set(before['indices']) - set(after['indices']))
+
+
+def rule_access(openings, access_schemas):
     lines, ok, checked = [], True, 0
     for name, result in openings:
         access = result.get('acesso')
         if not access:
             continue
         checked += 1
-        good = access['estado'] == 401 and not access['vazou'] and access['envio'] == 401
-        ok = ok and good
-        if not good:
-            lines.append(f'  - {name}: /api/state sem sessão respondeu {access["estado"]}{" COM dados" if access["vazou"] else ""}; '
-                         f'envio sem sessão respondeu {access["envio"]}')
-    lines.insert(0, f'{checked} aberturas conferidas sem sessão (esperado: 401 sem dados e envio recusado com 401)')
-    return ok and checked >= 2, lines
+        problems = []
+        if access['estado'] != 401 or access['vazou']:
+            problems.append(f'/api/state sem sessão respondeu {access["estado"]}{" COM dados" if access["vazou"] else ""}')
+        if access['envio'] != 401:
+            problems.append(f'envio sem sessão respondeu {access["envio"]}')
+        if access['estaticos']:
+            problems.append(f'{access["estaticos"]} arquivo(s) do painel entregue(s) sem sessão')
+        if access['senha_errada'] == 200 or access['entrou_com_errada']:
+            problems.append('entrou com a senha errada')
+        if access['senha_certa'] != 200 or not access['entrou']:
+            problems.append(f'o dono não conseguiu entrar com a senha certa (respondeu {access["senha_certa"]})')
+        ok = ok and not problems
+        for problem in problems:
+            lines.append(f'  - {name}: {problem}')
+    lines.insert(0, f'{checked} aberturas conferidas: sem sessão, 401 sem dados, envio recusado e arquivos do painel fechados; '
+                    'senha errada recusada e senha certa entrando')
+    known = [schema for schema in access_schemas if schema is not None]
+    removed = [schema_removals(a, b) for a, b in zip(known, known[1:])]
+    lost = sum(sum(r) for r in removed)
+    ok = ok and not lost and len(known) == len(access_schemas)
+    lines.append(f'banco de acesso: {sum(r[0] for r in removed)} tabela(s), {sum(r[1] for r in removed)} coluna(s) e '
+                 f'{sum(r[2] for r in removed)} índice(s) removidos entre as aberturas')
+    return ok and checked >= 3, lines
 
 
 def compare_totals(a, b):
@@ -691,7 +833,8 @@ def rule_ledger(facts, labels, published, candidate, reverted):
     lines.append(f'{len(facts[0]["lancamentos"])} lançamentos na cópia')
     for label, before, after in transitions(labels, facts):
         counts, new, gone = ledger_changes(before['lancamentos'], after['lancamentos'])
-        tables = sorted(t for t in set(before['financeiro']) | set(after['financeiro']) if before['financeiro'].get(t) != after['financeiro'].get(t))
+        tables = sorted(t for t in set(before['financeiro']) | set(after['financeiro'])
+                        if table_changed(before['financeiro'].get(t), after['financeiro'].get(t)))
         changed = sum(counts.values())
         ok = ok and not changed and not new and not gone and not tables
         lines.append(f'{label}: ' + ', '.join(f'{n} mudaram de {FIELD_NAMES[f]}' for f, n in counts.items())
@@ -702,12 +845,15 @@ def rule_ledger(facts, labels, published, candidate, reverted):
             lines.append(f'{label}: sem comparação (uma das versões não subiu)')
             continue
         counts, new, gone = ledger_changes(a['lancamentos'], b['lancamentos'])
-        exact = sum(1 for i in set(a['lancamentos']) & set(b['lancamentos']) if a['lancamentos'][i].get('exata') != b['lancamentos'][i].get('exata'))
-        changed = sum(counts.values()) + exact
+        common = set(a['lancamentos']) & set(b['lancamentos'])
+        exact = sum(1 for i in common if a['lancamentos'][i].get('exata') != b['lancamentos'][i].get('exata'))
+        detail = sum(1 for i in common if a['lancamentos'][i].get('detalhe') != b['lancamentos'][i].get('detalhe'))
+        changed = sum(counts.values()) + exact + detail
         ok = ok and not changed and not new and not gone
         lines.append(f'{label}: {len(a["lancamentos"])} lançamentos; '
                      + ', '.join(f'{n} com {FIELD_NAMES[f]} diferente' for f, n in counts.items() if f != 'forma')
-                     + f', {exact} com "data exata" diferente; {new} só na segunda, {gone} só na primeira')
+                     + f', {exact} com "data exata" diferente, {detail} com o detalhe do turno (horas, comissão, total) diferente; '
+                     f'{new} só na segunda, {gone} só na primeira')
     return ok, lines
 
 
@@ -716,16 +862,44 @@ def rule_other_data(facts, labels):
     for index, (label, before, after) in enumerate(transitions(labels, facts)):
         allowed = {'action_events'} if index == 0 else set()  # a primeira abertura pode registrar a reconciliação da agenda
         changed = sorted(t for t in set(before['outros']) | set(after['outros'])
-                         if t not in allowed and before['outros'].get(t) != after['outros'].get(t))
-        removed_tables = sorted(set(before['esquema']) - set(after['esquema']))
-        removed_columns = sum(len(set(before['esquema'][t]) - set(after['esquema'].get(t, []))) for t in before['esquema'] if t in after['esquema'])
-        removed_indexes = len(set(before['indices']) - set(after['indices']))
+                         if t not in allowed and t != 'meta' and table_changed(before['outros'].get(t), after['outros'].get(t)))
+        altered, removed_keys, new_keys, schema_keys = meta_changes(before['outros'].get('meta'), after['outros'].get('meta'))
+        if altered or removed_keys or new_keys:
+            changed = sorted(changed + ['meta'])
+        removed_tables, removed_columns, removed_indexes = schema_removals(before, after)
         added_tables = len(set(after['esquema']) - set(before['esquema']))
         added_columns = sum(len(set(after['esquema'][t]) - set(before['esquema'].get(t, []))) for t in after['esquema'] if t in before['esquema'])
+        added_indexes = len(set(after['indices']) - set(before['indices']))
         ok = ok and not changed and not removed_tables and not removed_columns and not removed_indexes
-        lines.append(f'{label}: dados mudados em {", ".join(changed) or "nenhuma tabela"}; esquema: {len(removed_tables)} tabela(s), '
-                     f'{removed_columns} coluna(s) e {removed_indexes} índice(s) removidos; {added_tables} tabela(s) e {added_columns} coluna(s) novas')
+        lines.append(f'{label}: dados mudados em {", ".join(changed) or "nenhuma tabela"} (em meta: {altered} chave(s) alterada(s), '
+                     f'{removed_keys} removida(s), {new_keys} nova(s) fora das marcas de migração, {schema_keys} marca(s) de migração nova(s)); '
+                     f'esquema: {removed_tables} tabela(s), {removed_columns} coluna(s) e {removed_indexes} índice(s) removidos; '
+                     f'{added_tables} tabela(s), {added_columns} coluna(s) e {added_indexes} índice(s) novos')
     return ok, lines
+
+
+def table_changed(before, after):
+    """Uma tabela mudou entre duas leituras? Só as colunas que já existiam contam: uma migração pode acrescentar colunas (com
+    valor padrão) e tabelas (que nascem vazias) sem mudar nenhum dado que já existia."""
+    if before is None:
+        return bool(after and after['linhas'])
+    if after is None or any(column not in after['colunas'] for column in before['colunas']):
+        return True
+
+    def projected(table):
+        return sorted(json.dumps([row.get(column) for column in before['colunas']], ensure_ascii=False, default=str) for row in table['linhas'])
+
+    return len(before['linhas']) != len(after['linhas']) or projected(before) != projected(after)
+
+
+def meta_changes(before, after):
+    """(alteradas, removidas, novas não permitidas, marcas de migração novas) entre duas leituras de meta."""
+    old = {row['key']: row['value'] for row in (before or {'linhas': []})['linhas']}
+    new = {row['key']: row['value'] for row in (after or {'linhas': []})['linhas']}
+    added = [key for key in new if key not in old]
+    allowed = [key for key in added if key.startswith(NEW_META_ALLOWED)]
+    return (sum(1 for key in old if key in new and new[key] != old[key]), sum(1 for key in old if key not in new),
+            len(added) - len(allowed), len(allowed))
 
 
 def rule_agenda(facts, labels, published, candidate, reverted):
@@ -893,7 +1067,9 @@ def rule_open_shifts(facts, labels, published, candidate, reverted, probes, answ
     lines.append(f'{count} turno(s) aberto(s) na cópia')
     for label, before, after in transitions(labels, facts):
         a, b = before['turnos_abertos'], after['turnos_abertos']
-        changed = sum(1 for i in set(a) & set(b) if (a[i]['linha'], a[i]['agenda'], a[i]['comandas']) != (b[i]['linha'], b[i]['agenda'], b[i]['comandas']))
+        # Só as colunas que já existiam: uma coluna nova (migração) não é mudança do turno.
+        changed = sum(1 for i in set(a) & set(b) if any(b[i]['linha'].get(k, object()) != v for k, v in a[i]['linha'].items())
+                      or (a[i]['agenda'], a[i]['comandas']) != (b[i]['agenda'], b[i]['comandas']))
         gone, new = len(set(a) - set(b)), len(set(b) - set(a))
         ok = ok and not changed and not gone and not new
         lines.append(f'{label}: {changed} mudaram, {gone} fecharam ou sumiram, {new} novos')
@@ -908,7 +1084,7 @@ def rule_open_shifts(facts, labels, published, candidate, reverted, probes, answ
     if count and (answers is None or len(closing) != count):
         return False, lines + ['encerramento pela candidata: sem verificação (as sondas não rodaram)']
     totals = {'recusado': 0, 'duplicado': 0, 'previsto_virou_recebido': 0, 'reaproveitado_mudou': 0, 'outro_mudou': 0, 'agenda': 0}
-    different = not_compared = 0
+    different = not_compared = published_wrong = 0
     published_by_shift = {p['turno']: a for p, a in zip([p for p in probes if p['tipo'] == 'encerrar'], published_answers or [])}
     for probe, answer in closing:
         problems, holder = closing_problems(probe, answer)
@@ -916,7 +1092,14 @@ def rule_open_shifts(facts, labels, published, candidate, reverted, probes, answ
             totals[key] += value
         reference = published_by_shift.get(probe['turno'])
         mine = closing_result(answer, holder)
-        theirs = closing_result(reference, closing_problems(probe, reference)[1]) if reference else None
+        theirs = None
+        if reference:
+            reference_problems, reference_holder = closing_problems(probe, reference)
+            # A publicada só serve de referência quando ela mesma encerra certo (por exemplo, sem contar duas vezes o pago antes).
+            if any(reference_problems.values()):
+                published_wrong += 1
+            else:
+                theirs = closing_result(reference, reference_holder)
         if mine is None:
             continue
         if theirs is None:
@@ -929,11 +1112,22 @@ def rule_open_shifts(facts, labels, published, candidate, reverted, probes, answ
                  f'{totals["reaproveitado_mudou"]} com o lançamento reaproveitado mudando de valor, data prevista, forma, tipo ou recebimento; '
                  f'{totals["outro_mudou"]} com outro lançamento mudando; {totals["agenda"]} sem o trabalho da agenda concluído com o turno')
     lines.append(f'encerramento, candidata x publicada (valor, situação, previsão, tipo, horas, comissão e agenda): {different} diferente(s)'
-                 + (f'; {not_compared} sem comparação (a publicada não encerrou)' if not_compared else ''))
+                 + (f'; {not_compared} sem comparação (a publicada não encerrou ou encerrou errado: {published_wrong})' if not_compared else ''))
     return ok, lines
 
 
 # --------------------------------------------------------------------------------------------------------------------
+DISK_FULL = ('Faltou espaço em disco em {base} durante a homologação. Nada foi aprovado: isso não é um defeito da candidata. '
+             'Libere espaço e rode de novo.')
+
+
+def no_space(error):
+    """Falta de espaço em disco, vinda do sistema ou do SQLite."""
+    import errno
+    return (isinstance(error, OSError) and error.errno == errno.ENOSPC) or \
+        (isinstance(error, sqlite3.Error) and ('full' in str(error).lower() or 'no space' in str(error).lower()))
+
+
 def default_moment():
     now = datetime.now(TZ) if TZ is not None else datetime.now()
     return now.date().isoformat(), now.strftime('%H:%M')
@@ -982,49 +1176,58 @@ def homologar(dados, publicada, candidata, dia=None, hora=None, trabalho=None, o
     _last.update(pasta=work, apagada=None)
     work.chmod(0o700)
     try:
-        data, trees = prepare(work, database, config, published, candidate)
+        try:
+            data, trees, password = prepare(work, database, config, published, candidate)
+        except (OSError, sqlite3.Error) as error:
+            if no_space(error):
+                raise HomologacaoError(DISK_FULL.format(base=base)) from None
+            raise
         db = data / 'metas.sqlite3'
         facts = [read_facts(db)]
+        access_db = data / 'access.sqlite3'
+        access_schemas = []
         openings = []
         labels = ['abertura pela publicada', 'troca para a candidata', 'reversão para a publicada']
 
         def child(tree, action, extra, limit=tempo_limite):
             result = run_child(work, trees[tree], data, action, extra, limit)
             if result.get('erro') == 'sem_espaco' or (not result.get('ok') and shutil.disk_usage(str(base)).free < database_size(db) + 10 * 2**20):
-                raise HomologacaoError(f'Faltou espaço em disco em {base} durante a homologação. Nada foi aprovado: isso não é um defeito '
-                                       'da candidata. Libere espaço e rode de novo.')
+                raise HomologacaoError(DISK_FULL.format(base=base))
             return result
 
-        first = child('publicada', 'abrir', {'relogio': moment})
+        first = child('publicada', 'abrir', {'relogio': moment, 'senha': password})
         openings.append(('publicada', first))
         facts.append(read_facts(db))
-        second = child('candidata', 'abrir', {'relogio': moment})
+        access_schemas.append(read_access_schema(access_db))
+        second = child('candidata', 'abrir', {'relogio': moment, 'senha': password})
         openings.append(('candidata', second))
         facts.append(read_facts(db))
+        access_schemas.append(read_access_schema(access_db))
         cand_summary = second.get('resumo') if second.get('ok') else None
         probes, classes = plan_probes(facts[2], cand_summary, day)
         answers = published_answers = None
         if cand_summary is not None:
             folder = work / 'sondas'
             folder.mkdir(mode=0o700)
-            result = child('candidata', 'sondar', {'sondas': probes, 'pasta_sondas': str(folder), 'relogio': moment},
+            result = child('candidata', 'sondar', {'sondas': probes, 'pasta_sondas': str(folder), 'relogio': moment, 'senha': password},
                            tempo_limite + PROBE_TIME * len(probes))
             openings.append(('candidata (sondas)', result))
             answers = result.get('sondas') if result.get('ok') else None
             closings = [p for p in probes if p['tipo'] == 'encerrar']
             if closings:
                 # O mesmo encerramento pela publicada, noutra cópia descartável: o resultado tem de ser o mesmo.
-                reference = child('publicada', 'sondar', {'sondas': closings, 'pasta_sondas': str(folder), 'relogio': moment},
+                reference = child('publicada', 'sondar', {'sondas': closings, 'pasta_sondas': str(folder), 'relogio': moment, 'senha': password},
                                   tempo_limite + PROBE_TIME * len(closings))
                 openings.append(('publicada (sondas)', reference))
                 published_answers = reference.get('sondas') if reference.get('ok') else None
-        third = child('publicada', 'abrir', {'relogio': moment})
+        third = child('publicada', 'abrir', {'relogio': moment, 'senha': password})
         openings.append(('reversão', third))
         facts.append(read_facts(db))
+        access_schemas.append(read_access_schema(access_db))
         summaries = [r.get('resumo') if r.get('ok') else None for r in (first, second, third)]
         rules = [
             ('abertura', rule_opening(openings, facts)),
-            ('acesso', rule_access(openings)),
+            ('acesso', rule_access(openings, access_schemas)),
             ('totais', rule_totals(*summaries)),
             ('lancamentos', rule_ledger(facts, labels, *summaries)),
             ('outros_dados', rule_other_data(facts, labels)),
@@ -1050,6 +1253,11 @@ def homologar(dados, publicada, candidata, dia=None, hora=None, trabalho=None, o
 
 
 def _stop(signum, frame):
+    # Só o primeiro sinal vale: os seguintes (Ctrl+C repetido, console fechando) ficam ignorados desde já, antes da limpeza,
+    # para nenhum deles interromper a cópia sendo apagada.
+    for name in ('SIGINT', 'SIGTERM', 'SIGHUP'):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), signal.SIG_IGN)
     raise Interrompida(signum)
 
 
@@ -1082,6 +1290,10 @@ def main(argv=None):
         print('Homologação interrompida por sinal. ' + _copy_line() + ' RESULTADO: REPROVADO')
         return 1
     except Exception as error:  # nunca a mensagem: pode trazer dados do banco
+        if no_space(error):
+            print('Homologação interrompida: ' + DISK_FULL.format(base=_last['pasta'].parent if _last['pasta'] else 'a pasta de trabalho')
+                  + ' ' + _copy_line() + ' RESULTADO: REPROVADO')
+            return 1
         print(f'Homologação interrompida por erro ({type(error).__name__}). {_copy_line()} RESULTADO: REPROVADO')
         return 1
     return 0 if approved else 1

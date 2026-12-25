@@ -1,6 +1,10 @@
-# Homologação pré-deploy (issue #55). Roda em todo PR e na main, à parte do workflow "Testes".
+# Homologação pré-deploy (issue #55). Roda em todo PR (aberto ou atualizado), na main e por disparo manual, à parte do
+# workflow "Testes". Pôr ou tirar os rótulos muda-computador ou deploy dispara a homologação de novo pelo workflow
+# "Homologação: rótulos" (homologacao-rotulos.yml); outros rótulos não disparam nada.
+# - contexto: lista dos testes de navegador, rótulos do PR, base do PR e se o job macOS roda;
 # - navegador: cada tests/browser/*.cjs num job próprio (em paralelo), com WebKit e Chromium, celular e computador;
-# - navegador-macos: mobile-layout.cjs no macOS, com a fonte do aparelho (SF), no WebKit e no Chrome;
+# - navegador-macos: mobile-layout.cjs no macOS, com a fonte do aparelho (SF), no WebKit e no Chrome. O minuto de macOS
+#   custa 10x num repositório privado: roda só no push para a main, no disparo manual e em PR com o rótulo deploy;
 # - ensaio: testes do verificador, base fictícia do dono (criada pela 3.5.0 e aberta pela publicada), regras de negócio
 #   (publicada x candidata, painel em ontem, hoje e amanhã, e variações do turno aberto) e instalação com reversão;
 # - homologacao: resultado único, aprovado só com tudo verde.
@@ -8,47 +12,88 @@
 name: Homologação
 
 on:
-  # Pôr ou tirar o rótulo muda-computador também roda a homologação de novo.
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened]
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Número do PR (preenchido pelo workflow de rótulos; vazio num disparo manual)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
-  group: homologacao-${{ github.ref }}
+  group: homologacao-${{ github.event.pull_request.number || inputs.pr || github.ref }}
   cancel-in-progress: true
 
 env:
   PLAYWRIGHT_VERSION: "1.66.1"
 
 jobs:
-  lista:
-    name: Lista dos testes de navegador
+  contexto:
+    name: Contexto (testes, rótulos e base do PR)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       arquivos: ${{ steps.lista.outputs.arquivos }}
+      muda_computador: ${{ steps.pr.outputs.muda_computador }}
+      deploy: ${{ steps.pr.outputs.deploy }}
+      base: ${{ steps.pr.outputs.base }}
+      macos: ${{ steps.pr.outputs.macos }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       # Todo tests/browser/*.cjs é um teste, menos fixture.cjs (módulo compartilhado). Teste novo entra sozinho.
       - id: lista
         run: |
           arquivos=$(ls tests/browser/*.cjs | grep -v '/fixture\.cjs$' | jq -R -s -c 'split("\n") | map(select(length > 0))')
           echo "arquivos=$arquivos" >> "$GITHUB_OUTPUT"
           echo "$arquivos"
+      # Rótulos lidos agora (não os do evento): o disparo pelos rótulos vê o estado atual do PR.
+      - id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENTO: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number || inputs.pr }}
+          BASE_DO_EVENTO: ${{ github.event.pull_request.base.sha }}
+        run: |
+          rotulos="" base=""
+          if [ -n "$PR" ]; then
+            rotulos=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels -q '[.labels[].name] | join(",")')
+            if [ "$EVENTO" = pull_request ]; then
+              base="$BASE_DO_EVENTO"
+            else
+              # Disparo pelos rótulos: o checkout é o branch do PR, então a base é onde ele saiu da base do PR.
+              ramo=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json baseRefName -q .baseRefName)
+              base=$(git merge-base HEAD "origin/$ramo")
+            fi
+          fi
+          case ",$rotulos," in *,muda-computador,*) muda=true;; *) muda=false;; esac
+          case ",$rotulos," in *,deploy,*) deploy=true;; *) deploy=false;; esac
+          if [ "$EVENTO" = push ] || { [ "$EVENTO" = workflow_dispatch ] && [ -z "$PR" ]; } || [ "$deploy" = true ]; then macos=true; else macos=false; fi
+          {
+            echo "muda_computador=$muda"
+            echo "deploy=$deploy"
+            echo "base=$base"
+            echo "macos=$macos"
+          } >> "$GITHUB_OUTPUT"
+          echo "evento: $EVENTO; PR: ${PR:-nenhum}; rótulos: ${rotulos:-nenhum}; job macOS: $macos" | tee -a "$GITHUB_STEP_SUMMARY"
 
   navegador:
     name: Navegador (${{ matrix.arquivo }})
-    needs: lista
+    needs: contexto
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        arquivo: ${{ fromJSON(needs.lista.outputs.arquivos) }}
+        arquivo: ${{ fromJSON(needs.contexto.outputs.arquivos) }}
     steps:
       # Histórico inteiro: desktop-identical.cjs desenha a interface da base do PR a partir do Git.
       - uses: actions/checkout@v4
@@ -100,11 +145,11 @@ jobs:
           ARQUIVO: ${{ matrix.arquivo }}
           # Computador igual ao da base do PR: mudança para o celular não altera o computador.
           EVENTO: ${{ github.event_name }}
-          BASE_DO_PR: ${{ github.event.pull_request.base.sha }}
-          MUDA_COMPUTADOR: ${{ contains(github.event.pull_request.labels.*.name, 'muda-computador') }}
+          BASE_DO_PR: ${{ needs.contexto.outputs.base }}
+          MUDA_COMPUTADOR: ${{ needs.contexto.outputs.muda_computador }}
         run: |
           if [ "$ARQUIVO" = tests/browser/desktop-identical.cjs ]; then
-            if [ "$EVENTO" = push ]; then
+            if [ "$EVENTO" = push ] || { [ "$EVENTO" = workflow_dispatch ] && [ -z "$BASE_DO_PR" ]; }; then
               # Na main, a comparação com a base já foi feita no PR (ou dispensada pelo rótulo): confere a ida e volta
               # celular/computador no próprio commit.
               export MOBILE_BASE_REF="$GITHUB_SHA"
@@ -150,7 +195,11 @@ jobs:
           python-version: "3.13"
       - name: Preparar configuração de exemplo
         run: cp config.example.json config.json
+      # Com METAS_HOMOLOGACAO=1, rodam também as classes que executam o verificador inteiro (mutações, linha de comando,
+      # sinais); na suíte geral (workflow "Testes") elas ficam de fora, para não rodar duas vezes.
       - name: Testes do verificador
+        env:
+          METAS_HOMOLOGACAO: "1"
         run: python3 -m unittest tests.test_homologar -v
       # Todas as etapas rodam mesmo depois de uma falha; o resumo no fim mostra cada uma.
       - name: Base do dono, regras (ontem, hoje e amanhã) e instalação com reversão
@@ -161,8 +210,10 @@ jobs:
   # iPhone. O mobile-layout.cjs roda também no macOS, com a SF, no WebKit e no Google Chrome do runner.
   navegador-macos:
     name: Navegador no macOS (mobile-layout, fonte do aparelho)
+    needs: contexto
+    if: needs.contexto.outputs.macos == 'true'
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -186,10 +237,11 @@ jobs:
       - name: Rodar tests/browser/mobile-layout.cjs (WebKit e Chrome, celular e computador)
         env:
           NODE_PATH: ${{ runner.temp }}/metas-browser/node_modules
+        # O macOS não tem o comando timeout; o perl encerra o node em 6 min (alarm).
         run: |
-          if ! node tests/browser/mobile-layout.cjs; then
+          if ! perl -e 'alarm shift; exec @ARGV' 360 node tests/browser/mobile-layout.cjs; then
             echo "::warning::mobile-layout.cjs falhou na primeira tentativa no macOS; repetindo uma vez."
-            node tests/browser/mobile-layout.cjs
+            perl -e 'alarm shift; exec @ARGV' 360 node tests/browser/mobile-layout.cjs
           fi
       - name: Capturas do teste que falhou
         if: failure()
@@ -202,7 +254,7 @@ jobs:
 
   homologacao:
     name: Homologação
-    needs: [navegador, navegador-macos, ensaio]
+    needs: [contexto, navegador, navegador-macos, ensaio]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -213,5 +265,5 @@ jobs:
           MACOS: ${{ needs.navegador-macos.result }}
           ENSAIO: ${{ needs.ensaio.result }}
         run: |
-          echo "navegador: $NAVEGADOR; navegador no macOS: $MACOS; regras e instalação: $ENSAIO"
-          [ "$NAVEGADOR" = success ] && [ "$MACOS" = success ] && [ "$ENSAIO" = success ]
+          echo "navegador: $NAVEGADOR; navegador no macOS: $MACOS (só no push, no disparo manual e com o rótulo deploy); regras e instalação: $ENSAIO"
+          [ "$NAVEGADOR" = success ] && { [ "$MACOS" = success ] || [ "$MACOS" = skipped ]; } && [ "$ENSAIO" = success ]

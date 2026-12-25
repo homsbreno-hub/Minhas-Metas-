@@ -22,7 +22,11 @@ Conteúdo (cada item existe na base real do dono, com outros nomes e valores):
   Freela já paga antes, RT166 e Buffet sem valor), ligada a lançamentos quando há valor combinado; uma possibilidade;
 - um turno ABERTO (``--turno``): ``fixo`` (padrão, como na produção em 24/12/2026) é o de valor fixo na Central Freela,
   ligado à agenda de hoje; ``fixo-sem-vinculo`` é o mesmo turno sem vínculo com a agenda e com valor diferente do agendado;
-  ``hora`` é um turno por hora na RT166, ligado à agenda de hoje, com comandas;
+  ``hora`` é um turno por hora na RT166, ligado à agenda de hoje, com comandas cuja comissão arredonda (a soma dividida
+  por 33 deixa resto de 17 ou mais); ``pago-antes`` é um turno de valor fixo na Esfiharia, aberto pelo botão geral, de um
+  trabalho de hoje já recebido ontem sem agenda; ``pago-antes-agenda`` é o mesmo, com o trabalho na agenda (concluído pelo
+  recebimento) e o turno aberto por ela;
+- um recebido no começo do mês por um trabalho do último dia do mês anterior (a meta do mês conta pelo recebimento);
 - meta geral até 31/12/2026 e meta do mês.
 """
 import argparse
@@ -36,7 +40,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 HOJE = '2026-12-24'
-TURNOS = ('fixo', 'fixo-sem-vinculo', 'hora')
+TURNOS = ('fixo', 'fixo-sem-vinculo', 'hora', 'pago-antes', 'pago-antes-agenda')
 ORIGIN = 'https://exemplo.test'
 SENHA_FICTICIA = 'senha-apenas-ficticia-123'
 
@@ -142,6 +146,9 @@ lancar(kind="pending", income_category="freelance", source="Esfiharia Exemplo", 
        amounts=["180,00"], date=O, work_date=days["menos5"])
 lancar(kind="scheduled", income_category="freelance", source="Central Freela", workplace_id=central, label="Evento do mês seguinte",
        amounts=["250,00"], date=days["mais19"], work_date=days["mais17"])
+# Trabalho no último dia do mês anterior, recebido no começo deste mês: a meta do mês conta pelo mês do recebimento.
+lancar(kind="payment", income_category="freelance", source="A+ Gastronomia", workplace_id=aplus, label="Virada do mês",
+       amounts=["220,00"], date=days["dia2_mes"], work_date=days["fim_mes_anterior"])
 lancar(kind="pending", income_category="freelance", source="A+ Gastronomia", workplace_id=aplus, label="Jantar fechado",
        amounts=["220,00"], date=days["mais2"], work_date=days["menos3"])
 cancelado = entrada(label="Jantar fechado")
@@ -169,10 +176,22 @@ if turno == "fixo":  # como na produção em 24/12/2026: valor fixo na Central F
 elif turno == "fixo-sem-vinculo":  # pelo botão geral, sem agenda, com valor combinado diferente do agendado
     fixar(H + "T10:15:00")
     lancar(kind="start", date=H, start_time="09:00", workplace_id=central, fixed_amount="300,00", expected_end="17:00")
-else:  # por hora na RT166, ligado à agenda de hoje, com comandas
+elif turno == "pago-antes":  # Esfiharia: recebido ontem pelo trabalho de hoje, sem agenda; turno de hoje pelo botão geral
+    fixar(O + "T21:00:00")
+    lancar(kind="payment", income_category="freelance", source="Esfiharia Exemplo", workplace_id=esfiharia, label="Adiantado",
+           amounts=["180,00"], date=O, work_date=H)
+    fixar(H + "T10:15:00")
+    lancar(kind="start", date=H, start_time="09:00", workplace_id=esfiharia, fixed_amount="180,00", expected_end="17:00")
+elif turno == "pago-antes-agenda":  # Esfiharia hoje pela agenda, recebido ontem (antes do trabalho); turno aberto pela agenda
+    esf_hoje = agenda(workplace_id=esfiharia, date=H, start_time="09:00", amount="180,00", payment_date=H)
+    row = entrada(id=esf_hoje["entry_id"])
+    store.command({"entity": "ledger", "action": "receive", "id": row["id"], "revision": row["revision"], "request_key": chave(), "date": O})
+    fixar(H + "T10:15:00")
+    lancar(kind="start", date=H, start_time="09:00", workplace_id=esfiharia, fixed_amount="180,00", expected_end="17:00", agenda_id=esf_hoje["id"])
+else:  # por hora na RT166, ligado à agenda de hoje, com comandas cuja comissão arredonda (680,63 / 33 = 20,6252)
     fixar(H + "T20:30:00")
     lancar(kind="start", date=H, start_time="18:00", workplace_id=rt, fixed_amount="", expected_end="23:00", agenda_id=rt_hoje["id"])
-    lancar(kind="tickets", amounts=["412,00", "268,50"])
+    lancar(kind="tickets", amounts=["412,00", "268,63"])
 state = store.snapshot(H)
 assert state["active_shift"], "o turno aberto não ficou aberto"
 print(json.dumps({"lancamentos": len(state["ledger"]), "agenda": len(state["schedule"]), "clientes": len(state["workplaces"])}))
@@ -185,7 +204,11 @@ def dias(hoje):
     nomes = {'hoje': 0, 'ontem': -1, 'amanha': 1}
     nomes.update({f'menos{n}': -n for n in (3, 5, 9, 10, 14, 19)})
     nomes.update({f'mais{n}': n for n in (2, 3, 4, 5, 7, 10, 12, 17, 19)})
-    return {nome: deslocar(n) for nome, n in nomes.items()}
+    saida = {nome: deslocar(n) for nome, n in nomes.items()}
+    primeiro = base.replace(day=1)
+    saida['fim_mes_anterior'] = (primeiro - timedelta(days=1)).isoformat()
+    saida['dia2_mes'] = min(base, primeiro + timedelta(days=1)).isoformat()
+    return saida
 
 
 def criar(codigo, dados, hoje=HOJE, turno='fixo', python=None):

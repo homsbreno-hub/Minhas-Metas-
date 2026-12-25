@@ -9,19 +9,32 @@ Os dois usam o mesmo verificador. Se qualquer um reprovar, **não instale**.
 
 ## 1. No CI
 
-O workflow `.github/workflows/homologacao.yml` tem quatro partes. Ele roda quando o PR é aberto ou atualizado e também quando o rótulo `muda-computador` é posto ou tirado.
+O workflow `.github/workflows/homologacao.yml` tem quatro partes. Ele roda quando o PR é aberto ou atualizado, no push para a `main` e por disparo manual (aba Actions, "Run workflow").
+
+Dois rótulos mudam a homologação. Pôr ou tirar um deles dispara a homologação de novo, pelo workflow `.github/workflows/homologacao-rotulos.yml`. Outros rótulos, como `urgente`, não disparam nada nem cancelam a rodada em andamento. O disparo pelos rótulos usa `workflow_dispatch`, que só passa a valer depois que o workflow estiver na `main`.
+
+- **`muda-computador`:** o dono pediu mudança no computador. O `desktop-identical` deixa de comparar com a base do PR.
+- **`deploy`:** o PR vai para a produção. A homologação roda também o job macOS. Ponha esse rótulo antes de gerar o pacote.
 
 - **Navegador (Linux).** Cada arquivo de `tests/browser/*.cjs` roda num job próprio, com WebKit e Chromium, no celular e no computador (as larguras estão em cada teste). Um teste que falha é repetido uma vez antes de reprovar. No Linux, o Chromium é o do Playwright (`tests/browser/ci/chromium.cjs`) e a fonte sem serifa é a Liberation Sans, com as medidas da Arial. A SF, fonte do sistema da Apple usada no iPhone e no Mac do dono, não existe no Linux. A Liberation Sans é mais estreita que ela: cerca de 2,5% no texto corrido e de 9% a 12% nos valores em reais.
   - `desktop-identical.cjs` compara o computador com a base do PR: uma mudança feita para o celular não pode alterar o computador. Quando o dono pede mudança no computador, o PR leva o rótulo `muda-computador`. Com o rótulo, a comparação com a base é dispensada e o resumo do job registra isso, mas a ida e volta celular/computador continua conferida (base = o próprio commit). Na `main`, depois do merge, vale o mesmo: base = o próprio commit.
   - `mobile-layout.cjs` usa `MOBILE_LAYOUT_BASELINE_REF` para o modo de base (só capturas). Uma rodada sem nenhuma conferência reprova.
-- **Navegador (macOS).** `mobile-layout.cjs` roda também no macOS, com a fonte do aparelho, no WebKit e no Google Chrome.
+- **Navegador (macOS).** `mobile-layout.cjs` roda também no macOS, com a fonte do aparelho, no WebKit e no Google Chrome. O minuto de macOS custa 10 vezes o de Linux num repositório privado. Por isso esse job roda só no push para a `main`, no disparo manual e em PR com o rótulo `deploy`, com limite de 10 minutos.
 - **Regras e instalação.** Primeiro rodam os testes do verificador (`tests/test_homologar.py`), com uma mutação para cada defeito que ele precisa pegar. Depois, `tests/homologacao/ensaio.py`:
-  1. cria a base fictícia do dono (`tests/homologacao/base_dono.py`) sempre com o código da 3.5.0 (`versao_publicada.BASE_COMMIT`, 4caafd9), na forma que a produção tem. A versão publicada do momento abre essa base logo no primeiro passo do verificador, como no ar. Há duas variações da base: turno fixo sem vínculo com a agenda e turno por hora na RT166;
+  1. cria a base fictícia do dono (`tests/homologacao/base_dono.py`) sempre com o código da 3.5.0 (`versao_publicada.BASE_COMMIT`, 4caafd9), na forma que a produção tem. A versão publicada do momento abre essa base logo no primeiro passo do verificador, como no ar. Além da base padrão, há quatro variações:
+     - turno fixo sem vínculo com a agenda;
+     - turno por hora na RT166, com comissão que arredonda;
+     - pago antes do trabalho, com o turno aberto pelo botão geral;
+     - pago antes do trabalho pela agenda;
   2. roda o verificador, publicada x candidata, com o painel em ontem, hoje e amanhã, e as variações no dia;
   3. gera o pacote da próxima versão (`deploy/versao-y/` sem publicação) e o instala numa hospedagem fictícia. Antes disso, o verificador roda como na hospedagem, com o pacote extraído. Depois da instalação, a versão nova precisa responder `/health`. Por fim, a reversão devolve o código da publicada, que volta a responder, com tabelas financeiras, turno aberto e esquema iguais aos de antes.
 - **Homologação.** É o resultado único: aprovado só com tudo verde.
 
-Para rodar no computador: `python3 tests/homologacao/ensaio.py` (precisa do histórico do Git) e os testes de navegador como em `docs/revisor.md`.
+Para rodar no computador (precisa do histórico do Git):
+
+- `METAS_HOMOLOGACAO=1 python3 -m unittest tests.test_homologar`: os testes completos do verificador. Sem a variável, rodam só os rápidos, como na suíte geral;
+- `python3 tests/homologacao/ensaio.py`;
+- os testes de navegador, como em `docs/revisor.md`.
 
 ## 2. Na hospedagem, antes do instalador
 
@@ -41,9 +54,10 @@ O que ele faz:
 
 - confere o espaço livre antes de começar: cerca de 3 vezes o tamanho do banco, mais 50 MB. Sem espaço, para com "Espaço livre insuficiente" e não testa nada. Faltar espaço no meio também tem mensagem própria e não é contado como defeito da candidata;
 - copia o banco pela API de backup do SQLite, com a origem aberta **só para leitura**, para uma pasta temporária própria (permissão 0700);
-- copia só o código (`*.py` e `static/`) das duas versões e uma configuração. A senha do painel, a chave da IA e as fotos não são copiadas. A aplicação sobe sem rede e sem IA, pela `wsgi.py` de cada versão, como no Reload. Os processos filhos recebem os dados por um arquivo 0600, nunca pela linha de comando, e morrem junto com o verificador;
+- copia só o código (`*.py` e `static/`) das duas versões e uma configuração. A senha do painel, a chave da IA e as fotos não são copiadas: a cópia ganha uma senha fictícia, gerada na hora, e as versões entram com ela pelo login, como a tela faz. A aplicação sobe sem rede e sem IA, pela `wsgi.py` de cada versão, como no Reload;
+- os processos filhos recebem os dados por um arquivo 0600, nunca pela linha de comando. Eles têm um grupo de processos próprio: o verificador os encerra e espera que terminem antes de seguir, e eles morrem sozinhos se o verificador morrer;
 - sobe a publicada, depois a candidata sobre a **mesma** cópia e depois a publicada de novo (reversão). Cada sonda usa outra cópia, descartável. As sondas são duas: tentar o turno de cada trabalho no dia dele e encerrar o turno aberto, pela candidata e pela publicada, sem data de pagamento;
-- **apaga a cópia no fim**, inclusive em erro, Ctrl+C ou console fechado. Enquanto apaga, ignora novos sinais. A linha "Cópia de trabalho apagada." só aparece quando a pasta sumiu de fato. Se uma execução anterior morreu e deixou uma cópia, a seguinte apaga essa cópia e avisa.
+- **apaga a cópia no fim**, inclusive em erro, Ctrl+C ou console fechado. Desde o primeiro sinal, ignora os seguintes. A linha "Cópia de trabalho apagada." só aparece quando a pasta sumiu de fato. Se uma execução anterior morreu e deixou uma cópia, a seguinte apaga essa cópia e avisa.
 
 Opções:
 
@@ -58,19 +72,30 @@ A saída tem uma linha por regra, `[OK]` ou `[REPROVADA]`, com contagens. Ela **
 | Regra | O que confere |
 |---|---|
 | `abertura` | `PRAGMA integrity_check` e chaves estrangeiras em cada leitura; cada execução sobe, termina no prazo e responde `/health`; a candidata não leva mais que 3 vezes o tempo da publicada mais 5 s para abrir |
-| `acesso` | Sem sessão, `/api/state` responde 401 sem dados e um envio responde 401 |
-| `totais` | Recebido, programado, a receber, quanto falta e "Esperando você"; metas do mês e gerais com valor, situação, encerramento, início e prazo. Tudo igual na publicada, na candidata e na reversão |
-| `lancamentos` | Nenhum lançamento muda de valor, data prevista, forma, tipo, situação, data de recebimento ou dia do trabalho, nem aparece ou some. As tabelas financeiras ficam idênticas |
-| `outros_dados` | Notas, mensagens, propostas, metas gravadas, vínculo turno-agenda, fotos e histórico ficam idênticos; nenhuma tabela, coluna ou índice é removido |
+| `acesso` | **Login:** o dono entra com a senha certa e a errada é recusada. **Sem sessão:** `/api/state` responde 401 sem dados, um envio responde 401 e os arquivos do painel não são entregues. **Banco de acesso:** nenhuma tabela, coluna ou índice é removido |
+| `totais` | Recebido, programado, a receber, quanto falta e "Esperando você"; metas do mês e gerais com valor, situação, encerramento, início e prazo; o relatório do período ("Meus trabalhos e ganhos"), mês a mês e no período inteiro, por recebimento, com e sem os valores sem dia exato, e por dia do trabalho, só os valores com dia. Tudo igual na publicada, na candidata e na reversão |
+| `lancamentos` | Nenhum lançamento muda de valor, data prevista, forma, tipo, situação, data de recebimento, dia do trabalho ou detalhe do turno (horas, comissão e total), nem aparece ou some. Nas tabelas financeiras, nenhum dado que existia muda |
+| `outros_dados` | Notas, mensagens, propostas, metas gravadas, vínculo turno-agenda, fotos e histórico ficam como estavam; nenhuma tabela, coluna ou índice é removido |
 | `agenda` | Cada trabalho fica com a mesma situação e o mesmo vínculo nas duas versões |
 | `regra_45` | **Valor fixo:** não tem turno; o servidor recusa o turno pela agenda, mesmo com valor informado. **Por hora:** tem turno no dia dele; o servidor aceita. **Tela:** recebe a forma de cada trabalho (`pay_mode`). A forma esperada é decidida pelos dados: condições gravadas do lançamento ou, sem elas, a forma do cliente quando o lançamento nasceu |
 | `turnos_abertos` | Cada turno aberto continua igual (vínculo e comandas). A candidata o encerra sem data de pagamento, com a resposta "É o mesmo trabalho?" que a tela daria. **Com lançamento a reaproveitar:** nenhum lançamento novo; o reaproveitado vira "a receber", ou continua recebido; no fixo, valor, data prevista, forma e tipo ficam iguais. **Sem lançamento:** exatamente um novo. **Sempre:** nenhum outro lançamento muda; o trabalho da agenda vira concluído com esse lançamento; e o resultado é igual ao do mesmo encerramento pela publicada (valor, situação, previsão, tipo, horas, comissão e agenda) |
+
+**Migração.** Uma migração que só acrescenta é aceita:
+
+- tabelas e índices novos;
+- colunas novas, com valor padrão;
+- tabela financeira nova, desde que nasça vazia;
+- marca de esquema (`schema_*`) e registro do backup automático (`auto_backup:*`) em `meta`.
+
+Mudar ou apagar um dado que já existia reprova.
+
+**Turno aberto.** Ao encerrar, o lançamento reaproveitado pode ser um programado, um a receber ou um recebido antes do trabalho; este continua recebido. A comparação com a publicada só vale quando a própria publicada encerra certo. Por exemplo, a 3.5.0 conta duas vezes o trabalho pago antes, sem agenda.
 
 - **`RESULTADO: APROVADO`** (saída 0): siga para o instalador.
 - **`RESULTADO: REPROVADO (...)`** (saída 1): **não instale**. Copie a saída inteira para quem cuida do código; ela não tem dados privados. Uma regra reprovada é um erro da candidata, ou da base, a corrigir antes do deploy.
 - **`Homologação interrompida: ...`**: o verificador não chegou a comparar, por exemplo por uma pasta errada ou falta de espaço. Nada foi instalado. A mesma linha diz se a cópia foi apagada. Corrija a causa e rode de novo.
 
-Na `main` de 24/12/2026, sem o PR #47, a regra `regra_45` reprova: o código no ar oferece turno para trabalho de valor fixo. Esse é o erro da #45 que está na produção. A regra passa a aprovar quando o #47 entrar.
+Na `main` de 24/12/2026, sem o PR #47, a regra `regra_45` reprova: o código no ar oferece turno para trabalho de valor fixo. Esse é o erro da #45 que está na produção. A regra passa a aprovar quando o #47 entrar. Na variação "pago antes do trabalho, sem agenda", a `main` também reprova `turnos_abertos`: ela conta duas vezes o mesmo trabalho, o erro tratado pela #58, que está no branch do #47.
 
 ## 4. Depois
 
