@@ -711,7 +711,7 @@ class FormAndGoalProbeTest(Base):
                 else:
                     self.assert_only(report, 'gravacao', *(('turnos_abertos',) if turno == 'hora-pago-parcial' else ()))
                     self.assertRegex(lines, r'[1-9]\d* sem a pergunta "É o mesmo trabalho\?"')
-                    self.assertRegex(lines, r'[1-9] com lançamento duplicado')
+                    self.assertRegex(lines, r'[1-9]\d* com resultado da candidata diferente do esperado')
                     self.assertRegex(lines, r'0 diferentes da publicada, [1-9]\d* sem comparação declarada')
 
     def test_m02_form_ignoring_the_shift_entry_fails(self):
