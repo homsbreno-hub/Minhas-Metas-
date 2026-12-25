@@ -704,7 +704,7 @@ def passo_cenario(app, token, banco, passo, ctx, dia):
         estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
         linha = next((r for r in estado.get("ledger", []) if r["id"] == alvo), {})
         cheio = linha.get("amount_cents") or 0
-        valor = cheio - passo["menos"] if cheio > passo["menos"] + 100 else cheio // 2
+        valor = cheio + passo["mais"] if passo.get("mais") else (cheio - passo["menos"] if cheio > passo["menos"] + 100 else cheio // 2)
         ctx.update(alvo=alvo, valor_recebido=valor)
         status, corpo = pedir(app, "POST", "/api/action", {"entity": "ledger", "action": "receive", "id": alvo, "revision": linha.get("revision", 0),
                                                            "date": dia, "amount": texto(valor), "request_key": "homologar-" + secrets.token_hex(8)}, token)
@@ -1642,6 +1642,8 @@ def plan_scenario_probes(facts, closing, day):
                 and row['trabalho'] == common['dia'] and place_key(row['origem']) == place_key(origin)]
         if base:
             probes.append(dict(common, nome='base cancelada', passos=[close, {'acao': 'cancelar', 'qual': 'base'}] + tickets))
+            # "Outro valor" maior que a linha da diferença: quita a linha e o excesso vai para a base (do mais antigo ao mais novo).
+            probes.append(dict(common, nome='valor maior na linha', passos=[close, {'acao': 'receber_valor', 'mais': 2000}]))
             # O dono corrige o valor da base depois do encerramento: a conta é refeita na hora.
             probes.append(dict(common, nome='base corrigida', passos=[close, {'acao': 'editar', 'mais': 1000}] + tickets))
             if tickets:
@@ -1757,7 +1759,9 @@ def closing_problems(probe, answer, approved=None):
     for ident in sorted(new):
         row = after[ident]
         forma = list(row['forma'][:2]) if row['forma'] else None
-        if row['prevista'] != expected.get('prevista', row['prevista']) or row['tipo'] != expected.get('tipo', row['tipo']) \
+        # A diferença do "Sim" fica com a previsão do lançamento que já existia; o lançamento novo do turno, com o dia do fim.
+        due = before[reuse]['prevista'] if reuse and before[reuse].get('prevista') else expected.get('prevista', row['prevista'])
+        if row['prevista'] != due or row['tipo'] != expected.get('tipo', row['tipo']) \
                 or ('forma' in expected and forma != expected['forma']) or row['trabalho'] != expected['dia'] or row['recebido_em'] is not None:
             problems['campo_errado'] += 1
     detail = answer.get('detalhe') or {}
@@ -2001,7 +2005,7 @@ def form_problems(probe, answer, approved):
     return problems
 
 
-SCENARIO_PROBLEMS = ('recusado', 'recusa_esperada', 'soma_errada', 'recebido_mudou', 'ressuscitado', 'parcial_errado', 'recriado',
+SCENARIO_PROBLEMS = ('recusado', 'recusa_esperada', 'soma_errada', 'recebido_mudou', 'ressuscitado', 'parcial_errado', 'recriado', 'previsao_errada',
                      'sem_desfazer', 'desfazer_errado', 'refazer_diferente')
 
 
@@ -2042,14 +2046,16 @@ def _redo_view(before, after):
             len(_active_tickets(after)))
 
 
-def _settlement_problem(before_work, after_work, sent, day):
-    """"Recebi" e "Outro valor" numa linha valem sobre o TRABALHO: a quitação vai do lançamento em aberto mais antigo ao mais novo;
-    entra exatamente o valor enviado; o restante nasce na linha em que o pagamento para, com a previsão e o dia do trabalho dela; o que
-    passa do total em aberto vale o que entrou. Devolve True quando o resultado foge disso."""
+def _settlement_problem(before_work, after_work, sent, day, line=None):
+    """"Recebi" e "Outro valor" numa LINHA (``line``): o valor exato quita a linha; o menor é parcial dela, com o restante nela (a
+    previsão e o dia dela); o maior quita a linha e o excesso quita os outros a receber do trabalho, do mais antigo ao mais novo; o
+    que passa do total em aberto vale o que entrou. Sem linha (o chat "recebi 150 da A+"), vale sobre o trabalho, do mais antigo ao
+    mais novo. Entra exatamente o valor enviado, na data informada. Devolve True quando o resultado foge disso."""
     received = lambda work: sum(r['valor'] for r in work.values() if r['situacao'] == 'received')
     if received(after_work) - received(before_work) != sent:
         return True
-    open_before = sorted(((r.get('criado') or '', i) for i, r in before_work.items() if r['situacao'] in ('pending', 'scheduled')))
+    open_before = sorted(((i != line, r.get('criado') or '', i) for i, r in before_work.items() if r['situacao'] in ('pending', 'scheduled')))
+    open_before = [(c, i) for _, c, i in open_before]
     left, expected = sent, []
     for _, ident in open_before:
         row = before_work[ident]
@@ -2095,7 +2101,9 @@ def scenario_problems(probe, answer):
             break
         target = step.get('cancelado')
         old_target = (before['lancamentos'].get(target) or {}) if target else {}
-        if step['acao'] == 'cancelar' and target and (target in base_ids or old_target.get('situacao') != 'received'):
+        # Decisão 11: o recebido cancelado volta a receber, seja da base ou não; a decisão 9 (sai da conta) vale para o que não
+        # estava recebido (a base a receber ou programada, a diferença).
+        if step['acao'] == 'cancelar' and target and old_target.get('situacao') != 'received':
             owner_cancelled[target] = old_target.get('valor') or 0
         if step['acao'] == 'editar' and step.get('editado') in base_ids and step['status'] == 200:
             base_value += (step['depois']['lancamentos'].get(step['editado']) or {}).get('valor', 0) - \
@@ -2116,8 +2124,18 @@ def scenario_problems(probe, answer):
                 problems['soma_errada'] += sum(r['valor'] for r in work.values()) != max(max(total, base_value, received) - gone, 0)
             elif step['acao'] in ('receber_valor', 'receber_tudo'):
                 problems['soma_errada'] += sum(r['valor'] for r in work.values()) != sum(r['valor'] for r in work_before.values())
-            if step['acao'] == 'cancelar' and step.get('qual') in ('base', 'diferenca', 'restante'):
+            if step['acao'] == 'cancelar' and old_target.get('situacao') != 'received':
                 problems['recriado'] += any(i not in before['lancamentos'] and r['situacao'] != 'cancelled' for i, r in after['lancamentos'].items())
+            if step['acao'] == 'cancelar' and old_target.get('situacao') == 'received':
+                # O que volta a receber fica com a previsão do próprio lançamento cancelado.
+                grown = [r for i, r in work.items() if r['situacao'] in ('pending', 'scheduled')
+                         and (i not in work_before or r['valor'] > work_before[i]['valor'])]
+                problems['previsao_errada'] += not grown or any(r['prevista'] != old_target.get('prevista') for r in grown)
+            if step['acao'] == 'encerrar' and base_ids:
+                # A diferença criada no encerramento com "Sim" fica com a previsão do lançamento que já existia.
+                due = {before['lancamentos'][i]['prevista'] for i in base_ids if i in before['lancamentos']}
+                problems['previsao_errada'] += any(r['prevista'] not in due for i, r in work.items()
+                                                   if i not in work_before and r['situacao'] in ('pending', 'scheduled'))
             for ident, row in before['lancamentos'].items():
                 later = after['lancamentos'].get(ident) or {}
                 if ident in (target, step.get('editado')):
@@ -2128,7 +2146,7 @@ def scenario_problems(probe, answer):
                     problems['ressuscitado'] += 1
             if step['acao'] in ('receber_valor', 'receber_tudo'):
                 sent = step.get('valor_recebido') if step['acao'] == 'receber_valor' else (before['lancamentos'].get(step.get('alvo')) or {}).get('valor')
-                problems['parcial_errado'] += _settlement_problem(work_before, work, sent or 0, day)
+                problems['parcial_errado'] += _settlement_problem(work_before, work, sent or 0, day, step.get('alvo'))
         changed = _active_view(step['depois']) != _active_view(before) or _active_tickets(step['depois']) != _active_tickets(before)
         if not step.get('evento'):
             problems['sem_desfazer'] += changed
@@ -2203,14 +2221,14 @@ def write_problem(probe, answer, approved=None):
         return any(row['situacao'] != 'cancelled' for row in new)
     row = after.get(probe['lancamento']) or {}
     if probe['tipo'] == 'receber_chat' and approved is not None and approved.has('turno.conta_unica'):
-        # Decisão 7 (declarada): o recebimento de outro valor, menor, deixa o restante a receber, com a mesma data prevista, o
-        # mesmo tipo e o mesmo dia do trabalho; a soma não muda.
+        # Decisões 7 e 8 (declaradas): o cartão de uma linha com valor menor é parcial dessa linha: entra o valor enviado, recebido na
+        # data informada, e o restante fica nela, com a previsão, o tipo e o dia dela; a soma não muda.
         old = before.get(probe['lancamento']) or {}
-        rest = new[0] if len(new) == 1 else {}
-        return any(row.get(k) != v for k, v in expected.items()) or len(new) != 1 or rest.get('situacao') != 'pending' \
-            or rest.get('valor') != (old.get('valor') or 0) - expected['valor'] or rest.get('prevista') != old.get('prevista') \
-            or (rest.get('tipo') or 'freelance') != (old.get('tipo') or 'freelance') or rest.get('trabalho') != old.get('trabalho') \
-            or rest.get('recebido_em') is not None
+        rows = [after[i] for i in set(after) - set(before)] + ([row] if row else [])
+        got = [r for r in rows if r['situacao'] == 'received']
+        owed = sorted((r['valor'], r['prevista'], r['trabalho'], r['tipo'] or 'freelance') for r in rows if r['situacao'] in ('pending', 'scheduled'))
+        return sum(r['valor'] for r in got) != expected['valor'] or any(r['recebido_em'] != expected.get('recebido_em') for r in got) \
+            or owed != [((old.get('valor') or 0) - expected['valor'], old.get('prevista'), old.get('trabalho'), old.get('tipo') or 'freelance')]
     return bool(new) or any(row.get(k) != v for k, v in expected.items())
 
 
@@ -2327,6 +2345,7 @@ def rule_writes(probes, candidate_answers, published_before, published_after, ap
              f'{scenario["recebido_mudou"]} com recebido mudando; {scenario["ressuscitado"]} com lançamento cancelado voltando; '
              f'{scenario["parcial_errado"]} com o recebimento de outro valor errado (recebido, restante, data prevista ou dia); '
              f'{scenario["recriado"]} com lançamento recriado depois de o dono cancelar a base ou a diferença; '
+             f'{scenario["previsao_errada"]} com a previsão errada no que volta a receber ou na diferença do encerramento; '
              f'{scenario["sem_desfazer"]} sem Desfazer; {scenario["desfazer_errado"]} com o Desfazer sem voltar ao estado de antes; '
              f'{scenario["refazer_diferente"]} refeitos com outro resultado' if approved.has('turno.conta_unica') else
              ', comparados com a publicada (sem a mudança turno.conta_unica declarada)'),
