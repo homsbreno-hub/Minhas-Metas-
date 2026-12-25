@@ -368,7 +368,7 @@ class InstallTest(Base):
         self.assertEqual(arquivos.schema_summary(self.database), before_schema)
         backup = Path(receipt['backup'])
         self.assertEqual(backup.parent, self.backups.resolve())
-        self.assertEqual(sorted(p.name for p in backup.iterdir()), ['codigo-anterior.zip', 'metas.sqlite3', 'recibo.json', 'reversao.json'])
+        self.assertEqual(sorted(p.name for p in backup.iterdir()), ['codigo-anterior.zip', 'metas.sqlite3', 'recibo.json', 'reversao.json', 'troca-iniciada.json'])
         self.assertEqual(backup.stat().st_mode & 0o777, 0o700)
         self.assertEqual(arquivos.financial_summary(backup / 'metas.sqlite3'), before_money)
         # A 3.6.0 abre a base com os mesmos totais e lançamentos.
@@ -721,27 +721,59 @@ class InstallTest(Base):
         self.assertEqual(list(self.backups.iterdir()), [])
 
     def test_attempts_killed_before_the_swap_are_removed_by_the_next_run(self):
-        """Console fechado no backup ou no ensaio: a pasta da tentativa, com a cópia do banco, ficava para sempre."""
-        in_trial = self.backups / 'antes-3.6.0-20261224T200000000000Z'
-        (in_trial / 'conferencia' / 'codigo' / 'data').mkdir(parents=True)
-        shutil.copy2(self.database, in_trial / 'conferencia' / 'codigo' / 'data' / 'metas.sqlite3')
-        shutil.copy2(self.database, in_trial / 'metas.sqlite3')
-        (in_trial / 'reversao.json').write_text('{}')
-        in_backup = self.backups / 'antes-3.6.0-20261224T201000000000Z'
-        in_backup.mkdir()
-        (in_backup / 'metas.sqlite3').write_bytes(self.database.read_bytes()[:4096])  # morta no meio da cópia
-        # Pasta de uma tentativa que passou da troca (com reversao.json, sem ensaio): é backup de retorno e fica.
-        kept = self.backups / 'antes-3.6.0-20261224T190000000000Z'
-        kept.mkdir()
-        (kept / 'reversao.json').write_text('{}')
+        """Console fechado no backup, no ensaio ou logo depois dele: a pasta da tentativa, com a cópia do banco, ficava para sempre."""
+        def attempt(stamp, *names, partial=False):
+            folder = self.backups / f'antes-3.6.0-20261224T{stamp}000000Z'
+            folder.mkdir(parents=True)
+            for name in names:
+                (folder / name).parent.mkdir(parents=True, exist_ok=True)
+                if name.endswith('metas.sqlite3'):
+                    shutil.copy2(self.database, folder / name)
+                else:
+                    (folder / name).write_text('{}')
+            if partial:
+                (folder / 'metas.sqlite3').write_bytes(self.database.read_bytes()[:4096])  # morta no meio da cópia
+            return folder
+        in_backup = attempt('2010', partial=True)
+        in_trial = attempt('2000', 'metas.sqlite3', 'reversao.json', 'conferencia/codigo/data/metas.sqlite3')
+        # Morta entre o fim do ensaio e a gravação do marcador: antes, a pasta parecia um backup de retorno e ficava.
+        after_trial = attempt('2020', 'metas.sqlite3', 'codigo-anterior.zip', 'reversao.json')
+        right_after_mkdir = attempt('2030')
+        # Tentativa que chegou à troca (o código voltou e o marcador saiu): é backup de retorno e fica.
+        kept = attempt('1900', 'metas.sqlite3', 'reversao.json', instalar.SWAP_STARTED)
         receipt = self.install()
         self.assertEqual(receipt['status'], 'instalado_aguardando_reload')
-        self.assertFalse(in_trial.exists())
-        self.assertFalse(in_backup.exists())
-        self.assertTrue(kept.is_dir())
-        for gone in (in_trial, in_backup):
+        for gone in (in_trial, in_backup, after_trial):
+            self.assertFalse(gone.exists())
             self.assertIn(f'Tentativa interrompida antes da troca dos arquivos apagada, com a cópia do banco dela: {gone.resolve()}', self.lines)
+        self.assertFalse(right_after_mkdir.exists())
+        # Sem cópia do banco, a mensagem não fala de uma cópia que não existia.
+        self.assertIn(f'Tentativa interrompida antes da troca dos arquivos apagada: {right_after_mkdir.resolve()}', self.lines)
+        self.assertTrue(kept.is_dir())
         self.assertEqual(sorted(p.resolve() for p in self.backups.iterdir()), sorted([kept.resolve(), Path(receipt['backup'])]))
+
+    def test_failure_writing_the_marker_leaves_no_orphan_copy(self):
+        """Falha entre o fim do ensaio e a troca (gravação do marcador): nada mudou no ar e a cópia do banco sai junto."""
+        real = instalar.atomic_write
+        before = self.tree(self.root)
+
+        for name in (instalar.INSTALL_MARKER, instalar.SWAP_STARTED):
+            with self.subTest(arquivo=name):
+                self.lines.clear()
+                calls = []
+
+                def failing(path, data):
+                    if Path(path).name == name:
+                        calls.append(name)
+                        raise OSError(errno.ENOSPC, 'No space left on device')
+                    return real(path, data)
+                with patch.object(instalar, 'atomic_write', side_effect=failing), self.assertRaises(OSError):
+                    self.install()
+                self.assertEqual(calls, [name])
+                self.assertIn('A cópia do banco feita para esta tentativa foi apagada.', self.lines)
+                self.assertEqual(self.tree(self.root), before)
+                self.assertEqual(list(self.backups.iterdir()), [])
+        self.assertEqual(self.install()['status'], 'instalado_aguardando_reload')
 
     def test_second_install_or_revert_at_the_same_time_stops_without_changing_anything(self):
         before = self.tree(self.root)

@@ -656,6 +656,27 @@ class ChatRouteTest(RouteCase):
                 self.assertEqual(self.confirm(card)['status'], 200)
                 self.assertEqual([(r['amount_cents'], r['status']) for r in self.state()['ledger']], [(18000, 'received')])
 
+    def test_message_answered_elsewhere_while_this_reply_ran_writes_nothing_more(self):
+        """#59: a reserva da mensagem venceu (resposta lenta) e outro processo respondeu a mesma mensagem enquanto esta era
+        preparada. Antes, as duas respostas gravavam um cartão cada: dois cartões para o mesmo recebimento."""
+        real = server.ask_model
+
+        def answered_elsewhere(*args, **kwargs):
+            answer = real(*args, **kwargs)
+            # O outro processo termina primeiro: grava a mensagem da pessoa (e a resposta dele, com o cartão dele).
+            other = self.store.proposal({'kind': 'payment', 'source': 'Bar Exemplo', 'label': 'Recebimento', 'date': '2026-12-22',
+                                         'amounts': ['180'], 'income_category': 'freelance'})
+            self.store.message('user', 'recebi 180 do bar exemplo ontem', request_key='mesma-mensagem')
+            self.store.message('assistant', 'Confira os dados do lançamento.', proposal_id=other)
+            return answer
+        with patch('server.ask_model', side_effect=answered_elsewhere):
+            late = self.say('recebi 180 do bar exemplo ontem', key='mesma-mensagem')
+        self.assertEqual((late['status'], late['body']), (200, {'ok': True, 'repeated': True}))
+        state = self.state()
+        self.assertEqual(len(state['pending_proposals']), 1, 'um único cartão para a mesma mensagem')
+        self.assertEqual([m['role'] for m in state['messages']], ['user', 'assistant'])
+        self.assertEqual(state['messages'][-1]['proposal']['id'], state['pending_proposals'][0]['id'])
+
     def fresh_base(self):
         """Cada caso começa de uma base nova, com o mesmo cliente fictício."""
         self.tmp.cleanup()

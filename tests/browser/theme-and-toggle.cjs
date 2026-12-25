@@ -116,6 +116,29 @@ const helpers=()=>{
      check(errors.length===0,`${label}: erro de script (${errors.join(' | ')})`);
      await context.close();
     }
+    // Celular em "Versão computador" (página reduzida ao zoom): o botão continua com 44 pt de toque em todas as telas.
+    for(const width of [360,390,430]){
+     const label=`${engine} ${width} celular em versão computador`;
+     const context=await browser.newContext({viewport:{width,height:844},isMobile:true,hasTouch:true,reducedMotion:'reduce'});
+     await context.addInitScript(helpers);
+     await context.addInitScript(()=>localStorage.setItem('meta-ui:display-mode','desktop'));
+     const page=await context.newPage(),errors=[];
+     page.on('pageerror',error=>errors.push(error.message));
+     await page.clock.setFixedTime(new Date(FIXTURE_DATE+'T15:00:00-03:00'));
+     await page.goto(server.origin+'/index.html');
+     await page.waitForFunction(()=>document.querySelector('#hero-guaranteed[data-cents]')?.dataset.cents);
+     await page.waitForTimeout(200);
+     if(await page.locator('#celebration-dialog').isVisible())await page.locator('#skip-celebration').click();
+     check(await page.locator('html').getAttribute('data-display-mode')==='desktop',`${label}: precisa abrir a versão do computador`);
+     for(const name of ['home','agenda','records','analysis','settings','confirmations']){
+      await page.evaluate(name=>(name==='confirmations'?document.querySelector('#pending-badge'):document.querySelector(`.view-nav [data-open-view="${name}"]`)).click(),name);
+      await page.waitForTimeout(50);
+      const size=await page.evaluate(()=>{const r=document.querySelector('#display-mode-toggle').getBoundingClientRect(),scale=window.visualViewport?.scale||1;return {width:r.width*scale,height:r.height*scale};});
+      check(size.width>=44&&size.height>=44,`${label} ${name}: o botão "Versão celular" tem ${size.width.toFixed(1)}x${size.height.toFixed(1)} pt na tela; o mínimo é 44`);
+     }
+     check(errors.length===0,`${label}: erro de script (${errors.join(' | ')})`);
+     await context.close();
+    }
     // Celular: a pré-mensagem da abertura do dia tem 44 px de área de toque, no tema claro e no escuro.
     for(const width of [360,390,430]){
      for(const dark of [false,true]){

@@ -232,6 +232,10 @@ class _NestedTransaction:
         return getattr(self._db, name)
 
 
+class _AlreadyAnswered(Exception):
+    """A mesma mensagem já foi gravada por outra requisição: a resposta desta é desfeita inteira."""
+
+
 @contextmanager
 def single_transaction(store):
     """Cópia do Store em que todos os métodos gravam numa única transação do SQLite: tudo ou nada.
@@ -341,29 +345,36 @@ class Handler(BaseHTTPRequestHandler):
         reply, proposal, mode, new_draft = answer
         options = store._clean_options(getattr(answer, "options", None))
         # Cartão, mensagens, botões e rascunho numa única transação: uma falha no meio não deixa o cartão fora da conversa.
-        with single_transaction(store) as saving:
-            # Rascunho parado há mais de 30 minutos (chat_draft já o ignorou: a mensagem foi lida do zero): ele sai junto com a
-            # resposta, que avisa, uma vez, que o registro antigo ficou de lado. Se a resposta falhar, a repetição avisa de novo.
-            if draft is None and saving.drop_stale_chat_draft():
-                lines = reply.split("\n")
-                while len(lines) > 1 and len(STALE_DRAFT_NOTE) + 1 + len("\n".join(lines)) > chat_rules.REPLY_LIMIT:
-                    lines.pop()  # a resposta perde as últimas linhas inteiras para o aviso caber
-                if len(STALE_DRAFT_NOTE) + 1 + len("\n".join(lines)) <= chat_rules.REPLY_LIMIT:
-                    reply = STALE_DRAFT_NOTE + "\n" + "\n".join(lines)
-            # A proposta vem antes das mensagens: se for recusada, nada é gravado e o rascunho antigo continua.
-            proposal_id = saving.proposal(proposal) if proposal else None
-            asked = saving.message("user", text or "Fotos das comandas", photos, request_key=request_key)
-            discard = getattr(answer, "discard", None)
-            if discard and not saving.discard(discard, announce=False):
-                # "cancelar" escrito com o cartão do passo a passo aberto descarta esse cartão; se ele já não esperava nada, o chat diz.
-                reply = "Esse registro já tinha sido confirmado ou descartado. Nada mudou."
-            answered = saving.message("assistant", reply, proposal_id=proposal_id)
-            # Os botões de resposta valem para esta resposta; sem botões, os da resposta anterior deixam de existir.
-            saving.set_chat_options(answered, options)
-            if getattr(answer, "intent", None) == "day_browse":
-                saving.mark_opening_messages([asked, answered])  # "só vim conferir" faz parte da abertura do dia: some com ela
-            if new_draft != draft:
-                saving.set_chat_draft(new_draft)
+        try:
+            with single_transaction(store) as saving:
+                # Rascunho parado há mais de 30 minutos (chat_draft já o ignorou: a mensagem foi lida do zero): ele sai junto com a
+                # resposta, que avisa, uma vez, que o registro antigo ficou de lado. Se a resposta falhar, a repetição avisa de novo.
+                if draft is None and saving.drop_stale_chat_draft():
+                    lines = reply.split("\n")
+                    while len(lines) > 1 and len(STALE_DRAFT_NOTE) + 1 + len("\n".join(lines)) > chat_rules.REPLY_LIMIT:
+                        lines.pop()  # a resposta perde as últimas linhas inteiras para o aviso caber
+                    if len(STALE_DRAFT_NOTE) + 1 + len("\n".join(lines)) <= chat_rules.REPLY_LIMIT:
+                        reply = STALE_DRAFT_NOTE + "\n" + "\n".join(lines)
+                # A proposta vem antes das mensagens: se for recusada, nada é gravado e o rascunho antigo continua.
+                proposal_id = saving.proposal(proposal) if proposal else None
+                asked = saving.message("user", text or "Fotos das comandas", photos, request_key=request_key)
+                if asked is None:
+                    # A reserva venceu (CHAT_RESERVATION) e outro processo já respondeu esta mensagem: um segundo cartão
+                    # duplicaria o lançamento. A transação é desfeita e a resposta é a de repetição.
+                    raise _AlreadyAnswered()
+                discard = getattr(answer, "discard", None)
+                if discard and not saving.discard(discard, announce=False):
+                    # "cancelar" escrito com o cartão do passo a passo aberto descarta esse cartão; se ele já não esperava nada, o chat diz.
+                    reply = "Esse registro já tinha sido confirmado ou descartado. Nada mudou."
+                answered = saving.message("assistant", reply, proposal_id=proposal_id)
+                # Os botões de resposta valem para esta resposta; sem botões, os da resposta anterior deixam de existir.
+                saving.set_chat_options(answered, options)
+                if getattr(answer, "intent", None) == "day_browse":
+                    saving.mark_opening_messages([asked, answered])  # "só vim conferir" faz parte da abertura do dia: some com ela
+                if new_draft != draft:
+                    saving.set_chat_draft(new_draft)
+        except _AlreadyAnswered:
+            return self.respond({"ok": True, "repeated": True})
         body = {"ok": True, "mode": mode}
         if options:
             body["options"] = options

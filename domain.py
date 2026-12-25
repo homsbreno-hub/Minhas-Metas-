@@ -354,6 +354,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
         def totals(rows):
             result = {f"{s}_cents": sum(r["amount_cents"] for r in rows if r["status"] == s) for s in ("received", "pending", "scheduled")}
             result.update(mapped_cents=sum(r["amount_cents"] for r in rows if r["status"] != "cancelled"), count=len(rows),
+                          active_count=sum(1 for r in rows if r["status"] != "cancelled"),
                           undated_cents=sum(r["amount_cents"] for r in rows if r["report_date"] is None and r["status"] != "cancelled"))
             return result
 

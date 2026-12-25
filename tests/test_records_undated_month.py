@@ -157,5 +157,42 @@ class ValueWithoutAnyMonthTest(unittest.TestCase):
                         self.assertEqual((report['no_month']['count'], report['no_month']['mapped_cents']), (1, 7500))
 
 
+class NoticeCountsOnlyActiveEntriesTest(unittest.TestCase):
+    """#59: o aviso de Registros contava lançamentos cancelados ("R$ 0,00 em 1 lançamento(s)…")."""
+
+    def test_cancelled_entries_stay_out_of_the_notice(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        seed = [
+            # Sem data nenhuma: 75,00 previsto e 25,00 previsto que será cancelado.
+            {'source': 'Importada', 'label': 'Sem data A', 'amount_cents': 7500, 'status': 'pending', 'received_on': None, 'due_on': None},
+            {'source': 'Importada', 'label': 'Sem data B', 'amount_cents': 2500, 'status': 'pending', 'received_on': None, 'due_on': None},
+            # Recebido importado só com o mês (dezembro), também cancelado: nenhum sem dia ativo em dezembro.
+            {'source': 'Importada', 'label': 'Lote dezembro', 'amount_cents': 50000, 'status': 'received', 'received_on': '2026-12-01', 'due_on': None},
+        ]
+        with patch('domain.today', return_value=DAY):
+            store = Store(tmp.name, {**copy.deepcopy(CONFIG), 'seed': seed})
+            for label in ('Sem data B', 'Lote dezembro'):
+                row = next(r for r in store.snapshot(DAY)['ledger'] if r['label'] == label)
+                store.command({'action': 'cancel', 'id': row['id'], 'revision': row['revision'], 'request_key': 'cancela-' + row['id']})
+            state = store.snapshot(DAY)
+            filters = {'from': '2026-12-01', 'to': '2026-12-31', 'basis': 'payment', 'include_undated': True}
+            server = store.report(filters)
+        # À mão: sem data nenhuma, 2 lançamentos, 1 ativo de 75,00; sem dia em dezembro, 1 lançamento, 0 ativo.
+        self.assertEqual((server['no_month']['count'], server['no_month']['active_count'], server['no_month']['mapped_cents']), (2, 1, 7500))
+        self.assertEqual((server['undated']['count'], server['undated']['active_count'], server['undated']['mapped_cents']), (1, 0, 0))
+        script = ("const P=require('./static/presentation.js');const input=JSON.parse(require('fs').readFileSync(0,'utf8'));"
+                  "const cash=c=>'R$ '+(c/100).toFixed(2).replace('.',',');const shown=P.report(input.state,input.filters);"
+                  "console.log(JSON.stringify({no_month:shown.no_month,undated:shown.undated,notes:P.reportNotes(shown,cash),server:P.reportNotes(input.server,cash)}))")
+        done = subprocess.run(['node', '-e', script], input=json.dumps({'state': state, 'filters': filters, 'server': server}), cwd=ROOT,
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        result = json.loads(done.stdout)
+        self.assertEqual((result['no_month'], result['undated']), (server['no_month'], server['undated']))
+        expected = ['R$ 75,00 em 1 lançamento(s) sem data nenhuma ficam fora de qualquer período.']
+        self.assertEqual(result['notes'], expected)  # nenhuma frase sobre o lote de dezembro cancelado
+        self.assertEqual(result['server'], expected)
+
+
 if __name__ == '__main__':
     unittest.main()

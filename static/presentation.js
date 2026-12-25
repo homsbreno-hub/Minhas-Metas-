@@ -177,12 +177,20 @@
       }else if(when>=f.from&&when<=f.to)rows.push(item);
     }
     rows.sort((a,b)=>(b.report_date||'').localeCompare(a.report_date||'')||b.created_at.localeCompare(a.created_at));
-    const totals=items=>({received_cents:items.filter(r=>r.status==='received').reduce((s,r)=>s+r.amount_cents,0),pending_cents:items.filter(r=>r.status==='pending').reduce((s,r)=>s+r.amount_cents,0),scheduled_cents:items.filter(r=>r.status==='scheduled').reduce((s,r)=>s+r.amount_cents,0),mapped_cents:items.filter(r=>r.status!=='cancelled').reduce((s,r)=>s+r.amount_cents,0),count:items.length,undated_cents:items.filter(r=>!r.report_date&&r.status!=='cancelled').reduce((s,r)=>s+r.amount_cents,0)});
+    const totals=items=>({received_cents:items.filter(r=>r.status==='received').reduce((s,r)=>s+r.amount_cents,0),pending_cents:items.filter(r=>r.status==='pending').reduce((s,r)=>s+r.amount_cents,0),scheduled_cents:items.filter(r=>r.status==='scheduled').reduce((s,r)=>s+r.amount_cents,0),mapped_cents:items.filter(r=>r.status!=='cancelled').reduce((s,r)=>s+r.amount_cents,0),count:items.length,active_count:items.filter(r=>r.status!=='cancelled').length,undated_cents:items.filter(r=>!r.report_date&&r.status!=='cancelled').reduce((s,r)=>s+r.amount_cents,0)});
     const sources=[...new Set([...state.ledger.map(r=>r.source),...state.workplaces.map(r=>r.name)])].sort();
     const companies=sources.filter(s=>rows.some(r=>r.source===s)).map(source=>({source,...totals(rows.filter(r=>r.source===source))})).sort((a,b)=>b.received_cents-a.received_cents||b.mapped_cents-a.mapped_cents||a.source.localeCompare(b.source));
     return {filters:f,sources,rows,totals:totals(rows),undated:totals(unknown),no_month:totals(noMonth),companies};
   };
-  const api={undatedMonth,clientCategory,clientPayLabel,usesCounter,hoursMinutes,hoursLabel,hourlyCents,moneyCents,placeKey,sourceCategory,isFixedIncome,incomeCategory,isFreelance,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,agendaAwaitsShift,agendaListed,shiftJob,shiftJobCents,cancelProposalView,quickReplies,dayOpeningPlan,dayOpeningDue,chatSignature,guidedSummary,recalculate,report};
+  // Avisos de Registros sobre valores sem dia exato: só lançamentos não cancelados, e cada frase só quando há algum.
+  const reportNotes=(report,cash)=>{
+    const f=report.filters,description=f.basis==='payment'?'dia exato de recebimento':'data do trabalho',parts=[];
+    const undated=report.undated||{},noMonth=report.no_month||{};
+    if(undated.active_count>0)parts.push(cash(undated.mapped_cents)+' em '+undated.active_count+' lançamento(s) sem '+description+', do mês deste período. '+(f.include_undated?'Esses valores estão incluídos no acumulado desta consulta, pelo mês, sem atribuir um dia a eles.':'Esses valores estão fora deste recorte. Marque a opção acima para consultar também esse acumulado.'));
+    if(noMonth.active_count>0)parts.push(cash(noMonth.mapped_cents)+' em '+noMonth.active_count+' lançamento(s) sem data nenhuma ficam fora de qualquer período.');
+    return parts;
+  };
+  const api={undatedMonth,reportNotes,clientCategory,clientPayLabel,usesCounter,hoursMinutes,hoursLabel,hourlyCents,moneyCents,placeKey,sourceCategory,isFixedIncome,incomeCategory,isFreelance,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,agendaAwaitsShift,agendaListed,shiftJob,shiftJobCents,cancelProposalView,quickReplies,dayOpeningPlan,dayOpeningDue,chatSignature,guidedSummary,recalculate,report};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   else root.MetaPresentation=Object.freeze(api);
 })(typeof window!=='undefined'?window:this);

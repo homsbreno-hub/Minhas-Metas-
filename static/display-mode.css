@@ -662,6 +662,9 @@ html[data-display-mode="desktop"] .mobile-confirm-yes{background:var(--color-att
 html[data-display-mode="desktop"] .mobile-confirm-yes:hover{background:var(--color-attention-text)}
 /* Computador, fora do Início (#59): o botão "Versão celular" não flutua sobre a Agenda, os Registros, a Análise, Empresas e ajustes
  * nem "Esperando você", onde cobria valores ao abrir a tela. Ele fica no fim do cabeçalho, ao lado de "Exportar registros". No Início
- * continua flutuando, com a primeira tela planejada para ele (#30). */
+ * continua flutuando, com a primeira tela planejada para ele (#30). Só com mouse (hover e ponteiro fino): num celular em "Versão computador" a página aparece reduzida e o botão
+ * no cabeçalho encolheria (cerca de 58x17 pt); ali ele continua flutuando, com o tamanho ajustado ao zoom. */
+@media (hover:hover) and (pointer:fine){
 html[data-display-mode="desktop"] body:is([data-view="agenda"],[data-view="records"],[data-view="analysis"],[data-view="settings"],[data-view="confirmations"]) .topbar>.display-mode-toggle{position:static;flex-shrink:0;transform:none;box-shadow:none;min-height:44px;padding:8px 14px}
 html[data-display-mode="desktop"] body:is([data-view="agenda"],[data-view="records"],[data-view="analysis"],[data-view="settings"],[data-view="confirmations"]) .topbar>.top-actions{margin-left:auto}
+}
