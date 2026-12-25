@@ -13,7 +13,7 @@ marca ``schema_trabalhos``; o código da 3.6.0 abre essa base sem erro e ignora 
 confere de verdade). O que foi gravado nelas com a 3.7.0 (serviço, duração, acordo do cliente) fica guardado e volta a
 aparecer numa nova instalação da 3.7.0, que não migra de novo. Depois deste script, basta o Reload. O script só lê o
 esquema, sem alterar nada, para confirmar que tudo o que existia antes da instalação continua igual e que, a mais, só há as
-tabelas da 3.7.0.
+tabelas da 3.7.0. Usa a mesma trava da instalação: nunca roda ao mesmo tempo que uma instalação ou outra reversão.
 """
 import argparse
 import json
@@ -23,7 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from arquivos import FILES, NEW_FILES, NEW_TABLES, PREVIOUS, VERSION, safe_path, schema_summary, sha256  # noqa: E402
-from instalar import INSTALL_MARKER, atomic_write  # noqa: E402
+from instalar import INSTALL_MARKER, AppBusy, app_lock, atomic_write  # noqa: E402
 
 
 class RevertError(RuntimeError):
@@ -31,6 +31,23 @@ class RevertError(RuntimeError):
 
 
 def revert(backup, root=None, force=False, out=print):
+    """Reversão com a mesma trava da instalação (como na 3.6.0, #61): nunca ao mesmo tempo que uma instalação ou outra
+    reversão."""
+    try:
+        target = Path(root or json.loads((Path(backup).resolve() / 'reversao.json').read_text())['raiz']).resolve()
+    except (OSError, ValueError, KeyError, TypeError):
+        target = None
+    if target is None or not target.is_dir():
+        return revert_unlocked(backup, root, force, out)  # ela mesma diz o que falta no backup ou na pasta
+    try:
+        with app_lock(target, out):
+            return revert_unlocked(backup, root, force, out)
+    except AppBusy:
+        raise RevertError('Uma instalação ou outra reversão está rodando agora para esta aplicação (outro console?). Espere ela '
+                          'terminar e rode de novo. Nada foi alterado.') from None
+
+
+def revert_unlocked(backup, root=None, force=False, out=print):
     backup = Path(backup).resolve()
     try:
         record = json.loads((backup / 'reversao.json').read_text())

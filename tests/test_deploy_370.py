@@ -160,21 +160,49 @@ instalar.run_startup = dying
 instalar.install(archive, root, backups)
 '''
 
-# Instalador do pacote extraído morto com SIGKILL (sem chance de limpar nada) no meio do ENSAIO: a aplicação nova já subiu
-# sobre a cópia do banco na pasta de ensaio (migração feita nela), antes da conferência e da limpeza do ensaio.
-DIE_DURING_REHEARSAL = r'''
+# Instalador do pacote extraído morto com SIGKILL (sem chance de limpar nada) num ponto escolhido:
+#  - backup: logo depois da cópia do banco, antes do backup do código;
+#  - ensaio: a aplicação nova já subiu sobre a cópia do banco na pasta de ensaio (migração feita nela), antes da limpeza;
+#  - depois-do-ensaio: ensaio concluído e apagado, antes do marcador;
+#  - marcador: marcador gravado, antes de troca-iniciada.json (nenhum arquivo do código trocado);
+#  - troca: troca-iniciada.json gravado e 3 arquivos do código já trocados.
+DIE_AT = r'''
 import os, signal, sys
 from pathlib import Path
 scripts, archive, root, backups = map(Path, sys.argv[1:5])
+point = sys.argv[5]
 sys.path.insert(0, str(scripts))
 import instalar
-real = instalar.run_startup
-def dying(python, code):
-    result = real(python, code)
-    if "conferencia" in Path(code).parts:
-        os.kill(os.getpid(), signal.SIGKILL)
-    return result
-instalar.run_startup = dying
+def die():
+    os.kill(os.getpid(), signal.SIGKILL)
+if point == "backup":
+    instalar.code_backup = lambda *args: die()
+elif point == "ensaio":
+    real_startup = instalar.run_startup
+    def startup(python, code):
+        result = real_startup(python, code)
+        if "conferencia" in Path(code).parts:
+            die()
+        return result
+    instalar.run_startup = startup
+elif point == "depois-do-ensaio":
+    real_trial = instalar.trial
+    def trial(*args):
+        real_trial(*args)
+        die()
+    instalar.trial = trial
+else:
+    real_write = instalar.atomic_write
+    written = []
+    def write(path, data):
+        if point == "marcador" and Path(path).name == "troca-iniciada.json":
+            die()
+        real_write(path, data)
+        if point == "troca" and str(Path(path).resolve()).startswith(str(root.resolve()) + os.sep):
+            written.append(path)
+            if len(written) == 3:
+                die()
+    instalar.atomic_write = write
 instalar.install(archive, root, backups)
 '''
 
@@ -488,26 +516,56 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(seen['files'], ['config.json', 'deployment.json', 'metas.sqlite3', 'owner-auth.json'])  # sem access.sqlite3
         self.assertFalse((backup / 'conferencia').exists())
 
-    def test_rehearsal_folders_of_dead_attempts_are_removed_or_reported(self):
+    def test_only_attempts_that_died_before_the_swap_are_discarded(self):
         backups = self.tmp / 'backups'
-        dead = backups / 'antes-3.7.0-20261225T120000000000Z'
-        (dead / 'conferencia' / 'codigo' / 'data').mkdir(parents=True)
-        shutil.copy2(self.database, dead / 'conferencia' / 'codigo' / 'data' / 'metas.sqlite3')
-        shutil.copy2(self.database, dead / 'metas.sqlite3')  # o backup da tentativa fica
-        other = backups / 'antes-3.6.0-20261224T120000000000Z' / 'conferencia'  # de outra versão: não é deste instalador
+
+        def attempt(name, *files):
+            folder = backups / f'antes-3.7.0-{name}'
+            (folder / 'conferencia' / 'codigo' / 'data').mkdir(parents=True)
+            shutil.copy2(self.database, folder / 'metas.sqlite3')
+            for item in files:
+                (folder / item).write_text('{}')
+            return folder
+
+        dead = attempt('1-morta-antes-da-troca', 'reversao.json')
+        kept = [attempt('2-morta-na-troca', 'reversao.json', instalar.INSTALL_MARKER, instalar.SWAP_STARTED),
+                attempt('3-morta-com-marcador', 'reversao.json', instalar.INSTALL_MARKER),
+                attempt('4-concluida', 'reversao.json', instalar.SWAP_STARTED, 'recibo.json'),
+                attempt('5-restaurada-ou-revertida', 'reversao.json', instalar.SWAP_STARTED)]
+        other = backups / 'antes-3.6.0-20261224T120000000000Z'  # de outra versão: não é deste instalador
         other.mkdir(parents=True)
-        found, left = instalar.discard_stale_trials(backups)
-        self.assertEqual((found, left), ([dead / 'conferencia'], []))
-        self.assertFalse((dead / 'conferencia').exists())
-        self.assertTrue((dead / 'metas.sqlite3').is_file())
-        self.assertTrue(other.is_dir())
-        self.assertEqual(instalar.discard_stale_trials(backups), ([], []))
-        self.assertEqual(instalar.discard_stale_trials(self.tmp / 'nao-existe'), ([], []))
-        # Sem permissão para apagar: a pasta é devolvida como não apagada.
-        (dead / 'conferencia' / 'codigo').mkdir(parents=True)
-        dead.chmod(0o500)
-        self.addCleanup(unlock_tree, dead)
-        self.assertEqual(instalar.discard_stale_trials(backups), ([dead / 'conferencia'], [dead / 'conferencia']))
+        self.assertEqual(instalar.discard_stale_attempts(backups), [(dead, True, True, [])])
+        self.assertFalse(dead.exists())
+        for folder in kept + [other]:
+            self.assertTrue(folder.is_dir(), folder)
+        for folder in kept:
+            self.assertTrue((folder / 'metas.sqlite3').is_file(), folder)
+        self.assertEqual(instalar.discard_stale_attempts(backups), [])
+        self.assertEqual(instalar.discard_stale_attempts(self.tmp / 'nao-existe'), [])
+        # Sem permissão para apagar: a pasta é dita como não apagada, com a cópia do banco que ficou.
+        stuck = attempt('6-presa')
+        stuck.chmod(0o500)
+        self.addCleanup(unlock_tree, stuck)
+        [(folder, copied, gone, left)] = instalar.discard_stale_attempts(backups)
+        self.assertEqual((folder, copied, gone), (stuck, True, False))
+        self.assertIn(stuck / 'metas.sqlite3', left)
+
+    def test_revert_uses_the_install_lock(self):
+        root = self.tmp / 'metas'
+        (root / 'data').mkdir(parents=True)
+        (root / 'wsgi.py').write_text('# código fictício\n')
+        shutil.copy2(self.database, root / 'data' / 'metas.sqlite3')
+        backup = self.tmp / 'antes-3.7.0-teste'
+        backup.mkdir()
+        (backup / 'reversao.json').write_text(json.dumps({'versao': '3.7.0', 'raiz': str(root), 'arquivos': {}}))
+        import fcntl
+        handle = os.open(root, os.O_RDONLY)
+        self.addCleanup(os.close, handle)
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)  # uma instalação (ou outra reversão) em curso
+        before = tree(root)
+        with self.assertRaisesRegex(reverter.RevertError, 'Uma instalação ou outra reversão está rodando'):
+            reverter.revert(backup, out=lambda line: None)
+        self.assertEqual(tree(root), before)
 
     def test_code_of_the_360_opens_the_migrated_base(self):
         # Decide a reversão: se a 3.6.0 abre a base migrada (com linhas nas tabelas novas), a reversão é só do código.
@@ -741,6 +799,14 @@ class InstallTest(unittest.TestCase):
                 package.extractall(staging)
         return staging
 
+    def die_at(self, point):
+        staging = self.staging()
+        return subprocess.run([sys.executable, '-I', '-c', DIE_AT, str(staging / 'scripts'), str(self.archive), str(self.root),
+                               str(self.backups), point], capture_output=True, text=True, timeout=600)
+
+    def attempts(self):
+        return sorted(p.resolve() for p in self.backups.glob('antes-3.7.0-*'))
+
     def cli(self, script, *args):
         return subprocess.run([sys.executable, '-I', str(self.staging() / 'scripts' / script), *map(str, args)],
                               capture_output=True, text=True, timeout=600)
@@ -767,6 +833,7 @@ class InstallTest(unittest.TestCase):
         backup_dir = Path(receipt['backup'])
         self.assertFalse((backup_dir / 'conferencia').exists())
         self.assertFalse((backup_dir / instalar.INSTALL_MARKER).exists())
+        self.assertTrue((backup_dir / instalar.SWAP_STARTED).is_file())
         self.assertEqual({oct(p.stat().st_mode & 0o777) for p in backup_dir.rglob('*') if p.is_file()}, {'0o600'})
         self.assertIn('1 backup antes-trabalhos conferido', done.stdout)
         with sqlite3.connect(backup_dir / 'metas.sqlite3') as db:
@@ -829,36 +896,76 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(code_tree(self.root), self.code_360)
         self.assertEqual(arquivos.sha256(self.database.read_bytes()), db_bytes)
 
-    def test_install_killed_during_the_rehearsal_is_cleaned_by_the_next_run(self):
-        # Pendência 2 do plano: morto no meio do ensaio, sobrava a pasta de ensaio com cópias do banco (e o hash da senha).
+    def test_install_killed_before_the_swap_is_discarded_by_the_next_run(self):
+        # Morto antes da troca (no backup, no meio do ensaio, logo depois dele), sobrava a pasta inteira da tentativa, com
+        # cópias do banco (e, no ensaio, o hash da senha). A execução seguinte a apaga antes de qualquer outra coisa.
         before = tree(self.root)
-        staging = self.staging()
-        done = subprocess.run([sys.executable, '-I', '-c', DIE_DURING_REHEARSAL, str(staging / 'scripts'), str(self.archive),
-                               str(self.root), str(self.backups)], capture_output=True, text=True, timeout=600)
-        self.assertEqual(done.returncode, -signal.SIGKILL, done.stderr)
-        dead = next(self.backups.glob('antes-3.7.0-*')).resolve()
-        left = dead / 'conferencia' / 'codigo' / 'data'
-        self.assertTrue((left / 'metas.sqlite3').is_file())  # o ensaio estava mesmo no meio: cópia migrada no disco
-        self.assertEqual(len(list((left / 'backups').glob(arquivos.MIGRATION_BACKUP_PREFIX + '*'))), 1)
-        self.assertNotEqual(json.loads((left / 'owner-auth.json').read_text())['password_hash'], OWNER_AUTH['password_hash'])
-        self.assertEqual(tree(self.root), before)  # nada mudou no ar
-        # Execução seguinte sem conseguir apagar a pasta de ensaio: para sem mudar nada e diz qual pasta.
-        dead.chmod(0o500)
-        self.addCleanup(unlock_tree, dead)
-        with self.assertRaisesRegex(instalar.InstallError, 'Não consegui apagar a pasta de ensaio.*' + re.escape(str(dead / 'conferencia'))):
+        dead = []
+        for point in ('backup', 'ensaio', 'depois-do-ensaio'):
+            with self.subTest(point=point):
+                done = self.die_at(point)
+                self.assertEqual(done.returncode, -signal.SIGKILL, done.stderr)
+                folders = self.attempts()
+                self.assertEqual(len(folders), 1, folders)  # a morta anterior foi apagada por esta execução
+                self.assertNotIn(folders[0], dead)
+                dead.append(folders[0])
+                self.assertTrue((folders[0] / 'metas.sqlite3').is_file())  # sobrou a cópia do banco
+                self.assertFalse((folders[0] / instalar.SWAP_STARTED).exists())
+                self.assertFalse((folders[0] / instalar.INSTALL_MARKER).exists())
+                if point == 'ensaio':
+                    left = folders[0] / 'conferencia' / 'codigo' / 'data'
+                    self.assertEqual(len(list((left / 'backups').glob(arquivos.MIGRATION_BACKUP_PREFIX + '*'))), 1)  # no meio
+                    self.assertNotEqual(json.loads((left / 'owner-auth.json').read_text())['password_hash'], OWNER_AUTH['password_hash'])
+                self.assertEqual(tree(self.root), before)  # nada mudou no ar
+        last = dead[-1]
+        # Execução seguinte sem conseguir apagar a pasta: para sem mudar nada e diz qual pasta, com a cópia que ficou.
+        last.chmod(0o500)
+        self.addCleanup(unlock_tree, last)
+        with self.assertRaises(instalar.InstallError) as stopped:
             self.install()
+        self.assertIn(f'Não consegui apagar a pasta de uma tentativa interrompida antes da troca dos arquivos: {last} (ainda com '
+                      'cópia do banco, dados privados)', str(stopped.exception))
         self.assertEqual(tree(self.root), before)
-        self.assertEqual([p.resolve() for p in self.backups.glob('antes-3.7.0-*')], [dead])  # nenhuma tentativa nova
-        dead.chmod(0o700)
-        # Execução seguinte normal: apaga a pasta de ensaio da tentativa morta e instala.
+        self.assertEqual(self.attempts(), [last])  # nenhuma tentativa nova
+        last.chmod(0o700)
+        # Execução seguinte normal: apaga a pasta inteira da tentativa morta e instala.
         receipt = self.install()
         self.assertEqual(receipt['status'], 'instalado_aguardando_reload')
-        self.assertFalse((dead / 'conferencia').exists())
-        self.assertTrue((dead / 'metas.sqlite3').is_file())  # o backup daquela tentativa fica
-        self.assertIn(f'Pasta de ensaio de uma tentativa interrompida apagada, com as cópias do banco dela: {dead / "conferencia"}', self.lines)
+        self.assertIn(f'Tentativa interrompida antes da troca dos arquivos apagada, com a cópia do banco dela: {last}', self.lines)
+        self.assertEqual(self.attempts(), [Path(receipt['backup'])])
         self.assertEqual(list(self.backups.glob('*/conferencia')), [])
         self.assertEqual(list(self.backups.rglob('owner-auth.json')), [])
         self.assertEqual(len(trabalhos_backups(self.root)), 1)
+
+    def test_install_killed_after_the_swap_started_is_never_discarded(self):
+        # Morto com o marcador gravado (antes ou depois de troca-iniciada.json): a pasta é backup de retorno e fica. A execução
+        # seguinte para e manda voltar com o reverter.py guardado nela; depois, a instalação segue.
+        for point in ('marcador', 'troca'):
+            with self.subTest(point=point):
+                done = self.die_at(point)
+                self.assertEqual(done.returncode, -signal.SIGKILL, done.stderr)
+                attempt = self.attempts()[-1]
+                self.assertTrue((attempt / instalar.INSTALL_MARKER).is_file())
+                self.assertEqual((attempt / instalar.SWAP_STARTED).is_file(), point == 'troca')
+                self.assertEqual(code_tree(self.root) == self.code_360, point == 'marcador')  # na troca, código misturado
+                kept = tree(attempt)
+                with self.assertRaises(instalar.InstallError) as stopped:
+                    self.install()
+                message = str(stopped.exception)
+                self.assertIn(f'interrompida em {attempt}', message)
+                self.assertIn(f'python3.13 "{attempt / "scripts" / "reverter.py"}" "{attempt}"', message)
+                self.assertEqual(tree(attempt), kept)  # nada da pasta saiu
+                done = subprocess.run([sys.executable, '-I', str(attempt / 'scripts' / 'reverter.py'), str(attempt)],
+                                      capture_output=True, text=True, timeout=600)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(code_tree(self.root), self.code_360)
+                self.assertFalse((attempt / instalar.INSTALL_MARKER).exists())
+        swapped = self.attempts()[-1]
+        receipt = self.install()
+        self.assertEqual(receipt['status'], 'instalado_aguardando_reload')
+        # A que chegou à troca fica para sempre; a do marcador, revertida sem troca nenhuma, saiu como tentativa de antes da troca.
+        self.assertEqual(self.attempts(), sorted([swapped, Path(receipt['backup'])]))
+        self.assertTrue((swapped / 'metas.sqlite3').is_file() and (swapped / 'reversao.json').is_file())
 
     def test_rehearsal_copy_that_cannot_be_removed_stops_before_the_swap(self):
         real = shutil.rmtree
@@ -870,10 +977,12 @@ class InstallTest(unittest.TestCase):
 
         before = tree(self.root)
         with patch.object(instalar.shutil, 'rmtree', keeps_the_rehearsal):
-            with self.assertRaisesRegex(instalar.InstallError, 'Não consegui apagar a cópia do banco usada no ensaio'):
+            with self.assertRaisesRegex(instalar.InstallError, 'Não consegui apagar a cópia do banco usada no ensaio.*'
+                                                               'A cópia do banco feita para esta tentativa foi apagada'):
                 self.install()
         self.assertEqual(tree(self.root), before)
-        receipt = self.install()  # a execução seguinte apaga a sobra e instala
+        self.assertEqual(self.attempts(), [])  # falha antes da troca: a pasta desta tentativa sai inteira na hora
+        receipt = self.install()
         self.assertEqual(receipt['status'], 'instalado_aguardando_reload')
         self.assertEqual(list(self.backups.glob('*/conferencia')), [])
 
@@ -955,6 +1064,7 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(done.returncode, -signal.SIGTERM, done.stderr)
         backup = next(self.backups.glob('antes-3.7.0-*')).resolve()
         self.assertTrue((backup / instalar.INSTALL_MARKER).is_file())
+        self.assertTrue((backup / instalar.SWAP_STARTED).is_file())
         self.assertTrue(arquivos.migrated(arquivos.schema_summary(self.database)))  # a base real já foi migrada
         receipt = self.install()
         self.assertEqual((receipt['status'], receipt['conferencia_final_retomada'], receipt['backup']),
@@ -962,6 +1072,8 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(receipt['migracao']['tabelas_criadas'], list(arquivos.NEW_TABLES))
         self.assertEqual(len(trabalhos_backups(self.root)), 1)
         self.assertFalse((backup / instalar.INSTALL_MARKER).exists())
+        self.assertTrue((backup / instalar.SWAP_STARTED).is_file())  # a pasta fica: chegou à troca
+        self.assertEqual(self.attempts(), [backup])
 
     def test_damaged_or_other_version_package_changes_nothing(self):
         before = tree(self.root)
