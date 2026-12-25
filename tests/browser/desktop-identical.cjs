@@ -1,7 +1,7 @@
 /* Optional proof that issue #25 (mobile comfort) leaves the computer layout untouched.
  * NODE_PATH=<playwright>/node_modules node tests/browser/desktop-identical.cjs
- * Renders the base commit (MOBILE_BASE_REF, default 7f20c36: the interface without issue #25, already
- * with the general goal cycles merged into this branch) and the
+ * Renders the base commit (MOBILE_BASE_REF; by default the merge base with origin/main, so the check is "this branch
+ * does not change the computer layout"; 7f20c36, the interface without issue #25, when there is no origin/main) and the
  * working tree side by side with the same synthetic fixture and a fixed clock, at 1440 and 1024 px,
  * in WebKit and Chrome: 5 screens and "Esperando você" in full page, 7 dialogs, the chat and, when the base
  * already has the day opening (origin/main does, the default does not), the chat that opens by itself on the
@@ -15,7 +15,10 @@ const {webkit,chromium}=require('playwright');
 const {execFileSync}=require('node:child_process');
 const fs=require('node:fs'),path=require('node:path');
 const {root,buildState,startServer,FIXTURE_DATE}=require('./fixture.cjs');
-const ref=process.env.MOBILE_BASE_REF||'7f20c36';
+// Default base: where this branch left main. The old fixed default (7f20c36) predates issue #30, which changed the computer
+// layout on purpose, so it no longer tells anything about the branch under review.
+const mergeBase=()=>{try{return execFileSync('git',['merge-base','HEAD','origin/main'],{cwd:root,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();}catch{return '';}};
+const ref=process.env.MOBILE_BASE_REF||mergeBase()||'7f20c36';
 const output=process.env.MOBILE_QA_OUTPUT||'/tmp/minhas-metas-desktop-qa';
 const ATTEMPTS=Number(process.env.MOBILE_QA_ATTEMPTS)||3; // Chrome dithers large gradients differently from run to run; a real change differs every time.
 const VIEWS=['home','agenda','records','analysis','settings'];

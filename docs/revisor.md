@@ -35,6 +35,7 @@ Este manual é a memória fixa de qualquer agente ou pessoa que revisa código d
    - `python3 -m unittest discover -s tests -p 'test_*.py'`
    - `node --test tests/*.cjs`
    - Testes de navegador: `NODE_PATH="$HOME/Library/Caches/metas-browser/node_modules" node tests/browser/<arquivo>.cjs` para cada arquivo de `tests/browser/`, em WebKit e Chrome, celular (390 px) e computador (1440 px). Teste de navegador instável: repita antes de concluir que falhou.
+   - Homologação: `python3 tests/homologacao/ensaio.py`, com a base fictícia do dono, as regras de negócio da publicada contra a candidata e a instalação com reversão (`docs/homologacao.md`). O workflow "Homologação" do PR precisa estar verde.
 3. **Monte cenários parecidos com os dados do dono**, sempre fictícios:
    - clientes de valor fixo e por hora;
    - RT166 com comissão;

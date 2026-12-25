@@ -11,7 +11,11 @@ Todo erro encontrado entra aqui, venha ele do dono, de uma revisão ou do deploy
 3. Valores conferidos com soma feita à mão nos testes.
 4. Uma regra de negócio vale em todos os pontos que a usam: agenda, Início, formulários, chat e servidor. O servidor é a última barreira e recusa estados inválidos.
 5. Revisão independente com verificação adversarial. Achado alto ou médio confirmado volta para correção e passa por nova revisão.
-6. No deploy: pacote com sha256 conferido, backup, ensaio numa cópia do banco, comparação das tabelas financeiras, Reload e prova de que a versão nova está rodando.
+6. **Homologação aprovada (obrigatória, `docs/homologacao.md`):**
+   - no CI, o workflow "Homologação" verde no commit que vai ser mesclado ou publicado: navegador, base fictícia do dono, regras de negócio e instalação com reversão;
+   - na hospedagem, antes do instalador, `scripts/homologar.py` com `RESULTADO: APROVADO` sobre a cópia do banco real.
+   Homologação reprovada, num ou noutro, para o deploy, sem exceção.
+7. No deploy: pacote com sha256 conferido, backup, ensaio numa cópia do banco, comparação das tabelas financeiras, Reload e prova de que a versão nova está rodando.
 
 ## Erros encontrados
 
@@ -33,6 +37,8 @@ Todo erro encontrado entra aqui, venha ele do dono, de uma revisão ou do deploy
 
 | Data | Onde | Erro | Correção |
 |---|---|---|---|
+| 24/12/2026 | Homologação (#55) | O verificador, rodado sobre a base fictícia do dono, reprova a `main` atual na regra da #45: os 4 trabalhos de valor fixo (ontem, hoje, amanhã e pago antes) aceitam turno pela agenda, e a tela não recebe a forma do trabalho. É o erro que está na produção | PR #47. Com ele, o mesmo verificador aprova tudo (conferido com o código do PR); `tests/test_homologar.py` cobre os dois lados |
+| 24/12/2026 | Testes de navegador (#55) | `tests/browser/desktop-identical.cjs` comparava o computador com um commit fixo anterior à #30, que mudou o computador de propósito: reprovava em toda execução (48 capturas diferentes) e não dizia nada sobre o PR revisado | A base passou a ser onde o PR saiu da `main` (no CI, a base do PR); rótulo `muda-computador` quando o dono pede mudança no computador |
 | 24/12/2026 | Instalador da 3.6.0 (PR #44) | Com o disco cheio na troca de arquivos, a volta automática também falhava, mas a mensagem dizia "código restaurado" | Restauração arquivo a arquivo, mensagem só com o que aconteceu; teste de ENOSPC |
 | 24/12/2026 | Instalador da 3.6.0 (PR #44) | Instalador morto na conferência final: na execução seguinte, respondia "já instalada" | Marcador de instalação em andamento e retomada da conferência; teste com SIGTERM |
 | 24/12/2026 | Instalador da 3.6.0 (PR #44) | Mensagens contraditórias ("restaurado" e "não pôde ser restaurado"); erro do sistema depois da troca descrito como restauração; outro pacote aceito depois de uma instalação interrompida | Causa separada da frase de restauração; erros depois da troca dizem "não faça Reload"; outro pacote é recusado; testes de cada caso |

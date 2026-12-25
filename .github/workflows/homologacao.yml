@@ -1,0 +1,138 @@
+# Homologação pré-deploy (issue #55). Roda em todo PR e na main, à parte do workflow "Testes".
+# - navegador: cada tests/browser/*.cjs num job próprio (em paralelo), com WebKit e Chromium, celular e computador;
+# - ensaio: testes do verificador, base fictícia do dono criada pela versão publicada, regras de negócio (publicada x
+#   candidata, painel em ontem, hoje e amanhã) e instalação da versão candidata com reversão;
+# - homologacao: resultado único, aprovado só com tudo verde.
+# Só dados fictícios; nenhum acesso à hospedagem.
+name: Homologação
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: homologacao-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PLAYWRIGHT_VERSION: "1.66.1"
+
+jobs:
+  lista:
+    name: Lista dos testes de navegador
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      arquivos: ${{ steps.lista.outputs.arquivos }}
+    steps:
+      - uses: actions/checkout@v4
+      # Todo tests/browser/*.cjs é um teste, menos fixture.cjs (módulo compartilhado). Teste novo entra sozinho.
+      - id: lista
+        run: |
+          arquivos=$(ls tests/browser/*.cjs | grep -v '/fixture\.cjs$' | jq -R -s -c 'split("\n") | map(select(length > 0))')
+          echo "arquivos=$arquivos" >> "$GITHUB_OUTPUT"
+          echo "$arquivos"
+
+  navegador:
+    name: Navegador (${{ matrix.arquivo }})
+    needs: lista
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arquivo: ${{ fromJSON(needs.lista.outputs.arquivos) }}
+    steps:
+      # Histórico inteiro: desktop-identical.cjs desenha a interface da base do PR a partir do Git.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Preparar configuração de exemplo
+        run: cp config.example.json config.json
+      - name: Cache dos navegadores do Playwright
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}-chromium-webkit
+      # Playwright fora do projeto, como no uso local (NODE_PATH); o projeto não tem package.json.
+      - name: Instalar Playwright com Chromium e WebKit
+        run: |
+          npm install --prefix "$RUNNER_TEMP/metas-browser" --no-save --no-audit --no-fund "playwright@$PLAYWRIGHT_VERSION"
+          cd "$RUNNER_TEMP/metas-browser"
+          npx playwright install --with-deps chromium webkit
+      - name: Rodar ${{ matrix.arquivo }} (WebKit e Chromium, celular e computador)
+        env:
+          NODE_PATH: ${{ runner.temp }}/metas-browser/node_modules
+          # Os testes pedem o Google Chrome (channel 'chrome'); no CI, o Chromium do Playwright.
+          NODE_OPTIONS: --require ${{ github.workspace }}/tests/browser/ci/chromium.cjs
+          ARQUIVO: ${{ matrix.arquivo }}
+          # Computador igual ao da base do PR (ou ao commit anterior, na main): mudança para o celular não altera o computador.
+          BASE_DO_PR: ${{ github.event.pull_request.base.sha || github.event.before }}
+          MUDA_COMPUTADOR: ${{ contains(github.event.pull_request.labels.*.name, 'muda-computador') }}
+        run: |
+          if [ "$ARQUIVO" = tests/browser/desktop-identical.cjs ]; then
+            if [ "$MUDA_COMPUTADOR" = true ]; then
+              echo "::notice::PR com o rótulo muda-computador: o dono pediu mudança no computador; a comparação com a base não se aplica."
+              exit 0
+            fi
+            if git cat-file -e "$BASE_DO_PR^{commit}" 2>/dev/null; then export MOBILE_BASE_REF="$BASE_DO_PR"; fi
+          fi
+          # Teste de navegador instável é repetido uma vez antes de reprovar (docs/revisor.md); a repetição fica no log.
+          if ! timeout 12m node "$ARQUIVO"; then
+            echo "::warning::$ARQUIVO falhou na primeira tentativa; repetindo uma vez."
+            timeout 12m node "$ARQUIVO"
+          fi
+      - name: Capturas do teste que falhou
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: capturas-${{ strategy.job-index }}
+          path: /tmp/minhas-metas-*
+          if-no-files-found: ignore
+          retention-days: 7
+
+  ensaio:
+    name: Regras de negócio e instalação
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # Histórico inteiro: o código da versão publicada é lido do commit registrado em deploy/versao-x/publicacao.json.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Preparar configuração de exemplo
+        run: cp config.example.json config.json
+      - name: Testes do verificador
+        run: python3 -m unittest tests.test_homologar -v
+      # Todas as etapas rodam mesmo depois de uma falha; o resumo no fim mostra cada uma.
+      - name: Base do dono, regras (ontem, hoje e amanhã) e instalação com reversão
+        if: success() || failure()
+        run: python3 tests/homologacao/ensaio.py
+
+  homologacao:
+    name: Homologação
+    needs: [navegador, ensaio]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Resultado
+        env:
+          NAVEGADOR: ${{ needs.navegador.result }}
+          ENSAIO: ${{ needs.ensaio.result }}
+        run: |
+          echo "navegador: $NAVEGADOR; regras e instalação: $ENSAIO"
+          [ "$NAVEGADOR" = success ] && [ "$ENSAIO" = success ]

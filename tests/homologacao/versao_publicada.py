@@ -1,0 +1,59 @@
+"""Versão publicada e versão candidata, lidas do Git, para a homologação. Só biblioteca padrão.
+
+A versão publicada é a do registro ``deploy/versao-x/publicacao.json`` mais recente (pelo número da versão). A candidata é a
+pasta ``deploy/versao-y/`` mais recente que ainda não tem ``publicacao.json`` e tem instalador (``instalar.py``).
+"""
+import io
+import json
+import re
+import subprocess
+import tarfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+def _number(folder):
+    found = re.fullmatch(r'versao-(\d+)\.(\d+)\.(\d+)', folder.name)
+    return tuple(int(part) for part in found.groups()) if found else None
+
+
+def versions(repo=REPO):
+    return sorted((folder for folder in (Path(repo) / 'deploy').iterdir() if folder.is_dir() and _number(folder)), key=_number)
+
+
+def published(repo=REPO):
+    """(versão, commit) da publicação mais recente registrada."""
+    records = [folder for folder in versions(repo) if (folder / 'publicacao.json').is_file()]
+    if not records:
+        raise SystemExit('Nenhum deploy/versao-x/publicacao.json encontrado: não há versão publicada registrada.')
+    record = json.loads((records[-1] / 'publicacao.json').read_text())
+    if record.get('version') != records[-1].name.split('-', 1)[1] or not re.fullmatch(r'[0-9a-f]{40}', str(record.get('commit'))):
+        raise SystemExit(f'{records[-1].name}/publicacao.json não registra a versão e o commit completo.')
+    return record['version'], record['commit']
+
+
+def candidate(repo=REPO):
+    """Pasta da próxima versão (sem publicacao.json, com instalar.py), ou None quando não há versão a publicar."""
+    pending = [folder for folder in versions(repo) if not (folder / 'publicacao.json').is_file() and (folder / 'instalar.py').is_file()]
+    newest_published = max((_number(f) for f in versions(repo) if (f / 'publicacao.json').is_file()), default=None)
+    pending = [folder for folder in pending if newest_published is None or _number(folder) > newest_published]
+    return pending[-1] if pending else None
+
+
+def extract(commit, target, repo=REPO):
+    """Grava em ``target`` o código da aplicação do commit: arquivos .py da raiz e a pasta static/. Devolve a quantidade."""
+    names = subprocess.run(['git', '-C', str(repo), 'ls-tree', '--name-only', commit], capture_output=True, text=True, check=True).stdout.split()
+    wanted = [name for name in names if name.endswith('.py')] + (['static'] if 'static' in names else [])
+    raw = subprocess.run(['git', '-C', str(repo), 'archive', '--format=tar', commit, '--', *wanted], capture_output=True, check=True).stdout
+    target = Path(target)
+    target.mkdir(parents=True, exist_ok=True)
+    count = 0
+    with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
+        for member in archive.getmembers():
+            if member.isfile() and '..' not in Path(member.name).parts:
+                path = target / member.name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(archive.extractfile(member).read())
+                count += 1
+    return count
