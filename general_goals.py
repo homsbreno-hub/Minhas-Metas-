@@ -7,9 +7,11 @@ Os períodos nunca se sobrepõem, então cada recebimento conta em uma única me
 import calendar
 import hashlib
 import json
+import os
 import re
 import sqlite3
 import uuid
+from contextlib import closing
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -131,6 +133,38 @@ def prune_backups(db, folder, keep):
         # não seria gravada e confirmar sucesso seria falso.
         if not db.in_transaction:
             raise
+
+
+def write_backup(db_path, backups, prefix, error):
+    """Backup consistente do banco antes de uma alteração de meta; devolve o caminho do arquivo pronto.
+
+    Quem chama mantém o bloqueio de escrita, e a cópia é feita por uma segunda conexão: nunca se copia o
+    arquivo em uso. A cópia é gravada com um nome temporário, que a limpeza e quem procura backups não
+    confundem com um backup automático, e só ganha o nome definitivo depois de passar no
+    ``integrity_check``. Se algo falhar no meio (disco cheio, erro do banco), o arquivo parcial é apagado
+    e ``error`` é levantado: quem chama não aplica a alteração que dependia do backup.
+    """
+    name = prefix + uuid.uuid4().hex + '.sqlite3'
+    final, partial = backups / name, backups / ('.' + name + '.parcial')
+    try:
+        backups.mkdir(mode=0o700, exist_ok=True)
+        os.close(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))  # nasce restrito ao dono
+        with closing(sqlite3.connect(db_path)) as source, closing(sqlite3.connect(partial)) as dest:
+            source.backup(dest)
+            checked = dest.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
+        if not checked:
+            raise error('O backup precisa de revisão. Nenhuma meta foi alterada.')
+        partial.chmod(0o600)
+        os.replace(partial, final)
+    except BaseException as failure:
+        try:
+            partial.unlink()
+        except OSError:
+            pass
+        if isinstance(failure, (sqlite3.Error, OSError)):
+            raise error('Não foi possível fazer o backup. Nenhuma meta foi alterada.') from None
+        raise
+    return final
 
 
 def goal_list(db, config):
@@ -294,16 +328,7 @@ class GeneralGoals:
             # Mesmo cuidado do ciclo mensal: backup consistente por uma segunda conexão
             # enquanto esta mantém o bloqueio de escrita. Nunca copiar o arquivo em uso.
             backups = self.folder / 'backups'
-            backup_path = backups / ('antes-meta-geral-' + uuid.uuid4().hex + '.sqlite3')
-            try:
-                backups.mkdir(mode=0o700, exist_ok=True)
-                with sqlite3.connect(self.db_path) as source, sqlite3.connect(backup_path) as dest:
-                    source.backup(dest)
-                    if dest.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
-                        raise GeneralGoalError('O backup precisa de revisão. Nenhuma meta foi alterada.')
-                backup_path.chmod(0o600)
-            except (sqlite3.Error, OSError):
-                raise GeneralGoalError('Não foi possível fazer o backup. Nenhuma meta foi alterada.') from None
+            backup_path = write_backup(self.db_path, backups, 'antes-meta-geral-', GeneralGoalError)
             register_backup(db, backup_path)
             if closing:
                 db.execute('INSERT INTO meta VALUES(?,?)', ('general_closed:' + ident, json.dumps(closing)))

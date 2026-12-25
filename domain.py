@@ -294,6 +294,13 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 raise ValueError("O início precisa ser uma data até hoje e anterior ao prazo final.")
             if goal["id"] != "base":
                 raise ValueError("O início desta meta é o dia seguinte ao prazo da anterior e não pode ser alterado, para nenhum recebimento ficar fora das metas.")
+            # Mesmo cuidado de encurtar o prazo, do lado do início: adiar o início não pode deixar uma meta
+            # mensal já cadastrada (aberta ou encerrada) fora de todo período, onde ela some do painel e
+            # não pode mais ser encerrada. Conferido aqui, com o bloqueio de escrita já obtido.
+            with_goal = {r["key"].split(":", 1)[1] for r in db.execute("SELECT key FROM meta WHERE key LIKE 'monthly_goal:%'")} | set(self.config["monthly_goals"])
+            outside = sorted(m for m in with_goal if goal["goal_start"][:7] <= m < start[:7])
+            if outside:
+                raise ValueError("Há meta mensal cadastrada para %s/%s, antes do novo início. Mantenha o início até esse mês." % (outside[0][5:], outside[0][:4]))
             for key, value in (("goal_start", start), ("goal_start_estimated", str(estimated).lower())):
                 db.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
         return self.goal_period()

@@ -11,7 +11,11 @@ A 3.6.0 não tem migração de banco. Ordem, com parada em qualquer falha:
  4. com as gravações no banco suspensas só durante a cópia: backup do SQLite pela API de backup e PRAGMA integrity_check;
  5. backup do código atual;
  6. ensaio numa CÓPIA do banco: a aplicação nova sobe (wsgi.py) e /health responde. Tabelas financeiras e esquema
-    precisam ficar idênticos, sem backup novo em data/backups (só uma migração faria um);
+    precisam ficar idênticos, sem backup novo em data/backups (só uma migração faria um). Durante o ensaio há duas cópias
+    do banco no disco (o backup e a do ensaio); a do ensaio é apagada no fim;
+Uma falha nas etapas 4 a 6 não mudou nada no ar: a pasta do backup desta tentativa (com a cópia do banco) é apagada, para
+não sobrar cópia órfã ocupando o disco. Uma cópia de ensaio deixada por uma execução morta no meio (console fechado) é
+apagada na execução seguinte.
  7. grava o marcador ``instalacao-em-andamento.json`` na pasta do backup, troca só os arquivos do manifesto (gravação
     atômica) e confere os sha256;
  8. a aplicação nova sobe uma vez sobre a base real, as mesmas conferências são refeitas e só então o marcador sai.
@@ -117,6 +121,22 @@ def read_package(archive):
         if sha256(data) != manifest['scripts'][name] or ((here / name).is_file() and sha256((here / name).read_bytes()) != manifest['scripts'][name]):
             raise InstallError(f'O script {name} não é o do pacote. Extraia o pacote de novo numa pasta vazia. Nada foi alterado.')
     return manifest, payload
+
+
+def discard_attempt(backup):
+    """Apaga a pasta do backup de uma tentativa que parou antes da troca dos arquivos: nada mudou no ar, e a cópia do banco
+    (dados privados) não pode ficar órfã ocupando o disco. Devolve True quando a pasta saiu inteira."""
+    shutil.rmtree(backup, ignore_errors=True)
+    return not backup.exists()
+
+
+def discard_stale_trials(backups):
+    """Cópias de ensaio (``conferencia``) deixadas por uma execução morta no meio do ensaio. Devolve as pastas apagadas."""
+    stale = [attempt / 'conferencia' for attempt in sorted(backups.glob(f'antes-{VERSION}-*')) if (attempt / 'conferencia').exists()] \
+        if backups.is_dir() else []
+    for place in stale:
+        shutil.rmtree(place, ignore_errors=True)
+    return [place for place in stale if not place.exists()]
 
 
 def check_root(root):
@@ -250,7 +270,7 @@ def trial(python, root, backup, payload, before, schema_before):
         report = check_opening(code / 'data', set(), before, schema_before, 'ensaio')
         if report['problemas']:
             raise InstallError('No ensaio, a abertura da base pela versão nova não passou nas conferências: ' + '; '.join(report['problemas'])
-                               + '. Nada foi alterado na aplicação; guarde a pasta do backup e avise o responsável.')
+                               + '. Nada foi alterado na aplicação; avise o responsável com esta mensagem.')
         return {'auxiliares': auxiliary_counts(code / 'data' / 'metas.sqlite3')}
     finally:
         shutil.rmtree(place, ignore_errors=True)  # cópia com dados privados e senha: só o backup fica
@@ -365,6 +385,8 @@ def install(archive, root=DEFAULT_ROOT, backups=None, accept_divergence=False, p
     check_root(root)
     data = root / 'data'
     database = data / 'metas.sqlite3'
+    for place in discard_stale_trials(backups):
+        out(f'Cópia do banco deixada por um ensaio interrompido apagada: {place}')
     attempts = install_backups(backups)
     if all((root / name).is_file() and (root / name).read_bytes() == content for name, content in payload.items()):
         if attempts and (attempts[-1] / INSTALL_MARKER).is_file():
@@ -400,18 +422,30 @@ def install(archive, root=DEFAULT_ROOT, backups=None, accept_divergence=False, p
                            f'publique e confira a {PREVIOUS} antes. Nada foi alterado.')
     backup = backups / ('antes-' + VERSION + '-' + datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ'))
     backup.mkdir(parents=True, mode=0o700)
-    backup.chmod(0o700)
-    previous = {name: ((root / name).read_bytes() if (root / name).is_file() else None) for name in FILES}
-    before, schema_before = database_backup(database, backup / 'metas.sqlite3')
-    aux_before = auxiliary_counts(database)
-    saved = code_backup(root, backup / 'codigo-anterior.zip')
-    (backup / 'reversao.json').write_text(json.dumps({
-        'versao': VERSION, 'versao_anterior': manifest['versao_anterior'], 'raiz': str(root), 'pacote_sha256': package_sha,
-        'esquema_antes': schema_before, 'divergencias_aceitas': different,
-        'arquivos': {name: {'existia': content is not None, 'sha256_antes': sha256(content) if content is not None else None,
-                            'sha256_instalado': manifest['arquivos'][name]['sha256']} for name, content in previous.items()},
-    }, indent=2, ensure_ascii=False) + '\n')
-    rehearsal = trial(python, root, backup, payload, before, schema_before)
+    try:
+        backup.chmod(0o700)
+        previous = {name: ((root / name).read_bytes() if (root / name).is_file() else None) for name in FILES}
+        before, schema_before = database_backup(database, backup / 'metas.sqlite3')
+        aux_before = auxiliary_counts(database)
+        saved = code_backup(root, backup / 'codigo-anterior.zip')
+        (backup / 'reversao.json').write_text(json.dumps({
+            'versao': VERSION, 'versao_anterior': manifest['versao_anterior'], 'raiz': str(root), 'pacote_sha256': package_sha,
+            'esquema_antes': schema_before, 'divergencias_aceitas': different,
+            'arquivos': {name: {'existia': content is not None, 'sha256_antes': sha256(content) if content is not None else None,
+                                'sha256_instalado': manifest['arquivos'][name]['sha256']} for name, content in previous.items()},
+        }, indent=2, ensure_ascii=False) + '\n')
+        rehearsal = trial(python, root, backup, payload, before, schema_before)
+    except BaseException as error:
+        # Antes da troca nada mudou no ar: a cópia do banco desta tentativa não fica órfã. A mensagem diz o que aconteceu com ela.
+        copied = any((backup / name).exists() for name in ('metas.sqlite3', 'conferencia'))
+        gone = discard_attempt(backup)
+        note = ('' if gone and not copied else 'A cópia do banco feita para esta tentativa foi apagada.' if gone else
+                f'Não consegui apagar a pasta {backup} desta tentativa' + (' (cópia do banco, dados privados)' if copied else '') + ': apague-a à mão.')
+        if note and isinstance(error, InstallError):
+            raise InstallError(f'{error} {note}') from error
+        if note:
+            out(note)
+        raise
     state = {'etapa': 'troca dos arquivos e conferência na base real', 'pacote_sha256': package_sha, 'raiz': str(root),
              'esquema_antes': schema_before, 'backups_conhecidos': sorted(data_backups(data)), 'divergencias_aceitas': different,
              'arquivos_novos': [n for n in NEW_FILES if previous[n] is None], 'arquivos_no_backup_de_codigo': saved,

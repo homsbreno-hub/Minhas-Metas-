@@ -522,7 +522,7 @@ html[data-display-mode="mobile"] body:not(.public-access) .top-actions #open-ass
 html[data-display-mode="mobile"] .mobile-account{grid-template-columns:minmax(0,1fr)}
 }
 /* Abertura do dia no celular: pré-mensagem pequena perto do botão do chat; some sozinha. */
-html[data-display-mode="mobile"] .opening-teaser{display:block;position:absolute;z-index:40;max-width:min(280px,calc(100vw - 32px));padding:10px 14px;border:1px solid var(--color-control-border);border-radius:4px 14px 14px 14px;background:var(--color-forest);color:var(--color-inverse);box-shadow:var(--shadow-floating);font:inherit;font-size:14px;line-height:1.4;text-align:left;cursor:pointer}
+html[data-display-mode="mobile"] .opening-teaser{display:block;position:absolute;z-index:40;max-width:min(280px,calc(100vw - 32px));min-height:44px;padding:11px 14px;border:1px solid var(--color-control-border);border-radius:4px 14px 14px 14px;background:var(--color-forest);color:var(--color-inverse);box-shadow:var(--shadow-floating);font:inherit;font-size:14px;line-height:1.4;text-align:left;cursor:pointer}
 /* No painel do dono o botão "Chat" fica à direita do cabeçalho de uma linha: a bolha encosta pela direita dele e a ponta passa para o canto direito. */
 html[data-display-mode="mobile"] .opening-teaser[data-side="end"]{border-radius:14px 4px 14px 14px}
 html[data-display-mode="mobile"] .quick-replies .button{font-size:14px}
@@ -660,3 +660,7 @@ html[data-display-mode="desktop"] .mobile-confirm-actions{display:flex;flex-wrap
 html[data-display-mode="desktop"] .mobile-confirm-actions .button{flex:1 1 160px;min-height:48px;font-size:15px}
 html[data-display-mode="desktop"] .mobile-confirm-yes{background:var(--color-attention-text);border-color:var(--color-attention-text);color:var(--color-surface)}
 html[data-display-mode="desktop"] .mobile-confirm-yes:hover{background:var(--color-attention-text)}
+/* Computador, fora do Início (#59): o botão "Versão celular" não flutua sobre a Agenda, os Registros, a Análise, Empresas e ajustes
+ * nem "Esperando você", onde cobria valores ao abrir a tela. Ele fica no fim do cabeçalho, ao lado de "Exportar registros". No Início
+ * continua flutuando, com a primeira tela planejada para ele (#30). */
+html[data-display-mode="desktop"] body:is([data-view="agenda"],[data-view="records"],[data-view="analysis"],[data-view="settings"],[data-view="confirmations"]) .topbar>.display-mode-toggle{position:static;flex-shrink:0;transform:none;box-shadow:none;min-height:44px;padding:8px 14px}

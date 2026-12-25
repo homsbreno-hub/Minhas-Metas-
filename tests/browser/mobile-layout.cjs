@@ -1174,6 +1174,7 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
     assert.equal(await page.locator('#assistant-panel').isVisible(),false,`${engine} ${width}: chat stays closed on the first access of the day`);
     assert.equal(await page.locator('#opening-teaser').innerText(),'Bom dia, Pessoa de teste!');
     assert(await page.locator('#opening-teaser').evaluate(e=>{const r=e.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth+1&&r.top>=0&&r.bottom<=innerHeight+1;}),`${engine} ${width}: day teaser fits the viewport`);
+    assert(await page.locator('#opening-teaser').evaluate(e=>e.getBoundingClientRect().height>=44),`${engine} ${width}: the day teaser must be a 44 px touch target (#59)`);
     // With the one-line header the "Chat" button sits on the right: the teaser hangs right under it and covers neither the header
     // controls, the amounts of the hero, the navigation bar nor the "+"; each of them still answers a tap while the teaser is shown.
     const teaser=await page.evaluate(()=>{

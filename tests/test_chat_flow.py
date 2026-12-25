@@ -607,6 +607,60 @@ class ChatRouteTest(RouteCase):
         self.assertEqual(self.store.export()['tables'], before)
         self.assertEqual(self.store.chat_draft(), draft)
 
+    def failing(self, method, when=lambda *args, **kwargs: True):
+        """Faz um método do Store falhar uma vez no meio da resposta do chat (disco cheio, banco travado)."""
+        real = getattr(Store, method)
+        calls = []
+
+        def broken(store, *args, **kwargs):
+            if not calls and when(*args, **kwargs):
+                calls.append(method)
+                raise OSError('falha simulada no meio da resposta')
+            return real(store, *args, **kwargs)
+        return patch.object(Store, method, broken), calls
+
+    def assert_card_in_the_conversation(self):
+        state = self.state()
+        self.assertEqual(len(state['pending_proposals']), 1)
+        card = state['messages'][-1]['proposal']
+        self.assertEqual((card['id'], card['source'], card['amounts']), (state['pending_proposals'][0]['id'], 'Bar Exemplo', ['180.00']))
+        self.assertNotIn('já está na conversa', state['messages'][-1]['text'])
+        self.assertEqual([m['text'] for m in state['messages'] if m['role'] == 'user'].count(state['messages'][-2]['text']), 1)
+        return card
+
+    def test_failure_in_the_middle_of_the_reply_saves_nothing_and_the_retry_brings_the_card(self):
+        """#59: o cartão era gravado e a resposta não; a repetição dizia que ele "já está na conversa", e não estava."""
+        user, assistant, always = (lambda role, *a, **k: role == 'user'), (lambda role, *a, **k: role == 'assistant'), (lambda *a, **k: True)
+        whole = ([], 'recebi 180 do bar exemplo ontem')
+        # O rascunho só é gravado quando muda: a mensagem que completa o registro guiado apaga o rascunho anterior.
+        guided = (['recebi 180 ontem'], 'bar exemplo')
+        for method, when, (before_texts, text) in (('message', user, whole), ('message', assistant, whole), ('set_chat_options', always, whole),
+                                                   ('message', assistant, guided), ('set_chat_draft', always, guided)):
+            with self.subTest(method=method, text=text):
+                self.fresh_base()
+                for earlier in before_texts:
+                    self.assertEqual(self.say(earlier)['status'], 200)
+                before, draft = self.store.export()['tables'], self.store.chat_draft()
+                broken, calls = self.failing(method, when)
+                with broken:
+                    failed = self.say(text, key='resposta-interrompida')
+                self.assertEqual(calls, [method])
+                self.assertEqual(failed['status'], 500)
+                self.assertEqual(self.store.export()['tables'], before, 'nada da resposta interrompida pode ficar gravado')
+                self.assertEqual(self.store.chat_draft(), draft)
+                self.assertEqual(self.state()['pending_proposals'], [])
+                retried = self.say(text, key='resposta-interrompida')
+                self.assertEqual((retried['status'], retried['body']), (200, {'ok': True, 'mode': 'rules'}))
+                card = self.assert_card_in_the_conversation()
+                self.assertIsNone(self.store.chat_draft())
+                self.assertEqual(self.confirm(card)['status'], 200)
+                self.assertEqual([(r['amount_cents'], r['status']) for r in self.state()['ledger']], [(18000, 'received')])
+
+    def fresh_base(self):
+        """Cada caso começa de uma base nova, com o mesmo cliente fictício."""
+        self.tmp.cleanup()
+        self.setUp()
+
     def test_giving_up_and_queries_never_write_financial_data(self):
         before = {name: self.store.export()['tables'][name] for name in FINANCIAL_TABLES}
         for text in ('recebi 180 ontem', 'quanto falta?', 'deixa pra lá', 'o que tenho a receber?', 'últimos lançamentos', 'como to indo?',
@@ -1311,12 +1365,14 @@ class GuidedReviewRouteTest(RouteCase):
         # O cartão foi confirmado em outra aba entre a leitura da conversa e o descarte pedido por mensagem.
         self.walk(self.RECEIVED)
         fresh = self.last_card()
-        real = self.store.discard
+        real = server.ask_model
 
-        def confirmed_elsewhere(ident, announce=True):
-            self.store.apply(ident)
-            return real(ident, announce)
-        with patch.object(self.store, 'discard', side_effect=confirmed_elsewhere):
+        # A resposta e o descarte são gravados numa única transação (#59): a outra aba confirma antes dela começar.
+        def confirmed_elsewhere(*args, **kwargs):
+            answer = real(*args, **kwargs)
+            self.store.apply(fresh['id'])
+            return answer
+        with patch('server.ask_model', side_effect=confirmed_elsewhere):
             self.say('cancelar')
         state = self.state()
         self.assertEqual(self.last_reply(), 'Esse registro já tinha sido confirmado ou descartado. Nada mudou.')

@@ -46,7 +46,7 @@ RT166 continua com remuneração por hora e, em novos turnos desde 13/11/2026, t
 
 ## Publicação, backup e portabilidade
 
-Próxima versão: 3.4.0, ainda não publicada. O que entra está em `CHANGELOG.md`. O pacote, o instalador, a reversão e o passo a passo estão em `deploy/versao-3.4.0/` (comece por `ROTEIRO.md`). Depois dela vem a 3.5.0 (pagamento por cliente, com migração de banco), que parte da 3.4.0 publicada: `deploy/versao-3.5.0/ROTEIRO.md`.
+No ar: 3.5.0 (commit `4caafd9`, registro em `deploy/versao-3.5.0/publicacao.json`). Em preparo: 3.6.0 (Início no computador, #30), ainda não publicada, que parte da 3.5.0 publicada e não muda o banco. O pacote, o instalador, a reversão e o passo a passo estão em `deploy/versao-3.6.0/` (comece por `ROTEIRO.md`); o que entra está em `CHANGELOG.md`. As versões anteriores e os seus roteiros ficam em `deploy/versao-3.4.0/` e `deploy/versao-3.5.0/`.
 
 Consulte `HOSPEDAGEM.md` para execução WSGI, backup e migração para outro provedor. Os scripts em `deploy/layout-pos-login/` conferem a base publicada, fazem backup transacional do SQLite e do código, substituem somente cinco arquivos e verificam que o banco permaneceu igual. A reversão restaura apenas o código; não restaura banco antigo nem apaga lançamentos posteriores.
 

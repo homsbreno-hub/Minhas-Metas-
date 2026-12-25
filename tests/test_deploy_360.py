@@ -671,6 +671,69 @@ class InstallTest(Base):
                 instalar.atomic_write(target, b'conteudo')
         self.assertEqual(list(self.tmp.glob('arquivo.txt*')), [])
 
+    def test_failure_before_the_swap_leaves_no_orphan_copy_of_the_database(self):
+        """#59: uma falha no backup ou no ensaio deixava a cópia do banco desta tentativa (dados privados) ocupando o disco."""
+        real_copy = shutil.copy2
+
+        def disk_full_on_the_trial_copy(source, target, *args, **kwargs):
+            # A segunda cópia do banco (a do ensaio) é a que enche o disco: o backup já está gravado.
+            if Path(target).name == 'metas.sqlite3' and 'conferencia' in Path(target).parts:
+                Path(target).write_bytes(Path(source).read_bytes()[:4096])
+                raise OSError(errno.ENOSPC, 'No space left on device')
+            return real_copy(source, target, *args, **kwargs)
+
+        real_backup = instalar.database_backup
+
+        def disk_full_in_the_backup(database, target):
+            target.write_bytes(self.database.read_bytes()[:4096])  # cópia pela metade
+            raise OSError(errno.ENOSPC, 'No space left on device')
+
+        broken = self.package(append('domain.py', '\nraise RuntimeError("falha simulada na abertura")\n'), 'repo-quebrado')[0]
+        cases = (
+            ('cópia do ensaio', patch.object(instalar.shutil, 'copy2', side_effect=disk_full_on_the_trial_copy), None, OSError),
+            ('backup do banco', patch.object(instalar, 'database_backup', side_effect=disk_full_in_the_backup), None, OSError),
+            ('abertura no ensaio', patch.object(instalar, 'database_backup', side_effect=real_backup), broken, instalar.InstallError),
+        )
+        before = self.tree(self.root)
+        for name, failure, archive, kind in cases:
+            with self.subTest(falha=name):
+                self.lines.clear()
+                with failure, self.assertRaises(kind) as stopped:
+                    self.install(archive)
+                said = str(stopped.exception) + ' ' + ' '.join(self.lines)
+                self.assertIn('A cópia do banco feita para esta tentativa foi apagada.', said)
+                self.assertEqual(self.tree(self.root), before)
+                self.assertEqual(list(self.backups.iterdir()), [], 'nenhuma cópia do banco pode ficar órfã')
+        # Com o disco liberado, o mesmo comando instala, e só a pasta desta instalação fica.
+        receipt = self.install()
+        self.assertEqual(receipt['status'], 'instalado_aguardando_reload')
+        self.assertEqual([p.resolve() for p in self.backups.iterdir()], [Path(receipt['backup'])])
+
+    def test_busy_database_says_nothing_about_a_copy_it_never_made(self):
+        holder = sqlite3.connect(self.database, isolation_level=None)
+        self.addCleanup(holder.close)
+        holder.execute('BEGIN IMMEDIATE')
+        with patch.object(instalar.sqlite3, 'connect', side_effect=lambda *a, **k: sqlite3.Connection(*a, **{**k, 'timeout': 0.2})):
+            with self.assertRaises(instalar.InstallError) as stopped:
+                self.install()
+        holder.execute('ROLLBACK')
+        self.assertNotIn('cópia do banco', str(stopped.exception))
+        self.assertEqual(list(self.backups.iterdir()), [])
+
+    def test_trial_copy_left_by_a_killed_run_is_removed_by_the_next_one(self):
+        """Console fechado no meio do ensaio: a cópia do banco em conferencia/ ficava para sempre."""
+        killed = self.backups / 'antes-3.6.0-20261224T200000000000Z'
+        (killed / 'conferencia' / 'codigo' / 'data').mkdir(parents=True)
+        shutil.copy2(self.database, killed / 'conferencia' / 'codigo' / 'data' / 'metas.sqlite3')
+        shutil.copy2(self.database, killed / 'metas.sqlite3')
+        (killed / 'reversao.json').write_text('{}')
+        receipt = self.install()
+        self.assertEqual(receipt['status'], 'instalado_aguardando_reload')
+        self.assertFalse((killed / 'conferencia').exists())
+        self.assertIn(f'Cópia do banco deixada por um ensaio interrompido apagada: {killed.resolve() / "conferencia"}', self.lines)
+        # O backup daquela tentativa (banco de antes dela e reversao.json) não é apagado sozinho.
+        self.assertTrue((killed / 'metas.sqlite3').is_file())
+
     def die_in_the_final_check(self):
         """Roda o instalador do pacote extraído e o mata com SIGTERM na subida sobre a base real (etapa 8), como um console fechado."""
         staging = self.tmp / 'home' / 'Behoms' / 'deploy-3.6.0'

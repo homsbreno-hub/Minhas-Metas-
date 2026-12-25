@@ -471,5 +471,81 @@ class ReplacedFilesTest(BackupRetentionCase):
         self.assertEqual(len(self.registered()), KEEP_RECENT_BACKUPS)
 
 
+class _FailingSource:
+    """Conexão de origem do backup que grava só o começo da cópia e falha (disco cheio no meio)."""
+
+    def __init__(self, db):
+        self._db = db
+
+    def backup(self, dest, *args, **kwargs):
+        dest.execute('CREATE TABLE copia_parcial(x)')
+        dest.commit()
+        raise sqlite3.OperationalError('database or disk is full')
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return self._db.__exit__(*exc)
+
+    def __getattr__(self, name):
+        return getattr(self._db, name)
+
+
+class FailedBackupTest(BackupRetentionCase):
+    """#59: backup que falha no meio não deixa arquivo parcial com nome de backup automático, e a meta não muda."""
+
+    def failing_backup(self, how):
+        real = sqlite3.connect
+        store_path = str(self.store.db_path)
+
+        def connect(path, *args, **kwargs):
+            db = real(path, *args, **kwargs)
+            # Só a conexão de origem do backup: a do Store passa ``timeout`` e a do destino abre outro arquivo.
+            if str(path) == store_path and 'timeout' not in kwargs and how == 'disk':
+                return _FailingSource(db)
+            return db
+        if how == 'integrity':
+            original = sqlite3.Connection
+
+            class Corrupted(original):
+                def execute(self, sql, *args):
+                    if sql.strip().upper() == 'PRAGMA INTEGRITY_CHECK':
+                        return original.execute(self, "SELECT 'page 2: corrompida'")
+                    return original.execute(self, sql, *args)
+
+            def connect(path, *args, **kwargs):  # noqa: F811 - o destino do backup responde que está corrompido
+                factory = Corrupted if str(path) != store_path else original
+                return real(path, *args, factory=factory, **kwargs)
+        if how == 'rename':
+            return patch('general_goals.os.replace', side_effect=OSError(28, 'No space left on device'))
+        return patch('sqlite3.connect', connect)
+
+    def test_failed_backup_leaves_no_file_and_changes_nothing(self):
+        for how in ('disk', 'integrity', 'rename'):
+            for kind in ('mensal', 'geral'):
+                with self.subTest(falha=how, meta=kind):
+                    before_files, before = self.files(), self.store.export()['tables']
+                    if kind == 'mensal':
+                        current = self.store.snapshot()['monthly_goals']['2026-11']
+                        call = lambda: self.store.manage_monthly_goal('update', '2026-11', '777', request_key='falha-' + how, expected=current)
+                    else:
+                        call = lambda: self.store.manage_general_goal('create', amount='60000', start='2027-01-01', months=12, request_key='falha-' + how)
+                    with self.failing_backup(how):
+                        with self.assertRaisesRegex(ValueError, 'backup'):
+                            call()
+                    self.assertEqual(self.files(), before_files, 'nenhum arquivo, nem parcial nem temporário, pode sobrar')
+                    self.assertEqual(self.store.export()['tables'], before, 'a alteração que dependia do backup não pode ser aplicada')
+        self.assertEqual(self.store.snapshot()['monthly_goals']['2026-11'], 40000)
+        self.assertEqual(len(self.store.snapshot()['general_goals']), 1)
+        # Depois da falha, a próxima operação funciona e deixa um único backup, completo e anotado.
+        created = self.operate()
+        self.assertTrue(AUTOMATIC_BACKUP.fullmatch(created))
+        self.assertEqual(self.registered(), {created})
+        with closing(sqlite3.connect(self.backups / created)) as db:
+            self.assertEqual(db.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
+        self.assertEqual(oct((self.backups / created).stat().st_mode & 0o777), oct(0o600))
+
+
 if __name__ == '__main__':
     unittest.main()
