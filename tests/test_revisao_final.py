@@ -125,12 +125,13 @@ class CloseReusesTheSameJobTest(Case):
         self.assertEqual(len(rows), 2)
 
     def test_entry_tied_to_an_agenda_follows_the_agenda_rule(self):
-        # Trabalho registrado pela agenda (concluída) e outro turno no mesmo dia: é outro trabalho, como já era.
+        # Issue #45: trabalho registrado pela agenda (concluída) e turno do mesmo local e dia: é o mesmo trabalho. O turno reaproveita o
+        # lançamento; nada conta duas vezes.
         self.book()
         self.entry('pending')
         self.assertEqual(self.state()['schedule'][0]['state'], 'worked')
         self.assertEqual(self.shift()['status'], 200)
-        self.assertEqual(sorted(bool(r['shift_id']) for r in self.active()), [False, True])
+        self.assertEqual([(r['amount_cents'], bool(r['shift_id'])) for r in self.active()], [(20000, True)])
 
     def test_two_entries_of_the_day_use_the_one_with_the_shift_value_or_refuse(self):
         self.entry('pending', amount='200')

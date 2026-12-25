@@ -226,11 +226,15 @@ class ShiftAfterEarlyPaymentTest(Scenario):
         self.refused_link(amount='250')
         self.store.discard(next(p['id'] for p in self.store.snapshot()['pending_proposals']))
         self.assertEqual({k: v for k, v in self.tables().items() if k != 'proposals'}, {k: v for k, v in before.items() if k != 'proposals'})
-        # Outro turno no mesmo dia não é barrado pela regra do pagamento antecipado nem altera o que já foi recebido.
+        # Issue #45: um turno do mesmo local e dia é o mesmo trabalho, já registrado e recebido. Com outro valor, o fechamento é recusado
+        # sem mexer no recebido; com o mesmo valor, o turno fica ligado ao recebimento e nada conta duas vezes.
         self.start(linked=False, amount='250')
-        self.close()
+        with self.assertRaisesRegex(ValueError, r'O valor recebido antecipadamente \(R\$ 200,00\) difere do fechamento \(R\$ 250,00\)'):
+            self.close()
         self.assertEqual(self.entry(), registered)
-        self.assertIsNone(registered['shift_id'])
+        self.store.apply(self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '15:00', 'agreed_amount': '200'}))
+        rows = self.store.snapshot()['ledger']
+        self.assertEqual([(r['id'], r['status'], r['amount_cents'], bool(r['shift_id'])) for r in rows], [(registered['id'], 'received', 20000, True)])
 
 
 class UndoAroundEarlyPaymentTest(Scenario):
@@ -268,7 +272,7 @@ class UndoAroundEarlyPaymentTest(Scenario):
         other = self.book('outra-agenda', amount=None)
         before = self.tables()
         job = self.job()
-        attempts = [({'id': job['id'], 'revision': job['revision'], 'action': 'complete', 'amount': '200', 'date': DUE}, 'já foi concluído'),
+        attempts = [({'id': job['id'], 'revision': job['revision'], 'action': 'complete', 'amount': '200', 'date': DUE}, r'já está registrado: R\$ 200,00, recebido'),
                     ({'id': job['id'], 'revision': job['revision'], 'action': 'cancel'}, 'já foi concluído'),
                     ({'id': other, 'revision': self.job(other)['revision'], 'action': 'complete', 'amount': '200', 'date': DUE}, 'Já existe um lançamento deste local nesta data')]
         for index, (attempt, reason) in enumerate(attempts):

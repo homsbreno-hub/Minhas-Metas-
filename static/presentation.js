@@ -102,6 +102,9 @@
     const place=p.new_workplace,known=places.some(w=>placeKey(w.name)===placeKey(source));
     // Freelance cadastra um local; projeto, um cliente (issue #34). O valor fixo de projeto é por entrega.
     if(place&&typeof place==='object'&&(category==='freelance'||category==='project')&&!known){const rate=moneyCents(place.amount||''),project=category==='project';parts.push((project?'cliente novo: ':'local novo: ')+(place.mode==='hourly'&&rate?brl(rate)+' por hora':rate?'valor fixo de '+brl(rate)+(project?' por entrega':''):'valor a combinar'));}
+    // Troca da forma do cliente cadastrado (issue #45): gravada junto com o lançamento, na confirmação.
+    const change=p.workplace_change;
+    if(change&&typeof change==='object'){const rate=moneyCents(change.amount||'');parts.push('muda a forma de pagamento de '+(source||'cliente')+' para '+(change.mode==='hourly'?'por hora ('+brl(rate)+'/h)':rate?'valor fixo ('+brl(rate)+')':'valor fixo (a combinar)')+' daqui em diante');}
     const label=String(p.label||'').trim().replace(/\s+/g,' ');
     if(label&&label!==automatic)parts.push('“'+label+'”');
     return parts.join(' · ')+'.';
@@ -167,6 +170,9 @@
     const jobs=schedule.filter(j=>s.agenda_id?j.id===s.agenda_id:j.state==='confirmed'&&j.date===day&&placeKey(j.place)===placeKey(s.source)&&(!j.entry_id||(jobPayMode(j,state)||mode)===mode));
     for(const job of jobs){const entry=open(job.entry_id);if(entry)return entry;}
     if(jobs.length)return null;
+    // Trabalho do mesmo local e dia já registrado pela agenda ("Registrar ganhos"), sem turno: o servidor reaproveita esse lançamento.
+    const registered=s.agenda_id?null:schedule.find(j=>j.state==='worked'&&j.date===day&&placeKey(j.place)===placeKey(s.source)&&open(j.entry_id)&&!open(j.entry_id).shift_id);
+    if(registered)return open(registered.entry_id);
     const linked=new Set(schedule.map(j=>j.entry_id).filter(Boolean));
     const twin=ledger.find(r=>!r.shift_id&&['scheduled','pending'].includes(r.status)&&r.work_on===day&&placeKey(r.source)===placeKey(s.source)&&!linked.has(r.id));
     return twin||null;

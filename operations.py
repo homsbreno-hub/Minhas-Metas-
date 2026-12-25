@@ -137,6 +137,13 @@ class Operations:
                 return json.loads(first['before_json']).get('mode') or place['mode']
         return place['mode']
 
+    def _registered_without_shift(self, db, agenda_id, payload):
+        """Agenda concluída pelo registro do trabalho ("Registrar ganhos" ou lançamento ligado), sem turno: o lançamento existe, não foi
+        cancelado e não tem turno. Um turno do mesmo local e dia encerrado depois reaproveita esse lançamento (issue #45)."""
+        if payload.get('state')!='worked' or not payload.get('entry_id'): return False
+        entry=db.execute('SELECT * FROM ledger WHERE id=?',(payload['entry_id'],)).fetchone()
+        return bool(entry) and not entry['shift_id'] and self._effective_entry(db,entry)['status']!='cancelled'
+
     def _paid_before_work(self, db, agenda_id, payload):
         """Agenda concluída só porque o lançamento foi recebido até o dia do trabalho, antes de o trabalho ser registrado.
 
@@ -371,6 +378,14 @@ class Operations:
             row=db.execute('SELECT * FROM agenda WHERE id=?',(a.get('id'),)).fetchone()
             if not row or a.get('revision')!=row['revision']: raise ActionValidationError('Agenda alterada. Atualize antes de continuar.')
             before=json.loads(row['payload']);after=dict(before)
+            if kind=='complete' and before['state']=='worked' and before.get('entry_id'):
+                # Já registrado (pelo turno, pela agenda ou pelo recebimento): o mesmo trabalho não ganha outro lançamento (issue #45).
+                done=db.execute('SELECT * FROM ledger WHERE id=?',(before['entry_id'],)).fetchone()
+                if done and self._effective_entry(db,done)['status']!='cancelled':
+                    from domain import brl
+                    row=self._effective_entry(db,done)
+                    situation={'received':'recebido','pending':'a receber','scheduled':'agendado'}.get(row['status'],row['status'])
+                    raise ActionValidationError(f"Este trabalho já está registrado: {brl(row['amount_cents'])}, {situation}, em “{row['label']}”. Para não contar duas vezes, nada novo foi lançado; para mudar o valor ou a data, edite esse lançamento em Registros.")
             if before['state'] in ('cancelled','worked'): raise ActionValidationError('Este trabalho já foi concluído ou descartado.')
             if kind=='cancel':
                 after['state']='cancelled'

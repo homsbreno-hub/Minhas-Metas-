@@ -740,7 +740,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                     # fechamento. R$ 200 de valor fixo não viram horas, nem o contrário; o servidor recusa e nada muda.
                     shift_mode='fixed' if fixed_shift else 'hourly'
                     for ident,payload in jobs:
-                        if not payload.get('entry_id') or not (payload.get('state')=='confirmed' or self._paid_before_work(db,ident,payload)): continue
+                        if not payload.get('entry_id') or not (payload.get('state')=='confirmed' or self._paid_before_work(db,ident,payload) or self._registered_without_shift(db,ident,payload)): continue
                         row=db.execute('SELECT * FROM ledger WHERE id=?',(payload['entry_id'],)).fetchone()
                         if row and self._effective_entry(db,row)['status']!='cancelled' and self._job_pay_mode(db,payload) not in (None,shift_mode):
                             raise ValueError(self._other_mode_refusal(summary['source'],self._job_pay_mode(db,payload),shift_mode,row['amount_cents']))
@@ -759,10 +759,16 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                             if not matches:
                                 way_out='Corrija o valor combinado do turno ao encerrar ou edite o recebimento correspondente.' if fixed_shift else 'Edite o recebimento correspondente antes de encerrar.'
                                 raise ValueError(f"Há mais de um trabalho já pago neste local e dia ({' e '.join(brl(cents) for payload,cents in paid)}) e nenhum tem o valor deste fechamento ({brl(summary['total_cents'])}). {way_out}")
+                    if not matches:
+                        # Trabalho já registrado pela agenda ("Registrar ganhos") e o turno do mesmo local e dia encerrado depois: é o
+                        # mesmo trabalho. O lançamento dele é reaproveitado; nada conta duas vezes (issue #45).
+                        matches=destinations([job for job in jobs if self._registered_without_shift(db,*job)])[:1]
                     existing=None;prepaid=False;twin=False
                     if len(matches)==1 and matches[0].get('entry_id'):
                         row=db.execute('SELECT * FROM ledger WHERE id=?',(matches[0]['entry_id'],)).fetchone()
                         if row and self._effective_entry(db,row)['status']!='cancelled': existing=row
+                        # Trabalho já concluído (registrado ou pago antes): a mensagem diz que o lançamento existente foi reaproveitado.
+                        twin=bool(existing) and matches[0].get('state')=='worked'
                     if not existing:
                         # Sem lançamento pela agenda: o mesmo trabalho pode ter sido lançado antes pelo chat ou pelo formulário
                         # (agendado ou a receber). Ele é reaproveitado, como o da agenda, para não contar duas vezes.

@@ -364,3 +364,49 @@ class AtomicChangeTest(Base):
         self.store.command({'entity': 'agenda', 'action': 'edit', 'id': other, 'revision': self.job(other)['revision'], 'request_key': 'editar-sem-lancamento',
                             'workplace_id': self.fixed, 'workplace_change': self.change(self.fixed, 'hourly', '30', {'mode': 'fixed', 'amount_cents': 25000})})
         self.assertEqual((self.place(self.fixed), self.job(other)['pay_mode'], self.job(job)['pay_mode']), (('hourly', 3000), 'hourly', 'fixed'))
+
+
+class RegisteredThenShiftTest(Base):
+    """Trabalho concluído pela agenda e turno do mesmo local e dia pelo botão geral: nada conta duas vezes, nas duas ordens."""
+
+    def register(self, job, amount='200'):
+        current = self.job(job)
+        self.store.command({'entity': 'agenda', 'action': 'complete', 'id': job, 'revision': current['revision'], 'start_time': '10:00', 'end_time': '15:00',
+                            'amount': amount, 'date': DUE, 'request_key': self.key('ganhos')})
+
+    def test_both_orders_and_both_forms_keep_one_entry(self):
+        # Por hora: 10h às 15h = 5h × R$ 30 = R$ 150. Valor fixo: R$ 200. Em cada caso, um lançamento só.
+        cases = {('hourly', 'ganhos primeiro'): 15000, ('hourly', 'turno primeiro'): 15000, ('fixed', 'ganhos primeiro'): 20000, ('fixed', 'turno primeiro'): 20000}
+        for (mode, order), cents in cases.items():
+            with self.subTest(forma=mode, ordem=order):
+                self.setUp()
+                place = self.hourly if mode == 'hourly' else self.fixed
+                if mode == 'fixed':
+                    self.store.edit_workplace({'request_key': 'fixo-200', 'id': place, 'mode': 'fixed', 'amount': '200', 'expected': {'mode': 'fixed', 'amount_cents': 25000}})
+                job = self.book(place)
+                self.clock.return_value = WORK
+                name = 'Bar Hora' if mode == 'hourly' else 'Central Fixa'
+                if order == 'ganhos primeiro':
+                    self.register(job)
+                    self.start(place, fixed='200' if mode == 'fixed' else None)
+                    message = self.close(payment_date=DUE)
+                    self.assertIn('nenhum outro foi criado', message)
+                else:
+                    self.start(place, fixed='200' if mode == 'fixed' else None)
+                    self.close(payment_date=DUE)
+                    with self.assertRaisesRegex(ValueError, r'^Este trabalho já está registrado: R\$ [\d.,]+, a receber, em “Turno de 10/12 — 5h00”\. Para não contar duas vezes, nada novo foi lançado; para mudar o valor ou a data, edite esse lançamento em Registros\.$'):
+                        self.register(job)
+                self.assertEqual(self.ledger(), [(name, 'pending', cents, DUE, None)])
+                self.assertEqual(self.job(job)['state'], 'worked')
+                state = self.store.snapshot()
+                self.assertEqual((state['pending_cents'], state['monthly_pending_cents']), (cents, cents))
+
+    def test_registered_fixed_job_and_a_shift_with_another_value_is_refused(self):
+        self.store.edit_workplace({'request_key': 'fixo-200', 'id': self.fixed, 'mode': 'fixed', 'amount': '200', 'expected': {'mode': 'fixed', 'amount_cents': 25000}})
+        job = self.book(self.fixed)
+        self.clock.return_value = WORK
+        self.register(job, '200')
+        self.start(self.fixed, fixed='300')
+        with self.assertRaisesRegex(ValueError, r'O valor combinado deste turno \(R\$ 300,00\) é diferente do valor lançado para este trabalho \(R\$ 200,00\)'):
+            self.close()
+        self.assertEqual(self.ledger(), [('Central Fixa', 'pending', 20000, DUE, None)])
