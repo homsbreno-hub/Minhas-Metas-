@@ -1,0 +1,34 @@
+{
+  "versao": "3.6.0",
+  "explicacao": "Mudanças de comportamento aprovadas pelo dono que a homologação (scripts/homologar.py) aceita nesta versão. Cada entrada vale só para o tipo e a regra indicados e aparece na saída com quantas vezes ocorreu. Qualquer outra diferença reprova. Ver docs/homologacao.md.",
+  "mudancas": [
+    {
+      "id": "58-pergunta-mesmo-trabalho",
+      "tipo": "encerramento.pergunta_mesmo_trabalho",
+      "regra": "turnos_abertos",
+      "decisao": "#58, decisão 3 do dono em 25/12/2026",
+      "o_que_muda": "Ao encerrar o turno com outro lançamento do mesmo cliente e dia, a versão pergunta \"É o mesmo trabalho?\", com a prova da pergunta e todos os candidatos; a homologação responde como a tela."
+    },
+    {
+      "id": "58-programado-vira-a-receber",
+      "tipo": "encerramento.programado_vira_a_receber",
+      "regra": "turnos_abertos",
+      "decisao": "#58, decisão 2 do dono em 25/12/2026",
+      "o_que_muda": "O programado reaproveitado com \"Sim\" ao encerrar o turno passa a a receber, com a mesma data prevista, e nunca a recebido."
+    },
+    {
+      "id": "58-diferenca-a-receber",
+      "tipo": "encerramento.diferenca_a_receber",
+      "regra": "turnos_abertos",
+      "decisao": "#58, decisão 1 do dono em 25/12/2026",
+      "o_que_muda": "Pagamento de parte do trabalho lançado durante o turno por hora: com \"Sim\", ele fica como está e a diferença até o total do turno entra a receber, ligada ao turno."
+    },
+    {
+      "id": "58-publicada-sem-referencia",
+      "tipo": "encerramento.publicada_sem_referencia",
+      "regra": "turnos_abertos",
+      "decisao": "#58 (contagem dupla na produção)",
+      "o_que_muda": "Quando a publicada encerra o turno errado (conta duas vezes o pago antes do trabalho ou recusa o pago durante o turno), o encerramento da candidata é conferido só contra o valor calculado da base, sem comparação com a publicada."
+    }
+  ]
+}

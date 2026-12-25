@@ -83,6 +83,13 @@ def health(code):
     return done.returncode == 0 and done.stdout.strip().endswith('ok')
 
 
+def mudancas_da_versao():
+    """mudancas_aprovadas.json da próxima versão (deploy/versao-y sem publicação), quando houver."""
+    pasta = versao_publicada.candidate()
+    arquivo = pasta / 'mudancas_aprovadas.json' if pasta else None
+    return [arquivo] if arquivo and arquivo.is_file() else []
+
+
 def regras(pasta, publicada, dados, variacoes):
     hoje = date.fromisoformat(base_dono.HOJE)
     rodadas = [(f'base do dono, painel {nome}', dados, dia.isoformat()) for nome, dia in
@@ -91,7 +98,7 @@ def regras(pasta, publicada, dados, variacoes):
     aprovado = True
     for nome, base, dia in rodadas:
         print(f'\n-- {nome}: {dia}', flush=True)
-        ok, _ = homologar.homologar(base, publicada, REPO, dia=dia, hora='12:00', trabalho=pasta,
+        ok, _ = homologar.homologar(base, publicada, REPO, dia=dia, hora='12:00', trabalho=pasta, mudancas=mudancas_da_versao(),
                                     out=lambda line: print('    ' + line, flush=True))
         aprovado = aprovado and ok
     return aprovado
@@ -138,6 +145,9 @@ def instalacao(pasta, publicada, commit_publicado, dados, verificador):
     codigo_antes = codigo(raiz)
 
     print('\n-- verificador como na hospedagem: --publicada <raiz> --candidata <pacote extraído>', flush=True)
+    # Como na hospedagem: o mudancas_aprovadas.json da versão vai junto do homologar.py, na pasta scripts/ do pacote extraído.
+    for arquivo in mudancas_da_versao():
+        shutil.copy2(arquivo, extraido / 'scripts' / 'mudancas_aprovadas.json')
     ok_regras, _ = homologar.homologar(raiz / 'data', raiz, extraido, dia=base_dono.HOJE, hora='12:00', trabalho=pasta,
                                        out=lambda line: print('    ' + line, flush=True))
     depois_regras = homologar.read_facts(raiz / 'data' / 'metas.sqlite3')

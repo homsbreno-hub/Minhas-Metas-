@@ -26,7 +26,8 @@ Dois rótulos mudam a homologação. Pôr ou tirar um deles dispara a homologaç
      - turno por hora na RT166, com comissão que arredonda;
      - pago antes do trabalho, com o turno aberto pelo botão geral;
      - pago antes do trabalho pela agenda;
-  2. roda o verificador, publicada x candidata, com o painel em ontem, hoje e amanhã, e as variações no dia;
+     - pagamento de parte do trabalho lançado durante o turno por hora (decisão 1 da #58);
+  2. roda o verificador, publicada x candidata, com o painel em ontem, hoje e amanhã, e as variações no dia, usando as mudanças aprovadas declaradas da próxima versão (`deploy/versao-y/mudancas_aprovadas.json`);
   3. gera o pacote da próxima versão (`deploy/versao-y/` sem publicação) e o instala numa hospedagem fictícia. Antes disso, o verificador roda como na hospedagem, com o pacote extraído. Depois da instalação, a versão nova precisa responder `/health`. Por fim, a reversão devolve o código da publicada, que volta a responder, com tabelas financeiras, turno aberto e esquema iguais aos de antes.
 - **Homologação.** É o resultado único: aprovado só com tudo verde.
 
@@ -40,23 +41,39 @@ Para rodar no computador (precisa do histórico do Git):
 
 Rode depois de extrair o pacote e **antes** do `scripts/instalar.py` (`ROTEIRO.md` da versão, seção 3). O instalador continua fazendo o backup dele. O verificador não usa esse backup: ele faz uma cópia própria do banco.
 
-1. Envie `scripts/homologar.py`, do **mesmo commit do pacote**, para a pasta `scripts/` do pacote extraído (aba **Files**, por exemplo `/home/Behoms/deploy-3.6.0/scripts/`). Confira o sha256 com o do computador: `git show <commit>:scripts/homologar.py | shasum -a 256`.
+1. Envie dois arquivos do **mesmo commit do pacote** para a pasta `scripts/` do pacote extraído (aba **Files**, por exemplo `/home/Behoms/deploy-3.6.0/scripts/`):
+   - `scripts/homologar.py`;
+   - `deploy/versao-<versão>/mudancas_aprovadas.json`, quando a versão tiver mudanças aprovadas.
+
+   Confira o sha256 de cada um com o do computador: `git show <commit>:<arquivo> | shasum -a 256`.
 2. No console Bash, com o mesmo Python da aplicação:
 
 ```sh
 cd ~/deploy-3.6.0
-sha256sum scripts/homologar.py                         # igual ao do computador
-python3.13 scripts/homologar.py --dados /home/Behoms/metas/data --publicada /home/Behoms/metas --candidata ~/deploy-3.6.0
+sha256sum scripts/homologar.py scripts/mudancas_aprovadas.json   # iguais aos do computador
+python3.13 scripts/homologar.py --dados /home/Behoms/metas/data --publicada /home/Behoms/metas --candidata ~/deploy-3.6.0 \
+  --mudancas-aprovadas scripts/mudancas_aprovadas.json
 echo "saída: $?"                                       # 0 = aprovado; 1 = reprovado
 ```
 
 O que ele faz:
 
-- confere o espaço livre antes de começar: cerca de 3 vezes o tamanho do banco, mais 50 MB. Sem espaço, para com "Espaço livre insuficiente" e não testa nada. Faltar espaço no meio também tem mensagem própria e não é contado como defeito da candidata;
+- confere o espaço livre antes de começar: cerca de 4 vezes o tamanho do banco, mais 50 MB. Sem espaço, para com "Espaço livre insuficiente" e não testa nada. Faltar espaço no meio também tem mensagem própria e não é contado como defeito da candidata;
 - copia o banco pela API de backup do SQLite, com a origem aberta **só para leitura**, para uma pasta temporária própria (permissão 0700);
 - copia só o código (`*.py` e `static/`) das duas versões e uma configuração. A senha do painel, a chave da IA e as fotos não são copiadas: a cópia ganha uma senha fictícia, gerada na hora, e as versões entram com ela pelo login, como a tela faz. A aplicação sobe sem rede e sem IA, pela `wsgi.py` de cada versão, como no Reload;
 - os processos filhos recebem os dados por um arquivo 0600, nunca pela linha de comando. Eles têm um grupo de processos próprio: o verificador os encerra e espera que terminem antes de seguir, e eles morrem sozinhos se o verificador morrer;
-- sobe a publicada, depois a candidata sobre a **mesma** cópia e depois a publicada de novo (reversão). Cada sonda usa outra cópia, descartável. As sondas são duas: tentar o turno de cada trabalho no dia dele e encerrar o turno aberto, pela candidata e pela publicada, sem data de pagamento;
+- sobe a publicada, depois a candidata sobre a **mesma** cópia e depois a publicada de novo (reversão);
+- guarda uma cópia do banco de antes da candidata;
+- roda as sondas, cada uma noutra cópia, descartável:
+  - tentar o turno de cada trabalho no dia dele (só a candidata);
+  - encerrar o turno aberto sem data de pagamento;
+  - lançar um recebimento;
+  - lançar e desfazer;
+  - receber um a receber inteiro, pela lista;
+  - receber um programado em parte, pelo chat;
+  - exportar.
+
+  As gravações rodam três vezes: pela candidata sobre o banco depois dela; pela publicada sobre a cópia de antes da candidata, que é a referência; e pela publicada sobre o banco depois da candidata, que é a reversão e precisa continuar gravando igual;
 - **apaga a cópia no fim**, inclusive em erro, Ctrl+C ou console fechado. Desde o primeiro sinal, ignora os seguintes. A linha "Cópia de trabalho apagada." só aparece quando a pasta sumiu de fato. Se uma execução anterior morreu e deixou uma cópia, a seguinte apaga essa cópia e avisa.
 
 Opções:
@@ -64,6 +81,7 @@ Opções:
 - `--dia AAAA-MM-DD` e `--hora HH:MM` fixam o relógio do painel (o padrão é agora, em São Paulo);
 - `--trabalho <pasta>` escolhe onde criar a cópia temporária (o padrão é `/tmp`);
 - `--tempo-limite <segundos>` é o prazo para cada versão subir (padrão 300). Uma versão travada reprova nesse prazo.
+- `--mudancas-aprovadas <arquivo>` traz as mudanças aprovadas da versão. O padrão é o `mudancas_aprovadas.json` do pacote extraído, se houver.
 
 ## 3. Como ler o resultado
 
@@ -75,10 +93,18 @@ A saída tem uma linha por regra, `[OK]` ou `[REPROVADA]`, com contagens. Ela **
 | `acesso` | **Login:** o dono entra com a senha certa e a errada é recusada. **Sem sessão:** `/api/state` responde 401 sem dados, um envio responde 401 e os arquivos do painel não são entregues. **Banco de acesso:** nenhuma tabela, coluna ou índice é removido |
 | `totais` | Recebido, programado, a receber, quanto falta e "Esperando você"; metas do mês e gerais com valor, situação, encerramento, início e prazo; o relatório do período ("Meus trabalhos e ganhos"), mês a mês e no período inteiro, por recebimento, com e sem os valores sem dia exato, e por dia do trabalho, só os valores com dia. Tudo igual na publicada, na candidata e na reversão |
 | `lancamentos` | Nenhum lançamento muda de valor, data prevista, forma, tipo, situação, data de recebimento, dia do trabalho ou detalhe do turno (horas, comissão e total), nem aparece ou some. Nas tabelas financeiras, nenhum dado que existia muda |
-| `outros_dados` | Notas, mensagens, propostas, metas gravadas, vínculo turno-agenda, fotos e histórico ficam como estavam; nenhuma tabela, coluna ou índice é removido |
+| `outros_dados` | Notas, mensagens, propostas, metas gravadas, vínculo turno-agenda, fotos e histórico ficam como estavam. Nenhuma tabela, coluna, índice, chave estrangeira, gatilho ou visão é removido ou alterado: tipo, NOT NULL, chave, UNIQUE (também os automáticos de PRIMARY KEY e UNIQUE) e SQL. Gatilho, visão ou índice numa tabela financeira novos só passam declarados |
 | `agenda` | Cada trabalho fica com a mesma situação e o mesmo vínculo nas duas versões |
 | `regra_45` | **Valor fixo:** não tem turno; o servidor recusa o turno pela agenda, mesmo com valor informado. **Por hora:** tem turno no dia dele; o servidor aceita. **Tela:** recebe a forma de cada trabalho (`pay_mode`). A forma esperada é decidida pelos dados: condições gravadas do lançamento ou, sem elas, a forma do cliente quando o lançamento nasceu |
-| `turnos_abertos` | Cada turno aberto continua igual (vínculo e comandas). A candidata o encerra sem data de pagamento, com a resposta "É o mesmo trabalho?" que a tela daria. **Com lançamento a reaproveitar:** nenhum lançamento novo; o reaproveitado vira "a receber", ou continua recebido; no fixo, valor, data prevista, forma e tipo ficam iguais. **Sem lançamento:** exatamente um novo. **Sempre:** nenhum outro lançamento muda; o trabalho da agenda vira concluído com esse lançamento; e o resultado é igual ao do mesmo encerramento pela publicada (valor, situação, previsão, tipo, horas, comissão e agenda) |
+| `turnos_abertos` | Cada turno aberto continua igual (vínculo e comandas). A candidata o encerra sem data de pagamento, com a resposta "É o mesmo trabalho?" que a tela daria. **Com lançamento a reaproveitar:** nenhum lançamento novo; o reaproveitado vira "a receber", ou continua recebido; no fixo, valor, data prevista, forma e tipo ficam iguais. **Sem lançamento:** exatamente um novo. **Sempre:**
+  - nenhum outro lançamento nem outro trabalho da agenda muda;
+  - o trabalho da agenda vira concluído com esse lançamento;
+  - o dia do trabalho é o do turno;
+  - o turno fecha no horário pedido;
+  - horas, comissão e total batem com o calculado da base (1 h × valor da hora + valor combinado + comandas ÷ divisor, arredondando meio para cima);
+  - o resultado é igual ao do mesmo encerramento pela publicada.
+  A pergunta "É o mesmo trabalho?", a diferença a receber e a falta de referência da publicada só passam declaradas |
+| `gravacao` | **Candidata:** as sondas de gravação dão o resultado esperado (valor lançado, valor recebido, situação, data, desfazer, exportação com todas as linhas) e o mesmo da publicada. **Publicada depois da candidata (reversão):** as mesmas gravações, inclusive o encerramento, dão o mesmo que ela dá antes da candidata. Assim, uma coluna, um gatilho ou uma restrição trocada pela migração aparecem aqui |
 
 **Migração.** Uma migração que só acrescenta é aceita:
 
@@ -89,7 +115,34 @@ A saída tem uma linha por regra, `[OK]` ou `[REPROVADA]`, com contagens. Ela **
 
 Mudar ou apagar um dado que já existia reprova.
 
-**Turno aberto.** Ao encerrar, o lançamento reaproveitado pode ser um programado, um a receber ou um recebido antes do trabalho; este continua recebido. A comparação com a publicada só vale quando a própria publicada encerra certo. Por exemplo, a 3.5.0 conta duas vezes o trabalho pago antes, sem agenda.
+**Turno aberto.** Ao encerrar, o lançamento reaproveitado pode ser um programado, um a receber ou um recebido antes do trabalho; este continua recebido. A comparação com a publicada só vale quando a própria publicada encerra certo. Por exemplo, a 3.5.0 conta duas vezes o trabalho pago antes, sem agenda. Esse caso precisa estar declarado como mudança aprovada.
+
+### Mudanças aprovadas
+
+Uma mudança de comportamento que o dono aprovou não pode reprovar a versão, e também não pode virar um afrouxamento permanente do verificador. Por isso ela é declarada, versão a versão, em `deploy/versao-x/mudancas_aprovadas.json`:
+
+```json
+{"versao": "3.6.0", "mudancas": [
+  {"id": "58-programado-vira-a-receber", "tipo": "encerramento.programado_vira_a_receber", "regra": "turnos_abertos",
+   "decisao": "#58, decisão 2 do dono em 25/12/2026", "o_que_muda": "O programado reaproveitado ... passa a a receber."}
+]}
+```
+
+- **Campos:** `id`, `tipo`, `regra`, `decisao` (com a issue, `#n`) e `o_que_muda`. Nas de esquema, também `objeto`, com o nome do gatilho, da visão ou do índice.
+- **Tipos aceitos:** só os que o verificador sabe conferir:
+
+| Tipo | O que fica permitido |
+|---|---|
+| `relatorio.trabalho_valores_sem_dia` | Mudar onde o valor sem dia entra no relatório por dia do trabalho |
+| `encerramento.pergunta_mesmo_trabalho` | Perguntar "É o mesmo trabalho?" ao encerrar o turno |
+| `encerramento.programado_vira_a_receber` | O programado reaproveitado passar a "a receber" |
+| `encerramento.diferenca_a_receber` | Lançar a diferença a receber quando o pago durante o turno é menor que o turno |
+| `encerramento.publicada_sem_referencia` | Encerrar sem comparação com a publicada, quando ela encerra errado |
+| `esquema.gatilho`, `esquema.visao`, `esquema.indice_financeiro` | Criar o gatilho, a visão ou o índice nomeado em `objeto` |
+
+- **Validação:** tipo desconhecido, regra errada para o tipo, decisão sem issue ou entrada repetida interrompem a homologação.
+- **Saída:** cada mudança declarada aparece no começo, com a decisão e quantas vezes ocorreu nesta base. Qualquer diferença que não bate com uma entrada reprova.
+- **Ciclo de vida:** o arquivo vale só para aquela versão. Quem traz a mudança declara a entrada no mesmo PR. Depois da publicação, a versão seguinte começa sem as entradas da anterior: o comportamento novo já é o da publicada.
 
 - **`RESULTADO: APROVADO`** (saída 0): siga para o instalador.
 - **`RESULTADO: REPROVADO (...)`** (saída 1): **não instale**. Copie a saída inteira para quem cuida do código; ela não tem dados privados. Uma regra reprovada é um erro da candidata, ou da base, a corrigir antes do deploy.

@@ -25,7 +25,8 @@ Conteúdo (cada item existe na base real do dono, com outros nomes e valores):
   ``hora`` é um turno por hora na RT166, ligado à agenda de hoje, com comandas cuja comissão arredonda (a soma dividida
   por 33 deixa resto de 17 ou mais); ``pago-antes`` é um turno de valor fixo na Esfiharia, aberto pelo botão geral, de um
   trabalho de hoje já recebido ontem sem agenda; ``pago-antes-agenda`` é o mesmo, com o trabalho na agenda (concluído pelo
-  recebimento) e o turno aberto por ela;
+  recebimento) e o turno aberto por ela; ``hora-pago-parcial`` é um turno por hora na RT166, ligado à agenda de hoje, com um
+  pagamento de parte do trabalho lançado durante o turno (decisão 1 do dono na #58: a diferença entra a receber);
 - um recebido no começo do mês por um trabalho do último dia do mês anterior (a meta do mês conta pelo recebimento);
 - meta geral até 31/12/2026 e meta do mês.
 """
@@ -40,7 +41,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 HOJE = '2026-12-24'
-TURNOS = ('fixo', 'fixo-sem-vinculo', 'hora', 'pago-antes', 'pago-antes-agenda')
+TURNOS = ('fixo', 'fixo-sem-vinculo', 'hora', 'pago-antes', 'pago-antes-agenda', 'hora-pago-parcial')
 ORIGIN = 'https://exemplo.test'
 SENHA_FICTICIA = 'senha-apenas-ficticia-123'
 
@@ -188,6 +189,17 @@ elif turno == "pago-antes-agenda":  # Esfiharia hoje pela agenda, recebido ontem
     store.command({"entity": "ledger", "action": "receive", "id": row["id"], "revision": row["revision"], "request_key": chave(), "date": O})
     fixar(H + "T10:15:00")
     lancar(kind="start", date=H, start_time="09:00", workplace_id=esfiharia, fixed_amount="180,00", expected_end="17:00", agenda_id=esf_hoje["id"])
+elif turno == "hora-pago-parcial":  # RT166 por hora pela agenda; durante o turno, R$ 20,00 recebidos pelo mesmo trabalho
+    fixar(H + "T18:00:30")
+    lancar(kind="start", date=H, start_time="18:00", workplace_id=rt, fixed_amount="", expected_end="23:00", agenda_id=rt_hoje["id"])
+    fixar(H + "T18:40:00")
+    lancar(kind="payment", income_category="freelance", source="RT166", workplace_id=rt, label="Parte paga no turno",
+           amounts=["20,00"], date=H, work_date=H)
+    # Marca que as versões com a #58 gravam ao abrir o turno: os lançamentos que já existiam (nenhum). Com ela, o pagamento acima
+    # conta como feito durante o turno, como se o turno tivesse sido aberto por uma dessas versões. A 3.5.0 não lê esta chave.
+    import sqlite3 as _sqlite
+    with _sqlite.connect(str(data / "metas.sqlite3")) as _db:
+        _db.execute("INSERT INTO meta VALUES(?,?)", ("shift_entries:" + store.snapshot(H)["active_shift"]["id"], "[]"))
 else:  # por hora na RT166, ligado à agenda de hoje, com comandas cuja comissão arredonda (680,63 / 33 = 20,6252)
     fixar(H + "T20:30:00")
     lancar(kind="start", date=H, start_time="18:00", workplace_id=rt, fixed_amount="", expected_end="23:00", agenda_id=rt_hoje["id"])

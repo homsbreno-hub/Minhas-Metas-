@@ -14,6 +14,7 @@ em operations.py), a mesma comparação passa a aprovar tudo. Os testes conferem
 """
 import hashlib
 import io
+import json
 import os
 import re
 import shutil
@@ -44,7 +45,7 @@ HAS_58 = 'SameJobQuestion' in (REPO / 'domain.py').read_text()
 # define METAS_HOMOLOGACAO=1. Na suíte geral (workflow "Testes"), só as regras, o workflow e a base rodam.
 FULL = os.environ.get('METAS_HOMOLOGACAO') == '1'
 full_run = unittest.skipUnless(FULL, 'rode com METAS_HOMOLOGACAO=1 (job de homologação do CI)')
-OTHER_RULES = ('abertura', 'acesso', 'totais', 'lancamentos', 'outros_dados', 'agenda', 'turnos_abertos')
+OTHER_RULES = ('abertura', 'acesso', 'totais', 'lancamentos', 'outros_dados', 'agenda', 'turnos_abertos', 'gravacao')
 # Nada disso pode aparecer na saída: nomes de clientes, textos de lançamentos e valores da base fictícia.
 SECRETS = ('Central Freela', 'A+ Gastronomia', 'Esfiharia', 'RT166', 'Buffet', 'Projeto Exemplo', 'Empresa Exemplo', 'Pessoa fictícia',
            'Rodízio', 'Jantar', 'Evento', 'Salário', 'Importado', 'Nota fictícia', 'Proposta fictícia', 'R$', '250,00', '25000',
@@ -53,6 +54,11 @@ SECRETS = ('Central Freela', 'A+ Gastronomia', 'Esfiharia', 'RT166', 'Buffet', '
 LAST_SHIFT = "(SELECT id FROM shifts WHERE status='closed' ORDER BY ended_at DESC LIMIT 1)"
 SCHEDULED_IN_GOAL = "(SELECT id FROM ledger WHERE status='scheduled' AND due_on BETWEEN '2026-12-01' AND '2026-12-31' ORDER BY id LIMIT 1)"
 FIRST_SCHEDULED = "(SELECT id FROM ledger WHERE status='scheduled' ORDER BY id LIMIT 1)"
+# Mudanças aprovadas da próxima versão (as decisões do dono de 25/12 na #58) e da 3.7.0 (#29).
+CHANGES_36 = REPO / 'deploy' / 'versao-3.6.0' / 'mudancas_aprovadas.json'
+CHANGES_37 = REPO / 'deploy' / 'versao-3.7.0' / 'mudancas_aprovadas.json'
+LEDGER_NAMED = ("INSERT INTO ledger(id,source,label,amount_cents,status,received_on,due_on,shift_id,created_at,request_key) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?)")
 
 
 def copy_code(source, target):
@@ -132,9 +138,13 @@ class Base(unittest.TestCase):
                 with (folder / file).open('a') as code:
                     code.write(text)
             for file, old, new in replace:
-                source = (folder / file).read_text()
-                self.assertIn(old, source, f'mutação sem o trecho em {file}')
-                (folder / file).write_text(source.replace(old, new))
+                paths = list(folder.glob('*.py')) if file == '*.py' else [folder / file]
+                hits = 0
+                for path in paths:
+                    source = path.read_text()
+                    hits += source.count(old)
+                    path.write_text(source.replace(old, new))
+                self.assertTrue(hits, f'mutação sem o trecho em {file}')
         return folder
 
     def run_check(self, candidate, day=base_dono.HOJE, turno='fixo', published=None, **options):
@@ -143,6 +153,7 @@ class Base(unittest.TestCase):
         data = self.base(turno)
         output = io.StringIO()
         with redirect_stdout(output):
+            options.setdefault('mudancas', [CHANGES_36])
             approved, report = homologar.homologar(data, published or self.code, candidate, dia=day, hora='12:00', trabalho=work, **options)
         text = output.getvalue()
         self.assertEqual(list(work.iterdir()), [], 'a cópia de trabalho precisa ser apagada')
@@ -176,7 +187,7 @@ class NothingChangesTest(Base):
                 self.assertIn('RESULTADO: ' + ('APROVADO' if HAS_45 else 'REPROVADO (1 regra(s): regra_45)'), text)
                 self.assertIn('1 turno(s) aberto(s) na cópia', self.rule(report, 'turnos_abertos')['linhas'])
                 self.assertIn('1 tentado(s), 0 recusado(s); 0 com lançamento duplicado', self.lines(report, 'turnos_abertos'))
-                self.assertIn('candidata x publicada (valor, situação, previsão, tipo, horas, comissão e agenda): 0 diferente(s)',
+                self.assertIn('encerramento, candidata x publicada (lançamentos, agenda, turno, horas e comissão): 0 diferente(s)',
                               self.lines(report, 'turnos_abertos'))
                 self.assertIn('16 lançamentos na cópia', self.rule(report, 'lancamentos')['linhas'])
 
@@ -189,6 +200,40 @@ class NothingChangesTest(Base):
                 self.assert_only(report)
                 self.assertIn('1 tentado(s), 0 recusado(s); 0 com lançamento duplicado', self.lines(report, 'turnos_abertos'))
 
+    def test_payment_during_the_hourly_shift(self):
+        # 3ª revisão, achado 10 (decisão 1 da #58): pago durante o turno por hora e menor que ele. Com a #58, a diferença entra a
+        # receber (mudança declarada) e a publicada, que recusa, fica sem comparação declarada. Sem a #58 (a main), o encerramento é
+        # recusado: o verificador reprova.
+        approved, report, _ = self.run_check(self.current, turno='hora-pago-parcial')
+        if HAS_58:
+            self.assert_only(report)
+            self.assertEqual(report['mudancas_aprovadas'].get('58-diferenca-a-receber'), 1)
+            _, report, _ = self.run_check(self.current, turno='hora-pago-parcial', mudancas=[])
+            self.assertFalse(self.rule(report, 'turnos_abertos')['aprovada'])
+        else:
+            self.assertFalse(approved)
+            self.assertIn('1 recusado(s)', self.lines(report, 'turnos_abertos'))
+
+    def test_pr_47_tip_with_the_question_token_is_approved(self):
+        # 3ª revisão, achados 1 e 3: a ponta do #47 exige a prova da pergunta (same_job_token) e mostra candidatos. Com as mudanças
+        # declaradas da 3.6.0, aprova em todas as bases; sem elas, reprova onde a pergunta aparece.
+        try:
+            subprocess.run(['git', '-C', str(REPO), 'rev-parse', '--verify', 'origin/fix/turno-valor-fixo^{commit}'], check=True, capture_output=True)
+        except subprocess.CalledProcessError:
+            self.skipTest('o branch do PR #47 não está neste clone')
+        folder = self.tmp / 'candidata-47'
+        if not folder.exists():
+            versao_publicada.extract('origin/fix/turno-valor-fixo', folder)
+        if 'same_job_token' not in (folder / 'domain.py').read_text():
+            self.skipTest('a ponta do #47 ainda não tem a prova da pergunta')
+        for turno in base_dono.TURNOS:
+            with self.subTest(turno=turno):
+                approved, report, text = self.run_check(folder, turno=turno)
+                self.assertTrue(approved, ' | '.join(f'{n}: {" ".join(r["linhas"])}' for n, r in report['regras'].items() if not r['aprovada']))
+                self.assertIn('[MUDANÇA APROVADA #58', text)
+        _, report, _ = self.run_check(folder, turno='fixo-sem-vinculo', mudancas=[])
+        self.assertIn('1 com pergunta "É o mesmo trabalho?" não declarada', self.lines(report, 'turnos_abertos'))
+
     def test_paid_before_without_agenda_is_reused(self):
         # Achado 4 (2ª rodada): sem agenda, o recebido antes do trabalho é o mesmo trabalho. Sem a #58 (a main de hoje), o
         # encerramento cria outro lançamento: o verificador reprova a contagem dupla. Com a #58, aprova; e a mutação m03 (o
@@ -196,9 +241,10 @@ class NothingChangesTest(Base):
         if HAS_58:
             _, report, _ = self.run_check(self.current, turno='pago-antes')
             self.assert_only(report)
+            # Âncora estável (3ª revisão, achado 4): só a lista dos lançamentos do dia, que a chamada recebe em qualquer forma.
             mutated = self.candidate('m03', replace=[('domain.py',
-                "self._same_job(db,a,self._same_day_entries(db,summary['source'],day_iso,category='freelance'),summary['source'],day_iso)",
-                "self._same_job(db,a,[r for r in self._same_day_entries(db,summary['source'],day_iso,category='freelance') if r['status']!='received'],summary['source'],day_iso)")])
+                "self._same_day_entries(db,summary['source'],day_iso,category='freelance')",
+                "[r for r in self._same_day_entries(db,summary['source'],day_iso,category='freelance') if r['status']!='received']")])
             approved, report, _ = self.run_check(mutated, turno='pago-antes')
         else:
             approved, report, _ = self.run_check(self.current, turno='pago-antes')
@@ -280,7 +326,7 @@ class MutationTest(Base):
                 if table:
                     self.assertRegex(self.lines(report, 'outros_dados'), f'troca para a candidata: dados mudados em [^;]*{table}')
                 else:
-                    self.assertIn('0 coluna(s) e 1 índice(s) removidos', self.lines(report, 'outros_dados'))
+                    self.assertRegex(self.lines(report, 'outros_dados'), r'troca para a candidata: [^|]*esquema: 1 objeto\(s\) removido')
 
     # ---- encerramento do turno aberto (achados 1, 2, 3, 9 e 16) --------------------------------------------------------
     def assert_closing(self, name, sql, expected, turno='fixo'):
@@ -306,13 +352,13 @@ class MutationTest(Base):
     def test_agenda_not_concluded_on_closing_fails(self):
         self.assert_closing('agenda', "UPDATE agenda SET payload=json_set(payload,'$.state','confirmed') WHERE "
                                       f"json_extract(payload,'$.entry_id')=(SELECT id FROM ledger WHERE shift_id={LAST_SHIFT})",
-                            '1 sem o trabalho da agenda concluído com o turno')
+                            '1 com a agenda errada')
 
     def test_hourly_closing_amount_differs_from_the_published_fails(self):
         for name, sql in (('hora-centavo', f'UPDATE ledger SET amount_cents=amount_cents-1 WHERE shift_id={LAST_SHIFT}'),
                           ('hora-dobro', f'UPDATE ledger SET amount_cents=amount_cents*2 WHERE shift_id={LAST_SHIFT}')):
             with self.subTest(mutacao=name):
-                self.assert_closing(name, sql, 'candidata x publicada (valor, situação, previsão, tipo, horas, comissão e agenda): 1 diferente(s)',
+                self.assert_closing(name, sql, 'encerramento, candidata x publicada (lançamentos, agenda, turno, horas e comissão): 1 diferente(s)',
                                     turno='hora')
 
     # ---- 2ª rodada, achados 5, 6 e 9: comissão, relatório e meta do mês na virada -------------------------------------
@@ -326,7 +372,7 @@ class MutationTest(Base):
         # O turno por hora aberto (680,63 / 33 = 20,625): o encerramento grava outro valor.
         approved, report, _ = self.run_check(mutated, turno='hora')
         self.assertFalse(approved)
-        self.assertIn('candidata x publicada (valor, situação, previsão, tipo, horas, comissão e agenda): 1 diferente(s)',
+        self.assertIn('encerramento, candidata x publicada (lançamentos, agenda, turno, horas e comissão): 1 diferente(s)',
                       self.lines(report, 'turnos_abertos'))
 
     def test_undated_value_moving_month_in_the_report_fails(self):
@@ -379,10 +425,117 @@ class MutationTest(Base):
         folder = self.tmp / 'candidata-370'
         if not folder.exists():
             versao_publicada.extract('origin/feat/meus-trabalhos-e-ganhos', folder)
-        _, report, _ = self.run_check(folder)
+        _, report, _ = self.run_check(folder, mudancas=[CHANGES_37])
         for name in OTHER_RULES:
             self.assertTrue(self.rule(report, name)['aprovada'], name + ': ' + self.lines(report, name))
         self.assertIn('1 marca(s) de migração nova(s)', self.lines(report, 'outros_dados'))
+        # A mudança do relatório por dia do trabalho da 3.7.0 só passa declarada.
+        self.assertEqual(report['mudancas_aprovadas'].get('29-relatorio-trabalho-sem-dia'), 1)
+        _, report, _ = self.run_check(folder, mudancas=[])
+        self.assertFalse(self.rule(report, 'totais')['aprovada'])
+
+    # ---- 3ª revisão, altos 1 e 2: a reversão continua gravando, e um gatilho novo aparece ---------------------------------
+    def test_column_in_ledger_breaks_the_reverted_published(self):
+        mutated = self.candidate('c1', wsgi=on_open("ALTER TABLE ledger ADD COLUMN canal TEXT NOT NULL DEFAULT 'painel';"),
+                                 replace=[('*.py', 'INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)', LEDGER_NAMED)])
+        approved, report, _ = self.run_check(mutated, turno='hora')
+        self.assertFalse(approved)
+        self.assertFalse(self.rule(report, 'gravacao')['aprovada'])
+        self.assertRegex(self.lines(report, 'gravacao'), r'reversão[^|]*; [1-9]\d* falharam ou gravaram diferente')
+
+    def test_new_trigger_fails_even_when_declared(self):
+        trigger = "CREATE TRIGGER homolog_t AFTER INSERT ON ledger BEGIN UPDATE ledger SET amount_cents=amount_cents+100 WHERE id=NEW.id; END;"
+        mutated = self.candidate('g1', wsgi=on_open(trigger))
+        approved, report, _ = self.run_check(mutated, turno='hora')
+        self.assertFalse(approved)
+        self.assertIn('1 gatilho(s), visão(ões) ou índice(s) financeiro(s) novos não declarados', self.lines(report, 'outros_dados'))
+        # Declarado, o gatilho deixa de reprovar o esquema, mas o que ele grava continua errado: lançamento e reversão reprovam.
+        declared = self.tmp / 'gatilho-declarado.json'
+        declared.write_text(json.dumps({'mudancas': [{'id': 'gatilho-teste', 'tipo': 'esquema.gatilho', 'regra': 'outros_dados', 'objeto': 'homolog_t',
+                                                      'decisao': 'teste #55', 'o_que_muda': 'Gatilho de teste.'}]}))
+        approved, report, _ = self.run_check(mutated, turno='hora', mudancas=[declared])
+        self.assertTrue(self.rule(report, 'outros_dados')['aprovada'], self.lines(report, 'outros_dados'))
+        self.assertFalse(self.rule(report, 'gravacao')['aprovada'])
+        self.assertRegex(self.lines(report, 'gravacao'), r'[1-9]\d* com resultado da candidata diferente do esperado')
+        self.assertRegex(self.lines(report, 'gravacao'), r'reversão[^|]*; [1-9]\d* falharam ou gravaram diferente')
+
+    # ---- 3ª revisão, achado 6: UNIQUE trocado ou removido -----------------------------------------------------------------
+    def test_unique_constraints_changed_fail(self):
+        for name, sql, expected in (
+                ('i1', "DROP INDEX one_open_shift; CREATE INDEX one_open_shift ON shifts(status) WHERE status='open';", '1 alterado(s)'),
+                ('i2', 'CREATE TABLE ae_new AS SELECT * FROM action_events; DROP TABLE action_events; ALTER TABLE ae_new RENAME TO action_events; '
+                       'CREATE INDEX action_events_entity ON action_events(entity,entity_id);', 'objeto(s) removido(s)')):
+            with self.subTest(mutacao=name):
+                approved, report, _ = self.run_check(self.candidate(name, wsgi=on_open(sql)))
+                self.assertFalse(approved)
+                self.assertFalse(self.rule(report, 'outros_dados')['aprovada'])
+                self.assertRegex(self.lines(report, 'outros_dados'), r'troca para a candidata: [^|]*esquema: [^|]*' +
+                                 (r'1 alterado' if name == 'i1' else r'[1-9]\d* objeto\(s\) removido'))
+
+    # ---- 3ª revisão, achados 7 e 8: dia do trabalho, fim do turno e outro trabalho da agenda -----------------------------
+    def test_closing_independent_checks(self):
+        for name, sql, expected in (
+                ('dia-errado', f"INSERT OR REPLACE INTO job_dates VALUES((SELECT id FROM ledger WHERE shift_id={LAST_SHIFT}),'2026-12-23')",
+                 '1 com o dia do trabalho errado'),
+                ('fim-errado', f"UPDATE shifts SET ended_at=replace(ended_at,'2026-12-24T','2026-12-25T') WHERE id={LAST_SHIFT}",
+                 '1 com o fim do turno errado'),
+                ('outro-trabalho', "UPDATE agenda SET payload=json_set(payload,'$.state','worked') WHERE id=(SELECT id FROM agenda "
+                                   "WHERE json_extract(payload,'$.state')='confirmed' ORDER BY id LIMIT 1)", '1 com a agenda errada')):
+            with self.subTest(mutacao=name):
+                approved, report, _ = self.run_check(self.candidate(name, domain=after_close(sql)))
+                self.assertFalse(approved)
+                self.assertRegex(self.lines(report, 'turnos_abertos'), expected.replace('1 com', '[1-9] com'))
+
+    # ---- 3ª revisão, achado 9: recebimento com valor ------------------------------------------------------------------------
+    def test_receipt_with_amount_one_real_less_fails(self):
+        mutated = self.candidate('n07', replace=[('domain.py', "changes['amount_cents']=money(values[0])", "changes['amount_cents']=money(values[0])-100")])
+        approved, report, _ = self.run_check(mutated)
+        self.assertFalse(approved)
+        self.assertIn('1 com resultado da candidata diferente do esperado, 1 diferentes da publicada', self.lines(report, 'gravacao'))
+
+    def test_export_losing_a_row_fails(self):
+        mutated = self.candidate('n06', cloud="""
+_h_export = Store.export
+def _h_export_mutado(self):
+    result = _h_export(self)
+    result["tables"]["ledger"] = result["tables"]["ledger"][:-1]
+    return result
+Store.export = _h_export_mutado
+""")
+        approved, report, _ = self.run_check(mutated)
+        self.assertFalse(approved)
+        self.assertIn('0 com resultado da candidata diferente do esperado, 1 diferentes da publicada', self.lines(report, 'gravacao'))
+
+    # ---- 3ª revisão, achado 5: mudança aprovada declarada ---------------------------------------------------------------------
+    def test_report_change_passes_only_when_declared(self):
+        mutated = self.candidate('n09', replace=[('domain.py', "                unknown.append(item)\n                if include_unknown:\n",
+                                                  "                unknown.append(item)\n                if include_unknown and basis != \"work\":\n")])
+        approved, report, _ = self.run_check(mutated, mudancas=[])
+        self.assertFalse(approved)
+        self.assertIn('|work|com sem dia]', self.lines(report, 'totais'))
+        _, report, text = self.run_check(mutated, mudancas=[CHANGES_37])
+        self.assertTrue(self.rule(report, 'totais')['aprovada'], self.lines(report, 'totais'))
+        self.assertIn('pela mudança aprovada do relatório por dia do trabalho', self.lines(report, 'totais'))
+        self.assertIn('[MUDANÇA APROVADA #29 e #59', text)
+        self.assertEqual(report['mudancas_aprovadas'].get('29-relatorio-trabalho-sem-dia'), 1)
+
+    # ---- 3ª revisão, achado 11: disco cheio durante a sonda --------------------------------------------------------------------
+    def test_disk_full_during_a_probe_is_not_a_candidate_defect(self):
+        mutated = self.candidate('disco-sonda', domain=after_close("SELECT 1;") + """
+_h_apply3 = Store.apply
+def _h_apply_disco(self, proposal_id, *args, **kwargs):
+    with self.connection() as _db:
+        _row = _db.execute("SELECT payload FROM proposals WHERE id=?", (proposal_id,)).fetchone()
+    if _row and _hj.loads(_row["payload"]).get("kind") == "close":
+        raise _teste_sqlite.OperationalError("database or disk is full")
+    return _h_apply3(self, proposal_id, *args, **kwargs)
+import sqlite3 as _teste_sqlite
+Store.apply = _h_apply_disco
+""")
+        with self.assertRaises(homologar.HomologacaoError) as caught:
+            self.run_check(mutated, folga_disco=10 ** 15)
+        self.assertIn('Faltou espaço em disco', str(caught.exception))
+        self.assertEqual(list((self.tmp / 'trabalho').iterdir()), [])
 
     # ---- achado 5: por hora fora do dia do painel ----------------------------------------------------------------------
     def test_hourly_job_without_shift_on_its_own_day_fails(self):
@@ -567,8 +720,10 @@ class ProcessTest(Base):
                         except ProcessLookupError:
                             break
                         time.sleep(0.002)
-                    out, _ = process.communicate(timeout=60)
+                    out, err = process.communicate(timeout=60)
                     self.assertEqual(process.returncode, 1)
+                    # 3ª revisão, achado 12: nada de "Signal ... ignored due to race condition" no console.
+                    self.assertNotIn('Traceback', err)
                     self.assertEqual(list(work.iterdir()), [], 'a cópia ficou no disco')
                     self.assertIn('A cópia temporária foi apagada.', out)
                     # Achado 10: o verificador espera o filho morrer antes de sair.
@@ -688,6 +843,38 @@ class RuleTest(unittest.TestCase):
         meta = lambda **values: {'colunas': ['key', 'value'], 'linhas': [{'key': k, 'value': v} for k, v in values.items()]}
         self.assertEqual(homologar.meta_changes(meta(seeded='1'), meta(seeded='1', schema_trabalhos='1')), (0, 0, 0, 1))
         self.assertEqual(homologar.meta_changes(meta(seeded='1'), meta(seeded='0', outra='1')), (1, 0, 1, 0))
+
+    def test_declared_changes_are_validated(self):
+        folder = Path(tempfile.mkdtemp(prefix='teste-mudancas-'))
+        self.addCleanup(shutil.rmtree, folder, True)
+        good = {'id': 'x', 'tipo': 'relatorio.trabalho_valores_sem_dia', 'regra': 'totais', 'decisao': 'issue #29', 'o_que_muda': 'Texto.'}
+        for name, entry in (('tipo', {**good, 'tipo': 'qualquer'}), ('regra', {**good, 'regra': 'lancamentos'}),
+                            ('issue', {**good, 'decisao': 'sem issue'}), ('campo', {k: v for k, v in good.items() if k != 'o_que_muda'}),
+                            ('objeto', {**good, 'tipo': 'esquema.gatilho', 'regra': 'outros_dados'})):
+            with self.subTest(erro=name):
+                path = folder / (name + '.json')
+                path.write_text(json.dumps({'mudancas': [entry]}))
+                with self.assertRaises(homologar.HomologacaoError):
+                    homologar.load_changes([path])
+        approved = homologar.load_changes([CHANGES_36, CHANGES_37])
+        self.assertFalse(approved.allows('esquema.gatilho', 'qualquer'))
+        self.assertTrue(approved.allows('relatorio.trabalho_valores_sem_dia'))
+        self.assertIn('Ocorreu 1 vez(es)', ' '.join(approved.lines()))
+
+    def test_schema_changes_see_unique_and_triggers(self):
+        def definition(sql):
+            db = sqlite3.connect(':memory:')
+            db.executescript(sql)
+            return homologar.schema_definition(db)
+        base = "CREATE TABLE shifts(id TEXT PRIMARY KEY, status TEXT); CREATE UNIQUE INDEX one_open_shift ON shifts(status) WHERE status='open';"
+        before = definition(base)
+        self.assertEqual(homologar.schema_changes(before, definition(base + 'ALTER TABLE shifts ADD COLUMN x TEXT;'))['acrescimos'], 1)
+        self.assertEqual(homologar.schema_changes(before, definition(base.replace('UNIQUE INDEX', 'INDEX')))['alterados'], 1)
+        self.assertEqual(homologar.schema_changes(before, definition(base.replace(' PRIMARY KEY', '')))['removidos'], 1)
+        changed = homologar.schema_changes(before, definition(base + 'CREATE TRIGGER t AFTER INSERT ON shifts BEGIN SELECT 1; END;'))
+        self.assertEqual(changed['nao_declarados'], 1)
+        changed = homologar.schema_changes(before, definition(base + 'CREATE INDEX shifts_x ON shifts(id);'), homologar.Approved(), ('shifts',))
+        self.assertEqual(changed['nao_declarados'], 1)
 
     def test_ledger_changes_count_each_field(self):
         before = {'a': {'valor': 1, 'prevista': '2026-12-01', 'forma': None, 'tipo': 'freelance', 'situacao': 'pending', 'recebido_em': None, 'trabalho': None}}
