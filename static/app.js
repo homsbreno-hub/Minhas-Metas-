@@ -31,11 +31,16 @@ async function api(path,data){
 function askSameJob(question,detail){
  return new Promise(resolve=>{
   let dialog=document.getElementById('same-job-dialog');if(dialog)dialog.remove();
+  // Aviso antigo (de uma recusa ou de uma ação anterior) não fica por cima da pergunta.
+  clearTimeout(toastTimer);const oldToast=document.getElementById('toast');if(oldToast)oldToast.hidden=true;
+  // Ao voltar, o foco vai para o diálogo que continua aberto (o formulário), não para o corpo da página.
+  const under=[...document.querySelectorAll('dialog[open]')].pop()||null;
   dialog=document.createElement('dialog');dialog.id='same-job-dialog';
   const box=node('div','same-job');const title=node('h2','',question);title.id='same-job-title';dialog.setAttribute('aria-labelledby','same-job-title');
   const candidates=detail.candidates?.length?detail.candidates:[detail],single=candidates.length===1;
   // O aviso (toast) pode ter ido para dentro desta pergunta enquanto ela estava aberta: volta para a página antes de ela sair.
-  const finish=value=>{const toastBox=document.getElementById('toast');if(toastBox&&dialog.contains(toastBox))document.body.append(toastBox);dialog.close();dialog.remove();resolve(value);};
+  const finish=value=>{const toastBox=document.getElementById('toast');if(toastBox&&dialog.contains(toastBox))document.body.append(toastBox);dialog.close();dialog.remove();resolve(value);
+   if(value===null&&under)setTimeout(()=>{const target=under.querySelector('button[type="submit"]:not([disabled])')||under.querySelector('input:not([type="hidden"]),select,textarea,button');target?.focus?.();},50);};
   box.append(title,node('p','muted-note',single?'O que já existe:':'O que já existe neste dia (escolha qual é o mesmo trabalho):'));
   const yesButtons=[];
   for(const row of candidates){

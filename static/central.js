@@ -10,6 +10,9 @@ function centralExit(a){
  const rect=card.getBoundingClientRect(),ghost=card.cloneNode(true);ghost.inert=true;ghost.setAttribute('aria-hidden','true');Object.assign(ghost.style,{position:'fixed',left:rect.left+'px',top:rect.top+'px',width:rect.width+'px',height:rect.height+'px',zIndex:'30',pointerEvents:'none',margin:'0'});document.body.append(ghost);ghost.animate([{opacity:1,transform:'translateY(0)'},{opacity:0,transform:'translateY(-6px)'}],{duration:140,easing:'ease-out'}).finished.then(()=>ghost.remove());
 }
 function optimisticCommand(a){
+ // A mudança otimista vai numa cópia da linha: o diálogo aberto guardou a linha antiga (com a revisão do servidor) e, se o servidor
+ // recusar ou a pessoa voltar da pergunta "É o mesmo trabalho?", o próximo envio ainda usa a revisão certa.
+ state.ledger=state.ledger.map(r=>r.id===a.id&&a.entity!=='agenda'?{...r}:r);state.schedule=state.schedule.map(j=>j.id===a.id&&a.entity==='agenda'?{...j}:j);
  const row=state.ledger.find(r=>r.id===a.id);
  if(a.entity!=='agenda'&&row){
   if(a.action==='receive'){row.status='received';row.received_on=a.date||state.date;row.received_date_exact=true;}

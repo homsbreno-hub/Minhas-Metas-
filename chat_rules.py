@@ -1782,6 +1782,17 @@ def _evaluate(d, msg):
                 return _propose("Encontrei esse valor na lista de pagamentos a receber. Confira para confirmar a entrada sem duplicar a receita.", notes,
                                 {"kind": "receive", "entry_id": matches[0]["id"], "date": day}, d, msg, "register_received")
             return _result("Há mais de um pagamento com esse valor. Use a lista de recebimentos para escolher o correto.", intent="register_received")
+        if not d.get("work_date") and not d.get("date") and not d.get("other_job"):
+            # "recebi 150 da A+", sem data nenhuma: com um único trabalho em aberto desse cliente, o chat pergunta se é dele. "Sim" leva o dia do
+            # trabalho ao cartão, e a confirmação faz a pergunta "É o mesmo trabalho?" (parcial, maior). "Não" segue como outro recebimento.
+            open_rows = [r for r in _rows(state, ("pending", "scheduled")) if _key(r.get("source")) == _key(d["source"]) and r.get("work_on")]
+            if len(open_rows) == 1:
+                row = open_rows[0]
+                saved = {k: v for k, v in d.items() if k not in ("missing", "asked")}
+                draft = {"v": DRAFT_VERSION, "intent": "receipt_job", "saved": saved, "work_on": row["work_on"], "day": ref, "turns": 0, "misses": 0}
+                where = "programados" if row.get("status") == "scheduled" else "a receber"
+                return _result(f"Esse recebimento de {_brl(cents)} é do trabalho de {_day(row['work_on'], ref)} ({_brl(row['amount_cents'])} {where} de {row['source']})?",
+                               draft=draft, intent="register_received", options=[_option("Sim, desse trabalho", "sim"), _option("Não, é outro", "não")])
         proposal = {"kind": "payment", **base, "date": day, "label": "Recebimento informado no chat"}
         same_day = _same_day_rows(d, state, category)
         if d.get("work_date"):
@@ -2035,6 +2046,14 @@ def _with_draft(d, msg):
     if d["intent"] == "shift_pick":
         # Resposta a "Em qual trabalho?": só o nome do cliente. Qualquer outra coisa segue o caminho normal, sem o rascunho.
         return _shift_pick_answer(msg, d.get("time"))
+    if d["intent"] == "receipt_job":
+        # Resposta a "Esse recebimento é do trabalho de DD/MM?": "Sim" leva o dia ao cartão; "Não" segue como outro recebimento.
+        saved = d.get("saved") if isinstance(d.get("saved"), dict) else None
+        if saved and re.fullmatch(r"(?:sim|s|ss|isso|e|eh|e sim|desse|sim,? desse trabalho|desse trabalho)", answer):
+            return _evaluate({**saved, "work_date": d.get("work_on")}, msg)
+        if saved and re.fullmatch(r"(?:nao|n|nn|outro|e outro|nao,? e outro|outro trabalho)", answer):
+            return _evaluate({**saved, "other_job": True}, msg)
+        return None
     if d["intent"] == "cancel_confirm":
         if re.fullmatch(r"(?:sim|s|ss|isso|pode|quero|claro|confirmo|isso mesmo|pode sim)", answer):
             return _cancel_last(msg.state)

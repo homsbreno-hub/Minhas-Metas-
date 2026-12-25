@@ -48,7 +48,7 @@ class ShiftPickAnswerTest(unittest.TestCase):
                 self.assertEqual((result['intent'], result['proposal']), (alone['intent'], alone['proposal']))
                 if intent:
                     self.assertEqual(result['intent'], intent)
-        received = rules.run('recebi 200 do bar exemplo', draft=draft, state=hourly_state())['proposal']
+        received = rules.other_job(rules.run('recebi 200 do bar exemplo', draft=draft, state=hourly_state()), hourly_state())['proposal']
         self.assertEqual((received['kind'], received['amounts'], received['source']), ('payment', ['200.00'], 'Bar Exemplo'))
 
     def test_the_client_name_alone_still_starts_the_counter(self):

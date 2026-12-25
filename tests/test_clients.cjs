@@ -325,6 +325,29 @@ test('issue #58: a mensagem do servidor (por exemplo "É o mesmo trabalho") vale
  assert.equal(await ui.run("centralCommand({entity:'agenda',action:'complete',id:'j1',revision:0})"),true);
  assert.deepEqual(JSON.parse(JSON.stringify(ui.run('avisos'))),['É o mesmo trabalho: R$ 220,00 da Buffet Teste, recebido em 24/12, ficou ligado a este trabalho da agenda. Nada novo foi lançado.']);
 });
+test('bateria 2 do PR #47: depois de Voltar, o mesmo dialogo da agenda envia de novo com a revisao certa (sem "Agenda alterada")',async()=>{
+ const ui=screen({...clientState(),schedule:[{id:'j1',state:'confirmed',date:'2026-12-09',place:'Buffet Teste',workplace_id:'b2',revision:3,status:'Confirmado por você'}]});
+ ui.run(`var sent=[];api=async(path,data)=>{if(path==='/api/state')return state;sent.push(data.revision);const e=Error('Nada foi gravado.');e.cancelled=true;throw e;};toast=()=>{};`);
+ ui.run("var job=state.schedule[0]");
+ await ui.run("centralCommand({entity:'agenda',action:'complete',id:job.id,revision:job.revision,amount:'200',date:'2026-12-15'})");
+ await ui.run("centralCommand({entity:'agenda',action:'complete',id:job.id,revision:job.revision,amount:'200',date:'2026-12-15'})");
+ assert.deepEqual(JSON.parse(JSON.stringify(ui.run('sent'))),[3,3],'o objeto que o diálogo guardou não muda de revisão');
+});
+test('bateria 2 do PR #47: a pergunta esconde o aviso antigo e, ao voltar, devolve o foco ao formulario aberto',async()=>{
+ const ui=screen(clientState());
+ ui.run(`var focused=null;var form=document.createElement('dialog');form.open=true;var submit=document.createElement('button');submit.type='submit';submit.focus=()=>{focused='submit';};
+  form.querySelector=sel=>sel.startsWith('button[type="submit"]')?submit:null;document.querySelectorAll=sel=>sel==='dialog[open]'?[form]:[];
+  var t=document.getElementById('toast');t.hidden=false;t.textContent='Não consegui identificar esse valor.';var timers=[];setTimeout=(fn)=>{timers.push(fn);};`);
+ const pending=ui.run("askSameJob('Já existe R$ 200,00 da Buffet Teste para 10/12. É o mesmo trabalho?',{entry_id:'e1',amount_cents:20000,source:'Buffet Teste',status:'pending',situation:'a receber',effect:''})");
+ assert.equal(ui.elements.toast.hidden,true,'o aviso antigo some');
+ ui.run("document.querySelectorAll=sel=>[]");
+ const made=ui.run("[...document.body.children]");
+ const dialog=made.find(n=>n.tag==='dialog'),buttons=[];const walk=n=>{if(n.tag==='button')buttons.push(n);(n.children||[]).forEach(walk);};walk(dialog);
+ buttons.find(b=>b.textContent==='Voltar sem gravar').listeners.click();
+ assert.equal(await pending,null);
+ ui.run('timers.forEach(fn=>fn())');
+ assert.equal(ui.run('focused'),'submit');
+});
 test('revisao do PR #47: Agendar recusado pelo servidor deixa o dialogo aberto, com o que foi digitado e a mensagem nele',async()=>{
  const ui=screen(clientState());ui.run("fillAgendaPlaces('')");const el=id=>ui.run("$('"+id+"')");
  ui.run(`var avisos=[];toast=(m,e)=>avisos.push([m,!!e]);api=async(path)=>{if(path==='/api/state')return state;const e=Error('Não consegui identificar esse valor.');e.status=400;throw e;};`);

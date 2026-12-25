@@ -45,6 +45,14 @@ def make_state():
             'active_shift': None, 'messages': [], 'monthly_goals': {'2026-12': 300000}}
 
 
+def other_job(result, state=None):
+    """Recebimento sem data de um cliente com um único trabalho em aberto: o chat pergunta se é desse trabalho (bateria 2 do PR #47).
+    Estes testes tratam do texto do recebimento, não dessa pergunta: respondem "Não, é outro" e seguem com o cartão."""
+    if (result.get('draft') or {}).get('intent') == 'receipt_job':
+        return interpret('não', state or make_state(), result['draft'])
+    return result
+
+
 def with_shift(state, divisor=33):
     state['active_shift'] = {'id': 'turno-ficticio', 'workplace_id': 'local-ficticio', 'source': 'Bar Exemplo', 'commission_divisor': divisor}
     return state
@@ -323,7 +331,7 @@ class ReceivedTest(unittest.TestCase):
                 result = run(text)
                 self.assertEqual(result['proposal']['date'], TODAY)
                 self.assertIn('Considerei a data de hoje (23/12)', result['reply'])
-        completed = talk('recebi 200', 'evento alfa')
+        completed = other_job(talk('recebi 200', 'evento alfa'))
         self.assertEqual(completed['proposal']['date'], TODAY)
         self.assertIn('Considerei a data de hoje', completed['reply'])
 
@@ -390,7 +398,7 @@ class ReceivedTest(unittest.TestCase):
                  ('recebi 180 do bar exemplo por 2 turnos', '180.00'), ('dia 20 recebi 180 reais do bar exemplo', '180.00')]
         for text, amount in table:
             with self.subTest(text=text):
-                self.assertEqual(run(text)['proposal']['amounts'], [amount])
+                self.assertEqual(other_job(run(text))['proposal']['amounts'], [amount])
         for text in ('recebi 0 do bar exemplo', 'recebi 99999999999 do bar exemplo'):
             with self.subTest(text=text):
                 self.assertIsNone(run(text)['proposal'])
@@ -487,7 +495,7 @@ class DraftTest(unittest.TestCase):
                 self.assertEqual((result['proposal']['kind'], result['proposal']['amounts'], result['proposal']['date']), ('payment', ['200.00'], '2026-12-22'))
 
     def test_two_fields_at_once_and_corrections(self):
-        both = talk('recebi 200', 'foi 180, no evento alfa')
+        both = other_job(talk('recebi 200', 'foi 180, no evento alfa'))
         self.assertEqual((both['proposal']['source'], both['proposal']['amounts']), ('Evento Alfa', ['180.00']))
         fixed = talk('recebi do bar exemplo ontem', 'nao, era 260')
         self.assertEqual((fixed['proposal']['kind'], fixed['proposal']['amounts']), ('payment', ['260.00']))
@@ -587,11 +595,12 @@ class DraftTest(unittest.TestCase):
         second = interpret('Bar Exemplo', make_state(), first['draft'])
         self.assertIn('Você já recebeu, vai receber depois ou é um trabalho agendado?', second['reply'])
         self.assertEqual([o['label'] for o in second['options']], ['Já recebi', 'Vou receber depois', 'É um trabalho agendado'])
-        done = interpret('ja recebi', make_state(), second['draft'])
+        done = other_job(interpret('ja recebi', make_state(), second['draft']))
         self.assertEqual((done['proposal']['kind'], done['proposal']['amounts'], done['proposal']['source']), ('payment', ['200.00'], 'Bar Exemplo'))
         self.assertNotIn('guided', done['proposal'])
         # Cada botão vale como a resposta digitada: recebido fecha o cartão; os outros dois seguem para a pergunta da data.
         received, later, planned = (interpret(option['value'], make_state(), second['draft']) for option in second['options'])
+        received = other_job(received)
         self.assertEqual(received['proposal']['kind'], 'payment')
         self.assertEqual((later['proposal'], later['draft']['intent']), (None, 'pending'))
         self.assertEqual((planned['proposal'], planned['draft']['intent']), (None, 'scheduled'))
@@ -1854,7 +1863,7 @@ class ReviewDatesAndAmountsTest(unittest.TestCase):
                  ('recebi 2mil e 50 da empresa beta ontem', '2050.00'), ('recebi 2 mil da empresa beta ontem', '2000.00')]
         for text, amount in table:
             with self.subTest(text=text):
-                self.assertEqual(run(text)['proposal']['amounts'], [amount])
+                self.assertEqual(other_job(run(text))['proposal']['amounts'], [amount])
         doubt = run('recebi 2 mil e 500 de gorjeta do bar exemplo')
         self.assertIsNone(doubt['proposal'])
         self.assertEqual(doubt['draft']['amount_options'], [200000, 50000])
@@ -1968,7 +1977,7 @@ class ReviewIntentTest(unittest.TestCase):
             with self.subTest(text=text):
                 proposal = run(text)['proposal']
                 self.assertEqual((proposal['kind'], proposal['source'], proposal['amounts'], proposal['date']), ('payment', 'Bar Exemplo', ['180.00'], '2026-12-22'))
-        self.assertEqual(run('acabei de receber 180 do bar exemplo')['proposal']['date'], TODAY)
+        self.assertEqual(other_job(run('acabei de receber 180 do bar exemplo'))['proposal']['date'], TODAY)
         for text in ('lança 180 do bar exemplo ontem', 'registra 180 do bar exemplo ontem', 'anota ai: 180 do bar exemplo ontem'):
             with self.subTest(text=text):
                 asked = run(text)

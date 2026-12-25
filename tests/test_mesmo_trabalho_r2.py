@@ -281,7 +281,8 @@ class ShiftFromTheAgendaWithAPaymentDuringItTest(Base):
         before = self.financial()
         card = self.store.proposal({'kind': 'tickets', 'shift_id': shift, 'amounts': ['330'], 'ticket_times': ['14:00']})
         message = self.store.apply(card)
-        self.assertEqual(message, 'Comanda registrada no turno encerrado (R$ 130,00 no total). A receber deste turno: R$ 50,00.')
+        self.assertEqual(message, 'Comanda registrada no turno encerrado (R$ 130,00 no total do turno): o a receber deste trabalho passa a R$ 50,00 '
+                                  '(+R$ 10,00). O que já foi recebido não muda.')
         self.assertEqual(self.rows(), [('pending', 5000, DUE, None, WORK), ('received', 8000, None, WORK, WORK)])
         totals = self.totals()
         self.assertEqual(totals['recebido'] + totals['a receber'], 13000)
@@ -301,7 +302,8 @@ class ShiftFromTheAgendaWithAPaymentDuringItTest(Base):
         self.store.command({'action': 'receive', 'id': rest['id'], 'revision': rest['revision'], 'date': WORK, 'request_key': 'recebi-diferenca'})
         shift = rest['shift_id']
         message = self.store.apply(self.store.proposal({'kind': 'tickets', 'shift_id': shift, 'amounts': ['330'], 'ticket_times': ['14:00']}))
-        self.assertIn('R$ 10,00 da comissão entram a receber, ligados ao turno de 10/12, previstos para 20/12. O que já foi recebido não muda.', message)
+        self.assertIn('o a receber deste trabalho passa a R$ 10,00 (+R$ 10,00). O que já foi recebido não muda.', message)
+        self.assertEqual([r['label'] for r in self.store.snapshot()['ledger'] if r['status'] == 'pending'], ['Restante do turno de 10/12'])  # pelo que é
         self.assertEqual(self.rows(), [('pending', 1000, DUE, None, WORK), ('received', 4000, DUE, WORK, WORK), ('received', 8000, None, WORK, WORK)])
         with self.store.connection() as db:
             ticket = db.execute("SELECT id FROM tickets WHERE shift_id=? ORDER BY created_at DESC LIMIT 1", (shift,)).fetchone()['id']

@@ -203,6 +203,22 @@ test('valor fixo com lancamento ligado aguarda o recebimento antes, no dia e dep
  // Recebido ou cancelado: a regra não vale mais.
  for(const status of ['received','cancelled']){const s=baseState([agendaJob('fixed-entry',DAY)],{ledger:[agendaEntry('fixed-entry',status)]});assert.equal(p.agendaAwaitsPayment(s.schedule[0],s.ledger,s.workplaces),null,status);}
 });
+test('bateria 2 do PR #47 (decisao 6): turno da RT166 ja recebido mostra "Comandas" para incluir a comanda esquecida',()=>{
+ const ui=screen(baseState([]));
+ const row={id:'t1',source:'RT166',label:'Turno de 10/12 — 5h00',amount_cents:12000,status:'received',received_on:'2026-12-11',received_date_exact:true,revision:1,shift_id:'s1',
+  income_category:'freelance',shift_detail:{started_at:'2026-12-10T10:00:00-03:00',ended_at:'2026-12-10T15:00:00-03:00',tickets:[]}};
+ const flat=n=>[n,...(n.children||[]).flatMap(flat)];
+ const buttons=r=>flat(ui.run('recordRow('+JSON.stringify(r)+')')).filter(n=>n.tag==='button').map(n=>n.textContent);
+ assert.ok(buttons(row).includes('Comandas'));
+ assert.ok(!buttons({...row,status:'cancelled'}).includes('Comandas'));
+});
+test('bateria 2 do PR #47: agenda de valor fixo paga em parte mostra o que ainda falta, nao "Recebido antes do trabalho"',()=>{
+ const job={...agendaJob('fixed-entry',DAY),state:'worked',awaiting_shift:true,rest_cents:5000,rest_due_on:'2026-12-20'};
+ const s=baseState([job],{ledger:[{...agendaEntry('fixed-entry','received'),amount_cents:15000}]});
+ assert.deepEqual(p.scheduleStatus(job,s),{key:'confirmed',label:'Recebido em parte · R$ 50,00 a receber previsto para 20/12',icon:'◷'});
+ const paid={...job,rest_cents:undefined};
+ assert.equal(p.scheduleStatus(paid,s).label,'Recebido antes do trabalho');
+});
 test('valor fixo sem lancamento nunca mostra turno e pede o valor depois do dia',()=>{
  for(const date of [BEFORE,DAY,AFTER]){const s=agendaState('fixed',date);assert.equal(p.agendaAwaitsPayment(s.schedule[0],s.ledger,s.workplaces),null);assert.equal(p.agendaShiftLabel(s.schedule[0],s),null);assert.equal(p.scheduleStatus(s.schedule[0],s).label,'Trabalho confirmado');}
  assert.deepEqual(agendaButtons('fixed',BEFORE),['Confirmar horário','Editar']);

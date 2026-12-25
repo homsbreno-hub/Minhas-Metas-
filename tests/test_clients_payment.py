@@ -97,7 +97,7 @@ class CounterByClientTest(ClientCase):
         closed = answer(self.store, next(p['id'] for p in self.store.snapshot(DAY)['pending_proposals'] if p['kind'] == 'close'), same_job=True)
         # Decisão do dono (25/12, item 5): o contador de 4h × R$ 80 = R$ 320 sobre os R$ 280 já lançados deixa R$ 40 a receber, ligados
         # ao contador. Total R$ 320, o valor do contador; os R$ 280 ficam como estão (o programado passa a a receber).
-        self.assertEqual(closed, 'Contador encerrado: R$ 320,00 no total. Os R$ 280,00 já lançados são do mesmo trabalho e ficam como estão (a receber); '
+        self.assertEqual(closed, 'Contador encerrado: R$ 320,00 no total. Os R$ 280,00 já lançados são do mesmo trabalho e passaram de programado para a receber; '
                                  'a diferença de R$ 40,00 entra a receber, prevista para 10/12.')
         state = self.store.snapshot(DAY)
         self.assertEqual(sorted((r['label'], r['status'], r['amount_cents'], r['due_on'], r['income_category'], bool(r['shift_id'])) for r in state['ledger']),

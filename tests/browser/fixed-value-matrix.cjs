@@ -64,6 +64,16 @@ elif sys.argv[2] == 'several':
     for amount, label in (('100', 'Manhã'), ('200', 'Tarde')):
         answer(store, store.proposal({'kind': 'pending', 'source': 'Buffet Dois', 'workplace_id': pid, 'amounts': [amount], 'date': due, 'work_date': iso(-1),
                                       'label': label, 'income_category': 'freelance'}), same_job=False)
+elif sys.argv[2] == 'partial-shift':
+    # Conta única do trabalho (bateria 2): RT166 com R$ 80 a receber de ontem, R$ 60 adiantados com "Sim" (60 + 20) e o turno de ontem aberto.
+    rt = {'source': 'RT166', 'workplace_id': 'rt166', 'work_date': iso(-1), 'income_category': 'freelance'}
+    store.apply(store.proposal({'kind': 'pending', **rt, 'amounts': ['80'], 'date': due, 'label': 'Lançado antes'}))
+    answer(store, store.proposal({'kind': 'payment', **rt, 'amounts': ['60'], 'date': iso(0), 'label': 'Adiantado'}), same_job=True)
+    store.apply(store.proposal({'kind': 'start', 'date': iso(-1), 'start_time': '10:00', 'workplace_id': 'rt166'}))
+elif sys.argv[2] == 'shift-partial':
+    # Turno da RT166 de ontem, 10h às 15h (5h × R$ 22 = R$ 110), encerrado sem lançamento anterior.
+    store.apply(store.proposal({'kind': 'start', 'date': iso(-1), 'start_time': '10:00', 'workplace_id': 'rt166'}))
+    store.apply(store.proposal({'kind': 'close', 'date': iso(-1), 'end_time': '15:00', 'payment_date': due}))
 elif sys.argv[2] == 'back':
     # "Voltar sem gravar": trabalho de ontem na agenda, sem valor, e R$ 150 a receber do mesmo cliente e dia; e R$ 90 a receber hoje.
     pid = place('Bar Volta', 'hourly', '30')
@@ -346,11 +356,76 @@ async function goBack(engine,width){
   return {engine,width,back:'agenda e turno sem erro'};
  }finally{await run.done();}
 }
+const amounts=async run=>(await run.state()).ledger.filter(r=>r.status!=='cancelled').map(r=>[r.status,r.amount_cents]).sort();
+async function undoLast(page){
+ await page.locator('#toast .undo-button').click();
+ await until(page,()=>!centralBusy&&/desfeita/.test(document.getElementById('toast')?.textContent||''));
+}
+async function partialThenShift(engine,width){
+ // Parcial seguido de turno: R$ 60 recebidos + R$ 20 a receber; turno de R$ 110 pela tela com "Sim" no trabalho: 60 + 50 = 110 (nunca 130).
+ const run=await openFresh('partial-shift',engine,width),{page,base}=run;
+ try{
+  const yesterday=(await run.state()).active_shift.started_at.slice(0,10);
+  await page.evaluate(()=>showView('agenda'));await page.locator('#shift-button').click();
+  await page.locator('#shift-date').fill(yesterday);await page.locator('#shift-time').fill('15:00');
+  await page.locator('#shift-submit').click();
+  await until(page,()=>!!document.querySelector('#same-job-dialog[open]'));
+  assert.match(plain(await page.locator('#same-job-dialog').innerText()),/R\$ 60,00 recebidos e R\$ 20,00 a receber/);
+  assert.deepEqual(await visibleWidthsOf(page),[],'a pergunta cabe na tela');
+  await page.locator('#same-job-dialog button',{hasText:'Sim, é o mesmo trabalho'}).click();
+  await until(page,()=>!state.active_shift&&!centralBusy);
+  assert.deepEqual(await amounts(run),[['pending',5000],['received',6000]]);  // 60 + 50 = R$ 110
+  await undoLast(page);  // Desfazer o encerramento: turno aberto de novo, 60 + 20
+  assert.deepEqual(await amounts(run),[['pending',2000],['received',6000]]);
+  assert.ok((await run.state()).active_shift);
+  assert.deepEqual(run.errors,[],'sem erros de script');
+  return {engine,width,partialThenShift:'60 + 50 = 110; desfeito'};
+ }finally{await run.done();}
+}
+async function shiftPartialTicket(engine,width){
+ // Turno (R$ 110), parcial (100 + 10), comanda tardia (+R$ 10: 100 + 20 = 120), cancelar a comanda (100 + 10) e desfazer em cada passo.
+ const run=await openFresh('shift-partial',engine,width),{page,base}=run;
+ page.on('dialog',d=>d.accept());
+ try{
+  const work=(await run.state()).ledger[0].work_on;
+  await received(page,'RT166','100,00',work);
+  await page.locator('#same-job-dialog button',{hasText:'Sim, é o mesmo trabalho'}).click();
+  await until(page,()=>!centralBusy&&state.ledger.some(r=>r.status==='received'));
+  assert.deepEqual(await amounts(run),[['pending',1000],['received',10000]]);
+  await undoLast(page);
+  assert.deepEqual(await amounts(run),[['pending',11000]]);
+  await received(page,'RT166','100,00',work);
+  await page.locator('#same-job-dialog button',{hasText:'Sim, é o mesmo trabalho'}).click();
+  await until(page,()=>!centralBusy&&state.ledger.some(r=>r.status==='received'));
+  const addTicket=async()=>{
+   // "Comandas" do turno recebido (o botão aparece em Registros também com o turno recebido; ver test_agenda_shift.cjs).
+   await page.evaluate(()=>openClosedTickets(state.ledger.find(r=>r.shift_id&&r.status!=='cancelled')));
+   await page.locator('#closed-tickets-dialog .ticket-entry input[type="text"]').fill('330');
+   await page.locator('#closed-tickets-dialog .ticket-entry input[type="time"]').fill('14:00');
+   await page.locator('#closed-tickets-dialog .ticket-entry button[type="submit"]').click();
+   await until(page,()=>!centralBusy&&!document.querySelector('#closed-tickets-dialog[open]'));
+  };
+  await addTicket();
+  assert.deepEqual(await amounts(run),[['pending',2000],['received',10000]]);  // 110 + 330 ÷ 33 = 120
+  await undoLast(page);
+  assert.deepEqual(await amounts(run),[['pending',1000],['received',10000]]);
+  await addTicket();
+  await page.evaluate(()=>openClosedTickets(state.ledger.find(r=>r.shift_id&&r.status!=='cancelled')));
+  await page.locator('#closed-tickets-dialog .ticket-items button',{hasText:'Cancelar'}).first().click();
+  await until(page,()=>!centralBusy&&!document.querySelector('#closed-tickets-dialog[open]'));
+  assert.deepEqual(await amounts(run),[['pending',1000],['received',10000]]);  // de volta a 110
+  await undoLast(page);
+  assert.deepEqual(await amounts(run),[['pending',2000],['received',10000]]);
+  assert.deepEqual(run.errors,[],'sem erros de script');
+  return {engine,width,shiftPartialTicket:'110 → 100 + 10 → 120 → 110, desfeitos'};
+ }finally{await run.done();}
+}
 const visibleWidthsOf=page=>page.evaluate(()=>[...document.querySelectorAll('dialog[open],dialog[open] button')].filter(e=>e.getClientRects().length).filter(e=>{const r=e.getBoundingClientRect();return r.left< -1||r.right>innerWidth+1;}).map(e=>e.id||e.className||e.tagName));
 
 (async()=>{
  const results=[];
  for(const [engine,width] of [['webkit',390],['webkit',1440],['chromium',390],['chromium',1440]]){results.push(await matrix(engine,width));results.push(await legacyShift(engine,width));for(const answer of ['sim','não'])results.push(await sameJob(engine,width,answer));results.push(await midnight(engine,width));
-  results.push(await partialReceipt(engine,width));results.push(await severalEntries(engine,width));results.push(await goBack(engine,width));}
+  results.push(await partialReceipt(engine,width));results.push(await severalEntries(engine,width));results.push(await goBack(engine,width));
+  results.push(await partialThenShift(engine,width));results.push(await shiftPartialTicket(engine,width));}
  console.log(JSON.stringify({clock:CLOCK,cases:results.length,results}));
 })().catch(e=>{console.error(e);process.exitCode=1;});
