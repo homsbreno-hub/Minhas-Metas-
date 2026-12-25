@@ -550,7 +550,7 @@ def executar(app, token, sonda, dia):
                 evento = json.loads(corpo).get("event_id")
                 status, corpo = pedir(app, "POST", "/api/action", {"action": "undo", "event_id": evento, "request_key": chave + "-desfazer"}, token)
         return status, perguntas, extra
-    if tipo == "receber_lista":
+    if tipo in ("receber_lista", "receber_linha"):
         estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
         linha = next((r for r in estado.get("ledger", []) if r["id"] == sonda["lancamento"]), {})
         status, _ = pedir(app, "POST", "/api/action", {"entity": "ledger", "action": "receive", "id": sonda["lancamento"],
@@ -743,7 +743,8 @@ def passo_cenario(app, token, banco, passo, ctx, dia):
         return status, evento, perguntas
     if acao == "editar":  # o dono corrige o valor da base depois do encerramento: a conta do trabalho é refeita na hora
         fatos = fatos_sonda(banco)
-        alvos = [i for i in do_trabalho(fatos, ctx, ("pending", "scheduled", "received")) if i in ctx["antes_do_turno"]]
+        situacoes = ("received",) if passo.get("qual") == "recebido" else ("pending", "scheduled", "received")
+        alvos = [i for i in do_trabalho(fatos, ctx, situacoes) if i in ctx["antes_do_turno"]]
         if not alvos:
             return None, None, perguntas
         estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
@@ -1548,6 +1549,12 @@ def plan_write_probes(facts, day):
         ident = pending[0]
         probes.append({'tipo': 'receber_lista', 'relogio': moment, 'lancamento': ident, 'valor': _cents_text(ledger[ident]['valor']),
                        'esperado': {'valor': ledger[ident]['valor'], 'situacao': 'received', 'recebido_em': day}})
+    # "Outro valor" menor numa linha de projeto (decisão 7): parcial dessa linha; o restante continua de projeto (nunca vira freelance).
+    projects = [i for i in open_rows if ledger[i]['tipo'] == 'project' and ledger[i]['valor'] > 2000]
+    if projects:
+        ident = projects[0]
+        probes.append({'tipo': 'receber_linha', 'relogio': moment, 'lancamento': ident, 'valor': _cents_text(ledger[ident]['valor'] - 1000),
+                       'esperado': {'valor': ledger[ident]['valor'] - 1000, 'recebido_em': day}})
     target = (scheduled or pending[1:] or [None])[0]
     if target:
         cents = ledger[target]['valor']
@@ -1648,6 +1655,10 @@ def plan_scenario_probes(facts, closing, day):
             probes.append(dict(common, nome='valor maior na linha', passos=[close, {'acao': 'receber_valor', 'mais': 2000}]))
             # O dono corrige o valor da base depois do encerramento: a conta é refeita na hora.
             probes.append(dict(common, nome='base corrigida', passos=[close, {'acao': 'editar', 'mais': 1000}] + tickets))
+        if before:
+            # Base paga em parte antes do encerramento e o recebido corrigido depois: nada passa do turno.
+            probes.append(dict(common, nome='recebido da base corrigido', passos=[{'acao': 'receber_valor', 'menos': 5000, 'programado': True}, close,
+                                                                                {'acao': 'editar', 'qual': 'recebido', 'mais': 1000}] + tickets))
             if tickets:
                 probes.append(dict(common, nome='trabalho cancelado', passos=[close, {'acao': 'cancelar', 'qual': 'diferenca'},
                                                                                {'acao': 'cancelar', 'qual': 'base'}, tickets[0]]))
@@ -1905,7 +1916,7 @@ def rule_open_shifts(facts, labels, published, candidate, reverted, probes, answ
     return ok, lines
 
 
-WRITE_TYPES = ('lancar', 'desfazer', 'exportar', 'receber_lista', 'receber_chat', 'meta', 'formulario', 'cenario')
+WRITE_TYPES = ('lancar', 'desfazer', 'exportar', 'receber_lista', 'receber_chat', 'receber_linha', 'meta', 'formulario', 'cenario')
 FORM_PROBLEMS = ('encerramento', 'sem_lancamento_do_turno', 'recusado', 'sem_pergunta', 'pergunta_nao_declarada', 'turno_fora_dos_candidatos',
                  'duplicado', 'soma_mudou', 'novo_errado', 'outro_mudou', 'sim_errado', 'restante_errado')
 META_PROBLEMS = ('sem_mes', 'recusada', 'sem_backup', 'backup_invalido', 'backup_depois', 'meta_errada', 'sem_bloqueio', 'aceita_sem_backup',
@@ -2209,6 +2220,24 @@ def meta_problems(probe, answer, reference=None):
     return problems
 
 
+def kind_changes(answer):
+    """Lançamentos que mudaram de tipo de renda numa sonda (também em cada passo de um cenário). Projeto nunca vira freelance, e
+    nenhum tipo muda por uma gravação do painel."""
+    if not answer:
+        return 0
+    pairs = [(answer.get('antes'), answer.get('depois'))] + [(step.get('antes'), step.get(key)) for step in answer.get('passos') or ()
+                                                            for key in ('depois', 'refeito') if step.get(key)]
+    count = 0
+    for before, after in pairs:
+        if not before or not after:
+            continue
+        for ident, row in before['lancamentos'].items():
+            later = after['lancamentos'].get(ident)
+            if later and (later['tipo'] or 'freelance') != (row['tipo'] or 'freelance'):
+                count += 1
+    return count
+
+
 def published_wrong(probe, answer):
     """Conferência própria da publicada (na referência e na reversão). Uma publicada que já tem a decisão 7 (o restante a receber
     do recebimento de outro valor) também está certa."""
@@ -2239,7 +2268,9 @@ def write_problem(probe, answer, approved=None):
     if probe['tipo'] == 'desfazer':
         return any(row['situacao'] != 'cancelled' for row in new)
     row = after.get(probe['lancamento']) or {}
-    if probe['tipo'] == 'receber_chat' and approved is not None and approved.has('turno.conta_unica'):
+    if probe['tipo'] == 'receber_linha' and not (approved is not None and approved.has('turno.conta_unica')):
+        return False  # sem a decisão 7 declarada, vale a comparação com a publicada
+    if probe['tipo'] in ('receber_chat', 'receber_linha') and approved is not None and approved.has('turno.conta_unica'):
         # Decisões 7 e 8 (declaradas): o cartão de uma linha com valor menor é parcial dessa linha: entra o valor enviado, recebido na
         # data informada, e o restante fica nela, com a previsão, o tipo e o dia dela; a soma não muda.
         old = before.get(probe['lancamento']) or {}
@@ -2280,6 +2311,7 @@ def rule_writes(probes, candidate_answers, published_before, published_after, ap
     scenario = {key: 0 for key in SCENARIO_PROBLEMS}
     form = {key: 0 for key in FORM_PROBLEMS}
     meta = {key: 0 for key in META_PROBLEMS}
+    kinds = sum(kind_changes(cand.get(i)) for i, p in enumerate(probes) if p['tipo'] in WRITE_TYPES + ('encerrar',))
     for index, probe in enumerate(probes):
         if probe['tipo'] not in WRITE_TYPES:
             continue
@@ -2306,7 +2338,7 @@ def rule_writes(probes, candidate_answers, published_before, published_after, ap
             wrong += any(found.values())
         else:
             wrong += write_problem(probe, answer, approved)
-        if probe['tipo'] == 'receber_chat' and approved.has('turno.conta_unica') and answer and answer.get('aceito') \
+        if probe['tipo'] in ('receber_chat', 'receber_linha') and approved.has('turno.conta_unica') and answer and answer.get('aceito') \
                 and not write_problem(probe, answer, approved):
             approved.allows('turno.conta_unica')
             declared_skip += 1  # decisão 7: a publicada troca o valor do lançamento; a candidata deixa o restante (conferido acima)
@@ -2335,7 +2367,7 @@ def rule_writes(probes, candidate_answers, published_before, published_after, ap
     forms = [p for p in writes if p['tipo'] == 'formulario']
     not_applicable = sum(1 for i, p in enumerate(probes) if p['tipo'] == 'formulario' and (cand.get(i) or {}).get('aplicavel') is False)
     metas = [p for p in writes if p['tipo'] == 'meta']
-    ok = not wrong and not differs and not reverted_wrong and bool(forms) and len(metas) == 2
+    ok = not wrong and not differs and not reverted_wrong and bool(forms) and len(metas) == 2 and not kinds
     lines = [f'{len(writes)} sondas de gravação (lançar, lançar e desfazer, exportar, receber inteiro pela lista, receber em parte pelo chat, '
              f'meta mensal e formulário depois do turno): {wrong} com resultado da candidata diferente do esperado, {differs} diferentes da publicada'
              + (f', {declared_skip} sem comparação declarada (a publicada não pergunta "É o mesmo trabalho?" no formulário, ou nem encerra o turno)'
@@ -2368,6 +2400,7 @@ def rule_writes(probes, candidate_answers, published_before, published_after, ap
              f'{scenario["sem_desfazer"]} sem Desfazer; {scenario["desfazer_errado"]} com o Desfazer sem voltar ao estado de antes; '
              f'{scenario["refazer_diferente"]} refeitos com outro resultado' if approved.has('turno.conta_unica') else
              ', comparados com a publicada (sem a mudança turno.conta_unica declarada)'),
+             f'tipo de renda: {kinds} lançamento(s) mudando de tipo nas sondas (projeto nunca vira freelance)',
              f'reversão (a publicada sobre uma cópia do banco depois da candidata): {len(reference)} sondas, incluindo encerramentos; '
              f'{reverted_wrong} falharam ou gravaram diferente do que a publicada grava antes da candidata']
     if not forms:

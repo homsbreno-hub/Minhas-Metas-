@@ -291,10 +291,13 @@ class NothingChangesTest(Base):
         if HAS_58:
             _, report, _ = self.run_check(self.current, turno='pago-antes')
             self.assert_only(report)
-            # Âncora estável (3ª revisão, achado 4): só a lista dos lançamentos do dia, que a chamada recebe em qualquer forma.
-            mutated = self.candidate('m03', replace=[('domain.py',
-                "self._same_day_entries(db,summary['source'],day_iso,category='freelance')",
-                "[r for r in self._same_day_entries(db,summary['source'],day_iso,category='freelance') if r['status']!='received']")])
+            # Sem depender do código: depois do encerramento com "Sim" sobre o recebido antes do trabalho, um lançamento novo do mesmo
+            # valor (o encerramento que ignora o recebido e conta o trabalho de novo).
+            mutated = self.candidate('m03', domain=after_write(
+                "_p.get('kind') == 'close' and _k.get('same_job') is True and _antes.get(_k.get('same_job_entry'), (0, ''))[1] == 'received'",
+                "_db.execute(\"INSERT INTO ledger(id,source,label,amount_cents,status,received_on,due_on,shift_id,created_at,request_key) \"\n"
+                "            \"SELECT lower(hex(randomblob(16))),source,label,amount_cents,'pending',NULL,due_on,NULL,created_at,'mutacao-'||lower(hex(randomblob(8))) \"\n"
+                "            \"FROM ledger WHERE id=?\", (_k.get('same_job_entry'),))"))
             approved, report, _ = self.run_check(mutated, turno='pago-antes')
         else:
             approved, report, _ = self.run_check(self.current, turno='pago-antes')
@@ -833,6 +836,43 @@ class DecisionMutationTest(Base):
                                            "and _db.execute('SELECT due_on FROM ledger WHERE id=?', (_p.get('id'),)).fetchone()[0] is None",
          "_db.executemany('UPDATE ledger SET due_on=? WHERE id=?', [(_hoje, i) for i, v in _db.execute(\"SELECT id,amount_cents FROM ledger WHERE status='pending'\").fetchall() if i in _novos or (i in _antes and _antes[i][0] < v)])",
          'hora-pago-parcial', 'gravacao', r'(\d+) com a previsão errada no que volta a receber'),
+        # Decisões 10 e 11 sem refazer a conta: o recebido cancelado não volta a receber (o resto da conta fica como estava).
+        ('d10-recebido-cancelado-nao-volta', "_p.get('kind') == 'acao:cancel' and _antes.get(_p.get('id'), (0, ''))[1] == 'received'",
+         "for _i, _v in _db.execute('SELECT id,amount_cents FROM ledger').fetchall():\n"
+         "    if _i in _novos:\n"
+         "        _db.execute(\"INSERT INTO entry_versions VALUES(?,1,1,'cancelled') ON CONFLICT(entry_id) DO UPDATE SET status_override='cancelled'\", (_i,))\n"
+         "    elif _i in _antes and _antes[_i][0] != _v and _i != _p.get('id'):\n"
+         "        _db.execute('UPDATE ledger SET amount_cents=? WHERE id=?', (_antes[_i][0], _i))\n"
+         "for _i, _o in _db.execute('SELECT entry_id,status_override FROM entry_versions').fetchall():\n"
+         "    if _o == 'cancelled' and _i in _antes and _antes[_i][1] != 'cancelled' and _i != _p.get('id'):\n"
+         "        _db.execute('UPDATE entry_versions SET status_override=NULL WHERE entry_id=?', (_i,))",
+         'hora', 'gravacao', r'(\d+) com a soma do trabalho diferente do total do turno'),
+        # Valor corrigido sem refazer a conta: os outros lançamentos do trabalho ficam como estavam.
+        ('editar-nao-refaz-a-conta', "_p.get('kind') == 'acao:edit'",
+         "for _i, _v in _db.execute('SELECT id,amount_cents FROM ledger').fetchall():\n"
+         "    if _i in _novos:\n"
+         "        _db.execute(\"INSERT INTO entry_versions VALUES(?,1,1,'cancelled') ON CONFLICT(entry_id) DO UPDATE SET status_override='cancelled'\", (_i,))\n"
+         "    elif _i in _antes and _antes[_i][0] != _v and _i != _p.get('id'):\n"
+         "        _db.execute('UPDATE ledger SET amount_cents=? WHERE id=?', (_antes[_i][0], _i))\n"
+         "for _i, _o in _db.execute('SELECT entry_id,status_override FROM entry_versions').fetchall():\n"
+         "    if _o == 'cancelled' and _i in _antes and _antes[_i][1] != 'cancelled' and _i != _p.get('id'):\n"
+         "        _db.execute('UPDATE entry_versions SET status_override=NULL WHERE entry_id=?', (_i,))",
+         'hora-pago-parcial', 'gravacao', r'(\d+) com a soma do trabalho diferente do total do turno'),
+        # Corrigido o recebido de uma base paga em parte, o trabalho passa do turno (1 centavo a mais no a receber).
+        ('corrigir-recebido-passa-do-turno', "_p.get('kind') == 'acao:edit'",
+         "_db.execute(\"UPDATE ledger SET amount_cents=amount_cents+1 WHERE status='pending' AND shift_id IS NOT NULL\")",
+         'hora-lancado-antes', 'gravacao', r'(\d+) com a soma do trabalho diferente do total do turno'),
+        # Turno antigo (ou qualquer turno): o que o dono cancelou sem estar recebido volta pela comanda seguinte.
+        ('cancelado-volta-pela-comanda', "_p.get('kind') == 'tickets' and _p.get('shift_id')",
+         "_db.execute(\"UPDATE ledger SET amount_cents=amount_cents+(SELECT COALESCE(SUM(l.amount_cents),0) FROM ledger l JOIN entry_versions v ON v.entry_id=l.id \"\n"
+         "            \"WHERE v.status_override='cancelled' AND l.received_on IS NULL AND l.source=(SELECT source FROM shifts WHERE id=?)) \"\n"
+         "            \"WHERE id=(SELECT l.id FROM ledger l LEFT JOIN entry_versions v ON v.entry_id=l.id WHERE l.status='pending' AND v.status_override IS NULL \"\n"
+         "            \"AND l.source=(SELECT source FROM shifts WHERE id=?) ORDER BY l.created_at DESC LIMIT 1)\", (_p['shift_id'], _p['shift_id']))",
+         'fixo', 'gravacao', r'(\d+) com a soma do trabalho diferente do total do turno'),
+        # Projeto nunca vira freelance: o restante do parcial de uma linha de projeto gravado como freelance.
+        ('projeto-vira-freelance', "_p.get('kind') == 'acao:receive' and _p.get('amount') is not None",
+         "_db.executemany(\"UPDATE meta SET value='freelance' WHERE key=?\", [('income_category:' + i,) for i in _novos])",
+         'fixo', 'gravacao', r'(\d+) com resultado da candidata diferente do esperado'),
         ('desfazer-ressuscita', "_p.get('kind') == 'acao:undo'",
          "_db.executemany('UPDATE entry_versions SET status_override=NULL WHERE entry_id=?', [(i,) for i, v in _db.execute(\"SELECT entry_id,status_override FROM entry_versions\").fetchall() if i in _antes and _antes[i][1] != 'cancelled' and v == 'cancelled'])",
          'hora', 'gravacao', r'(\d+) com o Desfazer sem voltar ao estado de antes'),
@@ -879,33 +919,6 @@ class DecisionMutationTest(Base):
                     self.assertGreaterEqual(after, before, self.lines(report, rule))
                 else:
                     self.assertGreater(after, before, self.lines(report, rule))
-
-    # Mutações da ponta do #47 que o coordenador pediu, no trecho do código (sem o trecho, o teste reprova: a mutação precisa ser refeita).
-    LITERAL = (
-        # Regra 3 (decisão 10): o recebido cancelado não volta a receber na hora.
-        ('d10-sem-refazer-a-conta-no-cancelamento', 'operations.py',
-         "            settled=self._resettle(db,[row['id']],key,due=row['due_on'])\n            if settled and settled['changed']>0:",
-         "            settled=None\n            if settled and settled['changed']>0:", 'hora'),
-        # Regra 4: o valor corrigido de um lançamento de turno encerrado não refaz a conta.
-        ('editar-sem-refazer-a-conta', 'operations.py', "note=self._account_note(self._resettle(db,[row['id']],key))", "note=''", 'hora-pago-parcial'),
-        # Regra 5: turno encerrado pela 3.5.0 sem o marco do encerramento (ended_at).
-        ('turno-antigo-sem-marco', 'operations.py',
-         'legacy=db.execute("SELECT ended_at FROM shifts WHERE id=? AND status=\'closed\'",(shift_id,)).fetchone()', 'legacy=None', 'fixo'),
-    )
-
-    def test_coordinator_rules_without_the_account_fail(self):
-        source = self.source()
-        for name, file, old, new, turno in self.LITERAL:
-            with self.subTest(mutacao=name):
-                text = (Path(source) / file).read_text()
-                self.assertEqual(text.count(old), 1, f'{name}: o trecho mudou na ponta; refaça a mutação')
-                folder = self.tmp / ('candidata-' + name)
-                if not folder.exists():
-                    copy_code(source, folder)
-                    (folder / file).write_text(text.replace(old, new))
-                approved, report, _ = self.run_check(folder, turno=turno, mudancas=[CHANGES_36])
-                self.assertFalse(approved)
-                self.assertRegex(self.lines(report, 'gravacao'), r'[1-9]\d* com a soma do trabalho diferente do total do turno')
 
     def test_goal_backup_made_after_the_goal_fails(self):
         # 4ª revisão: o backup "antes da meta" refeito depois de gravá-la (já com a meta nova) aprovava.
