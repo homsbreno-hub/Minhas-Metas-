@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 from calculations import month_overlaps, undated_month
 from domain import Store
+from same_job_answer import answer
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((ROOT / 'config.example.json').read_text())
@@ -87,14 +88,15 @@ class RecordsByMonthTest(unittest.TestCase):
         self.apply(kind='pending', income_category='project', source='Projeto Exemplo', label='Entrega B', amounts=['400'], date='2026-12-20')
         self.apply(kind='payment', income_category='salary', source='Empresa Exemplo', label='Salário F', amounts=['3000'], date='2026-12-05')
         # C: Bar, 90,00, cancelado; E: o evento A lançado de novo (duplicado) e cancelado. Cancelados ficam fora dos totais.
+        # Com a pergunta "É o mesmo trabalho?" (#58), E é lançado com "Não", que grava o lançamento separado do cenário.
         self.cancel(self.apply(kind='payment', income_category='freelance', workplace_id=bar, source='Bar Exemplo', label='Turno C', amounts=['90'],
                                date='2026-12-07', work_date='2026-12-07'), 'cancela-c')
         self.cancel(self.apply(kind='payment', income_category='freelance', workplace_id=buffet, source='Buffet Exemplo', label='Evento A',
-                               amounts=['250'], date='2026-12-05', work_date='2026-12-05'), 'cancela-e')
+                               amounts=['250'], date='2026-12-05', work_date='2026-12-05', same_job=False), 'cancela-e')
 
-    def apply(self, **payload):
+    def apply(self, same_job=None, **payload):
         key = self.store.proposal(payload)
-        self.store.apply(key)
+        answer(self.store, key, same_job=same_job)
         with self.store.connection() as db:
             return db.execute('SELECT entity_id FROM action_events WHERE request_key=?', (key,)).fetchone()['entity_id']
 
