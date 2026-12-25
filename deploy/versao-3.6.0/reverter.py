@@ -10,6 +10,10 @@ Serve também para desfazer uma instalação interrompida (código misturado ou 
 
 A 3.6.0 não migra o banco, então não há passo de banco: depois deste script, basta o Reload. O script só lê o esquema,
 sem alterar nada, para confirmar que ele continua igual ao de antes da instalação.
+
+Turnos encerrados pela 3.6.0 com a conta do trabalho (issue #58: lançamento de antes + diferença, restante, comandas depois) são
+listados, só por leitura: depois de reverter, não inclua nem cancele comanda neles. A 3.5.0 grava o total do turno no lançamento
+com o vínculo, que na 3.6.0 pode ser só a diferença, e o trabalho contaria duas vezes o que foi lançado antes.
 """
 import argparse
 import json
@@ -24,6 +28,21 @@ from instalar import INSTALL_MARKER, AppBusy, app_lock, atomic_write  # noqa: E4
 
 class RevertError(RuntimeError):
     """Motivo da parada. A reversão confere tudo antes de trocar o primeiro arquivo."""
+
+
+def shifts_with_job_account(database):
+    """Turnos encerrados pela 3.6.0 com a conta do trabalho (meta ``shift_account:``), só por leitura: dia e cliente, sem valores."""
+    import sqlite3
+    try:
+        db = sqlite3.connect(f'file:{database}?mode=ro', uri=True)
+        try:
+            rows = db.execute("SELECT s.id, substr(s.started_at, 1, 10), s.source FROM meta m JOIN shifts s ON s.id = substr(m.key, 15) "
+                              "WHERE m.key LIKE 'shift_account:%' AND s.status = 'closed' ORDER BY s.started_at").fetchall()
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return None
+    return [{'turno': ident, 'dia': day, 'cliente': source} for ident, day, source in rows]
 
 
 def revert(backup, root=None, force=False, out=print):
@@ -95,7 +114,8 @@ def revert_unlocked(backup, root=None, force=False, out=print):
     except Exception:  # leitura só informativa: a reversão do código já terminou
         same_schema = None
     accepted = sorted(record.get('divergencias_aceitas') or [])
-    result = {'status': 'codigo_anterior_restaurado', 'restaurados': len(restore), 'removidos': removed,
+    with_account = shifts_with_job_account(root / 'data' / 'metas.sqlite3')
+    result = {'status': 'codigo_anterior_restaurado', 'restaurados': len(restore), 'removidos': removed, 'turnos_com_conta_do_trabalho': with_account,
               'alterados_depois_da_instalacao': changed, 'banco': 'não foi alterado', 'esquema_igual_ao_de_antes': same_schema,
               'codigo_restaurado': f'o da {PREVIOUS}' if not accepted else 'o de antes da instalação, com divergências: ' + ', '.join(accepted)}
     out(json.dumps(result, ensure_ascii=False))
@@ -110,6 +130,11 @@ def revert_unlocked(backup, root=None, force=False, out=print):
     for name in NEW_FILES:
         if (root / name).exists():
             out(f'ATENÇÃO: {name} continua na pasta.')
+    if with_account:
+        out(f'ATENÇÃO: {len(with_account)} turno(s) encerrado(s) pela {VERSION} com a conta do trabalho: '
+            + ', '.join(f"{item['dia'][8:10]}/{item['dia'][5:7]} ({item['cliente']})" for item in with_account)
+            + f'. Com a {PREVIOUS}, não inclua nem cancele comanda nesses turnos: ela grava o total do turno no lançamento com o vínculo, '
+            'que pode ser só a diferença, e o trabalho contaria duas vezes o que foi lançado antes.')
     return result
 
 

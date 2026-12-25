@@ -49,6 +49,36 @@ def money(value):
         raise ValueError("Não consegui identificar esse valor.") from None
 
 
+SITUATION = {'received': 'recebido', 'pending': 'a receber', 'scheduled': 'programado'}
+
+
+class SameJobQuestion(ValueError):
+    """Pergunta do dono (issue #58): já existe lançamento do mesmo cliente para o mesmo dia de trabalho.
+
+    A pergunta traz todos os lançamentos do dia (``candidates``), cada um com o que "Sim" faz com ele (``effect``), e a prova da
+    pergunta (``token``), que amarra a resposta ao pedido e ao estado desses lançamentos. A tela reenvia o mesmo pedido com
+    ``same_job`` true e ``same_job_entry`` (o lançamento escolhido) ou false (nenhum: trabalho novo), sempre com o ``same_job_token``.
+    Resposta sem a prova, ou dada sobre lançamentos que mudaram depois da pergunta (outro aparelho), refaz a pergunta (``stale``).
+    """
+
+    def __init__(self, candidates, source, work_on, token, stale=False, effect=None):
+        rows = []
+        for entry in candidates:
+            # Um trabalho com restante (recebimento parcial, diferença das horas) aparece uma vez, com o total e a situação de cada parte.
+            rows.append({'entry_id': entry['id'], 'amount_cents': entry.get('_family_total', entry['amount_cents']), 'source': entry['source'], 'label': entry['label'],
+                         'status': entry['status'], 'due_on': entry['due_on'], 'received_on': entry['received_on'],
+                         'situation': entry.get('_situation') or SITUATION.get(entry['status'], entry['status']), 'effect': effect(entry) if effect else ''})
+        first = rows[0]
+        # Campos do primeiro lançamento no topo: compatibilidade com quem lê a pergunta de um lançamento só.
+        self.question = {**first, 'work_on': work_on, 'candidates': rows, 'token': token, 'stale': stale}
+        day = f"{work_on[8:10]}/{work_on[5:7]}"
+        ask = (f"Já existe {brl(first['amount_cents'])} da {first['source']} para {day}. É o mesmo trabalho?" if len(rows) == 1 else
+               f"Já existem {len(rows)} lançamentos da {first['source']} para {day}. Algum deles é o mesmo trabalho?")
+        if stale:
+            ask = "Os lançamentos desse dia mudaram depois da pergunta (outra ação ou outro aparelho), e nada foi gravado. Confira de novo: " + ask
+        super().__init__(ask)
+
+
 def brl(cents):
     return "R$ " + f"{cents / 100:,.2f}".replace(",", "_").replace(".", ",").replace("_", ".")
 
@@ -68,7 +98,7 @@ def local_time(day, time):
         raise ValueError("Informe um horário válido, como 18:10.") from None
 
 
-from operations import Operations, place_key
+from operations import ActionValidationError, Operations, place_key
 from monthly_goals import MonthlyGoals, monthly_state
 from general_goals import GeneralGoals, GeneralGoalError, general_state, goal_list, current_goal
 
@@ -197,6 +227,18 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             notes = {r['entry_id']:r['notes'] for r in db.execute('SELECT * FROM entry_notes')} if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entry_notes'").fetchone() else {}
             # awaiting_shift: concluída só pelo pagamento antecipado; a tela continua oferecendo o turno desse trabalho.
             schedule = [{**json.loads(r["payload"]),"id":r["id"],"revision":r["revision"],"awaiting_shift":self._paid_before_work(db,r["id"],json.loads(r["payload"]))} for r in db.execute("SELECT * FROM agenda").fetchall()]
+            # pay_mode (issue #45): a forma com que o trabalho foi lançado. A tela decide turno e "Aguardando recebimento" por ela, não pelo cadastro atual.
+            for job in schedule:
+                job["pay_mode"] = self._job_pay_mode(db, job)
+                if job["awaiting_shift"] and job.get("entry_id"):
+                    # Pago em parte antes do trabalho: o que ainda falta do mesmo trabalho (restante do parcial), para a agenda não dizer
+                    # "Recebido antes do trabalho" com valor ainda a receber.
+                    rest = [self._effective_entry(db, r) for r in db.execute("SELECT * FROM ledger WHERE id IN (%s)" % ",".join("?" * len(f)), tuple(f)).fetchall()] \
+                        if (f := self._family(db, [job["entry_id"]]) - {job["entry_id"]}) else []
+                    rest = [r for r in rest if r["status"] in ("pending", "scheduled")]
+                    if rest:
+                        job["rest_cents"] = sum(r["amount_cents"] for r in rest)
+                        job["rest_due_on"] = min((r["due_on"] for r in rest if r["due_on"]), default=None)
             proposal_versions={r['proposal_id']:r['revision'] for r in db.execute('SELECT * FROM proposal_versions')}
             pending_proposals = [{**json.loads(r["payload"]),"id":r["id"],"status":r["status"],"revision":proposal_versions.get(r['id'],0)} for r in db.execute("SELECT * FROM proposals WHERE status='pending'")]
             seed_rows = {f"seed:{i}": row for i, row in enumerate(self.config["seed"])}
@@ -214,6 +256,27 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 row['notes'] = notes.get(row['id'],'')
                 row["status"] = version.get("status_override") or row["status"]
                 row["received_date_exact"] = bool(version["exact_date"]) if version.get("exact_date") is not None else not (seed.get("status") == "received")
+            # Trabalho de cada lançamento (``job``): os ligados pelo restante (partial_of) e pela conta de um turno (shift_id, shift_extra,
+            # shift_base) são um trabalho só. O chat conta trabalhos (não lançamentos) e mostra o total do trabalho.
+            parent = {row["id"]: row["id"] for row in ledger}
+            def root(ident):
+                while parent.get(ident, ident) != ident:
+                    parent[ident] = parent.get(parent[ident], parent[ident]); ident = parent[ident]
+                return ident
+            def join(a_id, b_id):
+                if a_id in parent and b_id in parent: parent[root(a_id)] = root(b_id)
+            by_shift = {}
+            for row in ledger:
+                if row.get("shift_id"): by_shift.setdefault(row["shift_id"], []).append(row["id"])
+            for r in db.execute("SELECT key,value FROM meta WHERE key LIKE 'partial_of:%' OR key LIKE 'shift_extra:%' OR key LIKE 'shift_base:%'"):
+                kind, ident = r["key"].split(":", 1)
+                if kind == "partial_of": join(ident, r["value"])
+                elif kind == "shift_extra": by_shift.setdefault(r["value"], []).append(ident)
+                else: by_shift.setdefault(ident, []).append(r["value"])
+            for members in by_shift.values():
+                for other in members[1:]: join(other, members[0])
+            for row in ledger:
+                row["job"] = root(row["id"])
             # Agenda que ainda espera o trabalho mostra o valor e a previsão do lançamento agendado dela: editados ou
             # remarcados pela lista, são esses que valem, e é deles que a edição da agenda parte.
             booked = {row["id"]: row for row in ledger if row["status"] == "scheduled"}
@@ -241,6 +304,9 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             # Base ainda não migrada (só a leitura pública abre assim): todo local é freelance, como sempre foi.
             workplaces = [{**dict(r), "category": clients.place_category(r)} for r in db.execute("SELECT * FROM workplaces ORDER BY name")]
             if active:
+                # Trabalho da agenda ligado ao turno aberto: a tela usa a previsão do lançamento dele ao encerrar.
+                link = db.execute("SELECT agenda_id FROM shift_agenda WHERE shift_id=?", (opened["id"],)).fetchone()
+                active["agenda_id"] = link["agenda_id"] if link else None
                 # Tipo do contador aberto: projeto por hora ou freelance (local apagado conta como freelance, como sempre).
                 active["category"] = next((p["category"] for p in workplaces if p["id"] == active["workplace_id"]), "freelance")
             monthly_goals = {**self.config["monthly_goals"], **{r["key"].split(":",1)[1]:int(r["value"]) for r in db.execute("SELECT key,value FROM meta WHERE key LIKE 'monthly_goal:%'")}}
@@ -517,7 +583,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
         if key is not None and (not isinstance(key,str) or not 1<=len(key)<=100):
             raise ValueError('Identificador da ação inválido.')
         ident = hashlib.sha256(('manual:'+key).encode()).hexdigest() if key else uuid.uuid4().hex
-        payload={k:v for k,v in payload.items() if k not in ('id','status','revision','request_key')}
+        # A resposta de "É o mesmo trabalho?" (issue #58) só vale na confirmação, com a prova da pergunta: nunca gravada na proposta.
+        payload={k:v for k,v in payload.items() if k not in ('id','status','revision','request_key','same_job','same_job_entry','same_job_token')}
         if payload['kind']=='cancel_entry':
             # Cartão de cancelamento: só identifica o lançamento. Sem valores nem datas editáveis.
             payload={k:payload.get(k) for k in ('kind','entry_id','entry_revision','source','amount_cents','entry_date')}
@@ -532,6 +599,12 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             # Horas trabalhadas (cliente por hora): conferidas aqui; o valor é calculado na confirmação.
             if payload['kind'] not in ('payment', 'pending', 'scheduled'): raise ValueError('Horas só valem em um lançamento de freelance ou projeto.')
             hours_minutes(payload['hours'])
+        if 'workplace_change' in payload:
+            # Troca da forma de pagamento de um cliente cadastrado, gravada na confirmação junto com o lançamento (issue #45).
+            if payload['kind'] not in ('payment','pending','scheduled'): raise ValueError('A forma de pagamento só muda junto com um lançamento de freelance ou projeto.')
+            change=self._workplace_change(payload['workplace_change'])
+            if change['id']!=payload.get('workplace_id'): raise ValueError('Confira o cliente do lançamento antes de mudar a forma de pagamento.')
+            payload={**payload,'workplace_change':change}
         if 'new_workplace' in payload:
             # Cliente novo de freelance ou projeto: só é cadastrado junto com o lançamento, na confirmação.
             place=payload['new_workplace']
@@ -561,21 +634,38 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             db.execute("INSERT INTO proposals(id,payload,created_at) VALUES(?,?,?)", (ident, json.dumps(payload), datetime.now(TZ).isoformat()))
         return ident
 
-    def apply(self, proposal_id, edited_amounts=None, expected_revision=None):
+    def apply(self, proposal_id, edited_amounts=None, expected_revision=None, same_job=None, same_job_entry=None, same_job_token=None):
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             p = db.execute("SELECT * FROM proposals WHERE id=?", (proposal_id,)).fetchone()
             if not p:
                 raise ValueError("Lançamento não encontrado.")
             if p["status"] == "applied":
+                answered = db.execute("SELECT value FROM meta WHERE key=?", ("same_job_answer:" + proposal_id,)).fetchone()
+                if answered and same_job is not None:
+                    # Duas abas responderam a mesma pergunta: a segunda fica sabendo qual resposta valeu e o que foi gravado.
+                    first = json.loads(answered["value"])
+                    said = "é o mesmo trabalho" if first["same_job"] else "é outro trabalho"
+                    differs = first["same_job"] != same_job or (same_job and first.get("entry") != same_job_entry)
+                    return ((f"Esta pergunta já foi respondida em outra aba ou aparelho (“{said}”), e é essa resposta que vale. " if differs else
+                             f"Esta pergunta já foi respondida em outra aba ou aparelho, com a mesma resposta (“{said}”). ") +
+                            f"O que foi gravado: {first.get('result') or 'o lançamento'} Nenhum valor foi duplicado.")
                 return "Esse lançamento já foi registrado. Nenhum valor foi duplicado."
             if p["status"] != "pending":
                 raise ValueError("Esse lançamento foi descartado.")
             revision=db.execute('SELECT revision FROM proposal_versions WHERE proposal_id=?',(proposal_id,)).fetchone()
             revision=revision['revision'] if revision else 0
             if expected_revision is not None and expected_revision!=revision: raise ValueError('Esta proposta foi revisada em outra ação. Atualize e confira antes de confirmar.')
-            a = json.loads(p["payload"])
+            a = {k: v for k, v in json.loads(p["payload"]).items() if k not in ("same_job", "same_job_entry", "same_job_token")}
             kind = a["kind"]
+            if same_job is not None:
+                # Resposta da pergunta "É o mesmo trabalho?" (issue #58), dada na confirmação com a prova da pergunta (ver Operations._same_job).
+                if not isinstance(same_job, bool): raise ValueError("Responda se é o mesmo trabalho.")
+                a = {**a, "same_job": same_job, "same_job_entry": same_job_entry, "same_job_token": same_job_token}
+            if a.get("workplace_change"):
+                # Mesma transação do lançamento: recusado o lançamento, a forma do cliente fica como estava.
+                if a["workplace_change"].get("id") != a.get("workplace_id"): raise ValueError("Confira o cliente do lançamento antes de mudar a forma de pagamento.")
+                self._change_workplace(db, a["workplace_change"], "proposal:" + proposal_id)
             opened = db.execute("SELECT * FROM shifts WHERE status='open'").fetchone()
             now = datetime.now(TZ).isoformat()
             day = today() if kind in ("tickets", "ticket_delete") else iso_day(a.get("date") or today())
@@ -589,9 +679,11 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 project = clients.place_category(place) == "project"
                 if project and place["mode"] == "fixed": raise ValueError("Projeto de valor fixo é lançado por entrega, sem contador.")
                 if project and a.get("agenda_id"): raise ValueError("A agenda é só de freelance. Inicie o contador do projeto sem agenda.")
-                rate = place["amount_cents"] if place["mode"] == "hourly" else 0
-                fixed = money(a.get("fixed_amount")) if place["mode"] == "fixed" and a.get("fixed_amount") else place["amount_cents"] if place["mode"] == "fixed" else 0
-                if place["mode"] == "fixed" and fixed <= 0: raise ValueError("Informe o valor combinado para esse turno.")
+                # Turno e contador só para trabalho por hora (regra do dono, issue #45): o de valor fixo aguarda o recebimento, pela agenda,
+                # pelo botão geral ou pelo chat. Um turno de valor fixo aberto por uma versão anterior continua podendo ser encerrado.
+                if place["mode"] == "fixed": raise ValueError(f"{place['name']} é de valor fixo: trabalho de valor fixo não tem turno e fica aguardando o recebimento. "
+                                                              "Para lançar o valor, use “Fazer um registro”. Nada foi iniciado.")
+                rate, fixed = place["amount_cents"], 0
                 expected = local_time(day, a["expected_end"]) if a.get("expected_end") else None
                 if expected and expected <= started: expected += timedelta(days=1)
                 if started > datetime.now(TZ) + timedelta(minutes=5):
@@ -602,8 +694,22 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                     job=db.execute('SELECT payload FROM agenda WHERE id=?',(a['agenda_id'],)).fetchone()
                     job=json.loads(job['payload']) if job else None
                     # Agenda já paga antes do trabalho consta como concluída, mas ainda espera este turno.
-                    if not job or not (job['state']=='confirmed' or self._paid_before_work(db,a['agenda_id'],job)) or job.get('workplace_id')!=place['id'] or job['date']!=day: raise ValueError('Confira o local e a data do trabalho agendado.')
+                    # Regra única da forma do trabalho (issue #45): lançado com valor fixo, ele aguarda o recebimento, em qualquer dia.
+                    if job and self._job_pay_mode(db, job) == 'fixed': raise ValueError("Este trabalho foi lançado com valor fixo e aguarda o recebimento, sem turno. Nada foi iniciado.")
+                    if job and job['state']=='worked' and not self._paid_before_work(db,a['agenda_id'],job):
+                        done=db.execute('SELECT * FROM ledger WHERE id=?',(job.get('entry_id'),)).fetchone() if job.get('entry_id') else None
+                        done=self._effective_entry(db,done) if done else None
+                        if done and done['status']!='cancelled':
+                            raise ValueError(f"Este trabalho já está registrado ({brl(done['amount_cents'])}, {dict(received='recebido',pending='a receber',scheduled='programado').get(done['status'],done['status'])}). "
+                                             "Para registrar o horário, inicie o turno pelo botão geral, sem o trabalho da agenda: ao encerrar, o painel pergunta se é o mesmo trabalho. Nada foi iniciado.")
+                    if not job or not (job['state']=='confirmed' or self._paid_before_work(db,a['agenda_id'],job)) or job.get('workplace_id')!=place['id'] or job['date']!=day:
+                        raise ValueError(f"Confira o local e a data do trabalho agendado: este trabalho é de {job.get('place') if job else 'outro local'} em {(job or {}).get('date','')[8:10]}/{(job or {}).get('date','')[5:7]}. Nada foi iniciado." if job and job['state'] in ('confirmed','worked') else 'Este trabalho da agenda não espera mais um turno. Atualize a página. Nada foi iniciado.')
                     db.execute('INSERT INTO shift_agenda VALUES(?,?)',(shift_id,a['agenda_id']))
+                # Lançamentos do cliente e dia que já existiam no início (e o da agenda escolhida): um feito durante o turno é conhecido
+                # no encerramento, que pergunta se é o mesmo trabalho e não deixa as horas e a comissão se perderem (issue #58).
+                known = [ident for r in self._same_day_entries(db, place['name'], started.date().isoformat()) for ident in r.get('_family', [r['id']])]
+                if a.get('agenda_id') and job and job.get('entry_id') and job['entry_id'] not in known: known.append(job['entry_id'])
+                db.execute('INSERT INTO meta VALUES(?,?)', ('shift_entries:' + shift_id, json.dumps(known)))
                 result = (f"Contador do projeto {place['name']} iniciado às {started:%H:%M}. As horas só entram nas metas como a receber ao encerrar." if project else
                           f"Turno na {place['name']} iniciado às {started:%H:%M}. A estimativa já começou; o total só entra nas metas como a receber ao encerrar o turno.")
             elif kind == "tickets":
@@ -629,6 +735,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 if not isinstance(amounts, list) or not 1 <= len(amounts) <= 100:
                     raise ValueError("Informe entre 1 e 100 comandas.")
                 cents = [money(v) for v in amounts]
+                before_commission = self.shift_summary(db, target)["commission_cents"]
+                added = []
                 times = a.get("ticket_times") or []
                 if times and len(times) != len(cents): raise ValueError("Informe um horário para cada comanda.")
                 refs = a.get("ticket_refs") or []
@@ -645,14 +753,13 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                         when = start_dt.replace(hour=int(clock[1]), minute=int(clock[2]), second=0, microsecond=0)
                         if when < start_dt: when += timedelta(days=1)
                         created_at = when.isoformat()
-                    db.execute("INSERT INTO tickets VALUES(?,?,?,?,?,?)", (uuid.uuid4().hex, target["id"], value, ref, json.dumps(a.get("photo_ids", [])), created_at))
+                    added.append(uuid.uuid4().hex)
+                    db.execute("INSERT INTO tickets VALUES(?,?,?,?,?,?)", (added[-1], target["id"], value, ref, json.dumps(a.get("photo_ids", [])), created_at))
                 summary = self.shift_summary(db, target)
-                if target["status"] == "closed":
-                    entry = db.execute("SELECT * FROM ledger WHERE shift_id=?", (target["id"],)).fetchone()
-                    if entry is None: raise ValueError("Esse turno não tem lançamento para atualizar.")
-                    if self._effective_entry(db, entry)["status"] == "received": raise ValueError("Esse turno já foi recebido. Edite o recebimento antes de alterar as comandas.")
-                    self._ledger_change(db, entry, {"amount_cents": summary["total_cents"]}, "tickets:" + proposal_id)
+                before_total = summary["total_cents"] - (summary["commission_cents"] - before_commission)
                 result = f"Registrei {len(cents)} comanda(s). Comissão acumulada: {brl(summary['commission_cents'])}. Total estimado do turno: {brl(summary['total_cents'])}. Ainda não é dinheiro recebido."
+                if target["status"] == "closed":
+                    result = self._ticket_account(db, target, summary, proposal_id, {"added": added}, before_total)
             elif kind == "ticket_delete":
                 ticket = db.execute("SELECT * FROM tickets WHERE id=?", (a.get("ticket_id"),)).fetchone()
                 if not ticket: raise ValueError("Não encontrei essa comanda. Atualize a tela e tente de novo.")
@@ -661,14 +768,12 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                     raise ValueError('Este turno usa um total consolidado. Revise o fechamento antes de cancelar uma comanda; nenhum valor foi alterado.')
                 if db.execute('SELECT 1 FROM ticket_cancellations WHERE ticket_id=?',(ticket['id'],)).fetchone():
                     raise ValueError('Esta comanda já foi cancelada. Atualize a tela.')
+                before_total = self.shift_summary(db, target)["total_cents"]
                 db.execute('INSERT INTO ticket_cancellations VALUES(?,?,?)',(ticket['id'],now,proposal_id))
                 summary = self.shift_summary(db, target)
-                if target["status"] == "closed":
-                    entry = db.execute("SELECT * FROM ledger WHERE shift_id=?", (target["id"],)).fetchone()
-                    if entry is not None:
-                        if self._effective_entry(db, entry)["status"] == "received": raise ValueError("Esse turno já foi recebido. Edite o recebimento antes de excluir comandas.")
-                        self._ledger_change(db, entry, {"amount_cents": summary["total_cents"]}, "ticket-del:" + proposal_id)
                 result = f"Comanda cancelada; original preservado no histórico. Comissão: {brl(summary['commission_cents'])}. Total do turno: {brl(summary['total_cents'])}."
+                if target["status"] == "closed":
+                    result = self._ticket_account(db, target, summary, proposal_id, {"cancelled": ticket["id"]}, before_total)
             elif kind == "close":
                 if not opened:
                     raise ValueError("Não existe um turno aberto para encerrar.")
@@ -695,82 +800,76 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                     registered=db.execute('SELECT COALESCE(SUM(total_cents),0) FROM tickets WHERE shift_id=? AND id NOT IN (SELECT ticket_id FROM ticket_cancellations)',(opened['id'],)).fetchone()[0]
                     if closed_total!=registered:
                         db.execute('INSERT INTO shift_settlements VALUES(?,?,?,?)',(opened['id'],closed_total,now,proposal_id))
+                agenda_before = {r["id"]: (r["payload"], r["revision"]) for r in db.execute("SELECT id,payload,revision FROM agenda").fetchall()}
                 db.execute("UPDATE shifts SET ended_at=?,status='closed' WHERE id=?", (ended.isoformat(), opened["id"]))
                 closed = db.execute("SELECT * FROM shifts WHERE id=?", (opened["id"],)).fetchone()
                 summary = self.shift_summary(db, closed)
                 place = db.execute("SELECT * FROM workplaces WHERE id=?", (opened["workplace_id"],)).fetchone()
                 # Condições da época: as do turno, mesmo que a forma de pagamento do cliente tenha mudado depois do início.
                 terms = {"id": place["id"], "mode": "fixed" if fixed_shift else "hourly", "amount_cents": closed["fixed_cents"] if fixed_shift else closed["rate_cents"]} if place else None
+                day_iso = started.date().isoformat()
+                question = self._close_effect(db, opened, summary, fixed_shift)
                 if place and clients.place_category(place) == "project":
                     # Projeto por hora: as horas viram um lançamento de projeto (fora da meta mensal de freelance). A agenda é só de freelance.
-                    # O mesmo trabalho lançado antes (agendado ou a receber, mesmo cliente e dia) é reaproveitado, como no freelance.
-                    existing = self._shift_twin(db, summary, started.date().isoformat(), 'project')
-                    due = iso_day(a.get('payment_date') or (existing['due_on'] if existing else None) or ended.date().isoformat())
+                    # Issue #58: lançamento do mesmo cliente e dia só é reaproveitado com a resposta "é o mesmo trabalho" (vínculo e tempo).
+                    found = self._close_candidates(db, summary['source'], day_iso, ended, 'project')
+                    existing = self._same_job(db, a, found, summary['source'], self._close_day(found, day_iso, ended),
+                                              'proposal:' + proposal_id, question)
+                    due = iso_day(a.get('payment_date') or ended.date().isoformat())
                     label = f"Horas de {started:%d/%m} — {summary['minutes']//60}h{summary['minutes']%60:02}"
+                    rest_id = None
                     if existing:
-                        entry_id = existing['id']
-                        self._ledger_change(db, existing, {'amount_cents': summary['total_cents'], 'status': 'pending', 'due_on': due, 'shift_id': opened['id'], 'label': label}, 'close:' + proposal_id)
-                        if terms: clients.update_terms(db, entry_id, terms, summary["minutes"] or None)
+                        entry_id, rest_id, result = self._join_shift(db, existing, opened, summary, terms, 'project', due, label, fixed_shift, now, proposal_id)
                     else:
                         entry_id = uuid.uuid4().hex
                         db.execute("INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)", (entry_id, summary["source"], label, summary["total_cents"], "pending", None, due, opened["id"], now, proposal_id))
                         db.execute('INSERT INTO meta VALUES(?,?)', ('income_category:' + entry_id, 'project'))
                         clients.record_terms(db, entry_id, terms, summary["minutes"] or None)
-                    result = f"Contador encerrado: {summary['minutes']//60}h{summary['minutes']%60:02} × {brl(closed['rate_cents'])}/h = {brl(summary['total_cents'])} a receber do projeto."
-                    if existing: result += " O lançamento que já existia para este trabalho foi atualizado; nenhum outro foi criado."
-                    result += " Quando o pagamento entrar, marque como recebido."
+                        self._open_account(db, opened["id"])  # a conta do trabalho do contador começa aqui (ver Operations._account)
+                        result = f"Contador encerrado: {summary['minutes']//60}h{summary['minutes']%60:02} × {brl(closed['rate_cents'])}/h = {brl(summary['total_cents'])} a receber do projeto. Quando o pagamento entrar, marque como recebido."
                 else:
                     link=db.execute('SELECT agenda_id FROM shift_agenda WHERE shift_id=?',(opened['id'],)).fetchone()
                     agenda_id=link['agenda_id'] if link else None
-                    jobs=[(job['id'],json.loads(job['payload'])) for job in db.execute('SELECT * FROM agenda').fetchall()]
-                    jobs=[(ident,payload) for ident,payload in jobs if place_key(payload.get('place'))==place_key(summary['source']) and payload.get('date')==started.date().isoformat() and (not agenda_id or ident==agenda_id)]
-                    # Primeiro a agenda que ainda espera o trabalho; sem ela, a que foi paga antes de o trabalho ser
-                    # registrado: o lançamento recebido é reaproveitado em vez de nascer outro a receber.
-                    # Em bases antigas, mais de uma agenda pode apontar para o mesmo lançamento: conta como um destino só.
-                    destinations=lambda found: list({payload.get('entry_id') or ('agenda',ident):payload for ident,payload in found}.values())
-                    matches=destinations([job for job in jobs if job[1].get('state')=='confirmed'])
-                    if not matches:
-                        matches=destinations([job for job in jobs if self._paid_before_work(db,*job)])
-                        if len(matches)>1:
-                            # Mais de um trabalho pago antes no mesmo local e dia: vale o de valor igual ao fechamento.
-                            # Valores iguais são equivalentes; o primeiro da agenda recebe este turno e o outro fica para o próximo.
-                            paid=[(payload,db.execute('SELECT amount_cents FROM ledger WHERE id=?',(payload['entry_id'],)).fetchone()['amount_cents']) for payload in matches]
-                            matches=[payload for payload,cents in paid if cents==summary['total_cents']][:1]
-                            if not matches:
-                                way_out='Corrija o valor combinado do turno ao encerrar ou edite o recebimento correspondente.' if fixed_shift else 'Edite o recebimento correspondente antes de encerrar.'
-                                raise ValueError(f"Há mais de um trabalho já pago neste local e dia ({' e '.join(brl(cents) for payload,cents in paid)}) e nenhum tem o valor deste fechamento ({brl(summary['total_cents'])}). {way_out}")
-                    existing=None;prepaid=False;twin=False
-                    if len(matches)==1 and matches[0].get('entry_id'):
-                        row=db.execute('SELECT * FROM ledger WHERE id=?',(matches[0]['entry_id'],)).fetchone()
-                        if row and self._effective_entry(db,row)['status']!='cancelled': existing=row
-                    if not existing:
-                        # Sem lançamento pela agenda: o mesmo trabalho pode ter sido lançado antes pelo chat ou pelo formulário
-                        # (agendado ou a receber). Ele é reaproveitado, como o da agenda, para não contar duas vezes.
-                        existing=self._shift_twin(db,summary,started.date().isoformat(),'freelance')
-                        twin=bool(existing)
-                    due=iso_day(a.get('payment_date') or (existing['due_on'] if existing else None) or ended.date().isoformat())
+                    # O turno começado pelo trabalho da agenda já disse qual é o trabalho: o lançamento que a agenda tinha QUANDO o turno
+                    # começou é o mesmo trabalho. Um lançamento feito durante o turno (pagamento pelo chat ou pelo formulário) e qualquer
+                    # outro do mesmo cliente e dia (recebido, a receber ou programado, com ou sem agenda) precisam da resposta
+                    # "é o mesmo trabalho?" (decisão do dono, issue #58).
+                    job=db.execute('SELECT payload FROM agenda WHERE id=?',(agenda_id,)).fetchone() if agenda_id else None
+                    job=json.loads(job['payload']) if job else {}
+                    own=db.execute('SELECT * FROM ledger WHERE id=?',(job['entry_id'],)).fetchone() if job.get('entry_id') else None
+                    own=self._effective_entry(db,own) if own else None
+                    if own and (own['status']=='cancelled' or not self._entry_before_shift(db, own, opened)): own=None
+                    # Só presume o lançamento da agenda quando o cliente e o dia batem com o turno; fora disso, a pergunta decide.
+                    if own and (place_key(own['source']) != place_key(summary['source']) or (own.get('_work_on') or job.get('date')) not in (day_iso, ended.date().isoformat())): own=None
+                    # O lançamento da agenda já é de outro turno encerrado (um lançamento é de uma conta só): a pergunta mostra isso e "Não" segue.
+                    other = self._account_of(db, [own['id']]) if own else None
+                    if other and other['id'] != opened['id']: own=None
+                    found=None if own else self._close_candidates(db,summary['source'],day_iso,ended,'freelance')
+                    existing=own or self._same_job(db,a,found,summary['source'],self._close_day(found,day_iso,ended),
+                                                   'proposal:'+proposal_id,question)
+                    due=iso_day(a.get('payment_date') or ended.date().isoformat())
                     label=f"Turno de {started:%d/%m} — {summary['minutes']//60}h{summary['minutes']%60:02}"
+                    rest_id=None
                     if existing:
-                        effective=self._effective_entry(db,existing)
-                        if effective['status']=='received' and existing['amount_cents']!=summary['total_cents']:
-                            way_out='Se o recebimento está certo, corrija o valor combinado do turno ao encerrar; se o valor do turno está certo, edite o recebimento antes de encerrar.' if fixed_shift else 'Confira e edite o recebimento antes de encerrar.'
-                            raise ValueError(f"O valor recebido antecipadamente ({brl(existing['amount_cents'])}) difere do fechamento ({brl(summary['total_cents'])}). {way_out}")
-                        entry_id=existing['id'];prepaid=effective['status']=='received'
-                        # No recebido, a previsão original fica como estava: a data pedida no fechamento vale para o que ainda vai entrar.
-                        self._ledger_change(db,existing,{'amount_cents':summary['total_cents'],'status':'received' if prepaid else 'pending','due_on':existing['due_on'] if prepaid else due,'shift_id':opened['id'],'label':label},'close:'+proposal_id)
-                        # Condições gravadas desse lançamento (só os criados depois da migração têm): passam a ser as do turno.
-                        if terms: clients.update_terms(db,entry_id,terms,summary["minutes"] or None)
+                        # "Sim": o lançamento existente fica com o valor e a data prevista (o programado passa a a receber); o turno ganha
+                        # o vínculo e o tempo. Feito durante o turno e menor que o turno por hora, a diferença entra a receber.
+                        entry_id,rest_id,result=self._join_shift(db,existing,opened,summary,terms,'freelance',due,label,fixed_shift,now,proposal_id)
+                        self._link_agenda(db,summary["source"],day_iso,entry_id,agenda_id)
                     else:
                         entry_id=uuid.uuid4().hex
                         db.execute("INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)", (entry_id, summary["source"],label, summary["total_cents"], "pending", None,due, opened["id"], now, proposal_id))
-                        # Só o lançamento novo ganha tipo e condições gravados; um lançamento que já existia (agenda ou mesmo trabalho) fica como estava.
                         db.execute('INSERT INTO meta VALUES(?,?)',('income_category:'+entry_id,'freelance'))
                         if terms: clients.record_terms(db, entry_id, terms, summary["minutes"] or None)
-                    self._link_agenda(db, summary["source"], started.date().isoformat(), entry_id,agenda_id)
-                    result = f"Turno encerrado: {brl(summary['hourly_cents'] + summary['fixed_cents'])} pelo trabalho + {brl(summary['commission_cents'])} de comissão = {brl(summary['total_cents'])}"
-                    if prepaid: result += ". Esse valor já estava recebido antecipadamente; nenhum lançamento novo foi criado."
-                    elif twin: result += " a receber. O lançamento que já existia para este trabalho foi atualizado; nenhum outro foi criado. Quando o pagamento entrar, marque como recebido."
-                    else: result += " a receber. Quando o pagamento entrar, marque como recebido."
+                        if not fixed_shift: self._open_account(db, opened["id"])  # a conta do trabalho do turno começa aqui (ver Operations._account)
+                        # Trabalho novo ("Não", ou sem lançamento no dia): liga a agenda do dia que ainda não tem lançamento.
+                        self._link_agenda(db, summary["source"], day_iso, entry_id,agenda_id)
+                        if fixed_shift:
+                            # Valor fixo (turno aberto antes da issue #45): o valor é o combinado; comissão só aparece quando houver.
+                            result = f"Saída registrada: {brl(summary['fixed_cents'])} pelo valor combinado" + (f" + {brl(summary['commission_cents'])} de comissão = {brl(summary['total_cents'])}" if summary['commission_cents'] else "")
+                        else:
+                            result = f"Turno encerrado: {brl(summary['hourly_cents'] + summary['fixed_cents'])} pelo trabalho + {brl(summary['commission_cents'])} de comissão = {brl(summary['total_cents'])}"
+                        result += " a receber. Quando o pagamento entrar, marque como recebido."
+                self._record_close(db, opened, entry_id, not existing, agenda_before, proposal_id, rest_id)
             elif kind == "receive":
                 row = db.execute("SELECT * FROM ledger WHERE id=?", (a.get("entry_id"),)).fetchone()
                 if not row:
@@ -783,18 +882,19 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                     result = "Esse pagamento já estava recebido. Não somei novamente."
                 else:
                     original = db.execute("SELECT * FROM ledger WHERE id=?", (row["id"],)).fetchone()
-                    changes={"status":"received", "received_on":day}
+                    extra = {}
+                    value = row['amount_cents']
                     values=edited_amounts if edited_amounts is not None else a.get('amounts')
                     if values:
                         if not isinstance(values,list) or len(values)!=1: raise ValueError('Informe um único valor recebido.')
-                        changes['amount_cents']=money(values[0])
+                        value = money(values[0])
                     if a.get('notes'):
                         # Descrição digitada no passo a passo para um valor que já estava lançado: fica como observação, sem trocar a descrição antiga.
-                        changes['_notes']=self._validate_notes(((row['_notes']+'\n') if row['_notes'] else '')+str(a['notes']).strip())
-                    self._ledger_change(db, original, changes, proposal_id)
-                    self._sync_agenda(db, row["id"], "worked", "ledger-agenda:" + proposal_id)
-                    db.execute("INSERT INTO payment_checks VALUES(?,?,?,1)", (uuid.uuid4().hex, row["id"], day))
-                    result = f"Recebimento de {brl(changes.get('amount_cents',row['amount_cents']))} da {row['source']} confirmado."
+                        extra['_notes']=self._validate_notes(((row['_notes']+'\n') if row['_notes'] else '')+str(a['notes']).strip())
+                    # A mesma regra e o mesmo texto da central (Operations._receive_line): a linha primeiro; menor é parcial dela; o que
+                    # passa vai para os outros a receber do mesmo trabalho; a conta do trabalho é refeita, com o aviso do que mudou.
+                    done = self._receive_line(db, original, value, day, proposal_id, extra)
+                    result = done.get("message") or f"{brl(value)} recebidos."
             elif kind == "not_received":
                 row = db.execute("SELECT * FROM ledger WHERE id=?", (a.get("entry_id"),)).fetchone()
                 if row: row = self._effective_entry(db, row)
@@ -812,9 +912,13 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 # Como na central: a agenda concluída só pelo pagamento antecipado (ainda sem turno) também é cancelada.
                 # Conferido antes da mudança: depois de cancelado, o lançamento já não conta como pago antes do trabalho.
                 prepaid = self._agendas_concluded_by_receipt(db, row["id"])
-                self._ledger_change(db, raw, {"status": "cancelled"}, proposal_id)
-                self._sync_agenda(db, row["id"], "cancelled", "ledger-agenda:" + proposal_id, also=prepaid)
-                result = f"Cancelado: {brl(row['amount_cents'])} · {row['source']}. O registro continua no histórico."
+                try:
+                    self._refuse_cancel_with_open_shift(db, row["id"])  # programado da agenda com o turno aberto: mesma regra da central
+                except ActionValidationError as refused:
+                    raise ValueError(str(refused)) from None
+                # O vínculo do turno encerrado passa para outro lançamento do trabalho; o valor que volta a receber leva a agenda junto.
+                _, note = self.owner_cancel(db, raw, row, proposal_id, prepaid)
+                result = f"Cancelado: {brl(row['amount_cents'])} · {row['source']}. O registro continua no histórico." + note
             else:
                 if 'income_category' in a and a['income_category'] not in INCOME_CATEGORIES:
                     raise ValueError('Escolha Salário, Projeto ou Freelance.')
@@ -868,44 +972,366 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 status = "received" if kind == "payment" else ("scheduled" if kind == "scheduled" else "pending")
                 if status == "received" and day > today():
                     raise ValueError("A data de recebimento não pode estar no futuro.")
-                if a.get("work_date") and category == 'freelance':
-                    # O trabalho pago antes já está nas metas e ainda espera o turno: outro lançamento, inclusive agendado,
-                    # contaria o valor duas vezes.
-                    for job in db.execute('SELECT * FROM agenda').fetchall():
-                        waiting = json.loads(job['payload'])
-                        if place_key(waiting.get('place')) == place_key(source) and waiting.get('date') == iso_day(a["work_date"]) and self._paid_before_work(db, job['id'], waiting):
-                            paid = db.execute('SELECT amount_cents,received_on FROM ledger WHERE id=?', (waiting['entry_id'],)).fetchone()
-                            raise ValueError(f"Este trabalho já foi pago antes ({brl(paid['amount_cents'])} em {date.fromisoformat(paid['received_on']):%d/%m/%Y}). Inicie o turno para registrar o trabalho; se este for outro trabalho do mesmo dia, lance-o depois do turno. Nenhum lançamento novo foi criado.")
-                entry_id = uuid.uuid4().hex
-                db.execute("INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)", (entry_id, source, str(a.get("label") or "Informado no chat")[:250], value, status, day if status == "received" else None, day if status != "received" else None, None, now, proposal_id))
-                created = db.execute("SELECT * FROM ledger WHERE id=?", (entry_id,)).fetchone()
-                db.execute('INSERT INTO meta VALUES(?,?)',('income_category:'+entry_id,category))
-                if 'notes' in a:
-                    db.execute('INSERT INTO entry_notes VALUES(?,?)',(entry_id,self._validate_notes(a['notes'])))
-                self._record_change(db, "ledger", entry_id, None, {**dict(created),'income_category':category}, 0, proposal_id)
-                if a.get("work_date"):
-                    db.execute("INSERT INTO job_dates VALUES(?,?)", (entry_id, iso_day(a["work_date"])))
-                    # Agendado não conclui a agenda (o trabalho ainda vai acontecer), mas também não pode repetir o lançamento
-                    # que a agenda desse local e dia já tem: a conferência é a mesma, sem gravar o vínculo.
-                    if category == 'freelance' and not self._link_agenda(db, source, a["work_date"], entry_id, dry=status == "scheduled"):
-                        # A agenda desse dia já tem um lançamento ativo: a recusa desfaz tudo, e o mesmo trabalho não conta duas vezes.
-                        raise ValueError("Este trabalho já está agendado nesta data. Confirme o trabalho pela agenda ou marque o recebimento do lançamento que já existe. Nada foi duplicado.")
-                result = f"{brl(value)} da {source}: {dict(received='recebido', pending='a receber', scheduled='agendado')[status]} registrado."
-                if registering:
-                    # Cliente novo informado no lançamento (tela ou passo a passo): o cadastro acontece aqui, junto com o lançamento confirmado.
-                    place_id = uuid.uuid4().hex
-                    db.execute("INSERT INTO workplaces(id,name,mode,amount_cents,commission_divisor,category) VALUES(?,?,?,?,NULL,?)",
-                               (place_id, source, terms_place['mode'], terms_place['amount_cents'], category))
-                    terms_place['id'] = place_id
-                    # O cliente nasceu com este lançamento: se a confirmação for desfeita, ele sai junto (ver Operations._undo).
-                    db.execute("INSERT INTO meta(key,value) VALUES(?,?)", ('created_workplace:' + entry_id, place_id))
-                    result = result[:-1] + f", e {source} entrou no cadastro de {'locais' if category == 'freelance' else 'clientes'}."
-                if terms_place:
-                    # Condições deste lançamento novo: cliente, forma de pagamento e valor da época e, quando houver, as horas.
-                    clients.record_terms(db, entry_id, terms_place, minutes)
+                # Issue #58: com lançamento do mesmo cliente para o mesmo dia de trabalho (recebido, a receber ou programado, com ou sem
+                # agenda), o registro só segue com a resposta "é o mesmo trabalho?". "Sim" não lança nada; "Não" registra um trabalho novo.
+                work_on = iso_day(a["work_date"]) if a.get("work_date") else None
+                same = self._same_job(db, a, self._same_day_entries(db, source, work_on, category=category), source, work_on, 'proposal:' + proposal_id,
+                                      self._registration_effect(status, value, day, minutes is not None)) if work_on else None
+                if same and a.get('workplace_change'):
+                    raise ValueError("Este lançamento muda a forma de pagamento do cliente, mas é o mesmo trabalho de um lançamento que já existe: nada foi alterado. "
+                                     "Para mudar só a forma, use Ajustes; para lançar um trabalho novo, responda “Não”.")
+                if same:
+                    result = self._same_registration(db, same, status, value, day, proposal_id, now, minutes is not None)
+                else:
+                    entry_id = uuid.uuid4().hex
+                    db.execute("INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)", (entry_id, source, str(a.get("label") or "Informado no chat")[:250], value, status, day if status == "received" else None, day if status != "received" else None, None, now, proposal_id))
+                    created = db.execute("SELECT * FROM ledger WHERE id=?", (entry_id,)).fetchone()
+                    db.execute('INSERT INTO meta VALUES(?,?)',('income_category:'+entry_id,category))
+                    if 'notes' in a:
+                        db.execute('INSERT INTO entry_notes VALUES(?,?)',(entry_id,self._validate_notes(a['notes'])))
+                    self._record_change(db, "ledger", entry_id, None, {**dict(created),'income_category':category}, 0, proposal_id)
+                    if a.get("work_date"):
+                        db.execute("INSERT INTO job_dates VALUES(?,?)", (entry_id, iso_day(a["work_date"])))
+                        # Agendado não conclui a agenda (o trabalho ainda vai acontecer), mas também não pode repetir o lançamento
+                        # que a agenda desse local e dia já tem: a conferência é a mesma, sem gravar o vínculo.
+                        if category == 'freelance' and not self._link_agenda(db, source, a["work_date"], entry_id, dry=status == "scheduled") and a.get('same_job') is not False:
+                            # A agenda desse dia já tem um lançamento ativo: a recusa desfaz tudo, e o mesmo trabalho não conta duas vezes.
+                            raise ValueError("Este trabalho já está agendado nesta data. Confirme o trabalho pela agenda ou marque o recebimento do lançamento que já existe. Nada foi duplicado.")
+                    result = f"{brl(value)} da {source}: {dict(received='recebido', pending='a receber', scheduled='agendado')[status]} registrado."
+                    if registering:
+                        # Cliente novo informado no lançamento (tela ou passo a passo): o cadastro acontece aqui, junto com o lançamento confirmado.
+                        place_id = uuid.uuid4().hex
+                        db.execute("INSERT INTO workplaces(id,name,mode,amount_cents,commission_divisor,category) VALUES(?,?,?,?,NULL,?)",
+                                   (place_id, source, terms_place['mode'], terms_place['amount_cents'], category))
+                        terms_place['id'] = place_id
+                        # O cliente nasceu com este lançamento: se a confirmação for desfeita, ele sai junto (ver Operations._undo).
+                        db.execute("INSERT INTO meta(key,value) VALUES(?,?)", ('created_workplace:' + entry_id, place_id))
+                        result = result[:-1] + f", e {source} entrou no cadastro de {'locais' if category == 'freelance' else 'clientes'}."
+                    if terms_place:
+                        # Condições deste lançamento novo: cliente, forma de pagamento e valor da época e, quando houver, as horas.
+                        clients.record_terms(db, entry_id, terms_place, minutes)
             db.execute("UPDATE proposals SET status='applied' WHERE id=?", (proposal_id,))
+            if same_job is not None:
+                # Resposta que valeu: outra aba ou aparelho que responder depois é avisado do que foi gravado.
+                db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", ("same_job_answer:" + proposal_id, json.dumps({"same_job": same_job, "entry": same_job_entry, "result": result})))
         self.message("assistant", result)
         return result
+
+    @staticmethod
+    def _payment_plan(open_rows, value):
+        """Quitação do "Sim" (e de "Recebi" numa linha de trabalho com vários lançamentos): do mais antigo ao mais novo, cada um até o
+        próprio valor; o último em aberto fica com o que sobrar (maior vale o que entrou). Devolve (pagos [(linha, valor)], o que continua
+        a receber [(linha, valor)])."""
+        left, paid, remain = value, [], []
+        for index, row in enumerate(open_rows):
+            if left <= 0:
+                remain.append((row, row["amount_cents"]))
+                continue
+            pay = left if index == len(open_rows) - 1 or left < row["amount_cents"] else row["amount_cents"]
+            left -= pay
+            paid.append((row, pay))
+            if pay < row["amount_cents"]:
+                remain.append((row, row["amount_cents"] - pay))
+        return paid, remain
+
+    @staticmethod
+    def _remaining_text(remain):
+        """"R$ 60,00 continuam a receber, previstos para 30/12", ou com a previsão de cada parte quando elas são diferentes."""
+        total, dues = sum(v for _, v in remain), {}
+        for row, value in remain:
+            dues[row.get("due_on")] = dues.get(row.get("due_on"), 0) + value
+        if len(dues) == 1:
+            due = next(iter(dues))
+            return f"{brl(total)} continuam a receber" + (f", previstos para {due[8:10]}/{due[5:7]}" if due else "")
+        parts = [f"{brl(v)} para {d[8:10]}/{d[5:7]}" if d else f"{brl(v)} sem previsão" for d, v in sorted(dues.items(), key=lambda kv: kv[0] or "")]
+        return f"{brl(total)} continuam a receber ({' e '.join(parts)})"
+
+    @staticmethod
+    def _open_label(open_rows, total):
+        """Como chamar o que está em aberto: "o programado de R$ 250,00", "os R$ 110,00 a receber" ou os dois juntos."""
+        if all(r["status"] == "scheduled" for r in open_rows):
+            return f"o programado de {brl(total)}", "passa a recebido"
+        if all(r["status"] == "pending" for r in open_rows):
+            return f"os {brl(total)} a receber", "passam a recebidos"
+        return f"os {brl(total)} em aberto (a receber e programado)", "passam a recebidos"
+
+    @classmethod
+    def _registration_effect(cls, status, value, day, hours=False):
+        """O que "Sim" faz com cada lançamento (ou trabalho com restante), na pergunta do formulário e do cartão do chat (decisões 1, 2, 4 e
+        5): o recebimento vale sobre o que ainda está a receber do trabalho, na mesma ordem de quitação do "Sim" (as previsões ditas são
+        as que ficam gravadas). A diferença das horas fica com a previsão do lançamento existente (data combinada mantida, #29)."""
+        dm = f"{day[8:10]}/{day[5:7]}"
+        def effect(row):
+            open_rows = row.get("_open_members")
+            if open_rows is None:
+                open_rows = [row] if row["status"] in ("pending", "scheduled") else []
+            open_cents = sum(r["amount_cents"] for r in open_rows)
+            total = row.get("_family_total", row["amount_cents"])
+            if status == "received" and open_cents:
+                if value < open_cents:
+                    _, remain = cls._payment_plan(open_rows, value)
+                    return f"Sim: recebimento parcial. {brl(value)} ficam recebidos em {dm} e {cls._remaining_text(remain)}, ligados ao mesmo trabalho."
+                what, verb = cls._open_label(open_rows, open_cents)
+                if value > open_cents:
+                    return f"Sim: {what} {verb} em {dm}, com os {brl(value)} que entraram."
+                return f"Sim: {what} {verb} em {dm}. Nada novo é lançado."
+            # Trabalho de um turno encerrado: o turno já registrou as horas, e a conta dele decide o que falta (o "Sim" não lança diferença).
+            if status == "pending" and hours and value > total and not row.get("_account_shift"):
+                moved = "o programado passa a a receber" if row["status"] == "scheduled" else "os já lançados ficam como estão"
+                first_due = row.get("_first_due", row.get("due_on"))
+                due = f", prevista para {first_due[8:10]}/{first_due[5:7]}, como o lançamento existente" if first_due else ""
+                return f"Sim: {moved} e a diferença das horas, {brl(value - total)}, entra a receber{due}, ligada ao mesmo trabalho ({brl(value)} no total)."
+            if status == "pending" and row["status"] == "scheduled":
+                return "Sim: o programado passa a a receber, com o mesmo valor e a mesma data prevista. Nada novo é lançado."
+            return "Sim: nada novo é lançado; esse lançamento continua como está."
+        return effect
+
+    def _same_registration(self, db, same, status, value, day, proposal_id, now, hours=False):
+        """Registro com "Sim" (issue #58): usa o trabalho que já existe (o lançamento e os restantes dele).
+
+        Recebimento: vale sobre o que ainda está a receber do trabalho, do mais antigo ao mais novo (_payment_plan); menor que isso é
+        parcial (o resto continua a receber, ligado ao mesmo trabalho), maior vale o que entrou. Trabalho feito (a receber): o programado
+        passa a a receber; com horas a mais que o já lançado, a diferença entra a receber, com o nome do dia do trabalho e a previsão do
+        lançamento existente. Se o trabalho é de um turno encerrado, a conta do trabalho é refeita (Operations._settle). A primeira mudança
+        tem a chave da proposta: o "Desfazer" volta tudo."""
+        ids = same.get('_family', [same['id']])
+        members = [self._effective_entry(db, r) for r in db.execute('SELECT * FROM ledger WHERE id IN (%s)' % ','.join('?' * len(ids)), tuple(ids)).fetchall()]
+        order = self._ledger_order(db, ids)
+        members = sorted((m for m in members if m['status'] != 'cancelled'), key=lambda m: (m['created_at'], order[m['id']]))
+        name, dm = same['source'], f"{day[8:10]}/{day[5:7]}"
+        keys = iter([proposal_id] + [f'balance:{proposal_id}:r{i}' for i in range(1, 1000)])
+        open_rows = [m for m in members if m['status'] in ('pending', 'scheduled')]
+        total = sum(m['amount_cents'] for m in members)
+        if status == 'received' and open_rows:
+            paid, remain = self._payment_plan(open_rows, value)
+            worth = self._family_worth(db, open_rows[0]['id'])  # o trabalho antes do recebimento (marca do parcial, abaixo)
+            for row, pay in paid:
+                key = next(keys)
+                changes = {'status': 'received', 'received_on': day, **({'amount_cents': pay} if pay != row['amount_cents'] else {})}
+                self._ledger_change(db, db.execute("SELECT * FROM ledger WHERE id=?", (row['id'],)).fetchone(), changes, key)
+                self._sync_agenda(db, row['id'], 'worked', 'ledger-agenda:' + proposal_id + ('' if key == proposal_id else ':' + key[-3:]))
+                db.execute("INSERT INTO payment_checks VALUES(?,?,?,1)", (uuid.uuid4().hex, row['id'], day))
+                if pay < row['amount_cents']:
+                    self._create_rest(db, row, row['amount_cents'] - pay, 'partial:' + proposal_id)
+                    self._mark_partial(db, row['id'], worth, proposal_id)
+            settled = self._resettle(db, ids, proposal_id)
+            open_cents = sum(m['amount_cents'] for m in open_rows)
+            extra = self._account_note(settled)
+            if value < open_cents:
+                labels = [f"“Restante de {row['label']}”" if any(row is p for p, _ in paid) else f"“{row['label']}”" for row, _ in remain]
+                return (f"É o mesmo trabalho: recebimento parcial. {brl(value)} da {name} ficaram recebidos em {dm} e {self._remaining_text(remain)} "
+                        f"({' e '.join(labels)}). Se o cliente pagou menos de propósito, cancele o restante em Registros." + extra)
+            if value > open_cents:
+                return (f"É o mesmo trabalho: a {name} pagou {brl(value)} (eram {brl(open_cents)} previstos), marcados como recebidos em {dm}. "
+                        "Nada novo foi lançado." + extra)
+            return f"É o mesmo trabalho: {brl(open_cents)} da {name} marcado como recebido em {dm}. Nada novo foi lançado." + extra
+        if status == 'pending':
+            moved = [m for m in members if m['status'] == 'scheduled']
+            for row in moved:
+                # Trabalho feito sobre o programado: passa a a receber, com o mesmo valor e a mesma data prevista; nunca vira recebido.
+                key = next(keys)
+                self._ledger_change(db, db.execute("SELECT * FROM ledger WHERE id=?", (row['id'],)).fetchone(), {'status': 'pending'}, key)
+                self._sync_agenda(db, row['id'], 'worked', 'ledger-agenda:' + proposal_id + ('' if key == proposal_id else ':' + key[-3:]))
+            # Trabalho de um turno encerrado: o turno já registrou as horas; a conta dele decide o que falta (sem diferença por fora).
+            diff = value - total if hours and not same.get('_account_shift') else 0
+            due_text = ""
+            if diff > 0:
+                # Decisão 5 também no formulário com horas: a diferença das horas entra a receber, ligada ao mesmo trabalho. O nome leva o dia
+                # do trabalho; a previsão é a do lançamento existente (data combinada mantida, #29).
+                work = members[0].get('_work_on') or same.get('_work_on') or day
+                made = self._create_rest(db, members[0], diff, next(keys), f"Diferença das horas de {work[8:10]}/{work[5:7]}")
+                self._mark_partial(db, made, value, proposal_id, partial=False)  # o trabalho passou a valer as horas (ver _job_worth)
+                first_due = members[0]['due_on']
+                due_text = f", prevista para {first_due[8:10]}/{first_due[5:7]}, como o lançamento existente" if first_due else ""
+            if len(moved) == 1 and diff <= 0:
+                self._resettle(db, ids, proposal_id)
+                due = f", previsto para {moved[0]['due_on'][8:10]}/{moved[0]['due_on'][5:7]}" if moved[0]['due_on'] else ""
+                return (f"É o mesmo trabalho: {brl(moved[0]['amount_cents'])} da {name} passou de programado para a receber{due}. "
+                        "Valor e data prevista ficaram iguais; nada novo foi lançado.")
+            if moved or diff > 0:
+                self._resettle(db, ids, proposal_id)
+                parts = ([f"{brl(sum(m['amount_cents'] for m in moved))} da {name} passaram de programado para a receber"] if moved else []) + \
+                        ([f"a diferença das horas, {brl(diff)}, entrou a receber{due_text}, ligada ao mesmo trabalho ({brl(value)} no total)"] if diff > 0 else [])
+                return "É o mesmo trabalho: " + "; ".join(parts) + ". Valor e data prevista do que já existia ficaram iguais."
+        return (f"É o mesmo trabalho: nada novo foi lançado. Continua {brl(total)} da {name}, {same.get('_situation') or SITUATION.get(same['status'], same['status'])}. "
+                "Para mudar o valor, a data ou a situação, edite esse lançamento em Registros.")
+
+    def _record_close(self, db, opened, entry_id, created, agenda_before, proposal_id, rest_id=None):
+        """Guarda o que o encerramento mudou, para o "Desfazer" de 10 segundos voltar exatamente ao estado anterior: turno aberto,
+        lançamento (o criado sai; o reaproveitado perde o vínculo e volta à situação de antes; a diferença lançada sai), agenda e
+        valor combinado do turno."""
+        entry = self._effective_entry(db, db.execute("SELECT * FROM ledger WHERE id=?", (entry_id,)).fetchone())
+        agendas = {}
+        for ident, (payload, revision) in agenda_before.items():
+            now_rev = db.execute("SELECT revision FROM agenda WHERE id=?", (ident,)).fetchone()["revision"]
+            if now_rev != revision:
+                agendas[ident] = {"payload": json.loads(payload), "revision": revision, "after": now_rev}
+        info = {"shift_id": opened["id"], "entry_id": entry_id, "created": created, "fixed_cents": opened["fixed_cents"],
+                "entry_revision": entry["revision"], "agendas": agendas, "rest_id": rest_id}
+        moment = datetime.now(TZ)
+        db.execute("INSERT INTO action_events VALUES(?,?,?,?,?,?,?,?,?,0)", (uuid.uuid4().hex, proposal_id, "shift", opened["id"], json.dumps(info),
+                                                                           json.dumps({"status": "closed"}), 0, moment.isoformat(), (moment + timedelta(seconds=10)).isoformat()))
+
+    @staticmethod
+    def _entry_before_shift(db, entry, opened):
+        """O lançamento já existia quando o turno começou (lista gravada no início). Turno aberto por uma versão anterior, sem a lista:
+        vale como antes (já existia). Lançamento feito durante o turno não é presumido o mesmo trabalho."""
+        mark = db.execute("SELECT value FROM meta WHERE key=?", ("shift_entries:" + opened["id"],)).fetchone()
+        return entry["id"] in json.loads(mark["value"]) if mark else True
+
+    def _close_candidates(self, db, source, day_iso, ended, category):
+        """Candidatos a "mesmo trabalho" no encerramento: os do dia em que o turno começou e, no turno que atravessa a meia-noite, também
+        os do dia em que terminou (sem repetir o mesmo trabalho)."""
+        found = self._same_day_entries(db, source, day_iso, category=category)
+        end_day = ended.date().isoformat()
+        if end_day != day_iso:
+            seen = {i for row in found for i in row.get("_family", [row["id"]])}
+            found += [row for row in self._same_day_entries(db, source, end_day, category=category) if not seen & set(row.get("_family", [row["id"]]))]
+        return found
+
+    @staticmethod
+    def _close_day(found, day_iso, ended):
+        """Dia citado na pergunta do encerramento: o do início do turno, ou o dia em que ele terminou quando todos os lançamentos
+        encontrados são desse dia (turno que atravessa a meia-noite)."""
+        end_day = ended.date().isoformat()
+        if found and end_day != day_iso and all(row.get("_work_on") == end_day for row in found):
+            return end_day
+        return day_iso
+
+    def _close_effect(self, db, opened, summary, fixed_shift):
+        """O que "Sim" faz com cada lançamento, mostrado na pergunta do encerramento: a mesma conta do trabalho (ver Operations._account)."""
+        def effect(row):
+            family = row.get("_family_total", row["amount_cents"])
+            if row.get("_account_shift") and row["_account_shift"] != opened["id"]:
+                day = row["_account_day"]
+                return (f"Sim não é possível: esse lançamento já é do trabalho do turno encerrado de {day[8:10]}/{day[5:7]}. "
+                        "Responda “Não” se este turno for outro trabalho.")
+            if fixed_shift:
+                diff = 0
+            else:
+                acc = self._account(db, opened["id"], summary["total_cents"], row["id"])
+                diff = acc["needed"] - acc["current"]
+            moved = "passam de programado para a receber, com a mesma previsão" if row["status"] == "scheduled" else f"ficam como estão ({row.get('_situation') or SITUATION.get(row['status'], row['status'])})"
+            if diff > 0:
+                # A diferença fica com a previsão do lançamento existente (data combinada mantida, #29), como no formulário.
+                kept = row.get("_first_due") or row.get("due_on")
+                when = f", prevista para {kept[8:10]}/{kept[5:7]}, como o lançamento existente" if kept else ""
+                return f"Sim: os {brl(family)} {moved} e a diferença de {brl(diff)} do turno ({brl(summary['total_cents'])} no total) entra a receber{when}."
+            if row["status"] == "scheduled":
+                return "Sim: o programado passa a a receber, com o mesmo valor e a mesma data prevista, e o turno fica ligado a ele. Nada novo é lançado."
+            return "Sim: o turno fica ligado a ele; valor, data prevista e situação ficam iguais. Nada novo é lançado."
+        return effect
+
+    def _join_shift(self, db, existing, opened, summary, terms, category, due, label, fixed_shift, now, proposal_id):
+        """Encerramento com "Sim" (decisões 2, 3 e 5): o lançamento escolhido (com os restantes dele) é a base do trabalho do turno, gravada
+        em ``shift_base:``. A conta do trabalho (Operations._settle) lança só o que falta para o valor do turno por hora, ligado ao turno;
+        o lançado maior que o turno fica com o próprio valor. O programado passa a a receber. Devolve (base, a receber criado ou None,
+        mensagem)."""
+        other = self._account_of(db, existing.get("_family", [existing["id"]]))
+        if other and other["id"] != opened["id"]:
+            # Um lançamento é de uma conta só: juntar dois turnos encerrados no mesmo trabalho deixaria uma das contas sem refazer.
+            day = other["started_at"][:10]
+            raise ValueError(f"Esse lançamento já é do trabalho do turno encerrado de {day[8:10]}/{day[5:7]}: um lançamento só entra na conta de um turno. "
+                             "Nada foi gravado. Responda “Não”: o turno lança o valor dele. Se for o mesmo trabalho do outro turno, ajuste depois "
+                             "em Registros o valor que este turno lançar, para não contar duas vezes.")
+        db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", ("shift_base:" + opened["id"], existing["id"]))
+        self._open_account(db, opened["id"], existing["id"])
+        before = dict(existing)
+        # A diferença fica com a previsão do lançamento existente (data combinada mantida, #29); sem ela (recebido antes), a do diálogo.
+        kept = existing.get("_first_due") or existing.get("due_on")
+        due = kept or due
+        # Com a previsão do lançamento existente, a diferença nasce à parte se o a receber aberto do trabalho tiver outra data (a pergunta
+        # disse essa data).
+        settled = None if fixed_shift else self._settle(db, opened, summary["total_cents"], proposal_id, existing["id"], (label + " — diferença"), due, category,
+                                                        prefer_due=kept)
+        entry_id = self._attach_shift(db, existing, opened, proposal_id)
+        if not settled or not settled["changed"]:
+            return entry_id, None, self._attached_message({**before, "amount_cents": before.get("_family_total", before["amount_cents"])}
+                                                          if before.get("_situation") else before, before.get("_situation"))
+        if terms and settled["created"]: clients.record_terms(db, settled["created"], terms, summary["minutes"] or None)
+        family = before.get("_family_total", before["amount_cents"])
+        state = ("passaram de programado para a receber" if before["status"] == "scheduled" else
+                 "ficam como estão (" + (before.get("_situation") or SITUATION.get(before["status"], before["status"]) + (f" em {before['received_on'][8:10]}/{before['received_on'][5:7]}" if before["status"] == "received" and before.get("received_on") else "")) + ")")
+        if settled["created"]:
+            what = f"a diferença de {brl(settled['changed'])} entra a receber, prevista para {due[8:10]}/{due[5:7]}" + (", como o lançamento existente" if kept else "")
+        else:
+            row = settled["adjusted"]
+            when = f", previsto para {row['due_on'][8:10]}/{row['due_on'][5:7]}" if row.get("due_on") else ""
+            what = f"a diferença de {brl(settled['changed'])} entra no a receber “{row['label']}”, que passa a {brl(row['amount_cents'] + settled['changed'])}{when}"
+        return entry_id, settled["created"], (f"{'Contador' if category == 'project' else 'Turno'} encerrado: {brl(summary['total_cents'])} no total. Os {brl(family)} já lançados são "
+                                              f"do mesmo trabalho e {state}; {what}.")
+
+    def _ticket_account(self, db, shift, summary, proposal_id, tickets, before_total):
+        """Comanda incluída ou cancelada num turno já encerrado (decisão 6): a conta do trabalho do turno é refeita (Operations._settle):
+        o a receber que equilibra muda pelo que a comanda muda, o que já foi recebido nunca muda e nada cancelado pelo dono volta. O
+        "Desfazer" (evento ``account`` com a chave da proposta) devolve os valores e a comanda, também quando nada muda no a receber.
+        A mensagem mostra só a comissão desta comanda e, à parte, o que veio de outro acerto da conta."""
+        ids = self._shift_members(db, shift["id"])
+        members = [self._effective_entry(db, r) for r in db.execute("SELECT * FROM ledger WHERE id IN (%s)" % ",".join("?" * len(ids)), tuple(ids)).fetchall()] if ids else []
+        # Trabalho todo cancelado (com ou sem base): o dono decidiu que o cliente não paga; a comanda não traz nada de volta.
+        if members and all(r["status"] == "cancelled" for r in members):
+            raise ValueError("O lançamento deste turno está cancelado: a comanda não muda nenhum valor. Nada foi alterado.")
+        settled = self._settle(db, shift, summary["total_cents"], proposal_id)
+        moment = datetime.now(TZ)
+        db.execute("INSERT INTO action_events VALUES(?,?,?,?,?,?,?,?,?,0)", (uuid.uuid4().hex, proposal_id, "account", shift["id"], json.dumps({"tickets": tickets}),
+                                                                           json.dumps({"changed": settled["changed"]}), 0, moment.isoformat(), (moment + timedelta(seconds=10)).isoformat()))
+        db.execute("INSERT INTO meta VALUES(?,?)", ("ticket_undo:" + proposal_id, json.dumps(tickets)))
+        many = len(tickets.get("added") or []) > 1
+        what = (f"{len(tickets['added'])} comandas registradas no turno encerrado" if many else "Comanda registrada no turno encerrado") if "added" in tickets \
+            else "Comanda cancelada; original preservado no histórico"
+        commission = summary["total_cents"] - before_total
+        sign = lambda v: ("+" if v >= 0 else "−") + brl(abs(v))
+        head = f"{what} ({brl(summary['total_cents'])} no total do turno; comissão {'destas comandas' if many else 'desta comanda'}: {sign(commission)})"
+        change, open_total = settled["changed"], settled["open_total"]
+        if not change:
+            fixed = sum(r["amount_cents"] for r in settled["active"])
+            return (f"{head}: o valor já lançado deste trabalho ({brl(fixed)}) cobre o turno; nada muda no a receber. "
+                    "O que já foi recebido não muda.")
+        detail = f"o a receber deste trabalho passa a {brl(open_total)} ({sign(change)})" if open_total else "não fica nada a receber deste trabalho"
+        if change != commission:
+            if change * commission > 0 and abs(change) < abs(commission) and commission > 0:
+                detail += "; o resto da comissão já está coberto pelo que foi lançado"
+            elif change * commission > 0 and abs(change) < abs(commission):
+                # Por que o resto não baixa: o que valia antes (a base ou o recebido) passa do turno, ou o dono já tinha acertado a conta.
+                fixed = max(settled["base_value"], settled["received"])
+                why = (f"porque o valor lançado antes ({brl(fixed)}) é maior que o turno" if fixed > summary["total_cents"] else
+                       "porque a conta do trabalho já estava acertada pelo que o dono cancelou ou corrigiu")
+                detail += f"; os outros {brl(abs(commission) - abs(change))} ficam, {why}"
+            else:
+                detail += f"; {sign(change - commission)} vêm de outro acerto da conta do trabalho, não desta comanda"
+        return f"{head}: {detail}. O que já foi recebido não muda."
+
+    def _attach_shift(self, db, entry, opened, proposal_id):
+        """Liga o turno encerrado ao lançamento que é o mesmo trabalho, sem mudar valor nem data prevista (issue #58).
+
+        O recebido continua recebido e o a receber continua a receber; o programado (trabalho que ainda ia acontecer) passa a
+        "a receber", porque o trabalho aconteceu (decisão do dono, 25/12), e nunca a recebido. A descrição fica a mesma.
+        """
+        raw = db.execute("SELECT * FROM ledger WHERE id=?", (entry["id"],)).fetchone()
+        # Lançamento que já tem outro turno fica com ele, e o turno que já tem o a receber da diferença fica com ele: o vínculo é a conta.
+        taken = db.execute("SELECT 1 FROM ledger WHERE shift_id=?", (opened["id"],)).fetchone()
+        changes = {} if raw["shift_id"] or taken else {"shift_id": opened["id"]}
+        if self._effective_entry(db, raw)["status"] == "scheduled":
+            changes["status"] = "pending"
+        if changes:
+            self._ledger_change(db, raw, changes, "close:" + proposal_id)
+        return raw["id"]
+
+    @staticmethod
+    def _attached_message(entry, situation=None):
+        due = f", previsto para {entry['due_on'][8:10]}/{entry['due_on'][5:7]}" if entry.get("due_on") else ""
+        if situation:
+            return (f"Turno encerrado e ligado ao trabalho que já existia: {brl(entry['amount_cents'])} da {entry['source']} ({situation}). "
+                    "Valores, datas previstas e situações ficaram iguais; nada novo foi lançado.")
+        if entry["status"] == "scheduled":
+            return (f"Turno encerrado e ligado ao trabalho que já existia: {brl(entry['amount_cents'])} da {entry['source']}, que passou de programado "
+                    f"para a receber{due}. Valor e data prevista ficaram iguais; nada novo foi lançado.")
+        if entry["status"] == "received":
+            state = f"recebido em {entry['received_on'][8:10]}/{entry['received_on'][5:7]}" if entry.get("received_on") else "recebido"
+        else:
+            state = "a receber" + due
+        return (f"Turno encerrado e ligado ao trabalho que já existia: {brl(entry['amount_cents'])} da {entry['source']}, {state}. "
+                "Valor, data prevista e situação ficaram iguais; nada novo foi lançado.")
 
     @staticmethod
     def _chosen_place(db, payload):
@@ -936,6 +1362,10 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
     @staticmethod
     def _hourly_rate(db, payload):
         """Valor da hora de um cartão: do cliente novo ou do cadastro (por id ou nome). None quando o cliente não paga por hora."""
+        change = payload.get('workplace_change')
+        if isinstance(change, dict) and change.get('id') == payload.get('workplace_id'):
+            # Troca da forma no próprio cartão (issue #45): vale a forma nova, que a confirmação grava antes da conta.
+            return money(change['amount']) if change.get('mode') == 'hourly' and change.get('amount') not in (None, '0.00') else None
         new = payload.get('new_workplace')
         if isinstance(new, dict) and Store._registers_place(db, payload):
             return money(new['amount']) if new.get('mode') == 'hourly' and new.get('amount') not in (None, '0.00') else None
@@ -985,6 +1415,10 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 # Origem corrigida para outro nome: o cliente que estava no cartão deixa de valer (vale a origem digitada).
                 kept=db.execute('SELECT name FROM workplaces WHERE id=?',(draft['workplace_id'],)).fetchone() if isinstance(draft['workplace_id'],str) else None
                 if not kept or place_key(kept['name'])!=place_key(draft['source']): draft.pop('workplace_id')
+            change=draft.get('workplace_change')
+            if isinstance(change,dict) and (draft.get('workplace_id')!=change.get('id') or draft.get('income_category') not in (None,'freelance','project')):
+                # Cliente trocado no cartão: a troca da forma era do cliente anterior e deixa de valer (issue #45).
+                draft.pop('workplace_change')
             for field in ('date','work_date'):
                 if changes.get(field): draft[field]=iso_day(changes[field])
             if changes.get('workplace_id') and not db.execute('SELECT id FROM workplaces WHERE id=?',(changes['workplace_id'],)).fetchone(): raise ValueError('Selecione uma empresa cadastrada.')
@@ -1052,41 +1486,55 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
         return ident
 
     def edit_workplace(self, a):
-        """Muda a forma de pagamento de um cliente. Vale só para o que for lançado depois.
+        """Muda a forma de pagamento de um cliente (Ajustes). Vale só para o que for lançado depois.
 
         Lançamentos e condições já gravados (``entry_terms``) e um contador já aberto ficam com o valor da época.
         ``expected`` é a forma de pagamento que a tela mostrava: se mudou nesse meio tempo, nada é gravado.
         A mudança fica registrada em ``action_events`` (entidade ``workplace``), sem desfazer.
         """
-        key, mode, expected = a.get("request_key"), a.get("mode"), a.get("expected")
+        key = a.get("request_key")
         if not isinstance(key, str) or not 1 <= len(key) <= 100:
             raise ValueError("Atualize a página antes de alterar a forma de pagamento.")
-        if not isinstance(a.get("id"), str) or not isinstance(expected, dict):
-            raise ValueError("Cliente não encontrado. Atualize a página.")
-        if mode not in ("hourly", "fixed"):
-            raise ValueError("Escolha como esse cliente paga: por hora ou valor fixo.")
-        amount = self._client_amount(mode, a.get("amount"))
-        after = {"mode": mode, "amount_cents": amount}
+        change = self._workplace_change(a)
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            done = db.execute("SELECT entity_id,after_json FROM action_events WHERE request_key=?", ("workplace-edit:" + key,)).fetchone()
-            if done:
-                if done["entity_id"] != a.get("id") or json.loads(done["after_json"]) != after:
-                    raise ValueError("Esta alteração já foi usada com outros dados. Atualize a página e confira o cadastro.")
-                return {"changed": False, "repeated": True}
-            place = db.execute("SELECT * FROM workplaces WHERE id=?", (a.get("id"),)).fetchone()
-            if not place:
-                raise ValueError("Cliente não encontrado. Atualize a página.")
-            before = {"mode": place["mode"], "amount_cents": place["amount_cents"]}
-            if expected != before:
-                raise ValueError("A forma de pagamento deste cliente mudou em outra ação. Atualize e confira antes de salvar.")
-            if after == before:
-                return {"changed": False}
-            db.execute("UPDATE workplaces SET mode=?,amount_cents=? WHERE id=?", (mode, amount, place["id"]))
-            revision = db.execute("SELECT COUNT(*) FROM action_events WHERE entity='workplace' AND entity_id=?", (place["id"],)).fetchone()[0] + 1
-            moment = datetime.now(TZ).isoformat()
-            db.execute("INSERT INTO action_events VALUES(?,?,?,?,?,?,?,?,?,0)", (uuid.uuid4().hex, "workplace-edit:" + key, "workplace", place["id"],
-                                                                                json.dumps(before), json.dumps(after), revision, moment, moment))
+            return self._change_workplace(db, change, key)
+
+    def _workplace_change(self, raw):
+        """Confere e normaliza a troca da forma de pagamento: {id, mode, amount, expected: {mode, amount_cents}}."""
+        if not isinstance(raw, dict) or not isinstance(raw.get("id"), str) or not isinstance(raw.get("expected"), dict):
+            raise ValueError("Cliente não encontrado. Atualize a página.")
+        if raw.get("mode") not in ("hourly", "fixed"):
+            raise ValueError("Escolha como esse cliente paga: por hora ou valor fixo.")
+        cents = self._client_amount(raw["mode"], raw.get("amount"))
+        expected = {"mode": raw["expected"].get("mode"), "amount_cents": raw["expected"].get("amount_cents")}
+        return {"id": raw["id"], "mode": raw["mode"], "amount": f"{cents // 100}.{cents % 100:02d}", "expected": expected}
+
+    def _change_workplace(self, db, change, key):
+        """Grava a troca da forma de pagamento dentro da transação de quem chama (Ajustes, lançamento, agendamento ou cartão do chat).
+
+        Se a ação que acompanha a troca for recusada, a transação inteira volta e o cadastro fica como estava (issue #45).
+        A mesma chave com os mesmos dados é repetição; com outros dados, é recusada.
+        """
+        after = {"mode": change["mode"], "amount_cents": self._client_amount(change["mode"], change["amount"])}
+        done = db.execute("SELECT entity_id,after_json FROM action_events WHERE request_key=?", ("workplace-edit:" + key,)).fetchone()
+        if done:
+            if done["entity_id"] != change["id"] or json.loads(done["after_json"]) != after:
+                raise ValueError("Esta alteração já foi usada com outros dados. Atualize a página e confira o cadastro.")
+            return {"changed": False, "repeated": True}
+        place = db.execute("SELECT * FROM workplaces WHERE id=?", (change["id"],)).fetchone()
+        if not place:
+            raise ValueError("Cliente não encontrado. Atualize a página.")
+        before = {"mode": place["mode"], "amount_cents": place["amount_cents"]}
+        if change["expected"] != before:
+            raise ValueError("A forma de pagamento deste cliente mudou em outra ação. Atualize e confira antes de salvar.")
+        if after == before:
+            return {"changed": False}
+        db.execute("UPDATE workplaces SET mode=?,amount_cents=? WHERE id=?", (after["mode"], after["amount_cents"], place["id"]))
+        revision = db.execute("SELECT COUNT(*) FROM action_events WHERE entity='workplace' AND entity_id=?", (place["id"],)).fetchone()[0] + 1
+        moment = datetime.now(TZ).isoformat()
+        db.execute("INSERT INTO action_events VALUES(?,?,?,?,?,?,?,?,?,0)", (uuid.uuid4().hex, "workplace-edit:" + key, "workplace", place["id"],
+                                                                            json.dumps(before), json.dumps(after), revision, moment, moment))
         return {"changed": True}
 
     def export(self):

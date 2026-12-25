@@ -70,6 +70,46 @@ print("ok")
 '''
 
 
+# Com a 3.6.0: R$ 80 da RT166 lançados antes do turno de 03/12 (10h–15h) e o encerramento com "Sim": a base fica com 80 e a diferença,
+# ligada ao turno (shift_id), com o resto. Depois da reversão, a 3.5.0 inclui uma comanda tardia nesse turno.
+JOB_ACCOUNT_360 = r'''
+import copy, json, sys
+from pathlib import Path
+code, data, config = Path(sys.argv[1]), Path(sys.argv[2]), json.loads(sys.argv[3])
+sys.path.insert(0, str(code))
+import domain
+from domain import SameJobQuestion, Store
+domain.today = lambda: "2026-12-03"
+store = Store(data, copy.deepcopy(config))
+def answer(card):
+    try:
+        return store.apply(card)
+    except SameJobQuestion as asked:
+        return store.apply(card, same_job=True, same_job_entry=asked.question["entry_id"], same_job_token=asked.question["token"])
+answer(store.proposal({"kind": "payment", "source": "RT166", "amounts": ["80"], "date": "2026-12-02", "work_date": "2026-12-03",
+                       "label": "Lançado antes", "income_category": "freelance"}))
+store.apply(store.proposal({"kind": "start", "date": "2026-12-03", "start_time": "10:00", "workplace_id": "rt166"}))
+answer(store.proposal({"kind": "close", "date": "2026-12-03", "end_time": "15:00", "payment_date": "2026-12-20"}))
+rows = [r for r in store.snapshot("2026-12-20")["ledger"] if r["source"] == "RT166" and r.get("work_on") == "2026-12-03" and r["status"] != "cancelled"]
+print(json.dumps({"shift": next(r["shift_id"] for r in rows if r.get("shift_id")), "rows": sorted([r["status"], r["amount_cents"]] for r in rows)}))
+'''
+
+# Com a 3.5.0, depois da reversão: comanda tardia de R$ 330 no turno encerrado pela 3.6.0.
+LATE_TICKET_350 = r'''
+import copy, json, sys
+from pathlib import Path
+code, data, config, shift = Path(sys.argv[1]), Path(sys.argv[2]), json.loads(sys.argv[3]), sys.argv[4]
+sys.path.insert(0, str(code))
+import domain
+from domain import Store
+domain.today = lambda: "2026-12-03"
+store = Store(data, copy.deepcopy(config))
+store.apply(store.proposal({"kind": "tickets", "shift_id": shift, "amounts": ["330"], "ticket_times": ["14:00"]}))
+rows = [r for r in store.snapshot("2026-12-20")["ledger"] if r["source"] == "RT166" and r["status"] != "cancelled" and r["amount_cents"] in (8000, 3000, 12000)]
+print(json.dumps(sorted([r["status"], r["amount_cents"]] for r in rows)))
+'''
+
+
 # Instalador do pacote extraído que recebe SIGTERM (sem tratamento: o processo morre na hora, como com o console fechado)
 # quando a aplicação nova vai subir sobre a base real, depois da troca dos arquivos.
 DIE_IN_FINAL_CHECK = r'''
@@ -396,6 +436,27 @@ class InstallTest(Base):
         self.assertEqual(arquivos.financial_summary(self.database), used)
         # Reversão repetida (por exemplo, depois de uma interrupção) não acusa mudança.
         self.assertEqual(reverter.revert(backup, out=self.lines.append)['alterados_depois_da_instalacao'], [])
+
+    def test_revert_lists_shifts_with_job_account_and_warns_about_tickets(self):
+        # Conta do trabalho feita pela 3.6.0 (80 recebidos antes + diferença de 30 = turno de R$ 110). A reversão lista o turno e avisa
+        # para não incluir comanda nele com a 3.5.0. O teste documenta por quê: a 3.5.0 grava o total do turno (R$ 120 com a comanda)
+        # no lançamento com o vínculo, a diferença, e o trabalho passa a 80 + 120 = R$ 200 em vez de R$ 120.
+        receipt = self.install()
+        run = lambda script, code, *extra: subprocess.run([sys.executable, '-I', '-c', script, str(code), str(self.root / 'data'), json.dumps(CONFIG), *extra],
+                                                          cwd=str(code), capture_output=True, text=True, timeout=300)
+        done = run(JOB_ACCOUNT_360, self.root)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        made = json.loads(done.stdout)
+        self.assertEqual(made['rows'], [['pending', 3000], ['received', 8000]])
+        result = reverter.revert(Path(receipt['backup']), out=self.lines.append)
+        self.assertEqual([(item['turno'], item['dia'], item['cliente']) for item in result['turnos_com_conta_do_trabalho']], [(made['shift'], '2026-12-03', 'RT166')])
+        self.assertIn('não inclua nem cancele comanda nesses turnos', self.lines[-1])
+        self.assertIn('03/12 (RT166)', self.lines[-1])
+        code = self.tmp / 'codigo-350'
+        versao_350.extract(code)
+        done = run(LATE_TICKET_350, code, made['shift'])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout), [['pending', 12000], ['received', 8000]])  # 80 + 120 = 200: o risco do aviso
 
     def test_code_that_is_not_the_350_stops_before_any_change(self):
         (self.root / 'static' / 'app.js').write_text('// correção feita direto na hospedagem\n')

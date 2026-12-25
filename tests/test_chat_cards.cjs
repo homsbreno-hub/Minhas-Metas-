@@ -246,3 +246,36 @@ test('atalho que envia nao troca o rascunho digitado e nao envia as fotos anexad
  panel.button('Lançar recebimento').click();assert.equal(panel.input.value,'Recebi R$ … de … em …','o atalho de preencher continua preenchendo');
  assert.equal(panel.sent.length,1);
 });
+
+test('bateria 3 (decisao 8): o cartao de recebimento usado de verdade mostra o parcial e acompanha a edicao do valor',()=>{
+ // A+ Gastronomia com R$ 200 a receber; "recebi 150" → cartão "receive" com 150: R$ 150 recebidos, R$ 50 continuam a receber. Editado
+ // para 180: R$ 20 continuam. Maior (250): o que entrou e o previsto.
+ const pending=entry({id:'a1',source:'A+ Gastronomia',amount_cents:20000,status:'pending',received_on:null,due_on:'2026-12-23'});
+ const sandbox=page({date:'2026-12-24',ledger:[pending]});
+ const receive=amount=>({id:'r1',kind:'receive',status:'pending',entry_id:'a1',amounts:[amount],date:'2026-12-24',revision:0});
+ assert(texts(sandbox.renderStructuredProposal(receive('150.00'),true)).includes('R$ 150,00 recebidos, R$ 50,00 continuam a receber'));
+ assert(texts(sandbox.renderStructuredProposal(receive('180.00'))).includes('R$ 180,00 recebidos, R$ 20,00 continuam a receber'));
+ assert(texts(sandbox.renderStructuredProposal(receive('250.00'))).includes('R$ 250,00 recebidos (eram R$ 200,00 previstos)'));
+ assert.equal(sandbox.receiveResult(pending,'170'),'R$ 170,00 recebidos, R$ 30,00 continuam a receber','a linha acompanha o valor digitado');
+});
+
+test('bateria 4: o cartao com valor maior numa linha de trabalho com outros a receber diz que o que passa vai para eles',()=>{
+ // Base de 80 e diferença de 30 do mesmo trabalho (job); cartão "receive" na diferença com 50: 30 quitam a linha e 20 vão para a base.
+ const diff=entry({id:'d1',source:'RT166',amount_cents:3000,status:'pending',received_on:null,due_on:'2026-12-20',job:'b1'});
+ const base=entry({id:'b1',source:'RT166',amount_cents:8000,status:'pending',received_on:null,due_on:'2026-12-20',job:'b1'});
+ const sandbox=page({date:'2026-12-24',ledger:[base,diff]});
+ // A leitura do valor é a da tela de verdade (central.js), também para "2.000".
+ const source=fs.readFileSync(path.join(__dirname,'../static/central.js'),'utf8');
+ vm.runInContext(source.match(/function centralMoney\(value\)\{[^\n]*\}/)[0],sandbox);
+ assert.equal(sandbox.receiveResult(diff,'50'),'R$ 50,00 recebidos: R$ 30,00 quitam esta linha e R$ 20,00 vão para os outros a receber do mesmo trabalho');
+ assert.equal(sandbox.receiveResult(diff,'20'),'R$ 20,00 recebidos, R$ 10,00 continuam a receber nesta linha; o trabalho fica com R$ 90,00 a receber');
+ const big=entry({id:'g1',source:'A+',amount_cents:250000,status:'pending',received_on:null});
+ assert.equal(sandbox.receiveResult(big,'2.000'),'R$ 2000,00 recebidos, R$ 500,00 continuam a receber');
+});
+
+test('bateria 5: cartao com valor menor numa linha de trabalho com outros a receber diz o total do trabalho',()=>{
+ const diff=entry({id:'d1',source:'RT166',amount_cents:4000,status:'pending',received_on:null,due_on:'2026-12-20',job:'b1'});
+ const base=entry({id:'b1',source:'RT166',amount_cents:8000,status:'pending',received_on:null,due_on:'2026-12-20',job:'b1'});
+ const sandbox=page({date:'2026-12-24',ledger:[base,diff]});
+ assert.equal(sandbox.receiveResult(diff,'20'),'R$ 20,00 recebidos, R$ 20,00 continuam a receber nesta linha; o trabalho fica com R$ 100,00 a receber');
+});

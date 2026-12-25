@@ -14,7 +14,8 @@ from unittest.mock import patch
 
 import server
 from cloud_app import CloudApplication
-from domain import Store
+from domain import Store, money
+from same_job_answer import command, legacy_fixed_shift
 from test_chat_flow import CONFIG, TODAY, RouteCase
 
 PLACE = 'Bar Exemplo'
@@ -27,10 +28,19 @@ class Case(RouteCase):
     def place_id(self):
         return next(p['id'] for p in self.state()['workplaces'] if p['name'] == PLACE)
 
-    def apply(self, payload):
+    def apply(self, payload, **answer):
         card = self.request('/api/propose', payload)
         self.assertEqual(card['status'], 200, card['body'])
-        return self.request('/api/apply', {'id': card['body']['id']})
+        return self.answer(card['body']['id'], **answer)
+
+    def answer(self, card, same_job=None, same_job_entry=None):
+        """Confirma como a tela: sem resposta; se o painel pergunta "É o mesmo trabalho?" (issue #58), responde com a prova da pergunta."""
+        done = self.request('/api/apply', {'id': card})
+        if same_job is None or done['status'] == 200 or 'question' not in done['body']:
+            return done
+        asked = done['body']['question']
+        entry = (same_job_entry or asked['entry_id']) if same_job else None
+        return self.request('/api/apply', {'id': card, 'same_job': same_job, 'same_job_entry': entry, 'same_job_token': asked['token']})
 
     def ok(self, payload):
         done = self.apply(payload)
@@ -53,12 +63,15 @@ class Case(RouteCase):
                      **({'amount': amount, 'payment_date': due} if amount else {})})
         return self.state()['schedule'][-1]
 
-    def shift(self, amount='200', agenda=None, day=WORK):
+    def shift(self, amount='200', agenda=None, day=WORK, **answer):
+        # answer: a resposta de "É o mesmo trabalho?" (issue #58), same_job e same_job_entry, enviada na confirmação com a prova.
+        # O local é de valor fixo: turno só por hora (regra do dono), o início é recusado; o turno aberto numa versão anterior encerra.
         start = {'kind': 'start', 'date': day, 'start_time': '10:00', 'workplace_id': self.place_id(), 'fixed_amount': amount}
         if agenda:
             start['agenda_id'] = agenda
-        self.ok(start)
-        return self.apply({'kind': 'close', 'date': day, 'end_time': '15:00'})
+        self.assertEqual(self.apply(start)['status'], 400)
+        legacy_fixed_shift(self.store, self.place_id(), day, '10:00', money(amount))
+        return self.apply({'kind': 'close', 'date': day, 'end_time': '15:00'}, **answer)
 
     def active(self, state=None):
         state = state or self.state()
@@ -87,9 +100,9 @@ class CloseReusesTheSameJobTest(Case):
                 self.say(text)
                 self.assertEqual(self.confirm()['status'], 200)
                 self.assertEqual(self.state()['pending_cents'], 20000)
-                closed = self.shift()
+                closed = self.shift(same_job=True)
                 self.assertEqual(closed['status'], 200, closed['body'])
-                self.assertIn('O lançamento que já existia para este trabalho foi atualizado', closed['body']['message'])
+                self.assertIn('ligado ao trabalho que já existia', closed['body']['message'])
                 self.assert_single_pending()
                 self.tearDown_case()
 
@@ -100,51 +113,61 @@ class CloseReusesTheSameJobTest(Case):
 
     def test_scheduled_from_the_form_then_shift_counts_once(self):
         self.entry('scheduled')
-        self.assertEqual(self.shift()['status'], 200)
+        self.assertEqual(self.shift(same_job=True)['status'], 200)
         self.assert_single_pending()
 
     def test_agenda_without_value_and_scheduled_entry_then_shift_from_the_agenda(self):
         job = self.book()
         self.entry('scheduled')
         self.assertEqual(self.state()['schedule'][0]['state'], 'confirmed')  # agendado não conclui a agenda
-        self.assertEqual(self.shift(agenda=job['id'])['status'], 200)
+        # Local de valor fixo: o turno pela agenda é recusado (issue #45) e o botão geral acha o trabalho pelo local e dia.
+        self.assertEqual(self.apply({'kind': 'start', 'date': WORK, 'start_time': '10:00', 'workplace_id': self.place_id(), 'fixed_amount': '200', 'agenda_id': job['id']})['status'], 400)
+        self.assertEqual(self.shift(same_job=True)['status'], 200)
         entry = self.assert_single_pending()
         linked = self.state()['schedule'][0]
         self.assertEqual((linked['state'], linked['entry_id']), ('worked', entry['id']))
 
     def test_received_without_agenda_is_not_touched_by_the_shift(self):
-        # Sem agenda, não dá para saber se foi pagamento antecipado deste trabalho ou outro trabalho do dia já pago.
+        # Sem agenda, não dá para saber se foi pagamento antecipado deste trabalho ou outro trabalho do dia já pago: o painel pergunta
+        # (issue #58). "Não": o recebido fica como está e o turno é outro trabalho.
         self.entry('payment', received='2026-12-22')
         paid = self.active()[0]
-        self.assertEqual(self.shift()['status'], 200)
+        asked = self.shift()
+        self.assertEqual((asked['status'], asked['body']['question']['entry_id']), (400, paid['id']))
+        card = next(p['id'] for p in self.state()['pending_proposals'] if p['kind'] == 'close')
+        self.assertEqual(self.request('/api/apply', {'id': card, 'same_job': False, 'same_job_token': asked['body']['question']['token']})['status'], 200)
         rows = self.active()
         self.assertEqual(next(r for r in rows if r['id'] == paid['id'])['status'], 'received')
         self.assertIsNone(next(r for r in rows if r['id'] == paid['id'])['shift_id'])
         self.assertEqual(len(rows), 2)
 
     def test_entry_tied_to_an_agenda_follows_the_agenda_rule(self):
-        # Trabalho registrado pela agenda (concluída) e outro turno no mesmo dia: é outro trabalho, como já era.
+        # Issue #45: trabalho registrado pela agenda (concluída) e turno do mesmo local e dia: é o mesmo trabalho. O turno reaproveita o
+        # lançamento; nada conta duas vezes.
         self.book()
         self.entry('pending')
         self.assertEqual(self.state()['schedule'][0]['state'], 'worked')
-        self.assertEqual(self.shift()['status'], 200)
-        self.assertEqual(sorted(bool(r['shift_id']) for r in self.active()), [False, True])
+        self.assertEqual(self.shift(same_job=True)['status'], 200)
+        self.assertEqual([(r['amount_cents'], bool(r['shift_id'])) for r in self.active()], [(20000, True)])
 
-    def test_two_entries_of_the_day_use_the_one_with_the_shift_value_or_refuse(self):
+    def test_two_entries_of_the_day_ask_which_one_is_the_same_job(self):
         self.entry('pending', amount='200')
-        self.entry('pending', amount='150')
-        self.assertEqual(self.shift(amount='150')['status'], 200)
+        second = self.apply({'kind': 'pending', 'source': 'bar exemplo', 'amounts': ['150'], 'date': DUE, 'work_date': WORK, 'label': 'Registro fictício',
+                             'income_category': 'freelance'}, same_job=False)
+        self.assertEqual(second['status'], 200)
+        chosen = next(r for r in self.active() if r['amount_cents'] == 15000)
+        legacy_fixed_shift(self.store, self.place_id(), WORK, '10:00', 15000)
+        # A pergunta mostra os dois; "Sim" sem dizer qual: a pergunta volta e nada é gravado.
+        asked = self.apply({'kind': 'close', 'date': WORK, 'end_time': '15:00'})
+        self.assertEqual((asked['status'], len(asked['body']['question']['candidates'])), (400, 2))
+        self.assertEqual(asked['body']['error'], 'Já existem 2 lançamentos da Bar Exemplo para 23/12. Algum deles é o mesmo trabalho?')
+        card = next(p['id'] for p in self.state()['pending_proposals'] if p['kind'] == 'close')
+        token = asked['body']['question']['token']
+        vague = self.request('/api/apply', {'id': card, 'same_job': True, 'same_job_token': token})
+        self.assertEqual(vague['status'], 400)
+        self.assertEqual(self.request('/api/apply', {'id': card, 'same_job': True, 'same_job_entry': chosen['id'], 'same_job_token': token})['status'], 200)
         rows = sorted((r['amount_cents'], bool(r['shift_id'])) for r in self.active())
         self.assertEqual(rows, [(15000, True), (20000, False)])
-        self.tearDown_case()
-        self.entry('pending', amount='200')
-        self.entry('pending', amount='150')
-        start = {'kind': 'start', 'date': WORK, 'start_time': '10:00', 'workplace_id': self.place_id(), 'fixed_amount': '300'}
-        self.ok(start)
-        closed = self.apply({'kind': 'close', 'date': WORK, 'end_time': '15:00'})
-        self.assertEqual(closed['status'], 400)
-        self.assertIn('Há mais de um lançamento deste local para este dia', closed['body']['error'])
-        self.assertEqual(len(self.active()), 2)
 
     def test_other_day_other_place_cancelled_and_salary_are_not_reused(self):
         self.entry('pending', work='2026-12-22')
@@ -168,7 +191,7 @@ class ScheduledRespectsTheAgendaTest(Case):
         refused = self.apply({'kind': 'scheduled', 'source': PLACE, 'amounts': ['200'], 'date': DUE, 'work_date': '2026-12-27',
                               'label': 'Registro fictício', 'income_category': 'freelance'})
         self.assertEqual(refused['status'], 400)
-        self.assertIn('Este trabalho já está agendado nesta data', refused['body']['error'])
+        self.assertEqual(refused['body']['error'], 'Já existe R$ 200,00 da Bar Exemplo para 27/12. É o mesmo trabalho?')
         self.assertEqual(self.tables(), before)
         state = self.state()
         self.assertEqual((state['pending_cents'], state['monthly_pending_cents']), (20000, 20000))
@@ -181,7 +204,7 @@ class ScheduledRespectsTheAgendaTest(Case):
         refused = self.apply({'kind': 'scheduled', 'source': PLACE, 'amounts': ['200'], 'date': DUE, 'work_date': '2026-12-27',
                               'label': 'Registro fictício', 'income_category': 'freelance'})
         self.assertEqual(refused['status'], 400)
-        self.assertIn('Este trabalho já foi pago antes', refused['body']['error'])
+        self.assertEqual((refused['body']['error'], refused['body']['question']['status']), ('Já existe R$ 200,00 da Bar Exemplo para 27/12. É o mesmo trabalho?', 'received'))
         self.assertEqual(self.tables(), before)
 
     def test_scheduled_with_an_agenda_without_value_is_accepted_and_does_not_conclude_it(self):
@@ -348,9 +371,9 @@ class ReviewSkillFindingsTest(Case):
         self.entry('payment', received=WORK)
         job = self.state()['schedule'][0]
         self.assertEqual((job['state'], job['awaiting_shift']), ('worked', True))
-        closed = self.shift()
+        closed = self.shift(same_job=True)
         self.assertEqual(closed['status'], 200, closed['body'])
-        self.assertIn('já estava recebido antecipadamente', closed['body']['message'])
+        self.assertIn('recebido em 23/12', closed['body']['message'])
         rows = self.active()
         self.assertEqual([(r['status'], r['amount_cents'], bool(r['shift_id'])) for r in rows], [('received', 20000, True)])
         self.assertFalse(self.state()['schedule'][0]['awaiting_shift'])
@@ -386,8 +409,9 @@ class LargeBaseTest(unittest.TestCase):
         place = store.add_workplace({'name': PLACE, 'mode': 'fixed', 'amount': '100'})
         total = 60
         for i in range(total):
-            store.command({'entity': 'agenda', 'action': 'create', 'request_key': f'agenda-{i}', 'state': 'confirmed', 'workplace_id': place,
-                           'date': f'2026-12-{1 + i % 28:02}', 'amount': '100', 'payment_date': DUE})
+            # Mais de um trabalho no mesmo dia: o agendamento pergunta "É o mesmo trabalho?" (issue #58); aqui é outro ("Não").
+            command(store, {'entity': 'agenda', 'action': 'create', 'request_key': f'agenda-{i}', 'state': 'confirmed', 'workplace_id': place,
+                            'date': f'2026-12-{1 + i % 28:02}', 'amount': '100', 'payment_date': DUE, 'same_job': False})
         # Base antiga: lançamentos recebidos por fora, com a agenda ainda confirmada (a reconciliação conclui na abertura).
         with store.connection() as db:
             db.execute("UPDATE ledger SET status='received',received_on='2026-12-20'")

@@ -35,3 +35,13 @@ test('analises de freelance nao incluem salario nem projetos nas medias e conqui
   {source:'Restaurante fictício',income_category:'freelance',amount_cents:10000,status:'received',received_on:'2026-11-16',work_on:'2026-11-15',label:'Turno fictício'}],workplaces:[],schedule:[]};
  const a=insights.analyze(s);assert.equal(a.average_cents,10000);assert.equal(a.closing.freelance_cents,10000);assert.equal(insights.achievements(s,a).first_month,null);
 });
+test('frase do Inicio: turno so com trabalho por hora no dia ou turno aberto (issue #45)',()=>{
+ const base={date:'2026-12-10',deadline:'2026-12-31',month:'2026-12',month_end:'2026-12-31',goal_cents:3000000,received_cents:100000,monthly_target_cents:500000,monthly_received_cents:150000,owner:'Pessoa fictícia',
+  workplaces:[{id:'fixo',mode:'fixed',amount_cents:15000},{id:'hora',mode:'hourly',amount_cents:3000}],schedule:[],active_shift:null};
+ const ctx=s=>insights.phrase(s,{closing:{total_cents:0},average_cents:0}).context;
+ const job=(workplace_id,extra={})=>({id:workplace_id,date:'2026-12-10',state:'confirmed',workplace_id,...extra});
+ assert.notEqual(ctx({...base,schedule:[job('fixo')]}),'shift');
+ assert.equal(ctx({...base,schedule:[job('hora')]}),'shift');
+ assert.notEqual(ctx({...base,schedule:[job('hora',{pay_mode:'fixed'})]}),'shift');
+ assert.equal(ctx({...base,schedule:[job('fixo')],active_shift:{id:'t'}}),'shift');
+});

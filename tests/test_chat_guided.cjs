@@ -289,3 +289,13 @@ test('botoes de resposta quebram linha e a nota do chat nao empurra o campo com 
  assert(central.includes('saved.removed_workplace'),'o aviso do desfazer diz quando o local cadastrado junto saiu');
  assert(central.includes('saved.kept_workplace'),'e quando o cliente cadastrado junto ficou porque já está em uso');
 });
+test('issue #45: cartao do passo a passo que troca a forma do cliente diz isso antes dos botoes',()=>{
+ const state={date:'2026-12-23',ledger:[],workplaces:[{id:'bar-exemplo',name:'Bar Exemplo',mode:'fixed',amount_cents:0}],active_shift:null};
+ const change={id:'bar-exemplo',mode:'hourly',amount:'30.00',expected:{mode:'fixed',amount_cents:0}};
+ const card=guidedCard({kind:'pending',amounts:['90.00'],hours:'3:00',date:'2026-12-24',work_date:'2026-12-22',label:'Freelance a receber',workplace_id:'bar-exemplo',workplace_change:change});
+ const summary='Freelance a receber · Bar Exemplo · R$ 90,00 (3h00) · trabalho em 22/12 · pagamento previsto para 24/12 · muda a forma de pagamento de Bar Exemplo para por hora (R$ 30,00/h) daqui em diante.';
+ assert.equal(p.guidedSummary(card,state),summary);
+ const sandbox=page(state),central=sandbox.renderStructuredProposal(card);
+ assert.deepEqual(texts(central),['Registro do passo a passo',summary,'Confirmar lançamento','Editar','Desfazer']);
+ assert.equal(p.guidedSummary({...card,workplace_change:{...change,mode:'fixed',amount:'0.00'}},state).endsWith(' · muda a forma de pagamento de Bar Exemplo para valor fixo (a combinar) daqui em diante.'),true);
+});
