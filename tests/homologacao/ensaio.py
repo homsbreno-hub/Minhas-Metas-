@@ -76,7 +76,7 @@ def run(*command, cwd=REPO, check_output=False):
 
 
 def health(code):
-    done = subprocess.run([sys.executable, '-I', '-c', HEALTH, str(code)], cwd=str(code), capture_output=True, text=True, timeout=600)
+    done = subprocess.run([sys.executable, '-I', '-B', '-c', HEALTH, str(code)], cwd=str(code), capture_output=True, text=True, timeout=600)
     return done.returncode == 0 and done.stdout.strip().endswith('ok')
 
 
@@ -89,6 +89,12 @@ def regras(pasta, publicada, dados):
                                     out=lambda line: print('    ' + line, flush=True))
         aprovado = aprovado and ok
     return aprovado
+
+
+def codigo(raiz):
+    """Conteúdo do código da hospedagem fictícia, sem dados e sem os .pyc que o Python grava ao subir a aplicação."""
+    return {p.relative_to(raiz): p.read_bytes() for p in raiz.rglob('*') if p.is_file() and 'data' not in p.relative_to(raiz).parts
+            and '__pycache__' not in p.parts}
 
 
 def commit_flag(script):
@@ -123,7 +129,7 @@ def instalacao(pasta, publicada, commit_publicado, dados, verificador):
     with zipfile.ZipFile(pacote) as zipado:
         zipado.extractall(extraido)
     antes = homologar.read_facts(raiz / 'data' / 'metas.sqlite3')
-    codigo_antes = {p.relative_to(raiz): p.read_bytes() for p in raiz.rglob('*') if p.is_file() and 'data' not in p.relative_to(raiz).parts}
+    codigo_antes = codigo(raiz)
 
     print('\n-- verificador como na hospedagem: --publicada <raiz> --candidata <pacote extraído>', flush=True)
     ok_regras, _ = homologar.homologar(raiz / 'data', raiz, extraido, dia=base_dono.HOJE, hora='12:00', trabalho=pasta,
@@ -144,9 +150,7 @@ def instalacao(pasta, publicada, commit_publicado, dados, verificador):
     if copias:
         feito = run(sys.executable, extraido / 'scripts' / 'reverter.py', copias[-1], cwd=extraido)
         revertido = feito.returncode == 0 and '"esquema_igual_ao_de_antes": true' in feito.stdout
-    codigo_depois = {p.relative_to(raiz): p.read_bytes() for p in raiz.rglob('*') if p.is_file() and 'data' not in p.relative_to(raiz).parts
-                     and '__pycache__' not in p.parts}
-    mesmo_codigo = codigo_depois == codigo_antes
+    mesmo_codigo = codigo(raiz) == codigo_antes
     publicada_responde = revertido and health(raiz)
     depois = homologar.read_facts(raiz / 'data' / 'metas.sqlite3')
     mesmo_financeiro = depois['financeiro'] == antes['financeiro'] and depois['turnos_abertos'] == antes['turnos_abertos']

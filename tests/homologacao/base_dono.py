@@ -159,7 +159,7 @@ def criar(codigo, dados, hoje=HOJE, python=None):
     if (dados / 'metas.sqlite3').exists():
         raise SystemExit(f'{dados} já tem um banco: use uma pasta nova.')
     dados.mkdir(parents=True, exist_ok=True, mode=0o700)
-    feito = subprocess.run([python or sys.executable, '-I', '-c', SCRIPT, str(codigo), str(dados), json.dumps(CONFIG), json.dumps(dias(hoje))],
+    feito = subprocess.run([python or sys.executable, '-I', '-B', '-c', SCRIPT, str(codigo), str(dados), json.dumps(CONFIG), json.dumps(dias(hoje))],
                            cwd=str(codigo), capture_output=True, text=True, timeout=600)
     if feito.returncode:
         raise SystemExit('A base fictícia não foi criada: ' + (feito.stderr.strip()[-2000:] or f'saída {feito.returncode}'))

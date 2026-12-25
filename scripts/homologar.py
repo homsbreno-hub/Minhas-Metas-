@@ -336,9 +336,8 @@ def run_child(work, tree, data, action, extra):
     arguments = {'arvore': str(tree), 'dados': str(data), 'acao': action, 'saida': str(output), 'cookie': SESSION_COOKIE,
                  'origem': ORIGIN, **extra}
     env = {k: v for k, v in os.environ.items() if not k.startswith(('OPENAI_', 'META_AI_', 'PYTHON'))}
-    env['PYTHONDONTWRITEBYTECODE'] = '1'
     try:
-        subprocess.run([sys.executable, '-I', '-c', CHILD, json.dumps(arguments)], cwd=str(tree), env=env,
+        subprocess.run([sys.executable, '-I', '-B', '-c', CHILD, json.dumps(arguments)], cwd=str(tree), env=env,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=CHILD_TIMEOUT)
     except subprocess.TimeoutExpired:
         return {'ok': False, 'erro': 'tempo esgotado'}
