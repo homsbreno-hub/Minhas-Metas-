@@ -999,7 +999,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
         trabalho é refeita (Operations._settle). A primeira mudança tem a chave da proposta: o "Desfazer" volta tudo."""
         ids = same.get('_family', [same['id']])
         members = [self._effective_entry(db, r) for r in db.execute('SELECT * FROM ledger WHERE id IN (%s)' % ','.join('?' * len(ids)), tuple(ids)).fetchall()]
-        members = sorted((m for m in members if m['status'] != 'cancelled'), key=lambda m: (m['created_at'], m['id']))
+        order = self._ledger_order(db, ids)
+        members = sorted((m for m in members if m['status'] != 'cancelled'), key=lambda m: (m['created_at'], order[m['id']]))
         name, dm = same['source'], f"{day[8:10]}/{day[5:7]}"
         keys = iter([proposal_id] + [f'balance:{proposal_id}:r{i}' for i in range(1, 1000)])
         open_rows = [m for m in members if m['status'] in ('pending', 'scheduled')]

@@ -148,7 +148,8 @@ class Operations:
             if row['id'] in seen: continue
             family=self._job_members(db,row['id'])
             members=[self._effective_entry(db,r) for r in db.execute('SELECT * FROM ledger WHERE id IN (%s)'%','.join('?'*len(family)),tuple(family)).fetchall()]
-            members=sorted((m for m in members if m['status']!='cancelled' and m['id'] not in exclude),key=lambda m:(m['created_at'],m['id']))
+            order=self._ledger_order(db,family)
+            members=sorted((m for m in members if m['status']!='cancelled' and m['id'] not in exclude),key=lambda m:(m['created_at'],order[m['id']]))
             seen.update(family)
             if not members: continue
             # Turno encerrado de que este trabalho já faz parte: a conta dele decide o que falta (a pergunta e o "Sim" usam a mesma marca).
@@ -178,6 +179,13 @@ class Operations:
     # Toda mudança (encerramento, recebimento parcial ou maior, comanda incluída ou cancelada) recalcula só o "a receber que equilibra":
     # o mais novo dos a receber do trabalho criados pelo painel. Nada é somado por fora, e um lançamento cancelado pelo dono nunca volta.
 
+    @staticmethod
+    def _ledger_order(db, ids):
+        """Ordem de criação dos lançamentos (rowid), para desempatar o mesmo horário (relógio parado ou atrasado): "o mais novo" e "do
+        mais antigo ao mais novo" não podem depender do id sorteado."""
+        ids=list(ids)
+        return {r[1]:r[0] for r in db.execute('SELECT rowid,id FROM ledger WHERE id IN (%s)'%','.join('?'*len(ids)),tuple(ids))} if ids else {}
+
     def _family(self, db, ids):
         """Lançamentos ligados ao mesmo trabalho pelo vínculo ``partial_of:`` (restante de um parcial, diferença das horas), nos dois sentidos."""
         found={i for i in ids if i}
@@ -202,8 +210,11 @@ class Operations:
         Recebido com o valor corrigido também não tira nada do que o trabalho deve (a conta já usa o recebido de agora); só a parte da
         base corrige o que a base valia no encerramento. Devolve (ajuste, correção de recebidos por lançamento)."""
         total=0;corrected={}
-        query="SELECT * FROM action_events WHERE entity='ledger' AND undone=0 AND entity_id IN (%s)"%','.join('?'*len(ids))+(" AND created_at>?" if since else "")
-        for event in db.execute(query,tuple(ids)+((since,) if since else ())).fetchall():
+        # ``since`` é a posição do último evento no encerramento (``seq``): a ordem dos eventos, não o horário, que pode ser o mesmo
+        # (relógio parado ou atrasado) e deixava de fora um cancelamento feito depois. Conta aberta por uma versão anterior: o horário.
+        after=(" AND rowid>?" if isinstance(since,int) else " AND created_at>?") if since is not None else ""
+        query="SELECT * FROM action_events WHERE entity='ledger' AND undone=0 AND entity_id IN (%s)"%','.join('?'*len(ids))+after
+        for event in db.execute(query,tuple(ids)+((since,) if since is not None else ())).fetchall():
             if event['request_key'].startswith(self.SYSTEM_KEYS) or not event['before_json']: continue
             before,after=json.loads(event['before_json']),json.loads(event['after_json'])
             if after.get('status')=='cancelled' and before.get('status')!='cancelled':
@@ -234,12 +245,13 @@ class Operations:
             base_id=base_mark['value'] if base_mark else None
         ids=self._shift_members(db,shift_id,base_id)
         rows=[self._effective_entry(db,r) for r in db.execute('SELECT * FROM ledger WHERE id IN (%s)'%','.join('?'*len(ids)),tuple(ids)).fetchall()] if ids else []
-        rows.sort(key=lambda r:(r['created_at'],r['id']))
+        order=self._ledger_order(db,ids)
+        rows.sort(key=lambda r:(r['created_at'],order[r['id']]))
         base=next((r for r in rows if r['id']==base_id),None)
         family=self._family(db,[base_id]) if base_id else set()
         active=[r for r in rows if r['status']!='cancelled']
         if info:
-            base_value,since=info.get('base_value',0),info.get('at')
+            base_value,since=info.get('base_value',0),info['seq'] if isinstance(info.get('seq'),int) else info.get('at')
         else:
             # Antes do encerramento (ou turno encerrado por uma versão anterior): o que o trabalho da base vale agora.
             base_value,since=sum(r['amount_cents'] for r in active if r['id'] in family),None
@@ -261,7 +273,8 @@ class Operations:
         family=self._family(db,[base_id]) if base_id else set()
         rows=[self._effective_entry(db,r) for r in db.execute('SELECT * FROM ledger WHERE id IN (%s)'%','.join('?'*len(family)),tuple(family)).fetchall()] if family else []
         value=sum(r['amount_cents'] for r in rows if r['status']!='cancelled')
-        db.execute('INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)',('shift_account:'+shift_id,json.dumps({'base_value':value,'at':datetime.now(TZ).isoformat()})))
+        seq=db.execute('SELECT COALESCE(MAX(rowid),0) FROM action_events').fetchone()[0]
+        db.execute('INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)',('shift_account:'+shift_id,json.dumps({'base_value':value,'at':datetime.now(TZ).isoformat(),'seq':seq})))
 
     def _settle(self, db, shift, total, key, base_id=None, label=None, due=None, category=None):
         """Aplica a conta: ajusta o "a receber que equilibra" (o mais novo dos a receber do trabalho), cria um só quando não há nenhum
@@ -345,7 +358,8 @@ class Operations:
             base_id=mark['value'] if mark else None
         ids=self._shift_members(db,shift_id,base_id)
         rows=[self._effective_entry(db,r) for r in db.execute('SELECT * FROM ledger WHERE id IN (%s)'%','.join('?'*len(ids)),tuple(ids)).fetchall()] if ids else []
-        active=sorted((r for r in rows if r['status']!='cancelled' and not r['shift_id']),key=lambda r:(r['id']!=base_id,r['created_at'],r['id']))
+        order=self._ledger_order(db,ids)
+        active=sorted((r for r in rows if r['status']!='cancelled' and not r['shift_id']),key=lambda r:(r['id']!=base_id,r['created_at'],order[r['id']]))
         if not active: return
         self._release_cancelled_holder(db,shift_id,k)
         self._ledger_change(db,db.execute('SELECT * FROM ledger WHERE id=?',(active[0]['id'],)).fetchone(),{'shift_id':shift_id},k())

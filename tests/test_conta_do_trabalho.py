@@ -760,5 +760,91 @@ class Decision9BaseCancelledTest(Base):
         self.assert_job(shift, 12000)
 
 
+class FrozenClockAccountTest(Base):
+    """Homologação do PR #57 sobre 2716617 (decisão 9): com o relógio parado (o mesmo instante no encerramento e no cancelamento, como
+    na homologação e num aparelho com o relógio atrasado), o cancelamento da base não entrava na conta, e a comanda seguinte punha o
+    valor da base de volta no a receber. A conta agora segue a ordem dos eventos, não o horário. Somas feitas à mão."""
+
+    def setUp(self):
+        super().setUp()
+        import datetime as _dt
+        import domain
+        import operations
+        from domain import TZ
+
+        class Frozen(_dt.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                moment = _dt.datetime(2026, 12, 10, 15, 30, tzinfo=TZ)
+                return moment.astimezone(tz) if tz else moment.replace(tzinfo=None)
+
+        for module in (domain, operations):
+            frozen = patch.object(module, 'datetime', Frozen)
+            frozen.start()
+            self.addCleanup(frozen.stop)
+
+    def cancel(self, row):
+        key = self.key('cancelar')
+        self.store.command({'action': 'cancel', 'id': row['id'], 'revision': row['revision'], 'request_key': key})
+        return key
+
+    def test_scheduled_base_cancelled_then_ticket(self):
+        # Rodada hora-lancado-antes: R$ 80 programados antes; turno RT166 10h–15h = R$ 110, "Sim" → 80 (a receber) + 30. O dono cancela a
+        # base → 30. Comanda de R$ 330 (+R$ 10): 30 + 10 = 40 (= 120 − 80). Antes: 120 (os 80 voltavam).
+        self.store.apply(self.card('scheduled', '80'))
+        base = self.store.snapshot()['ledger'][0]
+        shift = self.start()
+        self.close()
+        self.assertEqual(self.active(), [('pending', 3000), ('pending', 8000)])
+        self.cancel(next(r for r in self.store.snapshot()['ledger'] if r['id'] == base['id']))
+        self.assertEqual(self.active(), [('pending', 3000)])
+        self.ticket(shift)
+        self.assertEqual(self.active(), [('pending', 4000)])
+        self.assert_job(shift, 4000)
+
+    def test_received_base_cancelled_then_ticket(self):
+        # Rodada hora-pago-parcial: R$ 20 recebidos do mesmo trabalho; turno R$ 110, "Sim" → 20 + 90. O dono cancela os R$ 20 (não
+        # entraram) → 90. Comanda +10: 90 + 10 = 100 (= 120 − 20). Antes: 120.
+        self.store.apply(self.card('payment', '20', date=BOOK))
+        base = self.store.snapshot()['ledger'][0]
+        shift = self.start()
+        self.close()
+        self.assertEqual(self.active(), [('pending', 9000), ('received', 2000)])
+        self.cancel(next(r for r in self.store.snapshot()['ledger'] if r['id'] == base['id']))
+        self.ticket(shift)
+        self.assertEqual(self.active(), [('pending', 10000)])
+        self.assert_job(shift, 10000)
+
+    def test_partially_received_base_cancelled_then_ticket(self):
+        # Base recebida em parte: R$ 80 a receber, "Já recebi R$ 60" → 60 + 20. Turno R$ 110, "Sim": o restante (o a receber mais novo do
+        # trabalho) passa a 50 → 60 + 50. O dono cancela os R$ 60 recebidos → 50 (= 110 − 60). Comanda +10 → 60 (= 120 − 60). Cancelar a
+        # comanda → 50. Os R$ 60 nunca voltam.
+        self.store.apply(self.card('pending', '80'))
+        answer(self.store, self.card('payment', '60', date=BOOK), same_job=True)
+        shift = self.start()
+        self.close()
+        self.assertEqual(self.active(), [('pending', 5000), ('received', 6000)])
+        received = next(r for r in self.store.snapshot()['ledger'] if r['status'] == 'received')
+        self.cancel(received)
+        self.assertEqual(self.active(), [('pending', 5000)])
+        self.ticket(shift)
+        self.assertEqual(self.active(), [('pending', 6000)])
+        self.assert_job(shift, 6000)
+        self.cancel_ticket(shift)
+        self.assertEqual(self.active(), [('pending', 5000)])
+        self.assert_job(shift, 5000)
+
+    def test_cancelled_difference_with_the_clock_stopped(self):
+        # Mesmo relógio parado: a diferença cancelada pelo dono não volta. 80 recebidos + comanda 10 = 90 (antes: 80 + 40).
+        self.store.apply(self.card('payment', '80', date=BOOK))
+        shift = self.start()
+        self.close()
+        diff = next(r for r in self.store.snapshot()['ledger'] if r['status'] == 'pending')
+        self.cancel(diff)
+        self.ticket(shift)
+        self.assertEqual(self.active(), [('pending', 1000), ('received', 8000)])
+        self.assert_job(shift, 9000)
+
+
 if __name__ == '__main__':
     unittest.main()
