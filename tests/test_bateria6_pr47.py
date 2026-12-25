@@ -244,6 +244,22 @@ class AgendaOnReturnedValueTest(LineHelpers):
                 job = self.store.snapshot(PAID)['schedule'][0]
                 self.assertEqual((job['state'], job['entry_id']), ('worked', line['id']))
 
+    def test_cancelling_the_returned_rest_keeps_the_agenda_on_the_received_part(self):
+        # Achado do fuzz ampliado: 150 + 50; "Recebi" nos 50; o Pix dos 150 não cai (voltam: 150 a receber, a agenda passa para eles); o
+        # dono cancela esses 150 (o cliente não vai pagar). O trabalho continua com os 50 recebidos: a agenda não é cancelada, fica
+        # ligada a eles (concluída pelo pagamento antecipado).
+        line, _ = self.scheduled()
+        rest = self.pending()[0]
+        self.receive(rest)
+        self.cancel(self.row(line['id']))
+        self.assertEqual(self.totals(), (5000, 15000))
+        back = self.pending()[0]
+        self.assertEqual(self.store.snapshot(PAID)['schedule'][0]['entry_id'], back['id'])
+        self.cancel(back)
+        self.assertEqual(self.totals(), (5000, 0))
+        job = self.store.snapshot(PAID)['schedule'][0]
+        self.assertEqual((job['state'], job['entry_id'], job['awaiting_shift']), ('worked', rest['id'], True))
+
     def test_full_payment_cancelled_still_cancels_the_agenda(self):
         # Guarda (regra de antes, sem parcial): "Recebi" 200 antes do trabalho e cancelar: nada volta, a agenda é cancelada.
         self.store.command({'entity': 'agenda', 'action': 'create', 'request_key': 'agendar', 'state': 'confirmed', 'workplace_id': self.fixed,

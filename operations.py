@@ -559,12 +559,25 @@ class Operations:
         (com a concluída só pelo pagamento antecipado, ``prepaid``). Tudo com chaves que o "Desfazer" devolve. Devolve (evento, aviso)."""
         result=self._ledger_change(db,raw,{'status':'cancelled'},key)
         note,into=self.after_owner_cancel(db,row,key)
+        # Sem valor que volte, mas com outro lançamento ativo do mesmo trabalho (parte já recebida, o restante): o trabalho continua, e a
+        # agenda passa para ele (o a receber mais novo; sem nenhum, o recebido mais novo). Só o trabalho sem nada ativo cancela a agenda.
+        into=into or self._job_survivor(db,row['id'])
         if into: self._move_agenda(db,row['id'],into,'ledger-agenda:'+key,also=prepaid)
         else: self._sync_agenda(db,row['id'],'cancelled','ledger-agenda:'+key,also=prepaid)
         return result,note
 
+    def _job_survivor(self, db, entry_id):
+        """Outro lançamento ativo do mesmo trabalho: o a receber mais novo; sem nenhum, o recebido mais novo. None se não há."""
+        ids=list(self._job_members(db,entry_id)-{entry_id})
+        if not ids: return None
+        rows=[self._effective_entry(db,r) for r in db.execute('SELECT * FROM ledger WHERE id IN (%s)'%','.join('?'*len(ids)),tuple(ids)).fetchall()]
+        order=self._ledger_order(db,ids)
+        rows=sorted((r for r in rows if r['status']!='cancelled'),key=lambda r:(r['status'] in ('pending','scheduled'),r['created_at'],order[r['id']]))
+        return rows[-1]['id'] if rows else None
+
     def _move_agenda(self, db, entry_id, into, key, also=()):
-        """A agenda deste lançamento passa a apontar para ``into`` (o a receber que ficou com o valor). A concluída só pelo pagamento
+        """A agenda deste lançamento passa a apontar para ``into`` (o a receber que ficou com o valor, ou outro lançamento ativo do
+        trabalho). A concluída só pelo pagamento
         antecipado (``also``) volta à situação de antes dele (confirmada): o trabalho continua na Agenda, aguardando o recebimento ou o
         turno, como antes de o pagamento entrar."""
         for row in db.execute('SELECT * FROM agenda WHERE instr(payload,?)>0',(entry_id,)).fetchall():
@@ -572,11 +585,14 @@ class Operations:
             # As mesmas agendas que o cancelamento cancelaria (_sync_agenda); a concluída pelo trabalho registrado fica como está.
             if payload.get('entry_id')!=entry_id or (payload.get('state') not in ('possible','confirmed') and row['id'] not in also): continue
             after={**payload,'entry_id':into}
-            if row['id'] in also:
+            target=self._effective_entry(db,db.execute('SELECT * FROM ledger WHERE id=?',(into,)).fetchone())
+            if row['id'] in also and target['status'] in ('pending','scheduled'):
                 concluded=[e for e in db.execute("SELECT before_json,after_json,request_key FROM action_events WHERE entity='agenda' AND entity_id=? AND undone=0 ORDER BY rowid",(row['id'],))
                            if e['request_key'].startswith(('ledger-agenda:','reconcile:')) and e['before_json'] and json.loads(e['after_json']).get('state')=='worked']
                 before=json.loads(concluded[-1]['before_json']).get('state') if concluded else None
                 after['state']=before if before in ('possible','confirmed') else 'confirmed'
+            elif target['status']=='received' and payload.get('state') in ('possible','confirmed'):
+                after['state']='worked'  # ligada a um recebido: concluída, como no recebimento (_sync_agenda)
             db.execute('UPDATE agenda SET payload=?,revision=? WHERE id=?',(json.dumps(after),row['revision']+1,row['id']))
             self._record_change(db,'agenda',row['id'],payload,after,row['revision']+1,key+':'+row['id'])
 

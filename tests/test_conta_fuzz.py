@@ -30,6 +30,7 @@ Dados fictícios. Uma divergência mostra a semente, o ponto de partida e os pas
 """
 import copy
 import os
+import re
 import random
 import unittest
 import uuid
@@ -123,13 +124,14 @@ class Fuzz(Base):
 
     def shift_model(self, shift, kind='hora', cat='freelance', rate=2200, divisor=33, minutes=300, sales=0):
         return {'kind': kind, 'cat': cat, 'shift': shift, 'rate': rate, 'divisor': divisor, 'minutes': minutes, 'sales': sales, 'bv': 0, 'rec': 0,
-                'removed': 0, 'short': {}, 'ids': set(), 'tickets': [], 'base': None, 'dues': {DUE}, 'work': WORK, 'source': 'RT166', 'agenda': None}
+                'removed': 0, 'short': {}, 'ids': set(), 'tickets': [], 'base': None, 'dues': {DUE}, 'work': WORK, 'source': 'RT166', 'agenda': None,
+                'partial': set()}
 
     def line_model(self, kind, V, ident, source, rec=0, work=WORK, dues=(DUE,), agenda=None):
         """Trabalho sem turno: ``linha`` (um lançamento só, sem parcial) ou ``parcial`` (com recebimento parcial ou com a diferença das
         horas ligada): vale V; o dono tira (removed) o que cancela ou corrige a receber; o recebido não muda V."""
         return {'kind': kind, 'cat': 'freelance', 'V': V, 'bv': 0, 'rec': rec, 'removed': 0, 'short': {}, 'ids': {ident}, 'tickets': [], 'base': None,
-                'shift': None, 'divisor': None, 'dues': set(dues), 'work': work, 'source': source, 'agenda': agenda}
+                'shift': None, 'divisor': None, 'dues': set(dues), 'work': work, 'source': source, 'agenda': agenda, 'partial': set()}
 
     def hours_job(self):
         """Bar Hora: R$ 80 a receber e "Registrar freelance" com 5h (R$ 150), "Sim": 80 + 70 (diferença das horas, ligada, sem turno)."""
@@ -268,6 +270,8 @@ class Fuzz(Base):
         m['ids'] = {r['id'] for r in self.store.snapshot()['ledger']}
         if base:
             m.update(bv=8000, base=base['id'], rec=6000 if name == 'base_paga_em_parte' else (8000 if name == 'hora_base_recebida' else 0))
+            if name == 'base_paga_em_parte':
+                m['partial'].add(base['id'])
         return m
 
     # ------------------------------------------------------------------ passos
@@ -287,6 +291,10 @@ class Fuzz(Base):
             others = [r for r in open_rows if r['id'] != row['id']]
             result = command({'action': 'receive', 'id': row['id'], 'revision': row['revision'], 'date': PAID, 'amount': f'{value / 100:.2f}'})
             self.received(m, value, row, others)
+            if value < amount:
+                m['partial'].add(row['id'])
+            elif others:
+                self.paid_in_part(m, others, value - amount)
             def line(after, row=row, value=value, others=others):
                 # Regra da linha: a linha tocada fica recebida; menor é parcial dela (o restante, com a previsão dela); maior quita a linha.
                 got = after[row['id']]
@@ -315,6 +323,7 @@ class Fuzz(Base):
                 self.received(m, value, open_rows[0], [])
             else:
                 m['rec'] += value
+            self.paid_in_part(m, open_rows, value)
             return f'cartão "Já recebi" {value} com Sim', ('proposta', card), None
         if kind == 'remarcar' and open_rows:
             row = rng.choice(open_rows)
@@ -358,7 +367,9 @@ class Fuzz(Base):
                 return None
             result = command({'action': 'edit', 'id': row['id'], 'revision': row['revision'], 'amount': f'{new / 100:.2f}'})
             # A base paga em parte tem o restante dela ("Restante de <a base>"): aí o recebido corrigido não muda o valor da base.
-            in_family = any(r['id'] != row['id'] and r['label'] == 'Restante de ' + row['label'] for r in rows.values())
+            # (a linha que teve recebimento parcial, ou o restante de um parcial; o parcial desfeito não conta).
+            made = row.get('request_key') or ''
+            in_family = row['id'] in m['partial'] or made.startswith('partial:') or bool(re.match(r'balance:.+:[pv]\d+$', made))
             if m['kind'] == 'linha':
                 m['V'] += new - old               # um lançamento só: a correção é o valor dele
                 if row['status'] == 'received':
@@ -391,6 +402,18 @@ class Fuzz(Base):
             m['sales'] -= 33000
             return 'cancelar comanda 330', ('proposta', card), None
         return None
+
+    @staticmethod
+    def paid_in_part(m, open_rows, value):
+        """Quitação do mais antigo ao mais novo (o último fica com o que sobrar): a linha paga só em parte teve recebimento parcial."""
+        ordered = sorted(open_rows, key=lambda r: r['created_at'])
+        for index, row in enumerate(ordered):
+            if value <= 0:
+                break
+            pay = value if index == len(ordered) - 1 or value < row['amount_cents'] else row['amount_cents']
+            if pay < row['amount_cents']:
+                m['partial'].add(row['id'])
+            value -= pay
 
     @staticmethod
     def received(m, value, row, others):
