@@ -992,7 +992,7 @@ class InstallTest(unittest.TestCase):
         self.addCleanup(os.close, handle)
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         before = tree(self.root)
-        with self.assertRaisesRegex(instalar.InstallError, 'Outra instalação está rodando'):
+        with self.assertRaisesRegex(instalar.InstallError, 'Outra instalação ou reversão está rodando'):
             self.install()
         self.assertEqual(tree(self.root), before)
         self.assertEqual(list(self.backups.glob('antes-3.7.0-*')), [])
