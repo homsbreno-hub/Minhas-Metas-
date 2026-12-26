@@ -177,6 +177,71 @@ Store.manage_monthly_goal = _g_mutada
 '''
 
 
+# Cenário C (reprovação do verificador na hospedagem, 26/12/2026), só com dados fictícios: com o código da publicada, em 26/12,
+# encerra o turno fixo aberto da Central Freela (de 24/12) com "Sim" no lançamento da agenda, recebe inteiro o lançamento do turno
+# e, pelo cartão do chat, lança um freelance PROGRAMADO de R$ 200 da mesma Central Freela e do mesmo dia (24/12), com "Não" na
+# pergunta "É o mesmo trabalho?" (outro trabalho).
+SCENARIO_C = r'''
+import copy, datetime as _dt, importlib, json, sys
+from pathlib import Path
+from zoneinfo import ZoneInfo
+code, data = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
+sys.path.insert(0, str(code))
+TZ = ZoneInfo("America/Sao_Paulo")
+class Relogio(_dt.datetime):
+    agora = None
+    @classmethod
+    def now(cls, tz=None):
+        return cls.agora.astimezone(tz) if tz is not None else cls.agora.replace(tzinfo=None)
+def fixar(texto):
+    Relogio.agora = _dt.datetime.fromisoformat(texto).replace(tzinfo=TZ)
+for nome in ("domain", "operations", "clients", "monthly_goals", "general_goals", "calculations", "chat_rules", "earnings"):
+    try:
+        modulo = importlib.import_module(nome)
+    except ImportError:
+        continue
+    if getattr(modulo, "datetime", None) is _dt.datetime:
+        modulo.datetime = Relogio
+from domain import Store, SameJobQuestion
+H = "2026-12-26"
+fixar(H + "T09:00:00")
+store = Store(data, copy.deepcopy(json.loads((data / "config.json").read_text())))
+def lancar(escolher, **payload):
+    pid = store.proposal(payload)
+    try:
+        return store.apply(pid)
+    except SameJobQuestion as q:
+        cands = q.question["candidates"]
+        escolha = escolher(cands) if escolher else None
+        return store.apply(pid, same_job=bool(escolha), same_job_entry=escolha or cands[0]["entry_id"], same_job_token=q.question["token"])
+fixar(H + "T15:00:00")
+shift = store.snapshot(H)["active_shift"]
+lancar(lambda cs: next((c["entry_id"] for c in cs if c["status"] in ("pending", "scheduled")), cs[0]["entry_id"]),
+       kind="close", date=shift["started_at"][:10], end_time="17:00", workplace_id=shift["workplace_id"], payment_date=None)
+fixar(H + "T15:30:00")
+row = next(r for r in store.snapshot(H)["ledger"] if r.get("shift_id") and r["status"] == "pending")
+store.command({"entity": "ledger", "action": "receive", "id": row["id"], "revision": row["revision"], "request_key": "cenario-c-1",
+               "date": H, "amount": "%d.%02d" % divmod(row["amount_cents"], 100)})
+fixar(H + "T16:00:00")
+lancar(None, kind="scheduled", income_category="freelance", source="Central Freela", label="Informado no chat",
+       amounts=["200,00"], date="2027-01-05", work_date="2026-12-24")
+linhas = [r for r in store.snapshot(H)["ledger"] if r["source"] == "Central Freela" and r.get("work_on") == "2026-12-24"]
+print(json.dumps(sorted([r["status"], bool(r.get("shift_id"))] for r in linhas)))
+'''
+
+
+def evolve_scenario_c(code, data):
+    """Evolui a base com o código ``code`` (a publicada) pelo cenário C. Confere que ficaram dois trabalhos do mesmo cliente e
+    dia: o do turno, recebido, e o outro, programado."""
+    done = subprocess.run([sys.executable, '-I', '-B', '-c', SCENARIO_C, str(code), str(data)], cwd=str(code), capture_output=True,
+                          text=True, timeout=600)
+    if done.returncode:
+        raise AssertionError('cenário C não foi montado: ' + done.stderr.strip()[-2000:])
+    rows = json.loads(done.stdout.strip().splitlines()[-1])
+    if rows != [['received', True], ['scheduled', False]]:
+        raise AssertionError(f'cenário C com outra forma: {rows}')
+
+
 class Base(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -198,7 +263,12 @@ class Base(unittest.TestCase):
     def base(cls, turno='fixo'):
         if turno not in cls.bases:
             folder = cls.tmp / ('dados-' + turno)
-            base_dono.criar(cls.base_code, folder, turno=turno)
+            if turno == 'C':
+                # Cenário C da hospedagem (26/12/2026): a base com o turno fixo, evoluída pela publicada como o dono fez.
+                base_dono.criar(cls.base_code, folder, turno='fixo')
+                evolve_scenario_c(cls.code, folder)
+            else:
+                base_dono.criar(cls.base_code, folder, turno=turno)
             cls.bases[turno] = (folder, hashlib.sha256((folder / 'metas.sqlite3').read_bytes()).hexdigest())
         return cls.bases[turno][0]
 
@@ -220,7 +290,7 @@ class Base(unittest.TestCase):
                 self.assertTrue(hits, f'mutação sem o trecho em {file}')
         return folder
 
-    def run_check(self, candidate, day=base_dono.HOJE, turno='fixo', published=None, **options):
+    def run_check(self, candidate, day=base_dono.HOJE, turno='fixo', published=None, hora='12:00', **options):
         work = self.tmp / 'trabalho'
         work.mkdir(exist_ok=True)
         data = self.base(turno)
@@ -230,7 +300,7 @@ class Base(unittest.TestCase):
             # A candidata é uma pasta de código: a versão vem do próprio arquivo de mudanças (a conferência da versão tem teste próprio).
             if options['mudancas'] and 'versao' not in options:
                 options['versao'] = json.loads(Path(options['mudancas'][0]).read_text())['versao']
-            approved, report = homologar.homologar(data, published or self.code, candidate, dia=day, hora='12:00', trabalho=work, **options)
+            approved, report = homologar.homologar(data, published or self.code, candidate, dia=day, hora=hora, trabalho=work, **options)
         text = output.getvalue()
         self.assertEqual(list(work.iterdir()), [], 'a cópia de trabalho precisa ser apagada')
         self.assertTrue(report['copia_apagada'])
@@ -954,6 +1024,40 @@ class FormAndGoalProbeTest(Base):
 
 
 @full_run
+class OtherJobSameDayTest(Base):
+    """Hospedagem, 26/12/2026: o verificador reprovou a 3.8.0 e a própria 3.7.0 publicada no cenário C (dois trabalhos do mesmo
+    cliente e dia, o do turno recebido e outro programado lançado com "Não"), porque somava os dois na sonda do formulário. Pela
+    decisão 3 da #58, o "Sim" vale só para o trabalho escolhido; o outro não pode mudar."""
+
+    ANCHOR = "            chosen=next((row for row in candidates if row['id']==a.get('same_job_entry')),None)\n"
+    # Mutante da aplicação: o "Sim" sobre o lançamento já recebido paga o programado do outro trabalho.
+    MUTANT = ANCHOR + ("            if chosen and chosen['status']=='received': "
+                       "chosen=next((row for row in candidates if row['status'] in ('pending','scheduled')),chosen)\n")
+
+    def check(self, candidate):
+        return self.run_check(candidate, day='2026-12-26', hora='16:55', turno='C')
+
+    def test_scenario_c_is_approved_for_the_candidate_and_the_published(self):
+        for name, candidate in (('candidata', self.current), ('publicada', self.code)):
+            with self.subTest(candidata=name):
+                approved, report, _ = self.check(candidate)
+                self.assert_only(report)
+                self.assertTrue(approved)
+                lines = self.lines(report, 'gravacao')
+                self.assertIn('1 já encerrado(s)', lines)
+                for problem in ('com a soma mudando no "Sim"', 'com o lançamento escolhido no "Sim" diferente do esperado',
+                                'com outro lançamento mudando'):
+                    self.assertIn(' 0 ' + problem, lines)
+
+    def test_yes_paying_the_other_job_fails(self):
+        mutated = self.candidate('outro-trabalho', replace=(('operations.py', self.ANCHOR, self.MUTANT),))
+        approved, report, _ = self.check(mutated)
+        self.assertFalse(approved)
+        self.assert_only(report, 'gravacao')
+        self.assertRegex(self.lines(report, 'gravacao'), r'formulário e cartão do chat[^|]*; [1-9]\d* com outro lançamento mudando')
+
+
+@full_run
 class DecisionMutationTest(Base):
     """4ª revisão: as decisões do dono de 25/12 (#58) erradas por um centavo, ou com um campo trocado, aprovavam. Cada mutação entra
     por um trecho independente de como a versão grava (after_write) e precisa aumentar o problema que ela causa, na base em que o
@@ -1397,6 +1501,35 @@ class ProbeRuleTest(unittest.TestCase):
         self.assertFalse(any(homologar.form_problems(probe, answer, approved).values()))
         probe, answer = self.form('sim', {'t': self.row(4999, 'pending'), 'o': other}, variante='programado', antes=scheduled)
         self.assertEqual(homologar.form_problems(probe, answer, approved)['sim_errado'], 1)
+
+    def test_form_yes_counts_only_the_chosen_job(self):
+        """Hospedagem, 26/12/2026 (cenário C): o turno fixo encerrado com "Sim" e recebido inteiro (R$ 250) e, pelo chat, outro
+        trabalho programado do mesmo cliente e dia (R$ 200) lançado com "Não". O "Sim" sobre o lançamento do turno não paga o
+        programado (decisão 3: o dono escolhe qual é o mesmo trabalho); o verificador somava os dois e reprovava a aplicação certa."""
+        approved = self.approved()
+        shift = self.received(25000, day='2026-12-26')
+        other_job = self.row(20000, 'scheduled', prevista='2027-01-05')
+        before = {'t': shift, 'p': other_job}
+        probe, answer = self.form('sim', dict(before), valor=25000, antes=dict(before))
+        self.assertFalse(any(homologar.form_problems(probe, answer, approved).values()))
+        # Mutante da aplicação: o "Sim" no recebido paga o programado do outro trabalho.
+        for name, paid in (('valor-informado', dict(other_job, valor=25000, situacao='received', recebido_em=self.DAY, prevista=None)),
+                           ('valor-do-programado', dict(other_job, situacao='received', recebido_em=self.DAY))):
+            with self.subTest(mutante=name):
+                problems = homologar.form_problems(*self.form('sim', {'t': shift, 'p': paid}, valor=25000, antes=dict(before)), approved)
+                self.assertEqual(problems['outro_mudou'], 1)
+        # O restante ligado pelo vínculo gravado (partial_of:) continua no trabalho escolhido: o "Sim" paga o restante.
+        part = self.received(15000, day='2026-12-20')
+        rest = dict(self.row(10000, 'pending'), forma=None)
+        linked = {'t': part, 'r': rest, 'p': other_job}
+        probe, answer = self.form('sim', {'t': part, 'r': dict(rest, situacao='received', recebido_em=self.DAY), 'p': other_job},
+                                  valor=10000, antes=dict(linked))
+        answer['antes']['vinculos'] = [['l', 'r', 'l', 't']]
+        self.assertFalse(any(homologar.form_problems(probe, answer, approved).values()))
+        self.assertEqual(homologar._job_of(answer['antes'], 't'), {'t', 'r'})
+        # Sem o vínculo, o restante (fora do turno) é outro trabalho e não pode mudar.
+        answer['antes']['vinculos'] = []
+        self.assertEqual(homologar.form_problems(probe, answer, approved)['outro_mudou'], 1)
 
     def meta(self, variante, aceito, **meta):
         facts = {'lancamentos': {}, 'agenda': {}, 'turnos': {}}

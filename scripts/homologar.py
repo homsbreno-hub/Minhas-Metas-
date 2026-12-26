@@ -709,8 +709,14 @@ def fatos_sonda(banco):
             agenda[r["id"]] = [payload.get("state"), payload.get("entry_id")]
         # Fonte (cliente) de cada lançamento e dados das comandas: só para as contas dos cenários; o efeito comparado não os usa.
         origens = {r["id"]: r["source"] for r in db.execute("SELECT id,source FROM ledger")}
+        # Vínculos do mesmo trabalho (#58): restante ou diferença (partial_of:), valor do turno lançado depois (shift_extra:) e base do turno (shift_base:).
+        vinculos = []
+        for r in db.execute("SELECT key,value FROM meta WHERE key LIKE 'partial_of:%' OR key LIKE 'shift_extra:%' OR key LIKE 'shift_base:%'"):
+            prefixo, chave = r["key"].split(":", 1)
+            vinculos.append({"partial_of": ["l", chave, "l", r["value"]], "shift_extra": ["l", chave, "t", r["value"]],
+                             "shift_base": ["t", chave, "l", r["value"]]}[prefixo])
         return {"lancamentos": lancamentos, "agenda": agenda, "turnos": turnos, "comandas": comandas, "consolidados": consolidados,
-                "divisores": divisores, "origens": origens}
+                "divisores": divisores, "origens": origens, "vinculos": vinculos}
     finally:
         db.close()
 
@@ -2629,10 +2635,13 @@ def form_problems(probe, answer, approved):
     """Conferência própria da sonda do formulário ou do cartão do chat (#58), contra o esperado calculado da base. Com a pergunta
     declarada (formulario.pergunta_mesmo_trabalho), a candidata TEM de perguntar "É o mesmo trabalho?" com o alvo entre os
     candidatos. Depois, conforme a variante:
-    - "igual", "menor" e "maior", "Sim", sobre o trabalho inteiro (mesmo cliente e dia; com a conta única do turno, o valor pode ir
-      para qualquer a receber dele): entra exatamente o valor informado, recebido na data informada; o que já estava recebido não
-      muda; a soma do trabalho só cresce o que passar do que faltava (decisão 4); um restante a receber (decisão 1) fica no mesmo
-      dia, com uma data prevista que o trabalho já tinha; trabalho já todo recebido não muda (decisão 3);
+    - "igual", "menor" e "maior", "Sim", sobre o trabalho escolhido (decisão 3: o dono escolhe qual lançamento é o mesmo trabalho):
+      o lançamento escolhido e os ligados a ele pelos vínculos gravados (restante ou diferença, e, se é de um turno, os lançamentos,
+      a base e os extras do turno; ver _job_of). Com a conta única do turno, o valor pode ir para qualquer a receber desse trabalho:
+      entra exatamente o valor informado, recebido na data informada; o que já estava recebido não muda; a soma do trabalho só
+      cresce o que passar do que faltava (decisão 4); um restante a receber (decisão 1) fica no mesmo dia, com uma data prevista
+      que o trabalho já tinha; trabalho já todo recebido não muda. Outro lançamento do mesmo cliente e dia que não está ligado ao
+      escolhido (outro trabalho, lançado com "Não") fica fora da conta e não pode mudar;
     - "igual", "Não": exatamente um lançamento novo, recebido na data informada, com o valor lançado, sem data prevista, freelance,
       no dia do trabalho e com a forma do cliente;
     - "programado", "Sim" (trabalho feito): o programado passa a a receber, com o mesmo valor e a mesma data prevista; nada novo (decisão 2).
@@ -2684,11 +2693,16 @@ def form_problems(probe, answer, approved):
             or any(later.get(f) != old.get(f) for f in ('valor',) + keep)
         touched = {target}
     else:
-        # O trabalho inteiro (mesmo cliente e dia, freelance): com a conta única do turno, o recebimento pode ir para qualquer a receber
-        # dele (a base, o restante ou a diferença). O que conta: entra exatamente o valor informado, na data informada; o que já
+        # O trabalho escolhido (do mesmo cliente e dia, freelance, só o que está ligado ao alvo): com a conta única do turno, o
+        # recebimento pode ir para qualquer a receber dele (a base, o restante ou a diferença). O que conta: entra exatamente o valor informado, na data informada; o que já
         # estava recebido não muda; o total só cresce se entrou mais do que faltava (decisão 4); um restante novo fica com uma data
         # prevista que o trabalho já tinha e no mesmo dia (decisão 1).
         work_before, work_after = _work_entries(answer['antes'], probe), _work_entries(answer['depois'], probe)
+        # Decisão 3: o dono escolhe QUAL lançamento é o mesmo trabalho. Um lançamento do mesmo cliente e dia que não está ligado ao
+        # escolhido (outro trabalho, lançado com "Não") não faz parte da conta: fica de fora e não pode mudar (conferido em outro_mudou).
+        chosen = _job_of(answer['antes'], target)
+        work_before = {i: r for i, r in work_before.items() if i in chosen}
+        work_after = {i: r for i, r in work_after.items() if i in chosen or i not in answer['antes']['lancamentos']}
         received = lambda work: sum(r['valor'] for r in work.values() if r['situacao'] == 'received')
         owed = lambda work: sum(r['valor'] for r in work.values() if r['situacao'] in ('pending', 'scheduled'))
         got, missing = received(work_before), owed(work_before)
@@ -2728,6 +2742,35 @@ def _active_view(facts):
 
 def _active_tickets(facts):
     return {i for i, ticket in (facts.get('comandas') or {}).items() if not ticket[2]}
+
+
+def _job_of(facts, target):
+    """Lançamentos do mesmo trabalho do ``target``, pelos vínculos gravados: restante ou diferença (partial_of:, nos dois sentidos) e,
+    se ele é de um turno, todos os lançamentos do turno, a base e os extras dele."""
+    rows, links = facts['lancamentos'], facts.get('vinculos') or []
+    found, todo = {target}, [('l', target)]
+    seen = set(todo)
+    while todo:
+        kind, ident = todo.pop()
+        nxt = []
+        if kind == 'l':
+            row = rows.get(ident) or {}
+            if row.get('turno'):
+                nxt.append(('t', row['turno']))
+        else:
+            nxt += [('l', i) for i, r in rows.items() if r.get('turno') == ident]
+        for a_kind, a, b_kind, b in links:
+            if (a_kind, a) == (kind, ident):
+                nxt.append((b_kind, b))
+            if (b_kind, b) == (kind, ident):
+                nxt.append((a_kind, a))
+        for item in nxt:
+            if item not in seen:
+                seen.add(item)
+                todo.append(item)
+                if item[0] == 'l':
+                    found.add(item[1])
+    return found
 
 
 def _work_entries(facts, probe):
