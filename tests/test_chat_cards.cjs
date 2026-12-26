@@ -292,6 +292,11 @@ test('bateria 3 (decisao 8): o cartao de recebimento usado de verdade mostra o p
  assert(texts(sandbox.renderStructuredProposal(receive('150.00'),true)).includes('R$ 150,00 recebidos, R$ 50,00 continuam a receber'));
  assert(texts(sandbox.renderStructuredProposal(receive('180.00'))).includes('R$ 180,00 recebidos, R$ 20,00 continuam a receber'));
  assert(texts(sandbox.renderStructuredProposal(receive('250.00'))).includes('R$ 250,00 recebidos (eram R$ 200,00 previstos)'));
+ // Valor igual ao previsto: o cliente e o valor inteiro recebido, sem restante nem "eram" (caso que estava em test_clients.cjs
+ // sobre a versão antiga do cartão, em app.js, removida na limpeza da #16).
+ const same=texts(sandbox.renderStructuredProposal(receive('200.00')));
+ assert(same.includes('A+ Gastronomia')&&same.includes('R$ 200,00 recebidos'),same.join(' | '));
+ assert(!same.some(t=>/continuam|eram/.test(t)),same.join(' | '));
  assert.equal(sandbox.receiveResult(pending,'170'),'R$ 170,00 recebidos, R$ 30,00 continuam a receber','a linha acompanha o valor digitado');
 });
 
