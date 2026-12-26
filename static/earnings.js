@@ -56,7 +56,7 @@ function clearEarnings(){
 }
 function earningsGroupLine(item){
  const row=node('div','company-result earnings-group'),title=node('div'),values=node('div','company-values');
- const facts=[item.count+(item.count===1?' lançamento':' lançamentos')];
+ const facts=[item.count+(item.count===1?' trabalho':' trabalhos')];
  if(item.minutes)facts.push(MetaPresentation.hoursLabel(item.minutes)+' informadas');
  if(item.hourly_cents!==null)facts.push('média '+MetaPresentation.hourlyRateLabel(item.hourly_cents));
  title.append(node('strong','',item.name),node('small','',facts.join(' · ')));

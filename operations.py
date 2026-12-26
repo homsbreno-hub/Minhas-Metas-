@@ -671,13 +671,13 @@ class Operations:
         return sum(r['amount_cents'] for r in rows if r['status']!='cancelled')
 
     @staticmethod
-    def _mark_partial(db, entry_id, worth, key, partial=True):
+    def _mark_partial(db, entry_id, worth, key, partial=True, minutes=None):
         """Marca o recebimento parcial desta linha: o que o trabalho inteiro valia logo antes (``worth``, já com as correções do dono
         feitas antes), a posição do último evento (``seq``: só o que o dono fizer depois conta como ajuste) e a ação (``key``: o
         "Desfazer" dela tira a marca). ``partial=False``: a diferença das horas ligada ao trabalho sem turno ("Sim"), que marca o que o
         trabalho passou a valer (a base e a diferença), sem ser recebimento parcial."""
         seq=db.execute('SELECT COALESCE(MAX(rowid),0) FROM action_events').fetchone()[0]
-        db.execute('INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)',('partial_value:'+entry_id,json.dumps({'worth':worth,'seq':seq,'key':key,'partial':partial})))
+        db.execute('INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)',('partial_value:'+entry_id,json.dumps({'worth':worth,'seq':seq,'key':key,'partial':partial,**({'minutes':minutes} if minutes else {})})))
 
     @staticmethod
     def _unmark_partial(db, key):
@@ -1264,7 +1264,7 @@ class Operations:
                     diff=(hourly-same.get('_family_total',same['amount_cents'])) if hourly and not same.get('_account_shift') else 0
                     if diff>0:
                         made=self._create_rest(db,self._effective_entry(db,chosen),diff,'balance:'+key+':c1',f"Diferença das horas de {before['date'][8:10]}/{before['date'][5:7]}")
-                        self._mark_partial(db,made,hourly,key,partial=False)  # o trabalho passou a valer as horas (ver _job_worth)
+                        self._mark_partial(db,made,hourly,key,partial=False,minutes=worked)  # o trabalho passou a valer as horas (ver _job_worth)
                     # Issue #29 com "Sim": o serviço e a duração informados ficam no lançamento escolhido (o desfazer volta aos de antes). No
                     # trabalho de um turno encerrado, o tempo é o do turno (o real dá lugar ao informado), e só o serviço é gravado.
                     earnings.record_details(db,same['id'],service,None if same.get('_account_shift') else worked,key)

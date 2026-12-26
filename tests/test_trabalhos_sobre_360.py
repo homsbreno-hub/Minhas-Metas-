@@ -88,5 +88,60 @@ class SameJobDetailsTest(LineHelpers):
         self.assertEqual((after['amount_cents'], after['due_on'], after['status']), (before['amount_cents'], before['due_on'], before['status']))
 
 
+class ReportByJobTest(LineHelpers):
+    """Decisão do responsável técnico (26/12): "Meus trabalhos e ganhos" conta por TRABALHO. O tempo conta uma vez (o do turno, a
+    medida de horas mais recente ou a duração informada); o dinheiro soma todas as linhas ativas do trabalho."""
+
+    def totals(self):
+        return self.store.earnings_report({'period': 'all'}, PAID)['totals']
+
+    def money(self):
+        return LineHelpers.totals(self)
+
+    def test_shift_over_a_base_counts_the_time_once(self):
+        # Bar Hora R$ 80 a receber + turno das 10h às 15h (5h = 150), "Sim": 80 + 70. Recebidos os dois: 1 trabalho, 300 min,
+        # R$ 150,00 ÷ 5h = R$ 30,00/h (antes: 600 min e R$ 15,00/h).
+        self.store.apply(self.card('pending', '80', source='Bar Hora'))
+        base = self.pending()[0]
+        self.start(self.hourly)
+        self.close(end='15:00', entry=base['id'])
+        for row in self.pending():
+            self.receive(row)
+        t = self.totals()
+        self.assertEqual((t['count'], t['minutes'], t['received_cents'], t['hourly_cents'], t['untimed_count']), (1, 300, 15000, 3000, 0))
+        # A base não recebe a duração (opção b): o tempo fica só no turno.
+        with self.store.connection() as db:
+            self.assertIsNone(db.execute('SELECT minutes FROM entry_details WHERE entry_id=?', (base['id'],)).fetchone())
+
+    def test_rest_of_a_partial_inherits_the_job_time(self):
+        # 3h informadas num lançamento de R$ 200; "Outro valor" 150 → 150 + 50. O restante herda as 3h e o serviço: 1 trabalho, nada
+        # "sem tempo"; projeção R$ 200,00 ÷ 3h = R$ 66,67/h; recebido R$ 150,00 ÷ 3h = R$ 50,00/h.
+        self.store.apply(self.card('pending', '200', source='A+ Gastronomia', service='Copa', duration='3'))
+        line = self.pending()[0]
+        self.receive(line, '150')
+        rest = self.pending()[0]
+        self.assertEqual((rest['duration_minutes'], rest['service']), (180, 'Copa'))
+        t = self.totals()
+        self.assertEqual((t['count'], t['timed_count'], t['untimed_count'], t['minutes'], t['projected_hourly_cents'], t['hourly_cents']),
+                         (1, 1, 0, 180, 6667, 5000))
+        self.assertEqual([(g['name'], g['count']) for g in self.store.earnings_report({'period': 'all'}, PAID)['by_service']], [('Copa', 1)])
+
+    def test_latest_hours_measure_wins(self):
+        # Bar Hora 80 + 5h "Sim" (150) e depois 6h "Sim" (180): o tempo do trabalho é a medida mais recente, 6h (decisão 13).
+        self.store.apply(self.card('pending', '80', source='Bar Hora'))
+        for hours, amount in (('5', '150'), ('6', '180')):
+            answer(self.store, self.store.proposal({'kind': 'pending', 'source': 'Bar Hora', 'workplace_id': self.hourly, 'hours': hours, 'amounts': [amount],
+                                                    'date': DUE, 'work_date': WORK, 'label': 'Horas', 'income_category': 'freelance'}), same_job=True)
+        t = self.totals()
+        self.assertEqual((t['count'], t['minutes'], t['projected_hourly_cents']), (1, 360, 3000))
+
+    def test_job_without_time_stays_out_of_the_average(self):
+        # Guarda: trabalho sem tempo nenhum continua fora da média.
+        self.clock.return_value = PAID
+        self.store.apply(self.card('payment', '200', source='A+ Gastronomia', date=PAID))
+        t = self.totals()
+        self.assertEqual((t['count'], t['timed_count'], t['untimed_count'], t['hourly_cents']), (1, 0, 1, None))
+
+
 if __name__ == '__main__':
     unittest.main()

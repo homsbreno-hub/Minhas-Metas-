@@ -166,6 +166,50 @@ def enrich_entry(row, details, terms):
     row['client_id'] = term.get('workplace_id')
 
 
+def hours_marks(db):
+    """Medidas de horas registradas com "Sim" num trabalho que já existia (marca ``partial_value:`` sem parcial, decisão 13):
+    {lançamento: (posição, minutos)}."""
+    found = {}
+    for r in db.execute("SELECT key,value FROM meta WHERE key LIKE 'partial_value:%'"):
+        try:
+            info = json.loads(r['value'])
+        except (TypeError, ValueError):
+            continue
+        if isinstance(info, dict) and info.get('partial') is False and info.get('minutes'):
+            found[r['key'][len('partial_value:'):]] = (info.get('seq') or 0, info['minutes'])
+    return found
+
+
+def enrich_jobs(ledger, details, terms, hours):
+    """Tempo e serviço do TRABALHO (o ``job`` do retrato: a base, os restantes, a diferença do turno ou das horas), uma vez só.
+
+    Tempo, nesta ordem (decisão do responsável técnico, 26/12): o do turno ligado ao trabalho; a medida de horas mais recente
+    (decisão 13: a registrada com "Sim", senão as horas do lançamento); a duração informada. Turno com tempo zero ou inconsistente
+    não conta. Cada linha do trabalho mostra o tempo e o serviço dele: o restante de um parcial herda os dois.
+    """
+    jobs = {}
+    for row in ledger:
+        jobs.setdefault(row.get('job') or row['id'], []).append(row)
+    for rows in jobs.values():
+        minutes, source = None, None
+        shift = next((r['shift_detail'] for r in rows if (r.get('shift_detail') or {}).get('ended_at') and (r['shift_detail'].get('minutes') or 0) > 0), None)
+        measured = sorted((hours[r['id']] for r in rows if r['id'] in hours), reverse=True)
+        term = next((terms[r['id']]['minutes'] for r in sorted(rows, key=lambda r: r.get('created_at') or '') if (terms.get(r['id']) or {}).get('minutes')), None)
+        told = sorted(((details[r['id']].get('created_at') or '', details[r['id']]['minutes']) for r in rows if (details.get(r['id']) or {}).get('minutes')), reverse=True)
+        if shift:
+            minutes, source = shift['minutes'], 'shift'
+        elif measured:
+            minutes, source = measured[0][1], 'hours'
+        elif term:
+            minutes, source = term, 'hours'
+        elif told:
+            minutes, source = told[0][1], 'informed'
+        services = sorted(((details[r['id']].get('created_at') or '', details[r['id']]['service']) for r in rows if (details.get(r['id']) or {}).get('service')), reverse=True)
+        service = services[0][1] if services else None
+        for row in rows:
+            row['duration_minutes'], row['duration_source'], row['service'] = minutes, source, service
+
+
 def agreement_fields(place, agreements):
     found = agreements.get(place['id']) or {}
     return {'payment_days': found.get('payment_days'), 'agreement_notes': found.get('notes') or ''}
@@ -257,29 +301,36 @@ def rate(cents, minutes):
 
 
 def summarize(rows):
-    """Totais de um grupo de lançamentos. Cancelados ficam fora de tudo, menos da contagem própria.
+    """Totais de um grupo de lançamentos, contados por TRABALHO (o ``job`` do retrato). Cancelados ficam fora de tudo, menos da
+    contagem própria (de lançamentos cancelados).
 
-    Média por hora = recebido dos trabalhos com duração conhecida ÷ horas desses mesmos trabalhos. A projeção junta o que
-    ainda vai entrar (a receber e agendado) dos trabalhos com duração, separada da média do que já entrou. Tempo e média
-    são só de trabalhos (freelance e projeto): o salário entra nos valores, mas não conta como trabalho com ou sem tempo.
+    O dinheiro de um trabalho é a soma das linhas ativas dele; o tempo conta uma vez por trabalho (enrich_jobs). Média por hora =
+    recebido dos trabalhos com tempo conhecido ÷ tempo desses trabalhos (os que já têm algo recebido). A projeção junta o que ainda
+    vai entrar (a receber e agendado) dos trabalhos com tempo, separada da média do que já entrou. Tempo e média são só de
+    trabalhos (freelance e projeto): o salário entra nos valores, mas não conta como trabalho com ou sem tempo.
     """
     active = [r for r in rows if r['status'] != 'cancelled']
     cancelled = [r for r in rows if r['status'] == 'cancelled']
     total = lambda items: sum(r['amount_cents'] for r in items)
     by = lambda status: [r for r in active if r['status'] == status]
-    work = [r for r in active if r['income_category'] != 'salary']
-    timed = [r for r in work if r['duration_minutes']]
-    timed_received = [r for r in timed if r['status'] == 'received']
-    minutes = sum(r['duration_minutes'] for r in timed)
-    received_minutes = sum(r['duration_minutes'] for r in timed_received)
+    jobs = {}
+    for row in active:
+        jobs.setdefault(row.get('job') or row['id'], []).append(row)
+    work = [items for items in jobs.values() if any(r['income_category'] != 'salary' for r in items)]
+    timed = [items for items in work if items[0]['duration_minutes']]
+    timed_received = [items for items in timed if any(r['status'] == 'received' for r in items)]
+    minutes = sum(items[0]['duration_minutes'] for items in timed)
+    received_minutes = sum(items[0]['duration_minutes'] for items in timed_received)
+    received_cents = sum(r['amount_cents'] for items in timed_received for r in items if r['status'] == 'received')
+    timed_cents = sum(r['amount_cents'] for items in timed for r in items)
     pending, scheduled = total(by('pending')), total(by('scheduled'))
-    return {'count': len(active), 'received_cents': total(by('received')), 'pending_cents': pending, 'scheduled_cents': scheduled,
+    return {'count': len(jobs), 'received_cents': total(by('received')), 'pending_cents': pending, 'scheduled_cents': scheduled,
             'to_receive_cents': pending + scheduled, 'total_cents': total(active),
             'cancelled_count': len(cancelled), 'cancelled_cents': total(cancelled),
             'timed_count': len(timed), 'untimed_count': len(work) - len(timed), 'minutes': minutes,
-            'received_minutes': received_minutes, 'received_timed_cents': total(timed_received),
-            'hourly_cents': rate(total(timed_received), received_minutes),
-            'projected_timed_cents': total(timed), 'projected_hourly_cents': rate(total(timed), minutes)}
+            'received_minutes': received_minutes, 'received_timed_cents': received_cents,
+            'hourly_cents': rate(received_cents, received_minutes),
+            'projected_timed_cents': timed_cents, 'projected_hourly_cents': rate(timed_cents, minutes)}
 
 
 def group(rows, key, empty_label=None):
@@ -341,7 +392,7 @@ def build_report(state, filters=None, generated_at=None):
         was_received = row['status'] == 'received' or row['status'] == 'cancelled' and bool(row.get('received_on'))
         when = row.get('work_on') if basis == 'work' else (row['received_on'] if row.get('received_date_exact') else None) if was_received else row.get('due_on')
         item = {key: row.get(key) for key in ('id', 'source', 'label', 'service', 'income_category', 'status', 'amount_cents', 'work_on',
-                                               'received_on', 'due_on', 'received_date_exact', 'duration_minutes', 'duration_source', 'created_at', 'client_id')}
+                                               'received_on', 'due_on', 'received_date_exact', 'duration_minutes', 'duration_source', 'created_at', 'client_id', 'job')}
         item['date'] = when
         if period == 'all':
             selected.append(item)
@@ -415,7 +466,7 @@ def spreadsheet(report, owner=''):
         ['Valores sem data exata', 'Fora do total' if labels['undated'] else
          'Incluídos pelo mês conhecido' if report['filters']['period'] != 'all' else 'Não se aplica'],
         [],
-        [xlsx.Bold('Totais'), xlsx.Bold('Valor'), xlsx.Bold('Lançamentos')],
+        [xlsx.Bold('Totais'), xlsx.Bold('Valor'), xlsx.Bold('Quantidade')],
         ['Recebido', xlsx.Money(t['received_cents'])],
         ['A receber', xlsx.Money(t['pending_cents'])],
         ['Agendado', xlsx.Money(t['scheduled_cents'])],
@@ -436,7 +487,7 @@ def spreadsheet(report, owner=''):
     if report['outside']['count']:
         summary.append(['Fora do período por falta de data', xlsx.Money(report['outside']['cents']), report['outside']['count']])
     summary = [row for row in summary if row is not None]
-    head = lambda first: [xlsx.Bold(first), xlsx.Bold('Lançamentos'), xlsx.Bold('Recebido'), xlsx.Bold('A receber e agendado'), xlsx.Bold('Total'),
+    head = lambda first: [xlsx.Bold(first), xlsx.Bold('Trabalhos'), xlsx.Bold('Recebido'), xlsx.Bold('A receber e agendado'), xlsx.Bold('Total'),
                           xlsx.Bold('Horas informadas'), xlsx.Bold('Média por hora (recebido)'), xlsx.Bold('Sem tempo informado'), xlsx.Bold('Cancelados')]
     line = lambda item: [item['name'], item['count'], xlsx.Money(item['received_cents']), xlsx.Money(item['to_receive_cents']), xlsx.Money(item['total_cents']),
                          xlsx.Hours(item['minutes']), xlsx.Money(item['hourly_cents']) if item['hourly_cents'] is not None else 'Sem base',

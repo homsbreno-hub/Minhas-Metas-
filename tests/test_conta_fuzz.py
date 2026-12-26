@@ -73,6 +73,31 @@ class Fuzz(Base):
         finally:
             test_conta_do_trabalho.CONFIG['seed'] = saved
 
+    def job_time(self, m, rows=None):
+        """Tempo do trabalho, uma vez só: o do turno e o das horas registradas vêm do modelo; sem nenhum dos dois, a duração
+        informada gravada num lançamento do trabalho (a mais nova, lida da tabela entry_details)."""
+        if m.get('shift_time'):
+            return m['shift_time']
+        if m.get('hours_time'):
+            return m['hours_time']
+        rows = rows if rows is not None else self.job_rows(m)
+        with self.store.connection() as db:
+            told = db.execute('SELECT minutes FROM entry_details WHERE minutes IS NOT NULL AND entry_id IN (%s) ORDER BY created_at DESC LIMIT 1'
+                              % ','.join('?' * len(rows)), tuple(rows)).fetchone() if rows else None
+        return told['minutes'] if told else None
+
+    def hourly_matches(self, m, where, rows):
+        """Média por hora do relatório para este trabalho = dinheiro do trabalho ÷ tempo do trabalho, à mão pelo modelo (#29, por
+        trabalho): o projetado (todas as linhas ativas) e o do recebido (só com algo recebido)."""
+        report = earnings.build_report(self.store.snapshot(PAID), {'period': 'all'})
+        mine = earnings.summarize([r for r in report['rows'] if r['id'] in rows])
+        active = [r for r in rows.values() if r['status'] != 'cancelled']
+        money, received, time = sum(r['amount_cents'] for r in active), sum(r['amount_cents'] for r in active if r['status'] == 'received'), self.job_time(m, rows)
+        expected = (earnings.rate(money, time) if active and time else None, earnings.rate(received, time) if received and time else None,
+                    (time or 0) if active else 0, 1 if active else 0)
+        self.assertEqual((mine['projected_hourly_cents'], mine['hourly_cents'], mine['minutes'], mine['count']), expected,
+                         f'{where}: média por hora do trabalho (dinheiro {money}, recebido {received}, tempo {time})')
+
     def report_matches(self, where):
         """Meus trabalhos e ganhos (#29) soma igual aos Registros e à lista, pela mesma regra do valor sem dia (#59): todo o histórico
         e cada mês, pela data de recebimento ou previsão e pela data do trabalho, com os valores sem dia incluídos."""
@@ -161,6 +186,7 @@ class Fuzz(Base):
             else:
                 self.assertFalse(active, f'{where}: agenda cancelada com o trabalho ainda ativo')
         self.report_matches(where)
+        self.hourly_matches(m, where, rows)
 
     # ------------------------------------------------------------------ pontos de partida
     def project_place(self):
@@ -172,13 +198,14 @@ class Fuzz(Base):
     def shift_model(self, shift, kind='hora', cat='freelance', rate=2200, divisor=33, minutes=300, sales=0):
         return {'kind': kind, 'cat': cat, 'shift': shift, 'rate': rate, 'divisor': divisor, 'minutes': minutes, 'sales': sales, 'bv': 0, 'rec': 0,
                 'removed': 0, 'short': {}, 'ids': set(), 'tickets': [], 'base': None, 'dues': {DUE}, 'work': WORK, 'source': 'RT166', 'agenda': None,
-                'partial': set()}
+                'partial': set(), 'shift_time': minutes, 'hours_time': None}
 
     def line_model(self, kind, V, ident, source, rec=0, work=WORK, dues=(DUE,), agenda=None):
         """Trabalho sem turno: ``linha`` (um lançamento só, sem parcial) ou ``parcial`` (com recebimento parcial ou com a diferença das
         horas ligada): vale V; o dono tira (removed) o que cancela ou corrige a receber; o recebido não muda V."""
         return {'kind': kind, 'cat': 'freelance', 'V': V, 'bv': 0, 'rec': rec, 'removed': 0, 'short': {}, 'ids': {ident}, 'tickets': [], 'base': None,
-                'shift': None, 'divisor': None, 'dues': set(dues), 'work': work, 'source': source, 'agenda': agenda, 'partial': set()}
+                'shift': None, 'divisor': None, 'dues': set(dues), 'work': work, 'source': source, 'agenda': agenda, 'partial': set(),
+                'shift_time': None, 'hours_time': None}
 
     def hours_job(self):
         """Bar Hora: R$ 80 a receber e "Registrar freelance" com 5h (R$ 150), "Sim": 80 + 70 (diferença das horas, ligada, sem turno)."""
@@ -239,6 +266,7 @@ class Fuzz(Base):
         if name in ('horas_sem_turno', 'horas_parcial_na_base'):
             base = self.hours_job()
             m = self.line_model('parcial', 15000, base['id'], 'Bar Hora')
+            m['hours_time'] = 300  # 5h registradas com "Sim" (decisão 13)
             if name == 'horas_parcial_na_base':
                 self.clock.return_value = PAID
                 self.store.command({'action': 'receive', 'id': base['id'], 'revision': base['revision'], 'amount': '60', 'date': PAID, 'request_key': self.key('inicio')})
@@ -386,7 +414,7 @@ class Fuzz(Base):
             value = rng.choice((rng.randint(1, max(1, open_total - 1)), open_total, open_total + rng.randint(1, 5000)))
             card = self.card('payment', f'{value / 100:.2f}', source=m['source'], work=m['work'], date=PAID)
             if rng.random() < 0.5:
-                # Serviço e duração editados no cartão (#29): não mudam nenhum valor.
+                # Serviço e duração editados no cartão (#29): não mudam nenhum valor; ficam no lançamento escolhido.
                 self.store.edit_proposal(card, {'service': 'Copa', 'duration': str(rng.randint(1, 8))}, 0)
             try:
                 self.store.apply(card)
@@ -416,7 +444,7 @@ class Fuzz(Base):
                 self.store.apply(card, same_job=True, same_job_entry=chosen, same_job_token=asked.question['token'])
             if hours * 3000 <= sum(r['amount_cents'] for r in active):
                 return None  # nada muda (o lançado já cobre as horas): não é uma mudança do trabalho
-            m.update(kind='parcial', V=hours * 3000, removed=0)
+            m.update(kind='parcial', V=hours * 3000, removed=0, hours_time=hours * 60)
             return f'{hours}h com Sim', ('proposta', card), None
         if kind == 'acordo':
             # Acordo do cliente salvo (#29): prazo habitual e observações; vale só para o que for lançado depois, nada muda no trabalho.
@@ -457,10 +485,10 @@ class Fuzz(Base):
                     raise
             grew = hours * 3000 > sum(r['amount_cents'] for r in active)
             if grew:
-                m.update(kind='parcial', V=hours * 3000, removed=0)
-            def details(after, chosen=chosen, minutes=hours * 60):
-                # Por hora, a duração é a chegada até a saída (não a digitada); o serviço fica no lançamento escolhido.
-                self.assertEqual((after[chosen]['service'], after[chosen]['duration_minutes']), ('Garçom', minutes), 'serviço e duração no lançamento escolhido')
+                m.update(kind='parcial', V=hours * 3000, removed=0, hours_time=hours * 60)
+            def details(after, chosen=chosen, m=m):
+                # O serviço é do trabalho (todas as linhas); o tempo é o do trabalho, uma vez só (conferido em hourly_matches).
+                self.assertEqual((after[chosen]['service'], after[chosen]['duration_minutes']), ('Garçom', self.job_time(m)), 'serviço e tempo do trabalho')
             # Horas que o lançado já cobre não mudam o trabalho (só a agenda e os detalhes): o Desfazer seguinte é o da ação de antes.
             return f'Registrar ganhos {hours}h com Sim', result.get('event_id') if grew else None, details
         if kind == 'remarcar' and open_rows:

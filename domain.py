@@ -288,6 +288,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
             marked = {root(r["key"][len("partial_value:"):]) for r in db.execute("SELECT key FROM meta WHERE key LIKE 'partial_value:%'") if r["key"][len("partial_value:"):] in parent}
             for row in ledger:
                 row["partial_job"] = row["job"] in marked
+            # Issue #29: o tempo e o serviço são do trabalho (o turno, a medida de horas mais recente ou a duração informada), uma vez só.
+            earnings.enrich_jobs(ledger, details, terms, earnings.hours_marks(db))
             # Agenda que ainda espera o trabalho mostra o valor e a previsão do lançamento agendado dela: editados ou
             # remarcados pela lista, são esses que valem, e é deles que a edição da agenda parte.
             booked = {row["id"]: row for row in ledger if row["status"] == "scheduled"}
@@ -832,8 +834,6 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
                     rest_id = None
                     if existing:
                         entry_id, rest_id, result = self._join_shift(db, existing, opened, summary, terms, 'project', due, label, fixed_shift, now, proposal_id)
-                        # Issue #29: a duração estimada no lançamento dá lugar ao tempo real do contador (o desfazer volta à estimada).
-                        earnings.record_details(db, entry_id, None, summary["minutes"] or None, 'close:' + proposal_id)
                     else:
                         entry_id = uuid.uuid4().hex
                         db.execute("INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)", (entry_id, summary["source"], label, summary["total_cents"], "pending", None, due, opened["id"], now, proposal_id))
@@ -869,8 +869,6 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
                         # o vínculo e o tempo. Feito durante o turno e menor que o turno por hora, a diferença entra a receber.
                         entry_id,rest_id,result=self._join_shift(db,existing,opened,summary,terms,'freelance',due,label,fixed_shift,now,proposal_id)
                         self._link_agenda(db,summary["source"],day_iso,entry_id,agenda_id)
-                        # Issue #29: a duração estimada no lançamento dá lugar ao tempo real do turno (o desfazer volta à estimada).
-                        earnings.record_details(db,entry_id,None,summary["minutes"] or None,'close:'+proposal_id)
                     else:
                         entry_id=uuid.uuid4().hex
                         db.execute("INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)", (entry_id, summary["source"],label, summary["total_cents"], "pending", None,due, opened["id"], now, proposal_id))
@@ -1000,7 +998,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
                 self._check_details(a)
                 service, duration = earnings.clean_service(a.get('service')), earnings.clean_duration(a.get('duration'))
                 if same:
-                    result = self._same_registration(db, same, status, value, day, proposal_id, now, minutes is not None)
+                    result = self._same_registration(db, same, status, value, day, proposal_id, now, minutes is not None, minutes)
                     # "Sim": o serviço e a duração informados ficam no lançamento escolhido (o desfazer da confirmação volta aos de antes).
                     earnings.record_details(db, same['id'], service, duration, proposal_id)
                 else:
@@ -1123,7 +1121,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
             return "Sim: nada novo é lançado; esse lançamento continua como está."
         return effect
 
-    def _same_registration(self, db, same, status, value, day, proposal_id, now, hours=False):
+    def _same_registration(self, db, same, status, value, day, proposal_id, now, hours=False, minutes=None):
         """Registro com "Sim" (issue #58): usa o trabalho que já existe (o lançamento e os restantes dele).
 
         Recebimento: vale sobre o que ainda está a receber do trabalho, do mais antigo ao mais novo (_payment_plan); menor que isso é
@@ -1177,7 +1175,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
                 # do trabalho; a previsão é a do lançamento existente (data combinada mantida, #29).
                 work = members[0].get('_work_on') or same.get('_work_on') or day
                 made = self._create_rest(db, members[0], diff, next(keys), f"Diferença das horas de {work[8:10]}/{work[5:7]}")
-                self._mark_partial(db, made, value, proposal_id, partial=False)  # o trabalho passou a valer as horas (ver _job_worth)
+                self._mark_partial(db, made, value, proposal_id, partial=False, minutes=minutes)  # o trabalho passou a valer as horas (ver _job_worth)
                 first_due = members[0]['due_on']
                 due_text = f", prevista para {first_due[8:10]}/{first_due[5:7]}, como o lançamento existente" if first_due else ""
             if len(moved) == 1 and diff <= 0:
