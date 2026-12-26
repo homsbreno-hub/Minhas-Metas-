@@ -43,6 +43,13 @@
       "regra": "gravacao",
       "decisao": "#58, decisões 1, 5, 6, 7, 8, 9, 10 e 11 do dono em 25/12/2026",
       "o_que_muda": "O trabalho ligado ao turno tem uma conta só: base, restante, diferença e comandas. A soma do trabalho é max(total do turno, base, recebido) + as correções explícitas do dono num a receber que não é a base (nos dois sentidos; \"nada passa do turno\" vale só para o que o sistema calcula) − o que o dono cancelou depois do encerramento e não estava recebido (a base a receber ou programada, ou a diferença: sai da conta e nada é recriado, decisão 9); um recebido cancelado, da base ou não, volta a receber na hora, com a previsão do próprio lançamento; sem ela, a de outro lançamento do mesmo trabalho (a data combinada); sem nenhuma, hoje (decisões 10 e 11). O que foi recebido não muda e nada cancelado volta. \"Recebi\" e \"Outro valor\" numa linha, em \"Esperando você\" ou pelo cartão do chat (decisões 7 e 8): o valor exato quita a linha; o menor é parcial dela, com o restante nela (previsão e dia dela); o maior quita a linha e o excesso quita os outros a receber do trabalho, do mais antigo ao mais novo; o que passa do total em aberto vale o que entrou. O recebimento sem linha (chat) vale sobre o trabalho, do mais antigo ao mais novo. A diferença criada no encerramento com \"Sim\" fica com a previsão do lançamento que já existia; sem ela, a do diálogo. Comanda incluída ou cancelada depois do encerramento muda só o que falta receber (decisão 6); valor corrigido refaz a conta na hora; turno encerrado por uma versão anterior conta a partir do próprio encerramento. A publicada não faz essa conta: a homologação confere cada passo, com o Desfazer e o refazer, contra a conta calculada da base."
+    },
+    {
+      "id": "59-valores-sem-dia-pelo-mes",
+      "tipo": "relatorio.valores_sem_dia_pelo_mes",
+      "regra": "totais",
+      "decisao": "#59 e #29, decisão do dono no comentário de 25/12/2026, 01h19 (entra na 3.6.0)",
+      "o_que_muda": "No filtro pela data do trabalho, com \"Incluir valores sem data exata\" marcado, um lançamento sem dia de trabalho registrado entra no mês do recebimento; se ainda não foi recebido, no mês da data prevista. Com a opção desmarcada, fica fora. Sem mês nenhum conhecido, só aparece em \"Todo o histórico\", com aviso (no_month). O relatório ganha active_count e a lista dos sem mês, e a lista por cliente (também pelo recebimento) segue a mesma regra. A homologação confere o relatório inteiro, chave a chave, contra a conta feita à mão por essa regra; qualquer outra diferença reprova."
     }
   ]
 }

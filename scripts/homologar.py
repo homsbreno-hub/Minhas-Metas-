@@ -117,6 +117,7 @@ _last = {'pasta': None, 'apagada': None}
 # deploy/versao-x/mudancas_aprovadas.json com a decisão do dono (issue). Ver docs/homologacao.md.
 CHANGE_KINDS = {
     'relatorio.trabalho_valores_sem_dia': ('totais', 'no relatório por dia do trabalho, onde entram os valores sem dia exato'),
+    'relatorio.valores_sem_dia_pelo_mes': ('totais', 'relatório: valor sem dia exato entra pelo mês dele (conferido contra a conta feita à mão, chave a chave)'),
     'encerramento.pergunta_mesmo_trabalho': ('turnos_abertos', 'ao encerrar o turno, a pergunta "É o mesmo trabalho?" (com prova e candidatos)'),
     'encerramento.programado_vira_a_receber': ('turnos_abertos', 'o programado reaproveitado no encerramento passa a "a receber"'),
     'encerramento.diferenca_a_receber': ('turnos_abertos', 'pago durante o turno por hora e menor que ele: a diferença entra a receber'),
@@ -345,6 +346,59 @@ def sessao(app):
     return token
 
 
+def relatorio_esperado(state, de, ate, base, sem_dia):
+    """O relatório pela regra do dono (#59, decidida para a 3.6.0), contado aqui, lançamento a lançamento, do mesmo estado que a
+    tela mostra: um valor sem a data do critério entra no período pelo mês dele (pela data do trabalho, o do recebimento ou, se
+    ainda não entrou, o da previsão; pela data de recebimento, o do recebimento); com a opção desmarcada, fica fora; sem mês
+    nenhum, fica fora de todo período e é avisado à parte (no_month). Os totais, a lista dos sem dia, a dos sem mês e a lista
+    por cliente (também pelo recebimento) saem com os mesmos campos da tela, inclusive active_count."""
+    def mes(texto):
+        texto = str(texto or "")[:7]
+        return texto if len(texto) == 7 and texto[4] == "-" and texto[:4].isdigit() and "01" <= texto[5:] <= "12" else None
+
+    def cobre(m, inicio, fim):
+        ano, numero = int(m[:4]), int(m[5:])
+        ultimo = (_dt.date(ano + (numero == 12), numero % 12 + 1, 1) - _dt.timedelta(days=1)).isoformat()
+        return not (fim < m + "-01" or inicio > ultimo)
+
+    escolhidos, sem_data, sem_mes = [], [], []
+    for linha in state.get("ledger", []):
+        recebido = linha["status"] == "received" or (linha["status"] == "cancelled" and bool(linha.get("received_on")))
+        if base == "work":
+            quando = linha.get("work_on")
+        else:
+            quando = linha.get("received_on") if recebido and linha.get("received_date_exact") else (linha.get("due_on") if not recebido else None)
+        item = dict(linha, _quando=quando)
+        if quando is None:
+            conhecido = mes(linha.get("received_on") if recebido else (linha.get("due_on") if base == "work" else None))
+            if not conhecido:
+                sem_mes.append(item)
+                continue
+            if not cobre(conhecido, de, ate):
+                continue
+            sem_data.append(item)
+            if sem_dia:
+                escolhidos.append(item)
+        elif de <= quando <= ate:
+            escolhidos.append(item)
+
+    def totais(linhas):
+        saida = {s + "_cents": sum(l["amount_cents"] for l in linhas if l["status"] == s) for s in ("received", "pending", "scheduled")}
+        saida.update(mapped_cents=sum(l["amount_cents"] for l in linhas if l["status"] != "cancelled"), count=len(linhas),
+                     active_count=sum(1 for l in linhas if l["status"] != "cancelled"),
+                     undated_cents=sum(l["amount_cents"] for l in linhas if l["_quando"] is None and l["status"] != "cancelled"))
+        return saida
+
+    nome = "relatorio[" + de + ".." + ate + "|" + base + "|" + ("com" if sem_dia else "sem") + " sem dia]"
+    saida = {}
+    for grupo, linhas in (("totals", escolhidos), ("undated", sem_data), ("no_month", sem_mes)):
+        for chave, valor in totais(linhas).items():
+            saida[nome + "." + grupo + "." + chave] = valor
+    fontes = sorted({l["source"] for l in escolhidos})
+    saida[nome + ".clientes"] = json.dumps([totais([l for l in escolhidos if l["source"] == f]) for f in fontes], sort_keys=True)
+    return saida
+
+
 def relatorios(app, token, state):
     """Relatório do período (Meus trabalhos e ganhos), mês a mês e no período inteiro, por recebimento e por trabalho, com e
     sem os valores sem dia exato. Só totais; a lista por cliente vai na ordem dos nomes, sem os nomes."""
@@ -357,12 +411,12 @@ def relatorios(app, token, state):
         proximo = (mes + _dt.timedelta(days=32)).replace(day=1)
         periodos.append((mes.isoformat(), (proximo - _dt.timedelta(days=1)).isoformat()))
         mes = proximo
-    saida = {}
+    saida, esperado = {}, {}
     # Por recebimento e por dia do trabalho, com e sem os valores sem dia exato. Uma mudança de propósito numa dessas visões
     # (por exemplo, a da #29 na visão por dia do trabalho) só passa declarada em mudancas_aprovadas.json.
     for de, ate in periodos:
-        for base, sem_dia, grupos in (("payment", True, ("totals", "undated")), ("payment", False, ("totals", "undated")),
-                                      ("work", True, ("totals", "undated")), ("work", False, ("totals", "undated"))):
+        for base, sem_dia, grupos in (("payment", True, ("totals", "undated", "no_month")), ("payment", False, ("totals", "undated", "no_month")),
+                                      ("work", True, ("totals", "undated", "no_month")), ("work", False, ("totals", "undated", "no_month"))):
             nome = "relatorio[" + de + ".." + ate + "|" + base + "|" + ("com" if sem_dia else "sem") + " sem dia]"
             status, corpo = pedir(app, "POST", "/api/report", {"from": de, "to": ate, "basis": base, "include_undated": sem_dia}, token)
             if status != 200:
@@ -374,6 +428,8 @@ def relatorios(app, token, state):
                     saida[nome + "." + grupo + "." + chave] = valor
             empresas = sorted(dados.get("companies") or [], key=lambda c: str(c.get("source")))
             saida[nome + ".clientes"] = json.dumps([{k: v for k, v in c.items() if k != "source"} for c in empresas], sort_keys=True)
+            esperado.update(relatorio_esperado(state, de, ate, base, sem_dia))
+    relatorios.esperado = esperado
     return saida
 
 
@@ -501,6 +557,7 @@ def abrir():
     state = json.loads(corpo)
     result["resumo"] = resumo(state)
     result["resumo"]["totais"].update(relatorios(app, token, state))
+    result["resumo"]["relatorio_esperado"] = getattr(relatorios, "esperado", {})
 
 
 def responder_perguntas(app, token, proposta, status, corpo, reaproveitado, perguntas, revisao=0):
@@ -1367,14 +1424,31 @@ def rule_totals(published, candidate, reverted, approved=None):
             for _ in declared:
                 approved.allows('relatorio.trabalho_valores_sem_dia')
             different = [k for k in different if k not in declared]
-        ok = ok and not different and not missing and not waiting
+        hand_wrong = []
+        if b is candidate and approved is not None and approved.has('relatorio.valores_sem_dia_pelo_mes'):
+            # Regra do dono (#59 e #29, para a 3.6.0): o relatório inteiro da candidata tem de bater com a conta feita aqui,
+            # lançamento a lançamento; só então as diferenças dele para a publicada passam, uma a uma, pela mudança declarada.
+            expected = b.get('relatorio_esperado') or {}
+            report_keys = {k for k in b['totais'] if k.startswith('relatorio[')}
+            hand_wrong = sorted(k for k in set(expected) | report_keys if b['totais'].get(k) != expected.get(k))
+            if not expected:
+                hand_wrong = ['sem a conta feita à mão (a candidata não respondeu o relatório)']
+            if not hand_wrong:
+                moved = [k for k in different if k.startswith('relatorio[')]
+                for _ in moved:
+                    approved.allows('relatorio.valores_sem_dia_pelo_mes')
+                declared += moved
+                different = [k for k in different if k not in moved]
+        ok = ok and not different and not missing and not waiting and not hand_wrong
         lines.append(f'{label}: {len(keys)} totais e situações de metas conferidos, {len(different)} diferentes'
-                     + (f', {len(declared)} pela mudança aprovada do relatório por dia do trabalho' if declared else '')
+                     + (f', {len(declared)} pela mudança aprovada do relatório (valores sem dia pelo mês, conferidos um a um)' if declared else '')
                      + f'; "Esperando você": {len(a["esperando"])} item(ns), {"lista diferente" if waiting else "igual"}')
         if different:
             lines.append('  - diferentes: ' + ', '.join(different))
         if missing:
             lines.append('  - ausentes na segunda: ' + ', '.join(missing))
+        if hand_wrong:
+            lines.append(f'  - relatório diferente da conta feita à mão pela regra do dono (#59): {len(hand_wrong)} valor(es): ' + ', '.join(hand_wrong[:20]))
     return ok, lines
 
 

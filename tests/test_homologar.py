@@ -147,6 +147,28 @@ Store.command = _w_command_mutado
 '''
 
 
+def goal_wrapper(before='', after='', cleanup=''):
+    """Trecho da domain.py da candidata em volta de Store.manage_monthly_goal (a meta mensal pela tela), sem depender do texto do
+    código: ``before`` roda antes da meta, ``cleanup`` depois dela (também em erro) e ``after`` com ``_novos``, os backups novos."""
+    indent = lambda code: textwrap.indent(code or 'pass', '    ')
+    return f'''
+import os as _go, sqlite3 as _gs
+_g_original = Store.manage_monthly_goal
+def _g_mutada(self, *args, **kwargs):
+    _pasta = self.folder / 'backups'
+    _antes = set(_pasta.glob('*')) if _pasta.is_dir() else set()
+{indent(before)}
+    try:
+        _resultado = _g_original(self, *args, **kwargs)
+    finally:
+{textwrap.indent(cleanup or 'pass', '        ')}
+    _novos = (set(_pasta.glob('*')) if _pasta.is_dir() else set()) - _antes
+{indent(after)}
+    return _resultado
+Store.manage_monthly_goal = _g_mutada
+'''
+
+
 class Base(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -429,8 +451,13 @@ class MutationTest(Base):
                       self.lines(report, 'turnos_abertos'))
 
     def test_undated_value_moving_month_in_the_report_fails(self):
-        mutated = self.candidate('m09a', replace=[('domain.py', 'known_month = row["received_on"][:7]',
-            'known_month = (__import__("datetime").date.fromisoformat(row["received_on"]) - __import__("datetime").timedelta(days=1)).isoformat()[:7]')])
+        # Sem depender do texto do código: o mês do valor sem dia volta um mês (o dia 1 vira o mês anterior).
+        mutated = self.candidate('m09a', domain=(
+            "\nif 'undated_month' not in globals():\n    raise SystemExit('a mutação precisa de undated_month em domain.py')\n"
+            "_um_original = undated_month\n"
+            "def undated_month(row, basis, was_received):\n"
+            "    _m = _um_original(row, basis, was_received)\n"
+            "    return (__import__('datetime').date(int(_m[:4]), int(_m[5:]), 1) - __import__('datetime').timedelta(days=1)).isoformat()[:7] if _m else _m\n"))
         approved, report, _ = self.run_check(mutated)
         self.assertFalse(approved)
         self.assertFalse(self.rule(report, 'totais')['aprovada'])
@@ -562,33 +589,42 @@ Store.export = _h_export_mutado
         self.assertIn('0 com resultado da candidata diferente do esperado, 1 diferentes da publicada', self.lines(report, 'gravacao'))
 
     # ---- 3ª revisão, achado 5: mudança aprovada declarada ---------------------------------------------------------------------
-    # Como a 3.7.0 (#29 e #59): na visão por dia do trabalho, o valor sem dia entra só no período do mês dele (recebimento ou previsão).
-    UNDATED_BY_MONTH = ('domain.py', "            if when is None:\n",
-                        "            if when is None:\n"
-                        "                _mes = str((row['received_on'] if was_received else row['due_on']) or '')[:7]\n"
-                        "                if basis == 'work' and (not _mes or end < _mes + '-01' or start > _mes + '-31'):\n"
-                        "                    continue\n")
+    # Regra do dono (#59 e #29, para a 3.6.0): o valor sem dia entra no relatório pelo mês dele. Sem depender do texto do código:
+    # a mutação troca o mês (pelo da criação do lançamento) ou mexe no resultado do relatório.
+    MONTH_OF_CREATION = ("\nif 'undated_month' not in globals():\n    raise SystemExit('a mutação precisa de undated_month em domain.py')\n"
+                         "undated_month = lambda row, basis, was_received: str(row.get('created_at') or '')[:7] or None\n")
+    LEAK = ('''
+_r_original = Store.report
+def _r_vaza(self, filters=None, *args, **kwargs):
+    _r = _r_original(self, filters, *args, **kwargs)
+    if (filters or {}).get('basis') == 'work' and _r['filters'].get('include_undated'):
+        _r['totals']['pending_cents'] += 1  # um valor COM dia de fora do período entrando
+    return _r
+Store.report = _r_vaza
+''')
 
     def test_report_change_passes_only_when_declared(self):
-        mutated = self.candidate('n09', replace=[self.UNDATED_BY_MONTH])
-        approved, report, _ = self.run_check(mutated, mudancas=[])
-        self.assertFalse(approved)
+        if 'no_month' not in (REPO / 'domain.py').read_text():
+            self.skipTest('a #59 (valor sem dia pelo mês) ainda não está nesta árvore')
+        approved, report, _ = self.run_check(self.current, mudancas=[])
+        self.assertFalse(self.rule(report, 'totais')['aprovada'])
         self.assertIn('|work|com sem dia]', self.lines(report, 'totais'))
-        _, report, text = self.run_check(mutated, mudancas=[CHANGES_37])
+        _, report, text = self.run_check(self.current, mudancas=[CHANGES_36])
         self.assertTrue(self.rule(report, 'totais')['aprovada'], self.lines(report, 'totais'))
-        self.assertIn('pela mudança aprovada do relatório por dia do trabalho', self.lines(report, 'totais'))
-        self.assertIn('[MUDANÇA APROVADA #29 e #59', text)
-        self.assertGreater(report['mudancas_aprovadas'].get('29-relatorio-trabalho-sem-dia'), 1)  # uma por chave aceita
+        self.assertIn('valores sem dia pelo mês, conferidos um a um', self.lines(report, 'totais'))
+        self.assertIn('[MUDANÇA APROVADA #59 e #29', text)
+        self.assertGreater(report['mudancas_aprovadas'].get('59-valores-sem-dia-pelo-mes', 0), 1)  # uma por chave aceita
 
-    def test_report_change_does_not_accept_dated_values_leaking(self):
-        # 4ª revisão: declarada, a mudança aceitava qualquer diferença da visão por dia do trabalho. Valores COM dia de fora do
-        # período entrando (r1) reprovam, sozinhos e junto da mudança certa.
-        leak = ('domain.py', '            elif start <= when <= end:', '            elif start <= when <= end or (basis == "work" and include_unknown):')
-        for name, replace in (('r1', [leak]), ('r1-com-n09', [self.UNDATED_BY_MONTH, leak])):
+    def test_report_change_does_not_accept_other_differences(self):
+        # Declarada, a mudança só passa se o relatório inteiro bate com a conta feita à mão pela regra do dono. O valor sem dia no mês
+        # errado (o da criação) e um valor COM dia vazando reprovam.
+        if 'no_month' not in (REPO / 'domain.py').read_text():
+            self.skipTest('a #59 (valor sem dia pelo mês) ainda não está nesta árvore')
+        for name, domain in (('mes-da-criacao', self.MONTH_OF_CREATION), ('vazamento', self.LEAK)):
             with self.subTest(mutacao=name):
-                _, report, _ = self.run_check(self.candidate(name, replace=replace), mudancas=[CHANGES_37])
+                _, report, _ = self.run_check(self.candidate('relatorio-' + name, domain=domain), mudancas=[CHANGES_36])
                 self.assertFalse(self.rule(report, 'totais')['aprovada'])
-                self.assertRegex(self.lines(report, 'totais'), r'publicada x candidata: \d+ totais[^|]*, [1-9]\d* diferentes')
+                self.assertRegex(self.lines(report, 'totais'), r'relatório diferente da conta feita à mão pela regra do dono \(#59\): [1-9]\d* valor')
 
     # ---- 3ª revisão, achado 11: disco cheio durante a sonda --------------------------------------------------------------------
     def test_disk_full_during_a_probe_is_not_a_candidate_defect(self):
@@ -737,24 +773,21 @@ class FormAndGoalProbeTest(Base):
                 self.assertGreater(wrong(report), wrong(reference))
 
     def test_m10_goal_without_backup_fails(self):
-        backup = ("                with sqlite3.connect(self.db_path) as source, sqlite3.connect(backup_path) as dest:\n"
-                  "                    source.backup(dest)\n")
-        refusal = ("                raise MonthlyGoalError('Não foi possível fazer o backup. Nenhuma meta foi alterada.') from None\n"
-                   "            register_backup(db, backup_path)\n")
-        for name, replace, expected in (
-                ('m10', [('monthly_goals.py', backup, "                with sqlite3.connect(':memory:') as source, sqlite3.connect(':memory:') as dest:\n"
-                                                      "                    pass\n"),
-                         ('monthly_goals.py', '                backup_path.chmod(0o600)\n', '                pass\n'),
-                         ('monthly_goals.py', '            register_backup(db, backup_path)\n', '            pass\n')],
+        # Sem depender do texto do código (a #59 mudou monthly_goals.py): a mutação entra em volta de Store.manage_monthly_goal.
+        unblock = "_trava = _pasta.is_dir() and not _go.access(str(_pasta), _go.W_OK)\nif _trava:\n    _pasta.chmod(0o700)"
+        relock = "if _trava:\n    _pasta.chmod(0o500)"
+        for name, domain, expected in (
+                # Meta sem backup: o backup feito some (também com a pasta sem escrita, a meta é aceita).
+                ('m10', goal_wrapper(before=unblock, cleanup=relock, after="for _f in _novos:\n    _f.unlink()"),
                  ('1 sem exatamente um backup novo', '1 aceita(s) sem poder fazer backup', '1 com a meta ou os dados mudando sem backup')),
-                ('m10-backup-vazio', [('monthly_goals.py', '                    source.backup(dest)\n',
-                                       "                    dest.execute('CREATE TABLE vazio(x)')\n")],
+                # Backup vazio: o arquivo novo vira um banco sem os lançamentos.
+                ('m10-backup-vazio', goal_wrapper(after="for _f in _novos:\n    _f.unlink()\n    _c = _gs.connect(str(_f))\n    _c.execute('CREATE TABLE vazio(x)')\n    _c.commit()\n    _c.close()"),
                  ('1 com backup sem integrity_check ok ou incompleto',)),
-                ('m10-ignora-falha', [('monthly_goals.py', refusal, '                pass\n'
-                                                                    '            if backup_path.exists(): register_backup(db, backup_path)\n')],
+                # Falha de backup ignorada: com a pasta sem escrita, a meta é gravada assim mesmo.
+                ('m10-ignora-falha', goal_wrapper(before=unblock, cleanup=relock),
                  ('1 aceita(s) sem poder fazer backup', '1 com a meta ou os dados mudando sem backup'))):
             with self.subTest(mutacao=name):
-                approved, report, _ = self.run_check(self.mutate(REPO, name, replace))
+                approved, report, _ = self.run_check(self.candidate(name, domain=domain))
                 self.assertFalse(approved)
                 self.assert_only(report, 'gravacao')
                 for line in expected:
@@ -929,21 +962,8 @@ class DecisionMutationTest(Base):
                     self.assertGreater(after, before, self.lines(report, rule))
 
     def test_goal_backup_made_after_the_goal_fails(self):
-        # 4ª revisão: o backup "antes da meta" refeito depois de gravá-la (já com a meta nova) aprovava.
-        folder = self.tmp / 'candidata-mutC'
-        if not folder.exists():
-            copy_code(REPO, folder)
-            with (folder / 'monthly_goals.py').open('a') as goals:
-                goals.write('''
-_h_meta = MonthlyGoals.manage_monthly_goal
-def _h_meta_depois(self, *args, **kwargs):
-    result = _h_meta(self, *args, **kwargs)
-    for arquivo in (self.folder / 'backups').glob('antes-meta-*.sqlite3'):
-        with sqlite3.connect(self.db_path) as origem, sqlite3.connect(arquivo) as destino:
-            origem.backup(destino)
-    return result
-MonthlyGoals.manage_monthly_goal = _h_meta_depois
-''')
+        # 4ª revisão: o backup "antes da meta" refeito depois de gravá-la (já com a meta nova) aprovava. Sem depender do código.
+        folder = self.candidate('mutC', domain=goal_wrapper(after="for _f in _novos:\n    with _gs.connect(self.db_path) as _o, _gs.connect(str(_f)) as _d:\n        _o.backup(_d)"))
         approved, report, _ = self.run_check(folder)
         self.assertFalse(approved)
         self.assertIn('1 com o backup feito depois (já com a meta nova)', self.lines(report, 'gravacao'))

@@ -147,6 +147,7 @@ Uma mudança de comportamento que o dono aprovou não pode reprovar a versão, e
 | Tipo | O que fica permitido |
 |---|---|
 | `relatorio.trabalho_valores_sem_dia` | Mudar onde o valor sem dia entra no relatório por dia do trabalho. Aceita só a diferença que os valores sem dia explicam: em cada período, cada total da visão com os sem dia muda exatamente o que muda a lista dos sem dia, e a visão sem eles fica igual. Valor COM dia que mude reprova |
+| `relatorio.valores_sem_dia_pelo_mes` | A regra do dono da 3.6.0 (#59 e #29): o valor sem dia exato entra no relatório pelo mês dele (pela data do trabalho, o do recebimento ou, se não foi recebido, o da previsão); desmarcada a opção, fica fora; sem mês nenhum, só no aviso (`no_month`). O verificador conta o relatório inteiro à mão por essa regra (totais, sem dia, sem mês, `active_count` e a lista por cliente, por recebimento e por trabalho) e exige que a candidata bata chave a chave; só então as diferenças para a publicada passam. Qualquer outra diferença reprova |
 | `encerramento.pergunta_mesmo_trabalho` | Perguntar "É o mesmo trabalho?" ao encerrar o turno |
 | `encerramento.programado_vira_a_receber` | O programado reaproveitado passar a "a receber" |
 | `encerramento.diferenca_a_receber` | Lançar a diferença a receber quando o pago durante o turno é menor que o turno |
