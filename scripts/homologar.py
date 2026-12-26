@@ -135,6 +135,7 @@ CHANGE_KINDS = {
     'tela.registros_sem_totais_por_empresa': ('totais', 'Registros deixa de mostrar os totais por empresa, que passam para Meus trabalhos e ganhos (por cliente)'),
     'acordo.previsao_combinada': ('gravacao', 'acordo do cliente: gravar o prazo não mexe em lançamento, e a data prevista combinada informada nunca é trocada pela do acordo'),
     'relatorio.horas_medida_mais_recente': ('gravacao', 'horas com "Sim" sem diferença: o tempo do trabalho no relatório passa a ser a medida mais recente (decisão 13)'),
+    'conta.horas_abaixo_da_base': ('gravacao', 'horas com "Sim" na conta do trabalho: base corrigida para baixo dá max(horas, base); base cancelada, max(horas, base) − base (decisões 13 e 9)'),
     'texto.restante_sem_encadear': ('gravacao', 'restante de um restante fica com o nome dele, sem "Restante de Restante" (#63)'),
 }
 CHANGE_FIELDS = ('id', 'tipo', 'regra', 'decisao', 'o_que_muda')
@@ -835,6 +836,49 @@ def executar(app, token, sonda, dia):
                 status, corpo = responder_perguntas(app, token, proposta, status, corpo,
                                                     sonda["alvo"] if sonda["resposta"] == "sim" else None, perguntas, revisao)
         return status, perguntas, extra
+    if tipo == "horas_base":
+        # Decisão 13 (#29 e #58): horas com "Sim" entram na conta do trabalho também abaixo da base. Base lançada em valor (10 h ou 2 h),
+        # 3 h com "Sim", e então o dono corrige a base para 1 h (o trabalho fica com max(horas, base)) ou cancela a base a receber
+        # (decisão 9, como no turno: max(horas, base) − base cancelada).
+        estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
+        lugar = next((p for p in sorted(estado.get("workplaces", []), key=lambda p: p["id"]) if p.get("mode") == "hourly"
+                      and (p.get("amount_cents") or 0) > 0 and p["id"] != "rt166" and not p.get("commission_divisor")), None)
+        if not lugar:
+            extra["horas_base"] = {"sem_cliente": True}
+            return 200, perguntas, extra
+        texto = lambda v: str(v // 100) + "." + "%02d" % (v % 100)
+        base = {"kind": "pending", "income_category": "project" if lugar.get("category") == "project" else "freelance",
+                "date": sonda["prevista"], "work_date": sonda["dia"], "notes": "", "source": lugar["name"]}
+        ids = {r["id"] for r in estado.get("ledger", [])}
+        status, corpo = pedir(app, "POST", "/api/propose", dict(base, label="Sonda da base", amounts=[texto(lugar["amount_cents"] * sonda["base_horas"])],
+                                                                request_key=chave), token)
+        if status == 200:
+            proposta = json.loads(corpo)["id"]
+            status, corpo = pedir(app, "POST", "/api/apply", {"id": proposta, "revision": 0}, token)
+            status, corpo = responder_perguntas(app, token, proposta, status, corpo, None, perguntas)
+        estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
+        novos = [r["id"] for r in estado.get("ledger", []) if r["id"] not in ids]
+        if status != 200 or len(novos) != 1:
+            extra["horas_base"] = {"lancado": False}
+            return status or 0, perguntas, extra
+        alvo = novos[0]
+        status, corpo = pedir(app, "POST", "/api/propose", dict(base, workplace_id=lugar["id"], label="Horas", hours="3",
+                                                                amounts=[texto(lugar["amount_cents"] * 3)], request_key=chave + "-horas"), token)
+        if status == 200:
+            proposta = json.loads(corpo)["id"]
+            status, corpo = pedir(app, "POST", "/api/apply", {"id": proposta, "revision": 0}, token)
+            status, corpo = responder_perguntas(app, token, proposta, status, corpo, alvo, perguntas)
+        if status != 200:
+            return status, perguntas, extra
+        estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
+        linha = next((r for r in estado.get("ledger", []) if r["id"] == alvo), {})
+        pedido = {"entity": "ledger", "action": "edit" if sonda["variante"] == "corrigir" else "cancel", "id": alvo,
+                  "revision": linha.get("revision", 0), "request_key": chave + "-base"}
+        if sonda["variante"] == "corrigir":
+            pedido["amount"] = texto(lugar["amount_cents"])
+        status, _ = pedir(app, "POST", "/api/action", pedido, token)
+        extra["horas_base"] = {"lancado": True, "base": alvo, "valor_hora": lugar["amount_cents"]}
+        return status, perguntas, extra
     if tipo == "horas":
         # Decisão 13 (#29): horas com "Sim" que não geram diferença (valem menos que o já lançado) são a medida mais recente do tempo
         # do trabalho. Um trabalho de R$ 10 horas lançado em valor, depois 3 h com "Sim" e depois 2 h com "Sim": o valor não muda, nada
@@ -1198,7 +1242,7 @@ def sondar():
                 # Recebimento parcial ou maior só vale sobre um a receber (o recebido continua como está, sem pergunta nova a conferir).
                 pre["aplicavel"] = bool(alvo) and (sonda["variante"] in ("igual", "programado") or linhas[alvo]["situacao"] == "pending")
                 pre["alvo"] = alvo
-            elif sonda["tipo"] in ("meta", "cenario", "acordo", "horas"):
+            elif sonda["tipo"] in ("meta", "cenario", "acordo", "horas", "horas_base"):
                 sonda = dict(sonda, pasta=str(pasta))
             if pre.get("encerrou", 200) != 200 or pre.get("titular") is False or pre.get("aplicavel") is False:
                 status, perguntas, extra = 0, [], {}
@@ -2025,6 +2069,10 @@ def plan_write_probes(facts, day):
                        'esperado': {'valor': ledger[ident]['valor'] - 1000, 'recebido_em': day}})
     # Horas com "Sim" sem diferença (#29, decisão 13): um trabalho novo, dez dias antes, num cliente por hora.
     probes.append({'tipo': 'horas', 'relogio': moment, 'dia': (date.fromisoformat(day) - timedelta(days=10)).isoformat(), 'prevista': day})
+    # Horas com "Sim" abaixo da base e depois a base corrigida para baixo ou cancelada (decisão 13): outro trabalho, em outro dia.
+    for k, (variant, hours) in enumerate((('corrigir', 10), ('cancelar', 10), ('corrigir', 2))):
+        probes.append({'tipo': 'horas_base', 'variante': variant, 'base_horas': hours, 'relogio': moment, 'prevista': day,
+                       'dia': (date.fromisoformat(day) - timedelta(days=12 + k)).isoformat()})
     # Parcial de uma linha e parcial do restante dela (#63: o restante de um restante): R$ 10,00 de cada vez, numa linha sem turno.
     rests = [i for i in pending if ledger[i]['valor'] > 3000]
     if rests:
@@ -2410,7 +2458,7 @@ def rule_open_shifts(facts, labels, published, candidate, reverted, probes, answ
     return ok, lines
 
 
-WRITE_TYPES = ('lancar', 'desfazer', 'exportar', 'receber_lista', 'receber_chat', 'receber_linha', 'meta', 'formulario', 'cenario', 'acordo', 'restante', 'horas')
+WRITE_TYPES = ('lancar', 'desfazer', 'exportar', 'receber_lista', 'receber_chat', 'receber_linha', 'meta', 'formulario', 'cenario', 'acordo', 'restante', 'horas', 'horas_base')
 FORM_PROBLEMS = ('encerramento', 'sem_lancamento_do_turno', 'recusado', 'sem_pergunta', 'pergunta_nao_declarada', 'turno_fora_dos_candidatos',
                  'duplicado', 'soma_mudou', 'novo_errado', 'outro_mudou', 'sim_errado', 'restante_errado')
 META_PROBLEMS = ('sem_mes', 'recusada', 'sem_backup', 'backup_invalido', 'backup_depois', 'meta_errada', 'sem_bloqueio', 'aceita_sem_backup',
@@ -2786,6 +2834,8 @@ def write_problem(probe, answer, approved=None):
         return len(new) != 1 or any(new[0][k] != v for k, v in expected.items())
     if probe['tipo'] == 'desfazer':
         return any(row['situacao'] != 'cancelled' for row in new)
+    if probe['tipo'] == 'horas_base':
+        return not (answer.get('horas_base') or {}).get('lancado') and not (answer.get('horas_base') or {}).get('sem_cliente')
     if probe['tipo'] == 'horas':
         # Um lançamento novo (o trabalho em valor), a receber, com 10 horas de valor; as horas com "Sim" não criam nada nem mudam o valor.
         info = answer.get('horas') or {}
@@ -2842,6 +2892,7 @@ def rule_writes(probes, candidate_answers, published_before, published_after, ap
     after = dict(zip(map(id, reference), published_after))
     wrong = differs = declared_skip = month_missing = scenarios = 0
     scenario = {key: 0 for key in SCENARIO_PROBLEMS}
+    hours_below = {'sondas': 0, 'erradas': 0}
     form = {key: 0 for key in FORM_PROBLEMS}
     meta = {key: 0 for key in META_PROBLEMS}
     kinds = sum(kind_changes(cand.get(i)) for i, p in enumerate(probes) if p['tipo'] in WRITE_TYPES + ('encerrar',))
@@ -2861,6 +2912,15 @@ def rule_writes(probes, candidate_answers, published_before, published_after, ap
                 declared_skip += 1  # a publicada não tem a conta única do trabalho: a candidata fica com a conta da base, declarada
             else:
                 differs += effect(answer) != effect(reference_answer)
+            continue
+        if probe['tipo'] == 'horas_base' and approved.has('conta.horas_abaixo_da_base'):
+            bad = hours_below_base_problem(probe, answer)
+            wrong += bad
+            hours_below['sondas'] += 1
+            hours_below['erradas'] += bad
+            if not bad:
+                approved.allows('conta.horas_abaixo_da_base')
+            declared_skip += 1  # a publicada deixa as horas fora da conta (o defeito corrigido): sem comparação com ela
             continue
         if probe['tipo'] in ('formulario', 'meta'):
             found = form_problems(probe, answer, approved) if probe['tipo'] == 'formulario' else meta_problems(probe, answer, reference_answer)
@@ -2957,6 +3017,11 @@ def rule_writes(probes, candidate_answers, published_before, published_after, ap
         lines.append(f'horas com "Sim" sem diferença (decisão 13): {len(usable)} sonda(s) (trabalho de 10 h lançado em valor, depois 3 h e 2 h com '
                      f'"Sim"); {wrong_time} com o tempo do relatório diferente da medida mais recente (180 e depois 120 minutos)'
                      + ('; SEM VERIFICAÇÃO: nenhum cliente por hora com valor da hora na base' if not usable else ''))
+    if approved.has('conta.horas_abaixo_da_base'):
+        ok = ok and hours_below['sondas'] > 0
+        lines.append(f'horas com "Sim" na conta do trabalho (decisão 13): {hours_below["sondas"]} sonda(s) (base de 10 h ou 2 h em valor, 3 h com "Sim", e '
+                     f'a base corrigida para 1 h ou cancelada); {hours_below["erradas"]} com o trabalho diferente de max(horas, base), ou, com a base '
+                     f'cancelada, de max(horas, base) − base')
     if approved.has('texto.restante_sem_encadear'):
         made, chained = rest_labels(probes, cand)
         ok = ok and not chained
@@ -2965,6 +3030,27 @@ def rule_writes(probes, candidate_answers, published_before, published_after, ap
         lines.append(f'nome do restante (#63): {made} restante(s) de um restante criado(s) nas sondas; {chained} com "Restante de Restante"'
                      + ('; SEM VERIFICAÇÃO nesta base: nenhuma sonda recebeu em parte um restante' if not made else ''))
     return ok, lines
+
+
+def hours_below_base_problem(probe, answer):
+    """Decisão 13, horas com "Sim" na conta do trabalho: base de 10 h ou 2 h em valor, 3 h com "Sim". Corrigida a base para 1 h, os
+    lançamentos ativos do trabalho somam max(horas, base) = 3 h, e a base fica com o valor pedido. Cancelada a base a receber (decisão
+    9, como no turno), somam max(horas, base) − base cancelada (com 10 h, zero). Nenhum outro lançamento muda; nada recebido."""
+    info = (answer or {}).get('horas_base') or {}
+    if info.get('sem_cliente'):
+        return False
+    if not answer or not answer.get('aceito') or not info.get('lancado'):
+        return True
+    before, after = answer['antes']['lancamentos'], answer['depois']['lancamentos']
+    if any(_changed(f, before[i][f], after.get(i, {}).get(f, object())) for i in before for f in ('valor', 'prevista', 'situacao', 'recebido_em')):
+        return True
+    new = {i: after[i] for i in set(after) - set(before)}
+    rate = info['valor_hora']
+    active = [r for r in new.values() if r['situacao'] != 'cancelled']
+    base = new.get(info['base']) or {}
+    wrong_base = base.get('valor') != rate if probe['variante'] == 'corrigir' else base.get('situacao') != 'cancelled'
+    expected = rate * 3 if probe['variante'] == 'corrigir' else rate * (max(3, probe['base_horas']) - probe['base_horas'])
+    return sum(r['valor'] for r in active) != expected or any(r['situacao'] == 'received' for r in active) or wrong_base
 
 
 def agreement_check(probes, cand):

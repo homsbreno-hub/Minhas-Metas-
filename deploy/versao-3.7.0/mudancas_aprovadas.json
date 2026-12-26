@@ -119,6 +119,13 @@
       "o_que_muda": "Horas informadas com \"Sim\" num trabalho que já existia, mesmo sem diferença a lançar (valem menos que o já lançado), passam a ser o tempo do trabalho no relatório; o valor não muda e nada novo é lançado. A sonda lança 10 h em valor num cliente por hora e depois 3 h e 2 h com \"Sim\": o tempo tem de ser 180 e depois 120 minutos."
     },
     {
+      "id": "29-horas-abaixo-da-base",
+      "tipo": "conta.horas_abaixo_da_base",
+      "regra": "gravacao",
+      "decisao": "#29 e #58, decisões 13 e 9 do dono (regra do coordenador de 26/12/2026), defeito presente na 3.6.0 corrigido no PR #53",
+      "o_que_muda": "Horas registradas com \"Sim\" entram na conta do trabalho também abaixo da base. Com a base corrigida para baixo, o trabalho fica com max(horas, base): R$ 200, 5 h com \"Sim\" (R$ 150), base corrigida para R$ 100 dá 100 + 50 = 150; base 80 + diferença 70 (5 h), base corrigida para 60 dá 60 + 90 = 150. Com a base a receber cancelada, vale a decisão 9 como no turno: max(horas, base) − base cancelada (R$ 200 e 5 h: zero). A 3.6.0 deixava as horas fora da conta. A sonda lança a base de 10 h ou 2 h em valor, informa 3 h com \"Sim\" e corrige a base para 1 h ou cancela a base de 10 h."
+    },
+    {
       "id": "63-restante-sem-encadear",
       "tipo": "texto.restante_sem_encadear",
       "regra": "gravacao",
