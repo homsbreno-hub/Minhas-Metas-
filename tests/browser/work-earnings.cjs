@@ -163,8 +163,8 @@ async function run(engine,width){
   assert.match(stats,/Projeção com o que falta receber R\$ 36,36\/h Inclui R\$ 250,00 ainda a receber/);
   assert.match(stats,/Tempo não informado 1 trabalho Fora da média por hora/,'projeto sem duração fica fora da média');
   const services=plain(await page.locator('#earnings-by-service').innerText());
-  assert.match(services,/Garçom 2 lançamentos · 11h00 informadas · média R\$ 30,00\/h/);
-  assert.match(services,/Sem classificação 1 lançamento 1 sem tempo informado/,'antigos sem serviço: nada classificado por suposição');
+  assert.match(services,/Garçom 2 trabalhos · 11h00 informadas · média R\$ 30,00\/h/);
+  assert.match(services,/Sem classificação 1 trabalho 1 sem tempo informado/,'antigos sem serviço: nada classificado por suposição');
   assert.equal(await page.locator('#earnings-rows .company-result').count(),3);
   assert.deepEqual(await visibleWidths(page),[],'a consulta cabe na tela');
   const scroll=await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth);if(scroll>1)throw Error('sem rolagem lateral: '+JSON.stringify(await layoutReport(page)));
