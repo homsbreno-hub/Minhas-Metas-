@@ -123,7 +123,7 @@
       "tipo": "conta.horas_abaixo_da_base",
       "regra": "gravacao",
       "decisao": "#29 e #58, decisões 13 e 9 do dono (regra do coordenador de 26/12/2026), defeito presente na 3.6.0 corrigido no PR #53",
-      "o_que_muda": "Horas registradas com \"Sim\" entram na conta do trabalho também abaixo da base. Com a base corrigida para baixo, o trabalho fica com max(horas, base): R$ 200, 5 h com \"Sim\" (R$ 150), base corrigida para R$ 100 dá 100 + 50 = 150; base 80 + diferença 70 (5 h), base corrigida para 60 dá 60 + 90 = 150. Com a base a receber cancelada, vale a decisão 9 como no turno: max(horas, base) − base cancelada (R$ 200 e 5 h: zero). A 3.6.0 deixava as horas fora da conta. A sonda lança a base de 10 h ou 2 h em valor, informa 3 h com \"Sim\" e corrige a base para 1 h ou cancela a base de 10 h."
+      "o_que_muda": "Horas registradas com \"Sim\" entram na conta do trabalho também abaixo da base, igual com e sem turno: valor = max(max(W, base) + ajustes − cancelados, recebido), com a base de cada medida = o lançado no momento dela (com as diferenças), corrigido pela raiz; um \"Recebi\" nunca muda o valor. Base corrigida para baixo: max(horas, base). Base a receber cancelada: decisão 9, como no turno (max(horas, base) − base). Horas com \"Sim\" DEPOIS de um turno encerrado do mesmo trabalho não mudam nada (o turno é a medida do dia, como na 3.6.0). A 3.6.0 deixava as horas abaixo da base fora da conta. Sondas: base de 10 h ou 2 h em valor com uma ou duas medidas, raiz corrigida ou cancelada e \"Recebi\"; medidas antes de um turno de 1 h; e horas depois do turno encerrado."
     },
     {
       "id": "63-restante-sem-encadear",
