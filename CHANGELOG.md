@@ -1,6 +1,8 @@
 # Histórico de versões
 
-## 3.7.0 (não publicada)
+## 3.7.0 (publicada em 26/12/2026)
+
+Publicada em 26/12/2026 às 12h07 (horário de Brasília), commit `5e406c4`, sobre a 3.6.0 (commit `72f4131`). Homologação na hospedagem aprovada, migração com as 2 tabelas novas vazias e a marca `schema_trabalhos`, tabelas financeiras iguais antes e depois. Registro: `deploy/versao-3.7.0/publicacao.json`.
 
 Parte da 3.6.0 publicada e traz uma migração pequena. Como publicar e como voltar atrás: `deploy/versao-3.7.0/ROTEIRO.md`. Pré-requisitos: a 3.6.0 no ar, com o registro em `deploy/versao-3.6.0/publicacao.json`, e a issue #29 na `main`. Não entra na 3.5.0 nem na 3.6.0. Precisa de pacote, instalador e reversão próprios, feitos a partir da 3.6.0 publicada.
 
