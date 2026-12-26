@@ -19,7 +19,7 @@ function renderAssistantDataNotice(){
  const block=node('section','panel assistant-data');block.id='assistant-data';block.dataset.view='settings';
  block.hidden=(document.body.dataset.view||'home')!=='settings';block.setAttribute('aria-labelledby','assistant-data-title');
  const title=node('h2','','Dados enviados à IA');title.id='assistant-data-title';
- const more=node('details');
+ const more=node('details','composition');  // mesmo padrão de "Ver composição": fechado, ＋/−, toque de 44 px
  more.append(node('summary','','Quando o assistente usa a IA'),
   node('p','muted-note','Ela só é chamada quando as regras não entendem o pedido ou quando há fotos. Nessa chamada vão para a OpenAI a mensagem, as fotos, a conversa recente (incluindo mensagens já respondidas por regras e cartões em aberto) e o contexto das metas.'),
   node('p','muted-note','O assistente só propõe: você confere e confirma no cartão antes de qualquer valor entrar nas metas.'));
