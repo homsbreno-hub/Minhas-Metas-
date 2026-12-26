@@ -9,7 +9,15 @@ Os dois usam o mesmo verificador. Se qualquer um reprovar, **não instale**.
 
 ## 1. No CI
 
-O workflow `.github/workflows/homologacao.yml` tem quatro partes. Ele roda quando o PR é aberto ou atualizado, no push para a `main` e por disparo manual (aba Actions, "Run workflow").
+O workflow `.github/workflows/homologacao.yml` tem quatro partes. Ele roda quando o PR é aberto, atualizado ou marcado como pronto ("Ready for review"), no push para a `main` e por disparo manual (aba Actions, "Run workflow").
+
+Para poupar minutos (decisão do dono de 26/12/2026), as partes pesadas, o navegador e o ensaio, rodam só quando valem a pena:
+
+- **PR rascunho:** não rodam. Abra o PR como rascunho enquanto trabalha e marque como pronto quando quiser a homologação completa. O workflow "Testes" roda sempre.
+- **Só arquivos `.md` mudaram:** não rodam, no PR e no push para a `main`.
+- **Rótulo `deploy`:** rodam sempre, mesmo em rascunho ou só com `.md`.
+
+Quando elas não rodam, o job final "Homologação" fica verde e o resumo diz o motivo.
 
 Dois rótulos mudam a homologação. Pôr ou tirar um deles dispara a homologação de novo, pelo workflow `.github/workflows/homologacao-rotulos.yml`. Outros rótulos, como `urgente`, não disparam nada nem cancelam a rodada em andamento. O disparo pelos rótulos usa `workflow_dispatch`, que só passa a valer depois que o workflow estiver na `main`.
 
@@ -19,7 +27,7 @@ Dois rótulos mudam a homologação. Pôr ou tirar um deles dispara a homologaç
 - **Navegador (Linux).** Cada arquivo de `tests/browser/*.cjs` roda num job próprio, com WebKit e Chromium, no celular e no computador (as larguras estão em cada teste). Um teste que falha é repetido uma vez antes de reprovar. No Linux, o Chromium é o do Playwright (`tests/browser/ci/chromium.cjs`) e a fonte sem serifa é a Liberation Sans, com as medidas da Arial. A SF, fonte do sistema da Apple usada no iPhone e no Mac do dono, não existe no Linux. A Liberation Sans é mais estreita que ela: cerca de 2,5% no texto corrido e de 9% a 12% nos valores em reais.
   - `desktop-identical.cjs` compara o computador com a base do PR: uma mudança feita para o celular não pode alterar o computador. Quando o dono pede mudança no computador, o PR leva o rótulo `muda-computador`. Com o rótulo, a comparação com a base é dispensada e o resumo do job registra isso, mas a ida e volta celular/computador continua conferida (base = o próprio commit). Na `main`, depois do merge, vale o mesmo: base = o próprio commit.
   - `mobile-layout.cjs` usa `MOBILE_LAYOUT_BASELINE_REF` para o modo de base (só capturas). Uma rodada sem nenhuma conferência reprova.
-- **Navegador (macOS).** `mobile-layout.cjs` roda também no macOS, com a fonte do aparelho, no WebKit e no Google Chrome. O minuto de macOS custa 10 vezes o de Linux num repositório privado. Por isso esse job roda só no push para a `main`, no disparo manual e em PR com o rótulo `deploy`, com limite de 10 minutos.
+- **Navegador (macOS).** `mobile-layout.cjs` roda também no macOS, com a fonte do aparelho, no WebKit e no Google Chrome. O minuto de macOS custa 10 vezes o de Linux num repositório privado. Por isso esse job roda só em PR com o rótulo `deploy` e no disparo manual sem PR, com limite de 10 minutos. Desde 26/12/2026 ele não roda mais no push para a `main`.
 - **Regras e instalação.** Primeiro rodam os testes do verificador (`tests/test_homologar.py`), com uma mutação para cada defeito que ele precisa pegar. Depois, `tests/homologacao/ensaio.py`:
   1. cria a base fictícia do dono (`tests/homologacao/base_dono.py`) sempre com o código da 3.5.0 (`versao_publicada.BASE_COMMIT`, 4caafd9), na forma que a produção tem. A versão publicada do momento abre essa base logo no primeiro passo do verificador, como no ar. Além da base padrão, há sete variações:
      - turno fixo sem vínculo com a agenda;
@@ -171,7 +179,11 @@ Uma mudança de comportamento que o dono aprovou não pode reprovar a versão, e
   - na planilha, só o tempo (Resumo e soma da duração) é conferido; o resto dela e a impressão da área nova, não.
 - **Validação:** arquivo que não é um objeto com a lista `mudancas`, sem `versao`, de outra versão que a candidata, chave repetida, tipo desconhecido, regra errada para o tipo, decisão sem issue (`#número`), id repetido ou o mesmo tipo em duas entradas interrompem a homologação, com a mensagem apontando o arquivo. No CI, um teste confere que cada issue citada existe.
 - **Saída:** cada mudança declarada aparece no começo, com a decisão e quantas vezes ocorreu nesta base. Qualquer diferença que não bate com uma entrada reprova.
-- **Entre versões:** sem `deploy/versao-y` com `instalar.py`, o ensaio do CI usa as mudanças da última publicada como herdadas. O código igual ao publicado é conferido pelas mesmas regras exatas.
+- **Entre versões e herdadas no CI:** o ensaio do CI e `tests/test_homologar.py` usam sempre as mudanças da última publicada, todas como herdadas (`versao_publicada.changes_for_tests`). Com uma próxima versão (`deploy/versao-y` com `instalar.py` e ainda sem `publicacao.json`), elas se somam às do `mudancas_aprovadas.json` dela; a entrada da próxima com o mesmo tipo e objeto prevalece. Sem a próxima, o código igual ao publicado é conferido pelas mesmas regras exatas, sobre o estado que a publicada já tem:
+  - migração herdada (`esquema.*`): já foi feita pela publicada, na abertura dela. Na troca para a candidata e na reversão, nenhuma tabela, coluna, índice, gatilho, visão, marca ou backup dela pode aparecer de novo; as tabelas dela têm de existir com o mesmo conteúdo, linha a linha, e a marca, com o valor declarado;
+  - `tela.registros_sem_totais_por_empresa` herdada: publicada, candidata e reversão sem os totais por empresa em Registros e com a lista por cliente em Meus trabalhos e ganhos;
+  - as demais regras exatas (relatório, encerramento, formulário, área nova, acordo, horas, restante) já conferem a candidata contra a conta feita aqui e valem igual.
+  Na hospedagem nada muda: o arquivo da próxima versão traz como herdadas só as entradas que ela mantém, e as que ela traz continuam exigindo a mudança.
 - **Ciclo de vida:** o arquivo vale só para aquela versão. Quem traz a mudança declara a entrada no mesmo PR. Depois da publicação, o comportamento novo já é o da publicada e não conta como mudança. Quando a regra dele tem conferência exata (por exemplo, a conta do relatório da #59 ou a pergunta "É o mesmo trabalho?" da #58), a versão seguinte pode manter a entrada com `"herdada": "x.y.z"` (a versão publicada que trouxe o comportamento): a regra exata continua valendo e a saída mostra `[COMPORTAMENTO DA PUBLICADA x.y.z, conferido pela regra exata ...]`.
 
 - **`RESULTADO: APROVADO`** (saída 0): siga para o instalador.

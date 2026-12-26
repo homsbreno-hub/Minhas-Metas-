@@ -27,7 +27,7 @@ import textwrap
 import time
 import unittest
 from collections import namedtuple
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -70,6 +70,12 @@ def copy_code(source, target):
         shutil.copy2(path, target / path.name)
     shutil.copytree(Path(source) / 'static', target / 'static')
     return target
+
+
+def already_published(ref):
+    """O commit ``ref`` já está no código publicado (é ancestral do commit do publicacao.json mais recente)."""
+    found = subprocess.run(['git', '-C', str(REPO), 'merge-base', '--is-ancestor', ref, versao_publicada.published()[1]], capture_output=True)
+    return found.returncode == 0
 
 
 def on_open(sql):
@@ -182,14 +188,11 @@ class Base(unittest.TestCase):
         versao_publicada.extract(versao_publicada.published()[1], cls.code)
         cls.current = copy_code(REPO, cls.tmp / 'candidata')
         cls.bases = {}
-        # A publicada é a 3.6.0, e a próxima, a 3.7.0. As mudanças da 3.7.0 trazem o comportamento da 3.6.0 ("herdada", conferido pela
-        # regra exata) e a migração dela, que, declarada, tem de acontecer. Sem a 3.7.0 nesta árvore (a main), os testes usam só as
-        # herdadas; os da 3.7.0 conferem os dois lados.
-        data = json.loads(CHANGES_37.read_text())
-        data['mudancas'] = [m for m in data['mudancas'] if m.get('herdada')]
-        cls.herdadas = cls.tmp / 'mudancas-herdadas.json'
-        cls.herdadas.write_text(json.dumps(data))
-        cls.changes = CHANGES_37 if HAS_37 else cls.herdadas
+        # Com a próxima versão (deploy/versao-y sem publicacao.json, com instalar.py), as mudanças dela: o comportamento da publicada
+        # ("herdada", conferido pela regra exata) e o que ela traz, que, declarado, tem de acontecer; ``herdadas`` tem só as herdadas.
+        # Entre versões (a última publicada já registrada e nenhuma próxima), as mudanças da publicada, todas herdadas: esta árvore é
+        # o código dela, conferido pelas mesmas regras exatas (a mesma escolha do ensaio do CI).
+        cls.changes, cls.herdadas = versao_publicada.changes_for_tests(cls.tmp / 'mudancas-herdadas.json')
 
     @classmethod
     def base(cls, turno='fixo'):
@@ -294,6 +297,8 @@ class NothingChangesTest(Base):
             subprocess.run(['git', '-C', str(REPO), 'rev-parse', '--verify', 'origin/fix/turno-valor-fixo^{commit}'], check=True, capture_output=True)
         except subprocess.CalledProcessError:
             self.skipTest('o branch do PR #47 não está neste clone')
+        if already_published('origin/fix/turno-valor-fixo'):
+            self.skipTest('a ponta do #47 já está no código publicado: comparada com a publicada, não há o que conferir')
         folder = self.tmp / 'candidata-47'
         if not folder.exists():
             versao_publicada.extract('origin/fix/turno-valor-fixo', folder)
@@ -475,10 +480,10 @@ class MutationTest(Base):
 
     # ---- 2ª rodada, achado 1: migração que só acrescenta é aceita; mudança em dado que existia, não -----------------
     def declared(self, *entries):
-        """Arquivo de mudanças da 3.7.0 com as herdadas e as entradas de esquema dadas (tipo, objeto). Com o código da 3.7.0 nesta
-        árvore, entram também as declarações da migração dela (a candidata a faz de verdade)."""
-        data = json.loads(CHANGES_37.read_text())
-        data['mudancas'] = [m for m in data['mudancas'] if m.get('herdada') or HAS_37 and m['tipo'].startswith('esquema.')] + [
+        """Arquivo de mudanças desta árvore (``changes``) com as herdadas e as entradas de esquema dadas (tipo, objeto). Entram também
+        as declarações da migração da versão (a candidata a faz de verdade; entre versões, herdadas da publicada, que já a fez)."""
+        data = json.loads(Path(self.changes).read_text())
+        data['mudancas'] = [m for m in data['mudancas'] if m.get('herdada') or m['tipo'].startswith('esquema.')] + [
             {'id': f'teste-{i}', 'tipo': kind, 'regra': 'outros_dados', 'objeto': obj, 'decisao': '#29 (teste)', 'o_que_muda': 'Teste.'}
             for i, (kind, obj) in enumerate(entries)]
         path = self.tmp / ('mudancas-' + hashlib.sha256(json.dumps(entries).encode()).hexdigest()[:10] + '.json')
@@ -494,8 +499,15 @@ class MutationTest(Base):
         declared = self.declared(*self.DECLARED)
         _, report, _ = self.run_check(self.candidate('migracao-declarada', wsgi=on_open(self.MIGRATION)), mudancas=[declared])
         self.assertTrue(self.rule(report, 'outros_dados')['aprovada'], self.lines(report, 'outros_dados'))
-        tables = 3 if HAS_37 else 1  # com a 3.7.0 nesta árvore, entry_details e client_agreements também são declaradas
+        # A da migração de teste e as que a próxima versão traz (na 3.7.0, entry_details e client_agreements). Entre versões, as da
+        # publicada são herdadas: já existem antes da troca e têm de ficar com as mesmas linhas.
+        changes = json.loads(Path(self.changes).read_text())['mudancas']
+        tables = 1 + sum(1 for m in changes if m['tipo'] == 'esquema.tabela_nova' and not m.get('herdada'))
+        inherited = sum(1 for m in changes if m['tipo'] == 'esquema.tabela_nova' and m.get('herdada'))
         self.assertIn(f'tabelas novas declaradas: {tables} de {tables}, 0 com linhas', self.lines(report, 'outros_dados'))
+        if inherited:
+            self.assertIn(f'tabelas da migração da publicada (herdadas): {inherited} de {inherited}, 0 com linhas mudadas, a mais ou a menos',
+                          self.lines(report, 'outros_dados'))
         # Sem a declaração, a mesma migração reprova.
         _, report, _ = self.run_check(self.candidate('migracao-declarada', wsgi=on_open(self.MIGRATION)))
         self.assertFalse(self.rule(report, 'outros_dados')['aprovada'])
@@ -525,8 +537,34 @@ class MutationTest(Base):
                 self.assertFalse(self.rule(report, rule)['aprovada'])
                 self.assertIn(expected, self.lines(report, rule))
 
+    def migrated_base_370(self, turno='hora'):
+        """Base do dono já migrada pela 3.7.0, como a produção depois da publicação: entry_details e client_agreements criadas pelo
+        SQL do código publicado (lido do earnings.py dele, sem executá-lo), schema_trabalhos=1 e linhas fictícias nas duas tabelas
+        (serviço e minutos em dois lançamentos, um acordo). Devolve o nome da base para ``run_check(turno=...)``."""
+        import ast
+        name = turno + '-migrada-370'
+        if name not in self.bases:
+            constants = {node.targets[0].id: node.value.value for node in ast.parse((self.code / 'earnings.py').read_text()).body
+                         if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+                         and node.targets[0].id in ('ENTRY_DETAILS', 'CLIENT_AGREEMENTS') and isinstance(node.value, ast.Constant)}
+            folder = self.tmp / ('dados-' + name)
+            shutil.copytree(self.base(turno), folder)
+            with closing(sqlite3.connect(folder / 'metas.sqlite3')) as db, db:
+                db.execute(constants['ENTRY_DETAILS'])
+                db.execute(constants['CLIENT_AGREEMENTS'])
+                db.execute("INSERT INTO meta(key,value) VALUES('schema_trabalhos','1')")
+                db.execute("INSERT INTO entry_details(entry_id,service,minutes,request_key,created_at) SELECT id,'Serviço fictício',"
+                           "60*(ROW_NUMBER() OVER (ORDER BY id)),'fict-'||id,created_at FROM ledger ORDER BY id LIMIT 2")
+                db.execute("INSERT INTO client_agreements(workplace_id,payment_days,notes,updated_at) SELECT id,30,'','2026-12-20T10:00:00' "
+                           "FROM workplaces ORDER BY id LIMIT 1")
+            self.bases[name] = (folder, hashlib.sha256((folder / 'metas.sqlite3').read_bytes()).hexdigest())
+        return name
+
     def tip_370(self):
-        """Código da 3.7.0: a ponta do PR #53 (outra em METAS_REF_370)."""
+        """(código da 3.7.0, arquivo de mudanças): a ponta do PR #53 (outra em METAS_REF_370) com as mudanças da 3.7.0. Depois de a
+        3.7.0 ser publicada, esta árvore é o código dela, com as mudanças herdadas (sem o branch no clone, como no CI)."""
+        if HAS_37 and versao_publicada._number(Path('versao-' + versao_publicada.published()[0])) >= (3, 7, 0):
+            return self.current, self.changes
         ref = os.environ.get('METAS_REF_370', 'origin/feat/meus-trabalhos-e-ganhos')
         try:
             subprocess.run(['git', '-C', str(REPO), 'rev-parse', '--verify', ref + '^{commit}'], check=True, capture_output=True)
@@ -535,13 +573,15 @@ class MutationTest(Base):
         folder = self.tmp / 'candidata-370'
         if not folder.exists():
             versao_publicada.extract(ref, folder)
-        return folder
+        return folder, CHANGES_37
 
     def test_370_candidate_with_its_migration(self):
         # A 3.7.0 cria entry_details e client_agreements vazias, grava schema_trabalhos=1 e faz o backup antes-trabalhos-*; a área
         # nova conta por trabalho; Registros fica sem os totais por empresa; o acordo só sugere; o restante não encadeia o nome.
         # Declarado, isso passa, conferido pela regra exata; sem as declarações da 3.7.0, a mesma candidata reprova.
-        folder = self.tip_370()
+        folder, changes = self.tip_370()
+        if changes != CHANGES_37:
+            self.skipTest('a 3.7.0 já é a publicada: a migração dela é herdada (conferida em NothingChangesTest e MutationTest)')
         for turno in ('fixo', 'hora-pago-parcial'):
             with self.subTest(turno=turno):
                 approved, report, _ = self.run_check(folder, turno=turno, mudancas=[CHANGES_37])
@@ -570,7 +610,16 @@ class MutationTest(Base):
 
     def test_370_mutations_fail(self):
         # Mutações sobre o código da 3.7.0, cada uma reprovando pela regra exata da mudança declarada.
-        tip = self.tip_370()
+        tip, changes = self.tip_370()
+        inherited = changes != CHANGES_37  # a 3.7.0 publicada: as tabelas dela já existem e não podem mudar
+        migrated = self.migrated_base_370() if inherited else None
+        # Revisão do PR #67: mesma contagem, outro conteúdo (apaga uma linha e insere outra) nas tabelas herdadas.
+        swap_details = ("DELETE FROM entry_details WHERE rowid=(SELECT MIN(rowid) FROM entry_details);"
+                        "INSERT INTO entry_details(entry_id,service,minutes,request_key,created_at) SELECT id,'trocado',7,'trocado-'||id,created_at "
+                        "FROM ledger WHERE id NOT IN (SELECT entry_id FROM entry_details) LIMIT 1;")
+        swap_agreements = ("DELETE FROM client_agreements WHERE rowid=(SELECT MIN(rowid) FROM client_agreements);"
+                           "INSERT INTO client_agreements(workplace_id,payment_days,updated_at) SELECT id,9,'2026-12-24T00:00:00' FROM workplaces "
+                           "WHERE id NOT IN (SELECT workplace_id FROM client_agreements) LIMIT 1;")
         details = ("INSERT INTO entry_details(entry_id,service,minutes,request_key,created_at) "
                    "SELECT id,'copiado',NULL,'copiado-'||id,created_at FROM ledger LIMIT 1;")
         twice = ("\nimport earnings as _e370\n_e370_summarize = _e370.summarize\n"
@@ -588,7 +637,15 @@ class MutationTest(Base):
                     "_e372.spreadsheet = lambda report, owner='': _e372_sheet(dict(report, rows=[dict(r, job=r['id']) for r in report['rows']]), owner)\n")
         cases = [
             ('tabela-extra', 'hora', dict(wsgi=on_open('CREATE TABLE IF NOT EXISTS extra_370(x TEXT);')), 'outros_dados', '1 objeto(s) novo(s) não declarado(s)'),
-            ('linha-copiada', 'hora', dict(wsgi=on_open(details)), 'outros_dados', '1 com linhas (entry_details)'),
+            *([('detalhe-mudado', migrated, dict(wsgi=on_open("UPDATE entry_details SET minutes=COALESCE(minutes, 0)+1, service='trocado';")),
+                'outros_dados', '1 com linhas mudadas, a mais ou a menos (entry_details)'),
+               ('detalhe-trocado', migrated, dict(wsgi=on_open(swap_details)), 'outros_dados', '1 com linhas mudadas, a mais ou a menos (entry_details)'),
+               ('acordo-mudado', migrated, dict(wsgi=on_open("UPDATE client_agreements SET payment_days=COALESCE(payment_days, 0)+1;")),
+                'outros_dados', '1 com linhas mudadas, a mais ou a menos (client_agreements)'),
+               ('acordo-trocado', migrated, dict(wsgi=on_open(swap_agreements)), 'outros_dados',
+                '1 com linhas mudadas, a mais ou a menos (client_agreements)')] if inherited else []),
+            ('linha-copiada', 'hora', dict(wsgi=on_open(details)), 'outros_dados',
+             '1 com linhas mudadas, a mais ou a menos (entry_details)' if inherited else '1 com linhas (entry_details)'),
             ('tempo-duas-vezes', 'hora-pago-parcial', dict(domain=twice), 'totais', 'com o tempo somado diferente de uma vez por trabalho'),
             ('acordo-sobrescreve', 'fixo', dict(domain=overwrite), 'gravacao', '1 com a data combinada trocada pela do acordo'),
             ('restante-encadeado', 'fixo', dict(domain=chained), 'gravacao', '1 com "Restante de Restante"'),
@@ -599,15 +656,20 @@ class MutationTest(Base):
             ('registros-com-totais', 'fixo', dict(replace=[('static/index.html', 'id="income-report">', 'id="income-report"><div id="company-results"></div>')]),
              'totais', 'na candidata SIM'),
         ]
+        if inherited:
+            # Controle: a base já migrada, com linhas nas tabelas herdadas, aprova sem mutação (as mutações reprovam pelo conteúdo).
+            approved, report, _ = self.run_check(tip, turno=migrated, mudancas=[changes])
+            self.assert_only(report)
+            self.assertIn('tabelas da migração da publicada (herdadas): 2 de 2, 0 com linhas mudadas', self.lines(report, 'outros_dados'))
         for name, turno, mutation, rule, expected in cases:
             with self.subTest(mutacao=name):
-                approved, report, _ = self.run_check(self.candidate('m370-' + name, source=tip, **mutation), turno=turno, mudancas=[CHANGES_37])
+                approved, report, _ = self.run_check(self.candidate('m370-' + name, source=tip, **mutation), turno=turno, mudancas=[changes])
                 self.assertFalse(approved)
                 self.assertFalse(self.rule(report, rule)['aprovada'], rule)
                 pattern = r'[1-9]\d* ' + re.escape(expected) if expected.startswith(('planilha', 'com o trabalho')) else r'(?<![\d(])' + re.escape(expected)
                 self.assertRegex(self.lines(report, rule), pattern)
         # O tempo contado duas vezes muda também a média por hora.
-        approved, report, _ = self.run_check(self.candidate('m370-tempo-duas-vezes', source=tip, domain=twice), turno='hora-pago-parcial', mudancas=[CHANGES_37])
+        approved, report, _ = self.run_check(self.candidate('m370-tempo-duas-vezes', source=tip, domain=twice), turno='hora-pago-parcial', mudancas=[changes])
         self.assertRegex(self.lines(report, 'totais'), r'(?<!\d)[1-9]\d* com a média por hora diferente de dinheiro ÷ tempo')
 
     # ---- 3ª revisão, altos 1 e 2: a reversão continua gravando, e um gatilho novo aparece ---------------------------------
@@ -1736,6 +1798,60 @@ class RuleTest(unittest.TestCase):
         changed = homologar.schema_changes(before, definition(base + 'CREATE INDEX shifts_x ON shifts(id);'), homologar.Approved(), ('shifts',))
         self.assertEqual(changed['nao_declarados'], 1)
 
+    def test_inherited_migration_and_screen_are_the_published_state(self):
+        # Entre versões (#67): a migração e a tela herdadas são da publicada. Na troca para a candidata nada delas pode aparecer de
+        # novo, as tabelas dela não podem ganhar linhas e a tela tem de ficar como a da publicada; as mesmas entradas sem "herdada"
+        # continuam exigindo a mudança.
+        def approved(inherited):
+            tag = {'herdada': '3.7.0'} if inherited else {}
+            return homologar.Approved([
+                {'id': 't', 'tipo': 'esquema.tabela_nova', 'objeto': 'entry_details', **tag},
+                {'id': 'm', 'tipo': 'esquema.marca', 'objeto': 'schema_trabalhos=1', **tag},
+                {'id': 'b', 'tipo': 'esquema.backup', 'objeto': 'antes-trabalhos-', **tag},
+                {'id': 's', 'tipo': 'tela.registros_sem_totais_por_empresa', **tag}])
+
+        def definition(sql):
+            db = sqlite3.connect(':memory:')
+            db.executescript(sql)
+            return homologar.schema_definition(db)
+        old, new = definition('CREATE TABLE ledger(id TEXT);'), definition('CREATE TABLE ledger(id TEXT); CREATE TABLE entry_details(id TEXT);')
+        self.assertEqual(homologar.schema_changes(old, new, approved(False), strict=True)['declarados'], 1)
+        self.assertEqual(homologar.schema_changes(old, new, approved(True), strict=True)['nao_declarados'], 1)
+        meta = lambda *keys: {'colunas': ['key', 'value'], 'linhas': [{'key': k, 'value': '1'} for k in keys]}
+        self.assertEqual(homologar.meta_changes(meta(), meta('schema_trabalhos', 'auto_backup:x'), approved(False), True)[2], 0)
+        self.assertEqual(homologar.meta_changes(meta(), meta('schema_trabalhos', 'auto_backup:x'), approved(True), True)[2], 2)
+
+        def facts(rows=(('a', 120),), mark=True):
+            table = {'colunas': ['entry_id', 'minutes'], 'linhas': [{'entry_id': i, 'minutes': m} for i, m in rows]}
+            return {'outros': {'meta': meta('schema_trabalhos') if mark else meta()}, 'definicao': new,
+                    'contagens': {'ledger': 0, 'entry_details': len(rows)}, 'outras_tabelas': {'entry_details': table}}
+        labels = ['abertura pela publicada', 'troca para a candidata', 'reversão para a publicada']
+        backup = [{'nome': 'antes-trabalhos-1.sqlite3', 'integro': True, 'de_antes': True}]
+        same = [facts(), facts(), facts(), facts()]
+        inherited = approved(True)
+        self.assertTrue(homologar.rule_other_data(same, labels, inherited, [])[0])
+        self.assertEqual((inherited.count.get('t'), inherited.count.get('m')), (1, 1))
+        # Revisão do PR #67: a tabela herdada é conferida pelo conteúdo, não só pela contagem.
+        for name, after, backups in (('backup-de-novo', facts(), backup), ('linha-nova', facts((('a', 120), ('b', 5))), []),
+                                     ('linha-mudada', facts((('a', 999),)), []), ('apagada-e-outra-inserida', facts((('b', 120),)), []),
+                                     ('marca-sumiu', facts(mark=False), [])):
+            with self.subTest(herdada=name):
+                inherited = approved(True)
+                self.assertFalse(homologar.rule_other_data([facts(), facts(), after, after], labels, inherited, backups)[0])
+                if name != 'backup-de-novo':  # "Ocorreu" não conta a herdada que reprovou
+                    self.assertEqual(inherited.count.get('t' if name != 'marca-sumiu' else 'm'), None)
+        self.assertFalse(homologar.rule_other_data(same, labels, approved(False), [])[0])  # a candidata não fez o backup declarado
+
+        def screens(*with_totals):
+            return [{'totais': {}, 'esperando': [], 'tela': {'registros_totais': t, 'ganhos_por_cliente': not t}, 'ganhos': {'existe': True}}
+                    for t in with_totals]
+        self.assertTrue(homologar.rule_totals(*screens(True, False, True), approved(False))[0])
+        self.assertFalse(homologar.rule_totals(*screens(False, False, False), approved(False))[0])
+        self.assertTrue(homologar.rule_totals(*screens(False, False, False), approved(True))[0])
+        for case in ((True, False, True), (False, True, False), (False, False, True)):
+            with self.subTest(tela=case):
+                self.assertFalse(homologar.rule_totals(*screens(*case), approved(True))[0])
+
     def test_ledger_changes_count_each_field(self):
         before = {'a': {'valor': 1, 'prevista': '2026-12-01', 'forma': None, 'tipo': 'freelance', 'situacao': 'pending', 'recebido_em': None, 'trabalho': None}}
         after = {'a': {**before['a'], 'valor': 2, 'tipo': 'salary'}, 'b': dict(before['a'])}
@@ -1769,7 +1885,7 @@ class WorkflowTest(unittest.TestCase):
 
     def test_label_events_and_bases(self):
         # A homologação em si não roda em evento de rótulo; o workflow de rótulos a dispara só para muda-computador e deploy.
-        self.assertRegex(self.workflow, r'types:\s*\[opened, synchronize, reopened\]')
+        self.assertRegex(self.workflow, r'types:\s*\[opened, synchronize, reopened, ready_for_review\]')
         self.assertIn('workflow_dispatch:', self.workflow)
         labels = (REPO / '.github' / 'workflows' / 'homologacao-rotulos.yml').read_text()
         self.assertRegex(labels, r'types:\s*\[labeled, unlabeled\]')
@@ -1787,6 +1903,19 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("if: needs.contexto.outputs.macos == 'true'", self.workflow)
         self.assertIn('*,deploy,*) deploy=true', self.workflow)
         self.assertRegex(self.workflow, r'navegador-macos:[\s\S]*?timeout-minutes: 10')
+
+    def test_heavy_jobs_skip_drafts_and_markdown_only(self):
+        # Custo (26/12/2026): navegador e ensaio só em PR pronto que muda algo além de .md; com o rótulo deploy, sempre.
+        # O job final aprova a rodada leve com o motivo no resumo; o macOS deixou de rodar no push para a main.
+        self.assertEqual(self.workflow.count("if: needs.contexto.outputs.pesado == 'true'"), 2)
+        self.assertRegex(self.workflow, r"navegador:\n    name: Navegador[^\n]*\n    needs: contexto\n    if: needs\.contexto\.outputs\.pesado == 'true'")
+        self.assertRegex(self.workflow, r"ensaio:\n    name: Regras[^\n]*\n    needs: contexto\n    if: needs\.contexto\.outputs\.pesado == 'true'")
+        self.assertIn('--json isDraft', self.workflow)
+        self.assertIn("grep -qv '\\.md$'", self.workflow)
+        self.assertRegex(self.workflow, r'if \[ "\$deploy" = true \]; then\n\s*pesado=true\n\s*elif \[ "\$rascunho" = true \]')
+        self.assertIn('[ "$CONTEXTO" = success ] || {', self.workflow)
+        self.assertNotRegex(self.workflow, r'= push \][^\n]*then macos=true')
+        self.assertIn('then macos=true', self.workflow)
 
     def test_mobile_layout_baseline_variable_and_zero_checks(self):
         source = (REPO / 'tests' / 'browser' / 'mobile-layout.cjs').read_text()

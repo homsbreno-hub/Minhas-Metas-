@@ -1,10 +1,12 @@
-# Homologação pré-deploy (issue #55). Roda em todo PR (aberto ou atualizado), na main e por disparo manual, à parte do
-# workflow "Testes". Pôr ou tirar os rótulos muda-computador ou deploy dispara a homologação de novo pelo workflow
+# Homologação pré-deploy (issue #55). Roda em todo PR (aberto, atualizado ou marcado como pronto), na main e por disparo
+# manual, à parte do workflow "Testes". Para poupar minutos, as partes pesadas (navegador e ensaio) não rodam em PR rascunho
+# nem quando só mudam arquivos .md; o job final registra o motivo. Com o rótulo deploy, tudo roda sempre. Pôr ou tirar os
+# rótulos muda-computador ou deploy dispara a homologação de novo pelo workflow
 # "Homologação: rótulos" (homologacao-rotulos.yml); outros rótulos não disparam nada.
 # - contexto: lista dos testes de navegador, rótulos do PR, base do PR e se o job macOS roda;
 # - navegador: cada tests/browser/*.cjs num job próprio (em paralelo), com WebKit e Chromium, celular e computador;
 # - navegador-macos: mobile-layout.cjs no macOS, com a fonte do aparelho (SF), no WebKit e no Chrome. O minuto de macOS
-#   custa 10x num repositório privado: roda só no push para a main, no disparo manual e em PR com o rótulo deploy;
+#   custa 10x num repositório privado: roda só em PR com o rótulo deploy e no disparo manual sem PR;
 # - ensaio: testes do verificador, base fictícia do dono (criada pela 3.5.0 e aberta pela publicada), regras de negócio
 #   (publicada x candidata, painel em ontem, hoje e amanhã, e variações do turno aberto) e instalação com reversão;
 # - homologacao: resultado único, aprovado só com tudo verde.
@@ -13,7 +15,7 @@ name: Homologação
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   workflow_dispatch:
@@ -46,6 +48,8 @@ jobs:
       deploy: ${{ steps.pr.outputs.deploy }}
       base: ${{ steps.pr.outputs.base }}
       macos: ${{ steps.pr.outputs.macos }}
+      pesado: ${{ steps.pr.outputs.pesado }}
+      motivo: ${{ steps.pr.outputs.motivo }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -63,10 +67,12 @@ jobs:
           EVENTO: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number || inputs.pr }}
           BASE_DO_EVENTO: ${{ github.event.pull_request.base.sha }}
+          ANTES_DO_PUSH: ${{ github.event.before }}
         run: |
-          rotulos="" base=""
+          rotulos="" base="" rascunho=false
           if [ -n "$PR" ]; then
             rotulos=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels -q '[.labels[].name] | join(",")')
+            rascunho=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json isDraft -q .isDraft)
             if [ "$EVENTO" = pull_request ]; then
               base="$BASE_DO_EVENTO"
             else
@@ -77,18 +83,38 @@ jobs:
           fi
           case ",$rotulos," in *,muda-computador,*) muda=true;; *) muda=false;; esac
           case ",$rotulos," in *,deploy,*) deploy=true;; *) deploy=false;; esac
-          if [ "$EVENTO" = push ] || { [ "$EVENTO" = workflow_dispatch ] && [ -z "$PR" ]; } || [ "$deploy" = true ]; then macos=true; else macos=false; fi
+          if { [ "$EVENTO" = workflow_dispatch ] && [ -z "$PR" ]; } || [ "$deploy" = true ]; then macos=true; else macos=false; fi
+          # Arquivos mudados: no PR, desde a base; no push para a main, desde o commit anterior. Sem referência, conta como
+          # código (roda tudo).
+          desde="$base"
+          if [ "$EVENTO" = push ]; then desde="$ANTES_DO_PUSH"; fi
+          so_md=false
+          if [ -n "$desde" ] && git cat-file -e "$desde^{commit}" 2>/dev/null; then
+            mudados=$(git diff --name-only "$desde" HEAD)
+            if [ -n "$mudados" ] && ! printf '%s\n' "$mudados" | grep -qv '\.md$'; then so_md=true; fi
+          fi
+          pesado=true motivo=""
+          if [ "$deploy" = true ]; then
+            pesado=true
+          elif [ "$rascunho" = true ]; then
+            pesado=false motivo="PR rascunho: navegador e ensaio rodam quando ele for marcado como pronto (Ready for review)."
+          elif [ "$so_md" = true ]; then
+            pesado=false motivo="Só arquivos .md mudaram: navegador e ensaio dispensados; o workflow Testes roda normalmente."
+          fi
           {
             echo "muda_computador=$muda"
             echo "deploy=$deploy"
             echo "base=$base"
             echo "macos=$macos"
+            echo "pesado=$pesado"
+            echo "motivo=$motivo"
           } >> "$GITHUB_OUTPUT"
-          echo "evento: $EVENTO; PR: ${PR:-nenhum}; rótulos: ${rotulos:-nenhum}; job macOS: $macos" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "evento: $EVENTO; PR: ${PR:-nenhum}; rótulos: ${rotulos:-nenhum}; rascunho: $rascunho; só .md: $so_md; partes pesadas: $pesado; job macOS: $macos" | tee -a "$GITHUB_STEP_SUMMARY"
 
   navegador:
     name: Navegador (${{ matrix.arquivo }})
     needs: contexto
+    if: needs.contexto.outputs.pesado == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -184,6 +210,8 @@ jobs:
 
   ensaio:
     name: Regras de negócio e instalação
+    needs: contexto
+    if: needs.contexto.outputs.pesado == 'true'
     runs-on: ubuntu-latest
     # Os testes do verificador rodam a homologação inteira dezenas de vezes (mutações da 3.6.0 e da 3.7.0, ponta do #53): de 12 a
     # 20 minutos no runner. Com folga para não cancelar no meio.
@@ -266,9 +294,17 @@ jobs:
     steps:
       - name: Resultado
         env:
+          CONTEXTO: ${{ needs.contexto.result }}
+          PESADO: ${{ needs.contexto.outputs.pesado }}
+          MOTIVO: ${{ needs.contexto.outputs.motivo }}
           NAVEGADOR: ${{ needs.navegador.result }}
           MACOS: ${{ needs.navegador-macos.result }}
           ENSAIO: ${{ needs.ensaio.result }}
         run: |
-          echo "navegador: $NAVEGADOR; navegador no macOS: $MACOS (só no push, no disparo manual e com o rótulo deploy); regras e instalação: $ENSAIO"
+          [ "$CONTEXTO" = success ] || { echo "contexto: $CONTEXTO"; exit 1; }
+          if [ "$PESADO" != true ]; then
+            echo "$MOTIVO" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "navegador: $NAVEGADOR; navegador no macOS: $MACOS (só com o rótulo deploy e no disparo manual sem PR); regras e instalação: $ENSAIO"
           [ "$NAVEGADOR" = success ] && { [ "$MACOS" = success ] || [ "$MACOS" = skipped ]; } && [ "$ENSAIO" = success ]
