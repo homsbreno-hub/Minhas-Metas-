@@ -1124,6 +1124,10 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
   if(!mobile){
    // M25-11 is phone only: on the computer focusing a field never moves the dialog afterwards.
    await page.locator('#quick-add').click();await page.locator('#quick-receive').click();
+   // The whole form, notes included, fits the dialog on a 844 px tall computer window: no field waits below the fold for the
+   // browser to scroll it into view (WebKit on Linux does that a moment after the focus, and the dialog jumps).
+   const fold=await page.evaluate(()=>({notes:document.querySelector('#job-notes').getBoundingClientRect().bottom,dialog:document.querySelector('#job-dialog').getBoundingClientRect().bottom}));
+   check(fold.notes<=fold.dialog,`${label}: the notes field of the job dialog must be visible without scrolling on the computer (${Math.round(fold.notes)} > ${Math.round(fold.dialog)})`);
    const before=await page.evaluate(()=>{document.querySelector('#job-notes').focus();return document.querySelector('#job-dialog').scrollTop;});
    await page.waitForTimeout(400);
    check(await page.evaluate(()=>document.querySelector('#job-dialog').scrollTop)===before,`${label}: focusing a field must not move the dialog on the computer`);
