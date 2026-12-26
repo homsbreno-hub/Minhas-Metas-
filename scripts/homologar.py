@@ -837,9 +837,8 @@ def executar(app, token, sonda, dia):
                                                     sonda["alvo"] if sonda["resposta"] == "sim" else None, perguntas, revisao)
         return status, perguntas, extra
     if tipo == "horas_turno":
-        # Decisão 13 com turno (#29 e #58): o turno encerrado, depois 5 h e 4 h com "Sim" no trabalho dele e um "Recebi" inteiro.
-        # A base de cada medida é o que estava lançado no momento dela: o trabalho fica com max(total do turno, 5 h), e o "Recebi" não
-        # muda o valor do trabalho.
+        # Decisão 13 com turno (#29 e #58, comportamento da 3.6.0): o turno encerrado é a medida daquele dia. Horas com "Sim" DEPOIS
+        # dele, no mesmo trabalho, não mudam nada ("As horas desse dia já estão no turno encerrado"), e o "Recebi" não muda o valor.
         status, _, _ = executar(app, token, sonda["encerrar"], dia)
         if status != 200:
             extra["horas_turno"] = {"encerrou": status}
@@ -866,7 +865,10 @@ def executar(app, token, sonda, dia):
             if status == 200:
                 proposta = json.loads(corpo)["id"]
                 status, corpo = pedir(app, "POST", "/api/apply", {"id": proposta, "revision": 0}, token)
+                avisos = ["já estão no turno encerrado" in corpo.decode("utf-8", "replace")]
                 status, corpo = responder_perguntas(app, token, proposta, status, corpo, "*", perguntas)
+                avisos.append("já estão no turno encerrado" in corpo.decode("utf-8", "replace"))
+                info["avisos"] = info.get("avisos", 0) + any(avisos)
             if status != 200:
                 info["parou"] = horas
                 extra["horas_turno"] = info
@@ -916,6 +918,29 @@ def executar(app, token, sonda, dia):
                 status, corpo = responder_perguntas(app, token, proposta, status, corpo, "*", perguntas)
             if status != 200:
                 return status, perguntas, extra
+        soma = lambda: sum(r["amount_cents"] for r in json.loads(pedir(app, "GET", "/api/state", token=token)[1]).get("ledger", [])
+                           if r["id"] not in ids and r["status"] != "cancelled")
+        apos_turno = None
+        if sonda.get("turno"):
+            # Medidas ANTES do turno: um turno de 1 h no mesmo dia, encerrado com "Sim" no mesmo trabalho; o turno usa
+            # max(turno, horas, base). Sem outro turno aberto na cópia descartável.
+            with sqlite3.connect(str(Path(sonda["pasta"]) / "metas.sqlite3")) as db:
+                db.execute("UPDATE shifts SET status='closed',ended_at=started_at WHERE status='open'")
+            inicio = {"kind": "start", "date": sonda["dia"], "start_time": "08:00", "workplace_id": lugar["id"]}
+            status, corpo = pedir(app, "POST", "/api/propose", dict(inicio, request_key=chave + "-inicio"), token)
+            if status == 200:
+                status, corpo = pedir(app, "POST", "/api/apply", {"id": json.loads(corpo)["id"], "revision": 0}, token)
+            if status == 200:
+                fim = {"kind": "close", "date": sonda["dia"], "end_time": "09:00", "workplace_id": lugar["id"], "fixed_amount": "", "expected_end": None}
+                status, corpo = pedir(app, "POST", "/api/propose", dict(fim, request_key=chave + "-fim"), token)
+                if status == 200:
+                    proposta = json.loads(corpo)["id"]
+                    status, corpo = pedir(app, "POST", "/api/apply", {"id": proposta, "revision": 0}, token)
+                    status, corpo = responder_perguntas(app, token, proposta, status, corpo, "*", perguntas)
+            if status != 200:
+                extra["horas_base"] = {"lancado": True, "base": alvo, "valor_hora": lugar["amount_cents"], "turno": status}
+                return status, perguntas, extra
+            apos_turno = soma()
         estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
         linha = next((r for r in estado.get("ledger", []) if r["id"] == alvo), {})
         pedido = {"entity": "ledger", "action": "cancel" if sonda["variante"] == "cancelar" else "edit", "id": alvo,
@@ -923,9 +948,7 @@ def executar(app, token, sonda, dia):
         if sonda["variante"] != "cancelar":
             pedido["amount"] = texto(lugar["amount_cents"] * sonda["novo_meias"] // 2)
         status, _ = pedir(app, "POST", "/api/action", pedido, token)
-        soma = lambda: sum(r["amount_cents"] for r in json.loads(pedir(app, "GET", "/api/state", token=token)[1]).get("ledger", [])
-                           if r["id"] not in ids and r["status"] != "cancelled")
-        extra["horas_base"] = {"lancado": True, "base": alvo, "valor_hora": lugar["amount_cents"], "apos_acao": soma()}
+        extra["horas_base"] = {"lancado": True, "base": alvo, "valor_hora": lugar["amount_cents"], "apos_acao": soma(), "apos_turno": apos_turno}
         if status == 200 and sonda.get("recebi"):
             # "Recebi" inteiro no maior a receber do trabalho: o valor do trabalho não muda.
             estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
@@ -2131,10 +2154,13 @@ def plan_write_probes(facts, day):
     # corrigido pela raiz. 10 h e 3 h, raiz para 1 h: 3 h. 10 h e 3 h, raiz cancelada: max(3, 10) − 10 = 0. 2 h e 3 h (diferença de
     # 1 h), raiz para 1 h: 3 h. 2 h, 5 h e 4 h (lançado 5 h), raiz para 1,5 h: max(4, 5 − 0,5) = 4,5 h; e o "Recebi" não muda nada.
     for k, (variant, hours, measures, new, expected, paid) in enumerate((('corrigir', 10, [3], 2, 6, False), ('cancelar', 10, [3], None, 0, False),
-                                                                          ('corrigir', 2, [3], 2, 6, False), ('raiz', 2, [5, 4], 3, 9, True))):
+                                                                          ('corrigir', 2, [3], 2, 6, False), ('raiz', 2, [5, 4], 3, 9, True),
+                                                                          ('turno', 2, [5, 4], 3, 9, True))):
+        work = (date.fromisoformat(day) - timedelta(days=12 + k)).isoformat()
+        # Com turno (medidas ANTES dele): turno de 1 h no dia do trabalho, com o relógio nesse dia; depois do turno, 5 h (10 meias horas).
         probes.append({'tipo': 'horas_base', 'variante': variant, 'base_horas': hours, 'medidas': measures, 'novo_meias': new,
-                       'esperado_meias': expected, 'recebi': paid, 'relogio': moment, 'prevista': day,
-                       'dia': (date.fromisoformat(day) - timedelta(days=12 + k)).isoformat()})
+                       'esperado_meias': expected, 'recebi': paid, 'turno': variant == 'turno', 'esperado_turno_meias': 10,
+                       'relogio': work + 'T12:00:00' if variant == 'turno' else moment, 'prevista': work if variant == 'turno' else day, 'dia': work})
     # Parcial de uma linha e parcial do restante dela (#63: o restante de um restante): R$ 10,00 de cada vez, numa linha sem turno.
     rests = [i for i in pending if ledger[i]['valor'] > 3000]
     if rests:
@@ -3139,6 +3165,8 @@ def hours_below_base_problem(probe, answer):
         wrong_base = base.get('valor') != rate * probe['novo_meias'] // 2
     expected = rate * probe['esperado_meias'] // 2
     paid = [r for r in active if r['situacao'] == 'received']
+    if probe.get('turno') and info.get('apos_turno') != rate * probe['esperado_turno_meias'] // 2:
+        return True
     if probe.get('recebi'):
         return wrong_base or info.get('apos_acao') != expected or info.get('apos_recebi') != expected or sum(r['valor'] for r in paid) != info.get('recebi') \
             or sum(r['valor'] for r in active) != expected
@@ -3146,14 +3174,16 @@ def hours_below_base_problem(probe, answer):
 
 
 def hours_shift_problem(probe, answer):
-    """Decisão 13 com turno: depois do encerramento, de 5 h e 4 h com "Sim" e de um "Recebi" inteiro, o trabalho fica com
-    max(total do turno, 5 h) (a base de cada medida é o lançado no momento dela) e o "Recebi" não muda o valor do trabalho."""
+    """Decisão 13 com turno (comportamento da 3.6.0): horas com "Sim" DEPOIS do turno encerrado do mesmo trabalho não viram medida. Depois
+    de 5 h e 4 h com "Sim" pelo formulário, o trabalho continua com o total do turno, e o "Recebi" não muda o valor do trabalho. (O aviso
+    "As horas desse dia já estão no turno encerrado" é do "Registrar ganhos" da agenda, na 3.6.0 e na 3.7.0; o formulário diz "nada novo
+    foi lançado": o aviso só é contado.)"""
     info = (answer or {}).get('horas_turno') or {}
     if info.get('encerrou') != 200:
         return True
     if not answer.get('aceito'):
         return True
-    expected = max(info['total'], info['hora'] * 5)
+    expected = info['total']
     return info.get('apos_medidas') != expected or ('recebi' in info and (info.get('apos_recebi') != expected
                                                                          or info.get('recebido_depois') != info.get('recebido_antes') + info['recebi']))
 
