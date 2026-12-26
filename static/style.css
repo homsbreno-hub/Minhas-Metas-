@@ -196,8 +196,6 @@ main{
   color:var(--color-received-text)}
 .metric.neutral-card .metric-label{
   color:var(--color-confirmed-text)}
-.metric.neutral-card .metric-label{
-  color:var(--color-muted)}
 .panel{
   background:var(--surface);
   border:1px solid var(--line);
@@ -258,23 +256,12 @@ main{
   background:var(--green)}
 .confirmed-dot{
   background:var(--color-confirmed)}
-.confirmed-dot{
-  background:var(--color-confirmed)}
 .pill{
   font-size:var(--text-micro);
   font-weight:var(--weight-bold);
   border-radius:var(--radius-pill);
   padding:var(--space-1) var(--space-2);
   white-space:nowrap}
-.status-received{
-  background:var(--color-received-soft);
-  color:var(--color-received-text)}
-.status-confirmed{
-  background:var(--color-confirmed-soft);
-  color:var(--color-confirmed-text)}
-.status-confirmed{
-  background:var(--color-confirmed-soft);
-  color:var(--color-confirmed-text)}
 .insight-strip{
   display:flex;
   align-items:center;
@@ -701,8 +688,6 @@ dialog::backdrop{
   clip:rect(0,0,0,0);
   white-space:nowrap;
   border:0}
-[hidden]{
-  display:none!important}
 @media(max-width:1150px){
   .page-grid{
   grid-template-columns:minmax(0,1fr) 330px;
@@ -823,8 +808,6 @@ dialog{
   padding:var(--space-5)}
 }
 @media(prefers-reduced-motion:reduce){
-  .bar{
-  transition:none}
 .messages{
   scroll-behavior:auto}
 }
