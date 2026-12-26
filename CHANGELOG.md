@@ -1,5 +1,19 @@
 # Histórico de versões
 
+## 3.9.0 (não publicada)
+
+Em preparação, sobre a 3.8.0 publicada. Ainda sem pacote nem roteiro de publicação.
+
+- **#16 Limpeza sem efeito visível (grupo A do plano da issue).** Nenhum valor, regra, data ou situação muda, e o banco também não muda. A tela do computador ficou idêntica à da 3.8.0 (`desktop-identical`: 88 capturas, 0 diferenças).
+  - Código sem uso removido: `clients.update_terms`, `remainingDays`, `actionButton` e `paymentTick`. As versões antigas de `simulate`, `renderLedger`, `renderShift`, `renderMessages` e `renderProposal` em `static/app.js`, que só rodavam se `work.js`, `analysis.js` ou `assistant.js` faltassem, passam a só chamar as versões de verdade.
+  - `config.example.json` sem `hourly_cents` e `closed_ticket_commission_divisor`, que nenhum código lê.
+  - Prompt da IA (o dono não vê): saem a linha das metas hipotéticas de R$ 4 mil e a menção ao Codex; o número de mensagens do histórico vem do próprio arquivo, não de 220 fixo.
+  - O botão "Comandas" do turno encerrado, em Registros, passa a seguir o cliente do turno (`rt166`) em vez do nome gravado na origem do lançamento; o detalhe do turno ganha `workplace_id`.
+  - `/lion.svg` sai da lista de arquivos do painel: o arquivo nunca existiu e o pedido dava 500 na nuvem; agora dá 404.
+  - Oito regras CSS repetidas perdem a cópia de cima; fica a de baixo, que é a que vale.
+  - Testes: `tests/test_arquivos_servidos.py` (todo arquivo listado para servir existe); o caso "decisao 8" do cartão antigo sai de `test_clients.cjs` e o valor igual ao previsto entra em `test_chat_cards.cjs`; `test_deploy_380.py` aceita a árvore depois da 3.8.0 publicada.
+  - `docs/registro-de-erros.md` registra os defeitos achados no levantamento que dependem da decisão do dono: consulta pública quebrada, "Freelances recebidos" somando projetos, o texto "÷ 11" da consulta pública e `--radius-smallall` com cantos de 0 px.
+
 ## 3.8.0 (publicada em 26/12/2026)
 
 Publicada em 26/12/2026 às 18h27 (horário de Brasília), commit `bfad269`, sobre a 3.7.0 (commit `5e406c4`). Homologação na hospedagem aprovada na 2ª rodada, depois da correção do verificador (PR #72); tabelas financeiras e esquema iguais antes e depois. Registro: `deploy/versao-3.8.0/publicacao.json`.
