@@ -1400,6 +1400,10 @@ class Operations:
             removed=None
             row=db.execute('SELECT * FROM agenda WHERE id=?',(event['entity_id'],)).fetchone()
             if row['revision']!=event['revision']: raise ActionValidationError('A agenda recebeu outra alteração. Confira antes de editar.')
+            # "Registrar ganhos" com "Sim" que mexeu no trabalho (diferença das horas, programado que passou a a receber): o Desfazer é
+            # recusado quando o trabalho mudou depois, como o de qualquer ação do trabalho (_refuse_if_job_changed).
+            moved=self._related_events(db,event['request_key']) or db.execute("SELECT * FROM action_events WHERE request_key=? AND entity='ledger' AND undone=0",('same-job:'+event['request_key'],)).fetchall()
+            if moved: self._refuse_if_job_changed(db,{'request_key':event['request_key'],'entity':'ledger','entity_id':moved[0]['entity_id'],'id':event['id']})
             after=json.loads(event['after_json'])
             linked=db.execute('SELECT * FROM action_events WHERE request_key=?',('agenda-ledger:'+event['request_key'],)).fetchone()
             if linked:
