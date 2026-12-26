@@ -9,7 +9,15 @@ Os dois usam o mesmo verificador. Se qualquer um reprovar, **não instale**.
 
 ## 1. No CI
 
-O workflow `.github/workflows/homologacao.yml` tem quatro partes. Ele roda quando o PR é aberto ou atualizado, no push para a `main` e por disparo manual (aba Actions, "Run workflow").
+O workflow `.github/workflows/homologacao.yml` tem quatro partes. Ele roda quando o PR é aberto, atualizado ou marcado como pronto ("Ready for review"), no push para a `main` e por disparo manual (aba Actions, "Run workflow").
+
+Para poupar minutos (decisão do dono de 26/12/2026), as partes pesadas, o navegador e o ensaio, rodam só quando valem a pena:
+
+- **PR rascunho:** não rodam. Abra o PR como rascunho enquanto trabalha e marque como pronto quando quiser a homologação completa. O workflow "Testes" roda sempre.
+- **Só arquivos `.md` mudaram:** não rodam, no PR e no push para a `main`.
+- **Rótulo `deploy`:** rodam sempre, mesmo em rascunho ou só com `.md`.
+
+Quando elas não rodam, o job final "Homologação" fica verde e o resumo diz o motivo.
 
 Dois rótulos mudam a homologação. Pôr ou tirar um deles dispara a homologação de novo, pelo workflow `.github/workflows/homologacao-rotulos.yml`. Outros rótulos, como `urgente`, não disparam nada nem cancelam a rodada em andamento. O disparo pelos rótulos usa `workflow_dispatch`, que só passa a valer depois que o workflow estiver na `main`.
 
@@ -19,7 +27,7 @@ Dois rótulos mudam a homologação. Pôr ou tirar um deles dispara a homologaç
 - **Navegador (Linux).** Cada arquivo de `tests/browser/*.cjs` roda num job próprio, com WebKit e Chromium, no celular e no computador (as larguras estão em cada teste). Um teste que falha é repetido uma vez antes de reprovar. No Linux, o Chromium é o do Playwright (`tests/browser/ci/chromium.cjs`) e a fonte sem serifa é a Liberation Sans, com as medidas da Arial. A SF, fonte do sistema da Apple usada no iPhone e no Mac do dono, não existe no Linux. A Liberation Sans é mais estreita que ela: cerca de 2,5% no texto corrido e de 9% a 12% nos valores em reais.
   - `desktop-identical.cjs` compara o computador com a base do PR: uma mudança feita para o celular não pode alterar o computador. Quando o dono pede mudança no computador, o PR leva o rótulo `muda-computador`. Com o rótulo, a comparação com a base é dispensada e o resumo do job registra isso, mas a ida e volta celular/computador continua conferida (base = o próprio commit). Na `main`, depois do merge, vale o mesmo: base = o próprio commit.
   - `mobile-layout.cjs` usa `MOBILE_LAYOUT_BASELINE_REF` para o modo de base (só capturas). Uma rodada sem nenhuma conferência reprova.
-- **Navegador (macOS).** `mobile-layout.cjs` roda também no macOS, com a fonte do aparelho, no WebKit e no Google Chrome. O minuto de macOS custa 10 vezes o de Linux num repositório privado. Por isso esse job roda só no push para a `main`, no disparo manual e em PR com o rótulo `deploy`, com limite de 10 minutos.
+- **Navegador (macOS).** `mobile-layout.cjs` roda também no macOS, com a fonte do aparelho, no WebKit e no Google Chrome. O minuto de macOS custa 10 vezes o de Linux num repositório privado. Por isso esse job roda só em PR com o rótulo `deploy` e no disparo manual sem PR, com limite de 10 minutos. Desde 26/12/2026 ele não roda mais no push para a `main`.
 - **Regras e instalação.** Primeiro rodam os testes do verificador (`tests/test_homologar.py`), com uma mutação para cada defeito que ele precisa pegar. Depois, `tests/homologacao/ensaio.py`:
   1. cria a base fictícia do dono (`tests/homologacao/base_dono.py`) sempre com o código da 3.5.0 (`versao_publicada.BASE_COMMIT`, 4caafd9), na forma que a produção tem. A versão publicada do momento abre essa base logo no primeiro passo do verificador, como no ar. Além da base padrão, há sete variações:
      - turno fixo sem vínculo com a agenda;
