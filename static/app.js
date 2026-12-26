@@ -22,7 +22,7 @@ async function api(path,data){
    catch(next){if(!next.question)throw next;asked=next;}
   }
   // Os lançamentos do dia mudaram a cada resposta (outro aparelho): nada foi gravado e o pedido não fica pendurado.
-  const changed=Error('Os lançamentos desse dia mudaram várias vezes enquanto você respondia. Nada foi gravado; confira os registros e tente de novo.');
+  const changed=Error('Os lançamentos desse dia mudaram enquanto você respondia. Nada foi gravado; confira os registros e tente de novo.');
   changed.status=409;changed.discard=true;throw changed;
  }
 }
@@ -58,9 +58,9 @@ function askSameJob(question,detail){
 async function apiOnce(path,data){
  const sending=data!==undefined;
  const opts=sending?{method:'POST',headers:{'Content-Type':'application/json','X-Meta-Request':'1'},body:JSON.stringify(data)}:{};
- const uncertain='Não foi possível confirmar o envio. Atualize o painel e confira o registro antes de tentar novamente.';
+ const uncertain='Não deu para confirmar o envio. Atualize o painel e confira o registro antes de repetir.';
  let r;
- try{r=await fetch(path,opts);}catch{throw Error(sending?uncertain:'Não foi possível conectar ao servidor. Confira sua conexão e tente carregar o painel novamente.');}
+ try{r=await fetch(path,opts);}catch{throw Error(sending?uncertain:'Sem conexão com o servidor. Confira a internet e recarregue o painel.');}
  let result;
  try{result=await r.json();}catch{throw Error(sending?uncertain:'O servidor retornou uma resposta inesperada. Tente carregar o painel novamente.');}
  if(r.status===401){window.location.replace('/entrar');throw Error('Sua sessão terminou. Entre novamente com sua senha.');}
@@ -95,9 +95,8 @@ function render(){
  $('month-track').setAttribute('aria-label','Meta mensal: '+cash(state.monthly_received_cents)+' recebidos e '+cash(state.monthly_pending_cents)+' programados.');$('year-track').setAttribute('aria-label','Meta geral de '+goalName(state.goal_cents)+': '+cash(state.received_cents)+' recebidos e '+cash(state.pending_cents)+' programados.');
  const details=$('year-details');details.replaceChildren();addLine(details,'Dinheiro já recebido',cash(state.received_cents),null,{key:'received',label:'Recebido',icon:'✓'});for(const r of state.ledger.filter(r=>['pending','scheduled'].includes(r.status)&&r.due_on&&r.due_on>=state.goal_start&&r.due_on<=state.deadline)){const line=addLine(details,r.source+' · até '+dateLabel(r.due_on),cash(r.amount_cents),null,MetaPresentation.status(r,state.date));if(!document.body.classList.contains('public-access')&&r.source.toLowerCase().includes('felhen')){const actions=node('div','composition-actions');actions.append(centralButton('Confirmar recebimento',()=>openReceiptConfirmation(r)),centralButton(r.notes?'Ver notas':'Adicionar notas',()=>openEntryNotes(r)));line.append(actions);}}
  text('year-pace',cash(view.goalPaceCents)+' / dia');text('days-left','Ritmo considerando hoje e os valores programados');text('felhen-total',cash(state.ledger.filter(r=>MetaPresentation.isFixedIncome(r.source)&&['pending','scheduled'].includes(r.status)).reduce((n,r)=>n+r.amount_cents,0)));simulate();renderDue();renderShift();renderPlaces();renderMessages();
- const agentStatus={connected:'Agente conectado · memória das metas',ready:'Agente pronto · envie sua mensagem',error:'Conexão interrompida · tente novamente',offline:'Assistente por regras · sem IA'};
+ const agentStatus={connected:'Agente conectado · memória das metas',ready:'Agente pronto · envie sua mensagem',error:'Conexão interrompida · tente novamente',offline:'Assistente por regras'};
  text('chat-status',!state.ai_available?agentStatus.offline:agentStatus[state.ai_status]||agentStatus.ready);
- text('chat-note',state.ai_available?'Converse ou envie fotos. O agente consulta suas regras e os registros atuais; dados e fotos são enviados à OpenAI para análise. Confira o lançamento antes de registrar.':'Funciona por regras. Fotos ficam guardadas, mas os totais precisam ser digitados.');
  if(!$('job-date').value)$('job-date').value=state.date;renderExperience();
 }
 function statusBadge(presentation){const badge=node('span','pill status-chip status-'+presentation.key);badge.dataset.status=presentation.key;const icon=node('span','status-icon',presentation.icon);icon.setAttribute('aria-hidden','true');badge.append(icon,node('span','',presentation.label));return badge;}

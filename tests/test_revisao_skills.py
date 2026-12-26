@@ -246,7 +246,7 @@ class EarlyPaymentThroughChatTest(flow.ChatAndAgendaReviewRouteTest):
         # Repetir o recebimento desse trabalho já pago antes: o cartão avisa e a confirmação pergunta "É o mesmo trabalho?" (issue
         # #58); "Sim" não cria outro valor (R$ 120 recebidos, uma vez).
         self.say('recebi 120 do Bar Exemplo hoje pelo freela do dia 28/12')
-        self.assertIn('Já existe R$ 120,00 de Bar Exemplo (recebido) para o trabalho de 28/12.', self.last_reply())
+        self.assertIn('Já existe R$ 120,00 de Bar Exemplo (recebido) no trabalho de 28/12.', self.last_reply())
         done, _ = self.answered(self.last_card(), True)
         self.assertEqual(done['status'], 200, done['body'])
         self.assertEqual([(r['status'], r['amount_cents']) for r in self.state()['ledger']], [('received', 12000)])
@@ -263,7 +263,7 @@ class EarlyPaymentThroughChatTest(flow.ChatAndAgendaReviewRouteTest):
         job = self.book(amount='100', payment_date='2026-12-30', date='2026-12-28')
         self.say('recebi 120 do Bar Exemplo hoje pelo freela do dia 27/12')
         self.assertEqual(self.last_card()['kind'], 'payment')
-        self.assertIn('Atenção: há R$ 100,00 agendado de Bar Exemplo com trabalho em 28/12, não em 27/12. Se este recebimento for desse trabalho, '
+        self.assertIn('Atenção: há R$ 100,00 agendado de Bar Exemplo com trabalho em 28/12, não em 27/12. Se for desse trabalho, '
                       'descarte este cartão e escreva “recebi R$ 120,00 de Bar Exemplo pelo freela do dia 28/12”.', self.last_reply())
         self.request('/api/discard', {'id': self.last_card()['id']})
         self.say('recebi R$ 120,00 de Bar Exemplo pelo freela do dia 28/12')

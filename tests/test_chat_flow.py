@@ -761,7 +761,7 @@ class ReviewRouteTest(RouteCase):
         self.assertEqual((before['pending_cents'], len(before['ledger'])), (20000, 1))
         self.say('trabalhei no Bar Exemplo dia 20/12 por 200, pagam dia 30/12')
         card = self.last_card()
-        self.assertIn('Já existe R$ 200,00 de Bar Exemplo (programado) para o trabalho de 20/12.', self.last_reply())
+        self.assertIn('Já existe R$ 200,00 de Bar Exemplo (programado) no trabalho de 20/12.', self.last_reply())
         # Sem resposta: nada muda. "Sim": o programado passa a a receber (trabalho feito), com o mesmo valor e a mesma previsão.
         done, asked = self.answered(card, True)
         self.assertEqual(asked['question']['candidates'][0]['effect'], 'Sim: o programado passa a a receber, com o mesmo valor e a mesma data prevista. Nada novo é lançado.')
@@ -789,7 +789,7 @@ class ReviewRouteTest(RouteCase):
         self.assertEqual(self.confirm()['status'], 200)
         with patch('domain.today', return_value='2026-12-27'):
             self.say('fiz o freela de 300 no bar exemplo ontem, pagam dia 30/12')
-            self.assertIn('Já existe R$ 300,00 de Bar Exemplo (programado) para o trabalho de 26/12.', self.last_reply())
+            self.assertIn('Já existe R$ 300,00 de Bar Exemplo (programado) no trabalho de 26/12.', self.last_reply())
             done, _ = self.answered(self.last_card(), True)  # "Sim": o programado passa a a receber; nada novo
             state = self.state()
         self.assertEqual([(r['status'], r['amount_cents'], r['due_on']) for r in state['ledger']], [('pending', 30000, '2026-12-30')])
@@ -803,8 +803,8 @@ class ReviewRouteTest(RouteCase):
         self.assertEqual(self.confirm()['body']['state']['received_cents'], 0)
         self.say('recebi 2600 da Empresa Fictícia hoje')
         self.assertIsNone(self.last_card())  # sem lançamento ativo, o tipo não é presumido como freelance
-        self.assertEqual(self.last_reply(), 'Não tenho lançamento ativo de “Empresa Fictícia” para saber o tipo de renda. O último, cancelado, era salário. '
-                                            'Esse valor é Salário, Projeto ou Freelance?')
+        self.assertEqual(self.last_reply(), 'Sem lançamento ativo de “Empresa Fictícia” para saber o tipo de renda. O último, cancelado, era salário. '
+                                            'É Salário, Projeto ou Freelance?')
         self.say('salário')
         card = self.last_card()
         self.assertEqual((card['amounts'], card['income_category']), (['2600.00'], 'salary'))
@@ -840,7 +840,7 @@ class ReviewRouteTest(RouteCase):
         self.say('recebi 180 do bar exemplo hoje pelo freela do dia 20/12')
         card = self.last_card()
         self.assertEqual((card['kind'], card['amounts'], card['date'], card['work_date']), ('payment', ['180.00'], TODAY, '2026-12-20'))
-        # Recebimento parcial (decisão do dono, 25/12): R$ 180 recebidos e R$ 20 continuam a receber, ligados ao mesmo trabalho.
+        # Recebimento parcial (decisão do dono, 25/12): R$ 180 recebidos e R$ 20 continuam a receber, no mesmo trabalho.
         before = self.state()
         done, asked = self.answered(card, True)
         self.assertEqual(asked['question']['candidates'][0]['effect'], 'Sim: recebimento parcial. R$ 180,00 ficam recebidos em 23/12 e R$ 20,00 continuam a '
@@ -868,7 +868,7 @@ class ReviewRouteTest(RouteCase):
         # Depois de confirmado, repetir a frase monta outro cartão, com o aviso de que já existe um recebimento igual.
         self.say('recebi 180 do bar exemplo ontem')
         self.assertEqual(self.last_card()['kind'], 'payment')
-        self.assertIn('Atenção: já existe um recebimento igual em 22/12', self.last_reply())
+        self.assertIn('Atenção: já há um recebimento igual em 22/12', self.last_reply())
 
     def test_cancel_through_chat_and_relaunch_keeps_agenda_and_ledger_together(self):
         self.store.command({'entity': 'agenda', 'action': 'create', 'request_key': 'trabalho-ficticio', 'state': 'confirmed', 'workplace_id': self.place(),
@@ -912,7 +912,7 @@ class ReviewRouteTest(RouteCase):
     def test_ticket_totals_without_a_shift_get_the_right_instruction(self):
         self.say('152,00\n98,50\n210')
         self.assertIsNone(self.last_card())
-        self.assertIn('Registre a chegada primeiro', self.last_reply())
+        self.assertIn('Registre a chegada antes', self.last_reply())
 
 
 class ChatAndAgendaReviewRouteTest(RouteCase):
@@ -944,7 +944,7 @@ class ChatAndAgendaReviewRouteTest(RouteCase):
         self.assertEqual(self.jobs(), [('worked', job['entry_id'], True)])
         before = self.store.export()['tables']
         # Issue #58: o chat não decide sozinho. O cartão avisa o recebido do dia e a confirmação pergunta; sem resposta, nada muda.
-        note = 'Já existe R$ 200,00 de Bar Exemplo (recebido) para o trabalho de 23/12.'
+        note = 'Já existe R$ 200,00 de Bar Exemplo (recebido) no trabalho de 23/12.'
         for text in ('trabalhei no Bar Exemplo dia 23/12 por 200, pagam dia 05/01', 'recebi 200 do bar exemplo hoje pelo freela do dia 23/12'):
             with self.subTest(text=text):
                 self.say(text)
@@ -975,7 +975,7 @@ class ChatAndAgendaReviewRouteTest(RouteCase):
         self.say('recebi 120 do Bar Exemplo hoje pelo freela do dia 28/12')
         card = self.last_card()
         self.assertEqual((card['kind'], card.get('work_date'), card.get('amounts')), ('payment', '2026-12-28', ['120.00']), card)
-        self.assertIn('Já existe R$ 100,00 de Bar Exemplo (programado) para o trabalho de 28/12.', self.last_reply())
+        self.assertIn('Já existe R$ 100,00 de Bar Exemplo (programado) no trabalho de 28/12.', self.last_reply())
         # "Sim": o programado passa a recebido com os R$ 120 que entraram (eram R$ 100); nada novo.
         done, _ = self.answered(card, True)
         self.assertEqual(done['body']['message'], 'É o mesmo trabalho: a Bar Exemplo pagou R$ 120,00 (eram R$ 100,00 previstos), marcados como recebidos em 23/12. '
@@ -1207,7 +1207,7 @@ class GuidedRouteTest(RouteCase):
         self.walk(['fazer um registro', 'Freelance'])
         self.assertIn('Cantina Fictícia', [o['label'] for o in self.state()['chat_options']])
         self.say('Cantina Fictícia')
-        self.assertEqual(self.last_reply(), 'Valor fixo ou por hora? No cadastro de Cantina Fictícia: por hora. Escolher a outra forma muda o cadastro daqui em diante.')
+        self.assertEqual(self.last_reply(), 'Valor fixo ou por hora? Cadastro de Cantina Fictícia: por hora. Trocar muda o cadastro daqui em diante.')
         self.assertEqual([o['label'] for o in self.state()['chat_options']], ['Por hora', 'Valor fixo por trabalho'])
 
     def test_undo_button_discards_the_card_and_the_chat_says_what_was_done(self):
@@ -1346,14 +1346,14 @@ class GuidedReviewRouteTest(RouteCase):
         self.say('recebi 90 do Bar Exemplo ontem')
         card = self.last_card()
         self.assertEqual((card['kind'], card['source'], card['amounts'], card['date'], 'guided' in card), ('payment', 'Bar Exemplo', ['90.00'], '2026-12-22', False))
-        self.assertEqual(self.last_reply(), 'Deixei de lado o registro anterior, que estava incompleto.\nConfira esse novo recebimento antes de atualizar as metas.')
+        self.assertEqual(self.last_reply(), 'Deixei de lado o registro anterior, incompleto.\nConfira o recebimento; as metas só mudam ao confirmar.')
         self.assertEqual((self.store.chat_draft(), self.state()['chat_options']), (None, []))
         self.request('/api/discard', {'id': card['id']})
         self.walk(self.RECEIVED[:7])  # parou na pergunta da descrição
         self.say('entrei 18h10 no Quiosque Hora')
         shift = self.last_card()
         self.assertEqual((shift['kind'], shift['start_time'], 'label' in shift), ('start', '18:10', False))
-        self.assertEqual(self.last_reply(), 'Confira o horário de início remunerado do turno.\nSeu registro continua. Quer acrescentar uma descrição?')
+        self.assertEqual(self.last_reply(), 'Confira o início remunerado do turno.\nSeu registro continua. Quer uma descrição?')
         self.assertEqual((self.store.chat_draft()['step'], [o['label'] for o in self.state()['chat_options']]), ('label', ['Sem descrição']))
         again = self.say('fazer um registro')  # o atalho fixo do painel recomeça, em vez de virar a descrição
         self.assertEqual((self.last_reply(), self.last_card()), ('Recomecei o registro do início. Qual o tipo de renda?', None))
@@ -1376,7 +1376,7 @@ class GuidedReviewRouteTest(RouteCase):
             self.say('152,00')
             card = self.last_card()
             self.assertEqual((card['kind'], card['amounts']), ('tickets', ['152.00']))
-            self.assertTrue(self.last_reply().startswith('Deixei de lado o registro incompleto que estava parado há mais de 30 minutos.\nSeparei os valores das comandas fechadas.'))
+            self.assertTrue(self.last_reply().startswith('Deixei de lado o registro incompleto parado há mais de 30 minutos.\nSeparei os totais das comandas fechadas.'))
             self.assertIsNone(self.store.chat_draft())
             self.request('/api/discard', {'id': card['id']})
             self.say('quanto falta?')
@@ -1387,7 +1387,7 @@ class GuidedReviewRouteTest(RouteCase):
         with patch('domain.now', return_value=start + timedelta(hours=11)):
             self.say('Hoje')
             reply = self.last_reply()
-            self.assertTrue(reply.startswith('Deixei de lado o registro incompleto que estava parado há mais de 30 minutos.\nAinda não sei responder isso.'))
+            self.assertTrue(reply.startswith('Deixei de lado o registro incompleto parado há mais de 30 minutos.\nAinda não sei responder isso.'))
             self.assertLessEqual(len(reply), 400)
             self.assertEqual((self.last_card(), self.store.chat_draft()), (None, None))
         self.assertEqual(self.financial(), before)
@@ -1409,7 +1409,7 @@ class GuidedReviewRouteTest(RouteCase):
             with self.store.connection() as db:
                 self.assertIsNotNone(db.execute("SELECT 1 FROM meta WHERE key='chat_draft'").fetchone(), 'o rascunho vencido só sai junto com a resposta')
             self.assertEqual(self.say('quanto falta?', key='resposta-com-aviso')['status'], 200)
-            self.assertTrue(self.last_reply().startswith('Deixei de lado o registro incompleto que estava parado há mais de 30 minutos.'))
+            self.assertTrue(self.last_reply().startswith('Deixei de lado o registro incompleto parado há mais de 30 minutos.'))
             with self.store.connection() as db:
                 self.assertIsNone(db.execute("SELECT 1 FROM meta WHERE key='chat_draft'").fetchone())
 
@@ -1432,7 +1432,7 @@ class GuidedReviewRouteTest(RouteCase):
         self.walk(self.RECEIVED)
         card = self.last_card()
         self.assertEqual(self.say('confirmar')['body'], {'ok': True, 'mode': 'rules'})
-        self.assertEqual(self.last_reply(), 'Para gravar, toque em “Confirmar lançamento” no cartão. Por mensagem eu não confirmo, para nada entrar sem você conferir.')
+        self.assertEqual(self.last_reply(), 'Para gravar, toque em “Confirmar lançamento” no cartão. Por mensagem não confirmo: você confere antes.')
         state = self.state()
         self.assertEqual((state['ledger'], [p['id'] for p in state['pending_proposals']]), ([], [card['id']]))
         self.say('editar')
@@ -1447,7 +1447,7 @@ class GuidedReviewRouteTest(RouteCase):
         self.assertEqual(self.financial(), before)
         # Sem cartão esperando, "cancelar" volta a perguntar pelo último lançamento, e nada é descartado.
         self.say('cancelar')
-        self.assertEqual(self.last_reply(), 'Quer cancelar o último lançamento? Responda “sim” e eu mostro os mais recentes para você escolher.')
+        self.assertEqual(self.last_reply(), 'Quer cancelar o último lançamento? Responda “sim” e eu mostro os mais recentes.')
         self.say('não')
         self.walk(self.RECEIVED)
         second = self.last_card()
@@ -1493,7 +1493,7 @@ class GuidedReviewRouteTest(RouteCase):
         self.walk(['fazer um registro', 'Freelance'])
         self.assertNotIn('Cantina Fictícia', [o['label'] for o in self.state()['chat_options']])
         self.walk(['Outra empresa', 'Cantina Fictícia'])
-        self.assertEqual(self.last_reply(), '“Cantina Fictícia” é nova: cadastro o local junto com o lançamento, depois que você confirmar. Paga por hora ou valor fixo por trabalho?')
+        self.assertEqual(self.last_reply(), '“Cantina Fictícia” é nova: cadastro o local ao confirmar o lançamento. Paga por hora ou valor fixo por trabalho?')
         self.walk(['Valor fixo por trabalho', '200', 'Já recebi', '200', 'Hoje', 'Sem descrição'])
         again = self.confirm()
         self.assertEqual(self.places()['Cantina Fictícia'], ('fixed', 20000))
@@ -1554,7 +1554,7 @@ class GuidedReviewRouteTest(RouteCase):
         self.walk(['fazer um registro', 'Freelance', 'Bar Exemplo', 'Valor fixo por trabalho', 'Já recebi', '250', 'Hoje', 'pix do gerente'])
         card = self.last_card()
         self.assertEqual((card['kind'], card['entry_id'], card['notes'], card['guided']), ('receive', entry['id'], 'pix do gerente', True))
-        self.assertEqual(self.last_reply(), 'Resumo: recebimento de R$ 250,00 de Bar Exemplo em 23/12, quitando o valor que já estava a receber. Observação: “pix do gerente”.')
+        self.assertEqual(self.last_reply(), 'Resumo: recebimento de R$ 250,00 de Bar Exemplo em 23/12, quitando o que já estava a receber. Observação: “pix do gerente”.')
         self.assertEqual(self.state()['ledger'][0]['notes'], '')
         applied = self.confirm(card)
         row = applied['body']['state']['ledger'][0]
@@ -1577,7 +1577,7 @@ class GuidedReviewRouteTest(RouteCase):
     def test_another_company_with_a_similar_name_is_registered_as_new_only_when_the_person_says_so(self):
         places = self.places()
         self.walk(['fazer um registro', 'Freelance', 'Outra empresa', 'Bar Exemplo Centro'])
-        self.assertEqual(self.last_reply(), 'Já existe “Bar Exemplo” no seu histórico. É ela ou uma empresa nova chamada “Bar Exemplo Centro”?')
+        self.assertEqual(self.last_reply(), 'Já existe “Bar Exemplo” no histórico. É ela ou uma empresa nova, “Bar Exemplo Centro”?')
         self.assertEqual([o['label'] for o in self.state()['chat_options']], ['Bar Exemplo', 'Empresa nova'])
         self.walk(['Empresa nova', 'Valor fixo por trabalho', 'Varia a cada trabalho', 'Já recebi', '120', 'Hoje', 'Sem descrição'])
         self.assertEqual(self.last_reply(), 'Resumo: Freelance recebido · Bar Exemplo Centro · R$ 120,00 · em 23/12 · local novo: valor a combinar.')
@@ -1652,7 +1652,7 @@ class DayOpeningRouteTest(RouteCase):
             self.assertIn('Meta geral: faltam', self.last_reply())
             browse = self.say('só vim conferir')
             self.assertEqual(browse['body'], {'ok': True, 'mode': 'rules', 'close': True})  # agradece em uma frase e fecha
-            self.assertEqual(self.last_reply(), 'Obrigado por conferir, Pessoa fictícia; quando quiser registrar algo, é só abrir o chat.')
+            self.assertEqual(self.last_reply(), 'Obrigado por conferir, Pessoa fictícia! Para registrar algo, é só abrir o chat.')
             register = self.say('fazer um registro')
             self.assertEqual([o['label'] for o in register['body']['options']], ['Salário', 'Projeto', 'Freelance'])
             self.assertEqual(self.store.chat_draft()['step'], 'category')

@@ -8,18 +8,31 @@ function initializeAssistant(){
  const fab=centralButton('IA sob consulta',()=>toggleAssistant(true));fab.id='assistant-fab';fab.setAttribute('aria-label','Abrir IA sob consulta');const image=node('img');image.src='/lion-real.png';image.alt='';image.width=28;image.height=28;fab.prepend(image);document.body.append(fab);
  const mobile=node('button','mobile-assistant','IA sob consulta');mobile.type='button';mobile.addEventListener('click',()=>toggleAssistant(!assistantOpen));document.querySelector('.view-nav').append(mobile);
  const quick=$('quick-add-dialog').querySelector('.quick-actions');quick.append(node('span','eyebrow','EXPLORAR'));for(const [view,label]of[['analysis','Análises e projeções'],['settings','Empresas e ajustes']])quick.append(centralButton(label,()=>{$('quick-add-dialog').close();showView(view);}));
- document.body.append(template('<dialog id="privacy-dialog"><div class="dialog-heading"><h2>Sobre seus dados</h2><button type="button" class="close-dialog" aria-label="Fechar">×</button></div><p>O assistente responde primeiro por regras, neste servidor, sem IA.</p><p>Se houver IA configurada, ela só é chamada quando as regras não entendem o pedido ou quando há fotos. Nessa chamada vão para a OpenAI a mensagem, as fotos, a conversa recente (incluindo mensagens já respondidas por regras e cartões em aberto) e o contexto das metas.</p><p>O assistente só propõe: você confere e confirma no cartão antes de qualquer valor entrar nas metas.</p></dialog>'));
- $('privacy-dialog').querySelector('.close-dialog').addEventListener('click',()=>$('privacy-dialog').close());
- renderMessages=renderStructuredMessages;renderProposal=renderStructuredProposal;if(state){renderMessages();renderAssistantPrivacy();}
+ renderMessages=renderStructuredMessages;renderProposal=renderStructuredProposal;if(state){renderMessages();renderAssistantDataNotice();}
 }
-function renderAssistantPrivacy(){if(!$('privacy-dialog'))return;const box=$('chat-note');box.replaceChildren(node('span','',state.ai_available?'Regras primeiro. A IA (OpenAI) só é chamada quando elas não entendem ou há fotos; nessa chamada vai também a conversa recente.':'Funciona por regras: nada é enviado a serviços de IA. Você confirma antes de gravar.'),centralButton('Saiba mais',()=>$('privacy-dialog').showModal()));}
+/* Aviso dos dados enviados à IA (#46): bloco discreto em Ajustes, só com a IA configurada (state.ai_available). Sem IA, nada
+ * aparece, e um bloco que existia (a IA foi desligada) sai na próxima renderização. O chat não mostra faixa nem diálogo. */
+function renderAssistantDataNotice(){
+ const old=$('assistant-data');
+ if(!state||!state.ai_available){if(old)old.remove();return;}
+ if(old)return;
+ const block=node('section','panel assistant-data');block.id='assistant-data';block.dataset.view='settings';
+ block.hidden=(document.body.dataset.view||'home')!=='settings';block.setAttribute('aria-labelledby','assistant-data-title');
+ const title=node('h2','','Dados enviados à IA');title.id='assistant-data-title';
+ const more=node('details','composition');  // mesmo padrão de "Ver composição": fechado, ＋/−, toque de 44 px
+ more.append(node('summary','','Quando o assistente usa a IA'),
+  node('p','muted-note','Ela só é chamada quando as regras não entendem o pedido ou quando há fotos. Nessa chamada vão para a OpenAI a mensagem, as fotos, a conversa recente (incluindo mensagens já respondidas por regras e cartões em aberto) e o contexto das metas.'),
+  node('p','muted-note','O assistente só propõe: você confere e confirma no cartão antes de qualquer valor entrar nas metas.'));
+ block.append(title,more);
+ const anchor=$('cloud-device');if(anchor)anchor.before(block);else{const dashboard=document.querySelector('.dashboard');if(dashboard)dashboard.append(block);}
+}
 // Data de um cartão: com o ano sempre que ele não for o ano de hoje, para "05/01" não esconder 2027.
 function cardDate(iso){return dateLabel(iso)+(iso&&state.date&&iso.slice(0,4)!==state.date.slice(0,4)?'/'+iso.slice(0,4):'');}
 const incomeTypes=[['salary','Salário'],['project','Projeto'],['freelance','Freelance']];
 function miniNumber(label,value,status='estimated'){const card=node('div','mini-number status-'+status);card.append(node('span','',label),node('strong','',value));return card;}
 function renderStructuredMessages(){
  const root=$('messages'),nearBottom=root.scrollHeight-root.scrollTop-root.clientHeight<120;root.replaceChildren();
- if(!state.messages.length){const welcome=node('div','message assistant');welcome.append(node('span','message-title','Seu próximo passo'),node('p','','Escreva um recebimento ou trabalho com valor e data, por exemplo “recebi 180 de uma empresa ontem”. Eu monto o lançamento e você confirma. Se preferir, toque em “Fazer um registro” e eu pergunto um passo de cada vez.'));root.append(welcome);}
+ if(!state.messages.length){const welcome=node('div','message assistant');welcome.append(node('span','message-title','Seu próximo passo'),node('p','','Escreva valor, empresa e data, por exemplo “recebi 180 de uma empresa ontem”. Eu monto e você confirma. Ou toque em “Fazer um registro” e eu pergunto passo a passo.'));root.append(welcome);}
  const lastAssistant=[...state.messages].reverse().find(m=>m.role==='assistant');
  for(const m of state.messages){const card=node('article','message '+m.role);card.append(node('span','message-title',m.role==='user'?'Você':'Assistente'));
   const raw=m.role==='assistant'?m.text.replace(/[🔴🟥🚨❌]/gu,'').replace(/^\s*[-*]\s+/gm,'').trim():m.text;
@@ -70,7 +83,7 @@ function renderStructuredProposal(p,inChat=false){
  if(p.status!=='pending'){const row=state.ledger.find(r=>r.request_key===p.id||r.id===p.entry_id);root.append(statusBadge(row?.status==='cancelled'?{key:'estimated',label:'Desfeito / cancelado no histórico',icon:'−'}:{key:p.status==='applied'&&row?.status==='received'?'received':p.status==='applied'&&['pending','scheduled'].includes(row?.status)?'confirmed':'estimated',label:p.status==='applied'?(row?.status==='received'?'Recebimento registrado':['pending','scheduled'].includes(row?.status)?'Registrado a receber':'Registrado no histórico'):'Descartado',icon:p.status==='applied'?'✓':'−'}));return root;}
  if(p.guided)return renderGuidedProposal(root,p,inChat);
  const row=p.entry_id?state.ledger.find(r=>r.id===p.entry_id):null,titles={receive:'Recebimento a confirmar',payment:'Novo recebimento',pending:'Trabalho a receber',scheduled:'Valor programado',tickets:'Comandas do turno',start:'Iniciar turno',close:'Encerrar turno',not_received:'Pagamento ainda não entrou'};
- root.append(node('strong','',titles[p.kind]||'Confira a proposta'),node('small','muted-note','Sugestão · só entra depois da confirmação'));
+ root.append(node('strong','',titles[p.kind]||'Confira a proposta'),node('small','muted-note','Sugestão · só entra ao confirmar'));
  const values=node('div','proposal-values'),amounts=p.amounts?.length?p.amounts:row?[(row.amount_cents/100).toFixed(2)]:[];
  if(p.kind==='tickets'){const cents=amounts.map(centralMoney),sum=cents.reduce((n,c)=>n+(Number.isFinite(c)?c:0),0);const shift=state.active_shift&&(!p.shift_id||state.active_shift.id===p.shift_id)?state.active_shift:state.ledger.find(r=>r.shift_id&&r.shift_id===p.shift_id)?.shift_detail,divisor=shift?.commission_divisor||null;values.append(miniNumber('Comandas fechadas',cash(sum)),divisor?miniNumber('Comissão · total '+MetaPresentation.commissionFormula(divisor),cash(Math.round(sum/divisor))):miniNumber('Comissão','calculada ao confirmar'));root.append(node('small','',amounts.length+' comanda(s) para conferir'));}
  else if(amounts.length)values.append(miniNumber(row?.source||p.source||'Valor',cash(centralMoney(amounts[0]))));
@@ -130,9 +143,9 @@ function editProposalInline(root,p,amounts){
   fields.source.addEventListener('input',()=>{if(chosen)return;fields.income_category.value=MetaPresentation.sourceCategory(fields.source.value,state);syncWorkDate();});}
  syncWorkDate();
  for(const [key,label]of[['start_time','Chegada'],['end_time','Saída'],['expected_end','Saída prevista']])if(p[key])fields[key]=centralField(form,label,'time',p[key]);
- if(p.kind==='start'){fields.workplace_id=centralField(form,'Trabalho do contador','select','');for(const place of state.workplaces.filter(MetaPresentation.usesCounter)){const option=node('option','',place.name);option.value=place.id;fields.workplace_id.append(option);}fields.workplace_id.value=p.workplace_id||'';fields.fixed_amount=centralField(form,'Valor fechado, se o local pagar por trabalho (R$)','text',p.fixed_amount||'');}
+ if(p.kind==='start'){fields.workplace_id=centralField(form,'Trabalho do contador','select','');for(const place of state.workplaces.filter(MetaPresentation.usesCounter)){const option=node('option','',place.name);option.value=place.id;fields.workplace_id.append(option);}fields.workplace_id.value=p.workplace_id||'';fields.fixed_amount=centralField(form,'Valor fechado (R$), se pagar por trabalho','text',p.fixed_amount||'');}
  // Só vai no envio o que difere do cartão: um campo que a pessoa não mexeu não sobrescreve o que o servidor guardou.
  const original=key=>key==='amounts'?amounts.join('\n'):key==='income_category'?MetaPresentation.incomeCategory(p):String(p[key]??'');
- const save=node('button','button primary','Salvar revisão');save.type='submit';const cancel=centralButton('Voltar sem editar',()=>form.remove());form.append(save,cancel);form.addEventListener('submit',async event=>{event.preventDefault();save.disabled=true;try{const changes={};for(const [key,input]of Object.entries(fields)){if(input.disabled||input.value===original(key))continue;if(key==='amounts')changes[key]=input.value.split(/\n/).map(s=>s.trim()).filter(Boolean);else if(input.value)changes[key]=input.value;}await api('/api/proposal-edit',{id:p.id,revision:p.revision||0,changes});await refresh();toast('Revisão salva. Confirme a proposta para registrar.');}catch(error){toast(error.message,true);save.disabled=false;}});root.append(form);form.querySelector('input,textarea,select')?.focus();
+ const save=node('button','button primary','Salvar revisão');save.type='submit';const cancel=centralButton('Voltar sem editar',()=>form.remove());form.append(save,cancel);form.addEventListener('submit',async event=>{event.preventDefault();save.disabled=true;try{const changes={};for(const [key,input]of Object.entries(fields)){if(input.disabled||input.value===original(key))continue;if(key==='amounts')changes[key]=input.value.split(/\n/).map(s=>s.trim()).filter(Boolean);else if(input.value)changes[key]=input.value;}await api('/api/proposal-edit',{id:p.id,revision:p.revision||0,changes});await refresh();toast('Revisão salva. Confirme para registrar.');}catch(error){toast(error.message,true);save.disabled=false;}});root.append(form);form.querySelector('input,textarea,select')?.focus();
 }
 document.addEventListener('DOMContentLoaded',initializeAssistant);

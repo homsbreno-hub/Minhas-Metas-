@@ -58,8 +58,8 @@ class ShiftMessagesTest(Scenario):
     def test_fixed_shift_messages(self):
         # Turno só por hora (regra do dono): o início de valor fixo é recusado pelo botão geral, com o caminho certo e sem gravar nada.
         self.clock.return_value = WORK
-        with self.assertRaisesRegex(ValueError, r'^Buffet fictício é de valor fixo: trabalho de valor fixo não tem turno e fica aguardando o recebimento\. '
-                                                r'Para lançar o valor, use “Fazer um registro”\. Nada foi iniciado\.$'):
+        with self.assertRaisesRegex(ValueError, r'^Buffet fictício é de valor fixo: sem turno, o trabalho aguarda o recebimento\. '
+                                                r'Para lançar, use “Fazer um registro”\. Nada foi iniciado\.$'):
             self.store.apply(self.store.proposal({'kind': 'start', 'date': WORK, 'start_time': '10:00', 'workplace_id': self.place, 'fixed_amount': '200'}))
         self.assertIsNone(self.store.snapshot()['active_shift'])
         # O turno de valor fixo que ficou aberto numa versão anterior encerra no trabalho agendado: valor e previsão ficam, e o
@@ -82,7 +82,7 @@ class ShiftMessagesTest(Scenario):
         place = self.store.add_workplace({'name': 'Bar fictício', 'mode': 'hourly', 'amount': '30'})
         self.clock.return_value = WORK
         message = self.store.apply(self.store.proposal({'kind': 'start', 'date': WORK, 'start_time': '10:00', 'workplace_id': place}))
-        self.assertEqual(message, 'Turno na Bar fictício iniciado às 10:00. A estimativa já começou; o total só entra nas metas como a receber ao encerrar o turno.')
+        self.assertEqual(message, 'Turno na Bar fictício iniciado às 10:00. O total só entra nas metas, como a receber, ao encerrar.')
         message = self.close()
         self.assertTrue(message.startswith('Turno encerrado: R$ 150,00 pelo trabalho + R$ 0,00 de comissão = R$ 150,00 a receber.'), message)
 

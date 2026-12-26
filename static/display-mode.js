@@ -271,9 +271,9 @@
   toggle=document.createElement('button');toggle.id='display-mode-toggle';toggle.className='display-mode-toggle';toggle.type='button';
   toggle.addEventListener('click',()=>activate(mode==='mobile'?'desktop':'mobile',true));(document.querySelector('.topbar')||document.body).append(toggle);renderToggle();
   const badge=document.getElementById('pending-badge');if(badge)new MutationObserver(()=>compactPending()).observe(badge,{childList:true,subtree:true,characterData:true});
-  // The notice follows the chat: it is shown, refilled or hidden (attributes and children of #toast), the chat opens or closes (class of body), the notice comes back from a dialog (children of body), or photos and the note of the chat change the room it has (children of #attachment-list and #chat-note).
+  // The notice follows the chat: it is shown, refilled or hidden (attributes and children of #toast), the chat opens or closes (class of body), the notice comes back from a dialog (children of body), or photos change the room it has (children of #attachment-list).
   const notice=document.getElementById('toast'),place=new MutationObserver(()=>placeNotice());if(notice)place.observe(notice,{attributes:true,attributeFilter:['hidden','class'],childList:true});place.observe(document.body,{attributes:true,attributeFilter:['class'],childList:true});
-  for(const id of ['attachment-list','chat-note']){const part=document.getElementById(id);if(part)place.observe(part,{childList:true});}
+  for(const id of ['attachment-list']){const part=document.getElementById(id);if(part)place.observe(part,{childList:true});}
   const shift=document.getElementById('shift-content');if(shift)new MutationObserver(records=>{for(const record of records)for(const gone of record.removedNodes)if(gone.classList?.contains('mobile-shift-help'))shiftHelpOpen=gone.open;compactShiftHelp();}).observe(shift,{childList:true});
   requestAnimationFrame(()=>{
    // The blocks of "Início" (phone and computer) follow the lists and amounts they summarise, which are drawn again whenever the data changes. Watched from here because two of these lists are only created by the scripts that start after this one. month-cash and month-pending feed the computer month card.

@@ -67,11 +67,11 @@ class CounterByClientTest(ClientCase):
             db.execute('INSERT INTO agenda VALUES(?,?,0)', ('agenda-x', json.dumps({'date': DAY, 'place': 'Cliente Exemplo', 'workplace_id': None, 'state': 'confirmed',
                                                                                      'status': 'Confirmado por você', 'time_note': ''})))
         message = self.act(kind='start', date=DAY, start_time='10:00', workplace_id=project)
-        self.assertIn('Contador do projeto Cliente Exemplo iniciado às 10:00', message)
+        self.assertIn('Contador de Cliente Exemplo iniciado às 10:00', message)
         active = self.store.snapshot(DAY)['active_shift']
         self.assertEqual((active['category'], active['rate_cents'], active['fixed_cents'], active['commission_divisor']), ('project', 8000, 0, None))
         closed = self.act(kind='close', date=DAY, end_time='13:30', payment_date='2026-12-15')
-        self.assertEqual(closed, 'Contador encerrado: 3h30 × R$ 80,00/h = R$ 280,00 a receber do projeto. Quando o pagamento entrar, marque como recebido.')
+        self.assertEqual(closed, 'Contador encerrado: 3h30 × R$ 80,00/h = R$ 280,00 a receber do projeto. Marque como recebido quando o pagamento entrar.')
         state = self.store.snapshot(DAY)
         entry = state['ledger'][0]
         self.assertEqual((entry['source'], entry['label'], entry['amount_cents'], entry['status'], entry['due_on'], entry['income_category']),
@@ -482,7 +482,7 @@ class GuidedChatProjectTest(ClientCase):
                          {'workplace_id': place['id'], 'mode': 'hourly', 'rate_cents': 8000, 'minutes': 210})
         # Na próxima vez, o cliente já é conhecido: nada de perguntar como paga; as horas usam o cadastro.
         again = self.talk('fazer um registro', 'Projeto', 'Cliente Exemplo', 'Por hora', 'R$ 80,00', 'Trabalho feito, vão me pagar')
-        self.assertEqual(again['reply'], 'Quantas horas, a R$ 80,00 por hora? Escreva como 3:30 ou 3,5, ou o valor com R$.')
+        self.assertEqual(again['reply'], 'Quantas horas, a R$ 80,00 por hora? Como 3:30 ou 3,5, ou o valor com R$.')
 
     def test_hours_with_two_decimal_places_ask_whether_it_is_money(self):
         # Revisão: "20,00" para um cliente a R$ 30/h virava 20 horas (R$ 600,00) sem pergunta; parece dinheiro.
@@ -504,7 +504,7 @@ class GuidedChatProjectTest(ClientCase):
             db.execute("INSERT INTO ledger VALUES('antigo','NetEasy','Parcela antiga',90000,'received','2026-12-01',NULL,NULL,'2026-12-01T10:00:00-03:00','k-antigo')")
         before = [r for r in self.financial()['ledger'] if r['id'] == 'antigo']
         done = self.talk('fazer um registro', 'Projeto', 'NetEasy', 'Valor fixo por entrega', '1.500', 'Trabalho feito, vão me pagar', 'R$ 1.500', 'Hoje', 'Etapa 2')
-        self.assertIn('“NetEasy” ainda não tem forma de pagamento cadastrada', self.talk('fazer um registro', 'Projeto', 'NetEasy')['reply'])
+        self.assertIn('“NetEasy” ainda sem forma de pagamento', self.talk('fazer um registro', 'Projeto', 'NetEasy')['reply'])
         message, entry = self.confirm(done['proposal'])
         self.assertTrue(message.endswith('e NetEasy entrou no cadastro de clientes.'))
         self.assertEqual((entry['label'], entry['amount_cents'], self.terms(entry['id'])['mode']), ('Etapa 2', 150000, 'fixed'))

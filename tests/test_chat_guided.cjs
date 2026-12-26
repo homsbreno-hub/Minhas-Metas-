@@ -208,7 +208,7 @@ test('fora do chat (Esperando voce) o cartao do passo a passo mostra empresa, va
  sandbox.state.received_cents=0;sandbox.state.pending_cents=0;sandbox.state.monthly_gap_cents=null;sandbox.renderStructuredMessages();
  assert.equal(flat(sandbox.messages).some(n=>n.className==='guided-summary'),false);
  const settle=sandbox.renderStructuredProposal({id:'g2',kind:'receive',status:'pending',guided:true,entry_id:'e1',date:'2026-12-23',notes:'pix do gerente',revision:0});
- assert(texts(settle).includes('Recebimento de R$ 250,00 de Bar Exemplo em 23/12, quitando o valor que já estava a receber. Observação: “pix do gerente”.'));
+ assert(texts(settle).includes('Recebimento de R$ 250,00 de Bar Exemplo em 23/12, quitando o que já estava a receber. Observação: “pix do gerente”.'));
  const hostile=sandbox.renderStructuredProposal(guidedCard({source:'<img src=x onerror=alert(1)>'}));
  assert.equal(flat(hostile).some(n=>n.tag==='img'),false,'o resumo entra por textContent');
 });
@@ -225,7 +225,7 @@ test('resumo do cartao acompanha a proposta: datas com ano, local novo so quando
  assert.equal(p.guidedSummary({...pending,new_workplace:{mode:'fixed',amount:'200.00'}},state).endsWith(' · local novo: valor fixo de R$ 200,00.'),true);
  assert.equal(p.guidedSummary({kind:'scheduled',guided:true,source:'Empresa Beta',amounts:['2800.00'],income_category:'salary',date:'2027-01-05',label:'Salário programado'},state),'Salário programado · Empresa Beta · R$ 2.800,00 · pagamento previsto para 05/01/2027.');
  assert.equal(p.guidedSummary({kind:'payment',guided:true},null),'Freelance recebido · empresa a conferir · valor a conferir · em sem data.');
- assert.equal(p.guidedSummary({kind:'receive',guided:true,entry_id:'sumiu',date:'2026-12-23'},state),'Recebimento em 23/12, quitando o valor que já estava a receber.');
+ assert.equal(p.guidedSummary({kind:'receive',guided:true,entry_id:'sumiu',date:'2026-12-23'},state),'Recebimento em 23/12, quitando o que já estava a receber.');
  // Local cadastrado escrito sem acento ou com espaços a mais é o mesmo local: o resumo não promete cadastrar de novo (mesma chave do servidor).
  const accented={...state,workplaces:[...(state.workplaces||[]),{id:'w-cafe',name:'Café Central'}]};
  for(const written of ['Cafe Central','café  central',' CAFÉ CENTRAL '])
@@ -280,11 +280,13 @@ test('fechamento automatico depois de So vim conferir e cancelado por qualquer o
  assert(experience.includes("assistantRestored=false;clearTimeout(assistantCloseTimer);"),'abrir ou fechar o painel à mão também cancela');
  assert.equal((app.match(/let [^;]*assistantCloseTimer/g)||[]).length+(experience.match(/let [^;]*assistantCloseTimer/g)||[]).length,1,'declarado uma única vez');
 });
-test('botoes de resposta quebram linha e a nota do chat nao empurra o campo com o teclado aberto',()=>{
+test('botoes de resposta quebram linha e o chat nao tem mais a faixa de nota (#46)',()=>{
  const experience=fs.readFileSync(path.join(__dirname,'../static/experience.css'),'utf8'),mode=fs.readFileSync(path.join(__dirname,'../static/display-mode.css'),'utf8');
  const rule=experience.match(/\.quick-replies \.button\{([^}]*)\}/)[1];
  for(const declaration of ['white-space:normal','max-width:100%','overflow-wrap:anywhere'])assert(rule.includes(declaration),declaration);
- assert(mode.includes('html[data-display-mode="mobile"][data-compact-viewport="true"] .chat-panel .chat-note>span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}'));
+ const index=fs.readFileSync(path.join(__dirname,'../static/index.html'),'utf8');
+ assert.equal(index.includes('id="chat-note"'),false,'sem a faixa, ela não empurra o campo com o teclado aberto');
+ assert.equal(mode.includes('.chat-note'),false);
  const central=fs.readFileSync(path.join(__dirname,'../static/central.js'),'utf8');
  assert(central.includes('saved.removed_workplace'),'o aviso do desfazer diz quando o local cadastrado junto saiu');
  assert(central.includes('saved.kept_workplace'),'e quando o cliente cadastrado junto ficou porque já está em uso');

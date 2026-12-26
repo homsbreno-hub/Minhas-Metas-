@@ -23,7 +23,7 @@ MAX_OPTIONS = 8
 NEAR_WORK_DAYS = 3  # pagamento adiantado com o dia do trabalho: trabalho em aberto da mesma empresa até 3 dias antes ou depois gera aviso
 MAX_TEXT = 600  # mensagens maiores não são um lançamento escrito à mão: ficam para a ajuda (ou para a IA, se houver)
 PROPOSAL_KINDS = ("payment", "pending", "scheduled", "receive", "start", "close", "tickets", "cancel_entry")
-_FALLBACK = "Não entendi. Para lançar, escreva a empresa, o valor e a data, por exemplo “recebi 180 de uma empresa ontem”. Nada foi gravado."
+_FALLBACK = "Não entendi. Escreva empresa, valor e data, por exemplo “recebi 180 de uma empresa ontem”. Nada foi gravado."
 
 MONTHS = ("janeiro", "fevereiro", "marco", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro")
 MONTH_SHORT = ("jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez")
@@ -667,7 +667,7 @@ def _help(state):
     """O que o chat sabe fazer, com exemplos que usam uma empresa da própria pessoa."""
     name = _example_source(state)
     return _fit(["Posso:",
-                 f"lançar: “recebi 180 de {name} ontem”, “fiz um freela de 250 em {name} dia 20/12, pagam dia 05/01”, “agendar 300 de {name} para 10/01”",
+                 f"lançar: “recebi 180 de {name} ontem” ou “agendar 300 de {name} para 10/01”",
                  "cancelar: “cancela o último lançamento”",
                  "consultar: “quanto falta?”, “o que tenho a receber?”, “últimos lançamentos”",
                  "Nada é gravado sem você confirmar no cartão."])
@@ -818,15 +818,15 @@ def _q_month_gap(state, with_goal=False):
     """Quanto falta na meta do mês (só freelances), com e sem o que está programado."""
     month = MONTH_LABELS[int(state["date"][5:7]) - 1]
     target, received, pending = state.get("monthly_target_cents"), state.get("monthly_received_cents") or 0, state.get("monthly_pending_cents") or 0
-    goal_line = f"Meta geral: faltam {_brl(state['gap_cents'])} contando o programado ({_brl(state['cash_gap_cents'])} só com o recebido), até {_dmy(state['deadline'])}." if with_goal else ""
+    goal_line = f"Meta geral: faltam {_brl(state['gap_cents'])} com o programado ({_brl(state['cash_gap_cents'])} só com o recebido), até {_dmy(state['deadline'])}." if with_goal else ""
     if not target:
-        return _fit([f"{month.capitalize()} ainda não tem meta mensal. Você recebeu {_brl(received)} em freelances e tem {_brl(pending)} programados. Defina a meta do mês no painel para eu acompanhar.", goal_line])
+        return _fit([f"{month.capitalize()} sem meta mensal. Freelances: {_brl(received)} recebidos e {_brl(pending)} programados. Defina a meta do mês no painel.", goal_line])
     gap = state.get("monthly_gap_cents")
     gap = max(0, target - received - pending) if gap is None else gap
     cash_gap, days = max(0, target - received), _month_days_left(state)
     lines = [f"Meta de {month} (só freelances): {_brl(target)}.", f"Recebido {_brl(received)} · programado {_brl(pending)}."]
     if gap:
-        missing = f"Faltam {_brl(gap)} contando o programado, ou {_brl(cash_gap)} só com o recebido." if gap != cash_gap else f"Faltam {_brl(gap)}."
+        missing = f"Faltam {_brl(gap)} com o programado, ou {_brl(cash_gap)} só com o recebido." if gap != cash_gap else f"Faltam {_brl(gap)}."
         lines += [missing, f"Restam {_plural(days, 'dia', 'dias')}: {_brl(_per_day(gap, days))} por dia."]
     else:
         lines.append("Meta do mês coberta pelo recebido e programado." + (f" Só com o recebido ainda faltam {_brl(cash_gap)}." if cash_gap else ""))
@@ -837,8 +837,8 @@ def _q_month_gap(state, with_goal=False):
 
 def _q_goal_gap(state):
     days = _goal_days_left(state)
-    return _fit([f"Meta geral de {_brl(state['goal_cents'])} até {_dmy(state['deadline'])}: recebido {_brl(state['received_cents'])}, programado {_brl(state['pending_cents'])}.",
-                 f"Faltam {_brl(state['gap_cents'])} contando o programado, ou {_brl(state['cash_gap_cents'])} só com o recebido.",
+    return _fit([f"Meta geral: {_brl(state['goal_cents'])} até {_dmy(state['deadline'])}. Recebido {_brl(state['received_cents'])}, programado {_brl(state['pending_cents'])}.",
+                 f"Faltam {_brl(state['gap_cents'])} com o programado, ou {_brl(state['cash_gap_cents'])} só com o recebido.",
                  f"Restam {_plural(days, 'dia', 'dias')}."])
 
 
@@ -847,15 +847,15 @@ def _q_received(msg):
     state, source = msg.state, msg.known_source()
     period = _past_period(msg)
     if period == _UNKNOWN_PERIOD:
-        return "Não entendi o período. Escreva, por exemplo, “quanto recebi de 01/12 a 15/12”, “quanto recebi em novembro” ou “quanto recebi nos últimos 7 dias”."
+        return "Não entendi o período. Por exemplo: “quanto recebi de 01/12 a 15/12” ou “quanto recebi em novembro”."
     rows = state.get("ledger") or []
     if source and not period:
         everything, _ = _received(rows, "0000-00-00", "9999-99-99", source["key"])
         month_start, month_end = _month_bounds(msg.ref.year, msg.ref.month)
         this_month, _ = _received(rows, month_start, month_end, source["key"])
         open_rows = [r for r in _rows(state, ("pending", "scheduled")) if _key(r.get("source")) == source["key"]]
-        return _fit([f"De {source['name']} você recebeu {_brl(sum(r['amount_cents'] for r in everything))} no total ({_plural(len(everything), 'lançamento', 'lançamentos')}), "
-                     f"sendo {_brl(sum(r['amount_cents'] for r in this_month))} em {MONTH_LABELS[msg.ref.month - 1]}.",
+        return _fit([f"De {source['name']}: {_brl(sum(r['amount_cents'] for r in everything))} recebidos no total ({_plural(len(everything), 'lançamento', 'lançamentos')}), "
+                     f"{_brl(sum(r['amount_cents'] for r in this_month))} em {MONTH_LABELS[msg.ref.month - 1]}.",
                      f"A receber: {_brl(sum(r['amount_cents'] for r in open_rows))}."])
     if not period:
         period = (*_month_bounds(msg.ref.year, msg.ref.month), "em " + MONTH_LABELS[msg.ref.month - 1], False)
@@ -872,7 +872,7 @@ def _q_received(msg):
         by_source[row["source"]] = by_source.get(row["source"], 0) + row["amount_cents"]
     lines += [f"{name} {_brl(cents)}" for name, cents in sorted(by_source.items(), key=lambda item: (-item[1], item[0]))[:3]]
     if not exact and chosen and end[:7] == start[:7]:
-        lines.append(f"Freelances, que contam na meta do mês: {_brl(sum(r['amount_cents'] for r in chosen if r.get('income_category') == 'freelance'))}.")
+        lines.append(f"Freelances (contam na meta do mês): {_brl(sum(r['amount_cents'] for r in chosen if r.get('income_category') == 'freelance'))}.")
     return _fit(lines + [note])
 
 
@@ -896,7 +896,7 @@ def _q_receivable(msg, statement=False):
             return f"{'Sim' if owes else 'Ainda não'}: {_brl(amount)} de {source['name']} estão a receber, {when}."
         paid = next((r for r in _rows(state, ("received",)) if _key(r.get("source")) == source["key"] and r["amount_cents"] == amount), None)
         if paid and (statement or owes):
-            return f"{lead or 'Não: '}{'N' if statement else 'n'}os registros, {_brl(amount)} de {source['name']} constam como recebidos em {_dm(paid.get('received_on'))}."
+            return f"{lead or 'Não: '}{_brl(amount)} de {source['name']} já constam como recebidos em {_dm(paid.get('received_on'))}."
         if paid:
             return f"Sim: {_brl(amount)} de {source['name']} recebidos em {_dm(paid.get('received_on'))}."
         return f"{lead}Não achei {_brl(amount)} de {source['name']} nos registros."
@@ -1012,29 +1012,29 @@ def _simulate(msg):
         gap, days = max(0, target - (state.get("monthly_received_cents") or 0)), _month_days_left(state)
         month = MONTH_LABELS[msg.ref.month - 1]
         if not gap:
-            return _result(f"Simulação, nada foi lançado: você já recebeu {_brl(target)} ou mais em freelances em {month}.", intent="simulate")
-        return _result(f"Simulação, nada foi lançado: para chegar em {_brl(target)} em {month} faltam {_brl(gap)} só com o recebido. "
+            return _result(f"Simulação (nada lançado): você já recebeu {_brl(target)} ou mais em freelances em {month}.", intent="simulate")
+        return _result(f"Simulação (nada lançado): para {_brl(target)} em {month}, faltam {_brl(gap)} só com o recebido. "
                        f"Restam {_plural(days, 'dia', 'dias')}: {_brl(_per_day(gap, days))} por dia.", intent="simulate")
     value, _ = _choose_amount(msg.amounts) if msg.amounts else (None, [])
     times = re.search(r"\b(\d{1,2})\s*(?:x|vezes|freelas?|freelances?|trabalhos?|turnos?|diarias?|extras?)\s+de\s+(?:r\$\s*)?\d", msg.blank)
     if value and times:
         value *= int(times[1])
     if not value:
-        return _result("Isso é só uma simulação: nada foi lançado. Diga o valor, por exemplo “e se eu receber 500?”.", intent="simulate")
+        return _result("Só simulação, nada lançado. Diga o valor, por exemplo “e se eu receber 500?”.", intent="simulate")
     month_gap = state.get("monthly_gap_cents")
     general = f"faltariam {_brl(max(0, state['gap_cents'] - value))} na meta geral"
     source = msg.known_source()
     category = _strong_category(msg.blank) or (source["category"] if source else None)
     if category in ("salary", "project") and month_gap is not None:
         # A meta do mês só soma freelances: salário e projeto mexem só na meta geral.
-        reply = (f"Simulação, nada foi lançado: com mais {_brl(value)} de {CATEGORY_LABELS[category]}, {general}. "
-                 f"A meta do mês só conta freelances e continuaria com {_brl(month_gap)} faltando.")
+        reply = (f"Simulação (nada lançado): com mais {_brl(value)} de {CATEGORY_LABELS[category]}, {general}. "
+                 f"A meta do mês só conta freelance e continuaria com {_brl(month_gap)} faltando.")
     elif month_gap is None:
-        reply = f"Simulação, nada foi lançado: com mais {_brl(value)}, {general}."
+        reply = f"Simulação (nada lançado): com mais {_brl(value)}, {general}."
     elif month_gap - value <= 0:
-        reply = f"Simulação, nada foi lançado. Com mais {_brl(value)} você cobre a meta do mês; {general}."
+        reply = f"Simulação (nada lançado): com mais {_brl(value)} você cobre a meta do mês; {general}."
     else:
-        reply = f"Simulação, nada foi lançado: com mais {_brl(value)}, faltariam {_brl(month_gap - value)} no mês e {_brl(max(0, state['gap_cents'] - value))} na meta geral."
+        reply = f"Simulação (nada lançado): com mais {_brl(value)}, faltariam {_brl(month_gap - value)} no mês e {_brl(max(0, state['gap_cents'] - value))} na meta geral."
     return _result(reply, intent="simulate")
 
 
@@ -1052,7 +1052,7 @@ def _incentive_line(state):
     """Uma frase de incentivo escolhida pelos dados (faixa do progresso e contagem de lançamentos), sem sorteio."""
     p = _progress(state)
     if not p["target"]:
-        return "Defina uma meta no painel para eu acompanhar seu progresso."
+        return "Defina uma meta no painel para eu acompanhar."
     pct = p["have"] * 100 // p["target"]
     band = 0 if pct < 25 else 1 if pct < 50 else 2 if pct < 75 else 3 if pct < 100 else 4
     active = sum(1 for r in state.get("ledger") or [] if r.get("status") != "cancelled")
@@ -1061,11 +1061,11 @@ def _incentive_line(state):
     have, target, gap, days = _brl(p["have"]), _brl(p["target"]), _brl(p["gap"]), _plural(p["days"], "dia", "dias")
     daily = _brl(_per_day(p["gap"], p["days"]))
     start = "Todo mês começa do zero." if p["monthly"] else "Toda meta começa do zero."
-    table = ((f"{start} Você tem {have} de {target}; faltam {gap} em {days}, {daily} por dia.", f"O começo é a parte mais pesada. Já são {have} de {target}. Faltam {gap}."),
-             (f"Você já garantiu {pct}% da {goal}: {have} de {target}. Faltam {gap} em {days}.", f"Um quarto do caminho já ficou para trás: {have} de {target}. {daily} por dia fecha a conta."),
+    table = ((f"{start} Você tem {have} de {target}; faltam {gap} em {days} ({daily} por dia).", f"O começo pesa mais: {have} de {target}. Faltam {gap}."),
+             (f"{pct}% da {goal} garantidos: {have} de {target}. Faltam {gap} em {days}.", f"Um quarto do caminho: {have} de {target}. {daily} por dia fecha a conta."),
              (f"Passou da metade: {have} de {target} ({pct}%). Faltam {gap}.", f"Mais da metade está garantida: {pct}%. Faltam {gap} em {days}."),
              (f"Está perto: {pct}% da {goal}. Faltam só {gap}.", f"Reta final: {have} de {target}. Com {daily} por dia você fecha."),
-             (f"{goal.capitalize()} coberta: {have} entre recebido e programado. Agora é conferir os pagamentos.", f"Você bateu a {goal}: {pct}%. O que entrar agora é sobra."))
+             (f"{goal.capitalize()} coberta: {have} entre recebido e programado. Falta conferir os pagamentos.", f"Você bateu a {goal}: {pct}%. O que entrar agora é sobra."))
     return table[band][variant]
 
 
@@ -1073,7 +1073,7 @@ def _incentive(state):
     """Incentivo com o progresso real e o último recebimento."""
     received = [r for r in _rows(state, ("received",)) if r.get("received_on")]
     last = max(received, key=lambda r: r["received_on"]) if received else None
-    fact = f"Seu último recebimento foi {_brl(last['amount_cents'])} de {last['source']} em {_dm(last['received_on'])}." if last else ""
+    fact = f"Último recebimento: {_brl(last['amount_cents'])} de {last['source']} em {_dm(last['received_on'])}." if last else ""
     return _fit([_incentive_line(state), fact])
 
 
@@ -1105,8 +1105,8 @@ def _shift(msg):
         return _shift_proposal(msg.state, place, clocks[0][1], close and len(clocks) > 1)
     if clocks and close:
         active = msg.state.get("active_shift") or {}
-        reply = ("Vou registrar a saída do trabalho de valor fixo. Confira a saída." if active.get("fixed_cents") and not active.get("rate_cents") else
-                 "Vou encerrar o turno com as comandas registradas e deixar o total a receber. Confira a saída.")
+        reply = ("Vou registrar a saída (valor fixo). Confira o horário." if active.get("fixed_cents") and not active.get("rate_cents") else
+                 "Encerrar o turno: o total, com as comandas, fica a receber. Confira a saída.")
         day = (active.get("started_at") or "")[:10]
         same = []
         # O dia do início e, no turno que atravessa a meia-noite, o dia da saída (hoje): os mesmos candidatos do encerramento.
@@ -1119,16 +1119,16 @@ def _shift(msg):
             what = (f"Já existe {_brl(sum(r['amount_cents'] for r in same))} de {active['source']} ({_status_parts(same)})" if len(jobs) == 1 else
                     f"Já existem {len(jobs)} trabalhos de {active['source']} ({_status_parts(same)})")
             when = same[0].get("work_on") or day
-            reply = (f"Vou encerrar o turno com as comandas registradas. {what} para {_day(when, msg.state['date'])}: "
-                     "ao confirmar, o painel pergunta se é o mesmo trabalho; com “Sim”, só a diferença entra a receber. Confira a saída.")
+            reply = (f"Encerrar o turno com as comandas. {what} em {_day(when, msg.state['date'])}: "
+                     "na confirmação, o painel pergunta se é o mesmo trabalho; com “Sim”, só a diferença entra a receber. Confira a saída.")
         return _result(reply,
                        {"kind": "close", "date": msg.state["date"], "end_time": clocks[0][1]}, intent="shift_close")
     if clocks:
         return None
     if re.search(r"\b(?:comec\w+|inici\w+)\s+(?:o |meu |um )?turno\b", text) or re.fullmatch(r"(?:entrei|cheguei|comecei)(?: agora)?[.!]*", msg.plain):
-        return _result("Que horas você entrou? Escreva, por exemplo, “entrei 18h10”.", intent="shift_start")
+        return _result("Que horas você entrou? Por exemplo: “entrei 18h10”.", intent="shift_start")
     if re.search(r"\b(?:encerr\w+|fech\w+|termin\w+)\s+(?:o |meu )?turno\b", text) or re.fullmatch(r"sai(?: agora)?[.!]*", msg.plain):
-        return _result("Que horas você saiu? Escreva, por exemplo, “saí 02h30”.", intent="shift_close")
+        return _result("Que horas você saiu? Por exemplo: “saí 02h30”.", intent="shift_close")
     return None
 
 
@@ -1148,12 +1148,12 @@ def _shift_proposal(state, place, time, more=False):
     """Cartão de início do contador num cliente cadastrado que paga por hora. Valor fixo não tem turno nem contador (regra do dono,
     issue #45), nem com o nome digitado: o trabalho fica aguardando o recebimento."""
     if place.get("place_category") == "project" and place.get("place_mode") == "fixed":
-        return _result(f"{place['name']} é projeto de valor fixo: cada entrega é um lançamento, sem contador. Para lançar, toque em “Fazer um registro”.",
+        return _result(f"{place['name']} é projeto de valor fixo: sem contador, cada entrega é um lançamento. Para lançar, toque em “Fazer um registro”.",
                        intent="shift_start", options=_START_OPTIONS[:1])
     if place.get("place_mode") == "fixed":
-        return _result(f"{place['name']} é de valor fixo: trabalho de valor fixo não tem turno e fica aguardando o recebimento. "
-                       "Para lançar o valor, toque em “Fazer um registro”.", intent="shift_start", options=_START_OPTIONS[:1])
-    reply = "Confira o horário de início remunerado do turno." + (" Depois de confirmar, envie a saída." if more else "")
+        return _result(f"{place['name']} é de valor fixo: sem turno, o trabalho aguarda o recebimento. "
+                       "Para lançar, toque em “Fazer um registro”.", intent="shift_start", options=_START_OPTIONS[:1])
+    reply = "Confira o início remunerado do turno." + (" Depois de confirmar, envie a saída." if more else "")
     return _result(reply, {"kind": "start", "date": state["date"], "start_time": time, "workplace_id": place["workplace_id"]}, intent="shift_start")
 
 
@@ -1177,8 +1177,8 @@ def _shift_pick(state, time):
     """Pergunta "Em qual trabalho?" com um botão por cliente; o horário fica guardado para a resposta digitada."""
     places = _counter_places(state)
     if not places and any(p.get("name") for p in state.get("workplaces") or []):
-        return _result("Seus clientes cadastrados são de valor fixo: trabalho de valor fixo não tem turno e fica aguardando o recebimento. "
-                       "Para lançar um trabalho, toque em “Fazer um registro”.", intent="shift_start", options=_START_OPTIONS[:1])
+        return _result("Seus clientes são de valor fixo: sem turno, o trabalho aguarda o recebimento. "
+                       "Para lançar, toque em “Fazer um registro”.", intent="shift_start", options=_START_OPTIONS[:1])
     if not places:
         return _result("Para usar o contador, cadastre o cliente em Empresas e ajustes, dizendo como ele paga.", intent="shift_start")
     draft = {"v": DRAFT_VERSION, "intent": "shift_pick", "time": time, "day": state["date"], "turns": 0, "misses": 0}
@@ -1207,10 +1207,10 @@ def _tickets(msg):
         # Vários totais colados em linhas são comandas mesmo sem a palavra; um número solto pode ser qualquer coisa.
         if "comanda" not in text and not (len(values) >= 2 and "\n" in msg.text.strip()):
             return None
-        return _result("As comandas entram em um turno em andamento. Registre a chegada primeiro, por exemplo “entrei 18h10”.", intent="tickets")
+        return _result("Comandas entram num turno em andamento. Registre a chegada antes, por exemplo “entrei 18h10”.", intent="tickets")
     if not shift.get("commission_divisor"):
-        return _result("Neste local, usamos somente o valor combinado, sem comissão por comanda.", intent="tickets")
-    return _result("Separei os valores das comandas fechadas. Confira antes de somar ao turno; a comissão será extraída dos totais já com serviço.",
+        return _result("Aqui vale só o valor combinado, sem comissão por comanda.", intent="tickets")
+    return _result("Separei os totais das comandas fechadas. Confira antes de somar ao turno; a comissão sai dos totais com serviço.",
                    {"kind": "tickets", "amounts": [_money_str(v) for v in values], "photo_ids": [], "ticket_refs": refs}, intent="tickets")
 
 
@@ -1308,14 +1308,14 @@ def _cancel(msg):
     if re.search(r"\bnao\s+(?:(?:quero|queria|vou|precisa|preciso|pode|e pra|era pra)\s+)?(?:cancel|desfaz|desfac|apag|remov|exclu|delet|estorn)", text):
         return _result("Certo, nada foi cancelado.", intent="no_launch")
     if re.match(r"(?:posso|da pra|da para|consigo|tem como|como|sera que)\b", msg.plain) and re.search(r"\b(?:um|algum|qualquer)\s+lancamento\b", text):
-        return _result("Pode. Escreva “cancela o último lançamento” ou diga a empresa, o valor ou a data. Eu mostro o cartão e nada muda até você confirmar.", intent="help")
+        return _result("Pode. Escreva “cancela o último lançamento” ou diga empresa, valor ou data. Mostro o cartão; nada muda até você confirmar.", intent="help")
     if not wrong and not _CANCEL_ASKED.search(text) and _CANCEL_REPORTED.search(text):
         place = msg.known_source()
         name = place["name"] if place else "a empresa"
-        return _result(f"Entendi que {name} desmarcou. Nada foi alterado. Se havia um trabalho agendado, escreva “cancela o agendamento de {name}” e eu mostro o cartão.",
+        return _result(f"Entendi que {name} desmarcou. Nada foi alterado. Se havia trabalho agendado, escreva “cancela o agendamento de {name}”.",
                        intent="no_launch")
     if re.search(r"\btod[oa]s\b|\btudo\b", text):
-        return _result("Cancelo um lançamento por vez. Escreva “cancela o último lançamento” ou diga a empresa, o valor ou a data.", intent="cancel")
+        return _result("Cancelo um por vez. Escreva “cancela o último lançamento” ou diga empresa, valor ou data.", intent="cancel")
     state, source = msg.state, None
     found = msg.source("place")
     several = found["ambiguous"] if found and found.get("ambiguous") else None
@@ -1331,7 +1331,7 @@ def _cancel(msg):
         elif generic:
             several = [entry["name"] for entry in generic]
     if several:
-        return _result(_clip(f"De qual empresa: {' ou '.join(several[:4])}? Escreva o pedido de novo com o nome. Nada foi alterado."), intent="cancel")
+        return _result(_clip(f"De qual empresa: {' ou '.join(several[:4])}? Escreva de novo com o nome. Nada foi alterado."), intent="cancel")
     rows = _cancel_latest(state, source["key"] if source else None)
     if source and not rows:
         return _result(f"Não encontrei lançamentos de “{source['name']}”. Nada foi alterado.", intent="cancel")
@@ -1590,7 +1590,7 @@ def _question(d, field, index=(), ref=None):
         if d.get("unit_hint"):
             unit, count = d["unit_hint"]
             total = f" Se forem {count} × {_brl(unit)}, responda {_brl(unit * count)}." if count else ""
-            return f"{_brl(unit)} parece ser o valor de cada um. Qual o valor total do lançamento?{total}"
+            return f"{_brl(unit)} parece ser o valor de cada um. Qual o total?{total}"
         if len(options) > 1:
             return (f"Vi mais de um valor ({' e '.join(_brl(v) for v in options[:3])}). Qual é o valor do lançamento? "
                     f"Se for a soma, responda {_brl(sum(options))}.")
@@ -1605,17 +1605,17 @@ def _question(d, field, index=(), ref=None):
         entry = _entry_for(d["source"], index)
         if not entry:
             hint = f" Parece {CATEGORY_LABELS[d['weak_category']]}." if d.get("weak_category") else ""
-            return f"É a primeira vez que vejo “{d['source']}”.{hint} Esse valor é Salário, Projeto ou Freelance?"
+            return f"Primeira vez que vejo “{d['source']}”.{hint} É Salário, Projeto ou Freelance?"
         hint = f" O último, cancelado, era {CATEGORY_LABELS[entry['cancelled_category']]}." if entry.get("cancelled_category") in CATEGORY_LABELS else ""
-        return f"Não tenho lançamento ativo de “{d['source']}” para saber o tipo de renda.{hint} Esse valor é Salário, Projeto ou Freelance?"
+        return f"Sem lançamento ativo de “{d['source']}” para saber o tipo de renda.{hint} É Salário, Projeto ou Freelance?"
     exact = " Preciso do dia exato, como 28/12." if d.get("vague") else ""
     if field == "work_date":
         return ("Qual o dia do trabalho?" if d["intent"] == "scheduled" else "Em que dia foi o trabalho? (ou “pular”)") + exact
     if d["intent"] == "received":
         if not d.get("rejected_date"):
             return "Em que dia o dinheiro entrou?" + exact
-        return (f"Recebimento não pode ter data futura ({_day(d['rejected_date'], ref)}). Me diga o dia em que o dinheiro entrou, "
-                "ou responda “agendar” para deixar como valor programado.")
+        return (f"Recebimento não pode ter data futura ({_day(d['rejected_date'], ref)}). Diga o dia em que o dinheiro entrou, "
+                "ou responda “agendar” para deixar programado.")
     if d["intent"] == "scheduled":
         return "Qual a data prevista do pagamento?" + exact
     return ("Preciso do dia exato do pagamento, como 28/12. Se não souber, responda “não sei”." if d.get("vague")
@@ -1710,9 +1710,9 @@ def _same_day_note(rows, work_date, ref):
                 sums[row["status"]] = sums.get(row["status"], 0) + row["amount_cents"]
             detail = " e ".join(f"{_brl(v)} {situation.get(k, k)}{'s' if k == 'received' else ''}" for k, v in sorted(sums.items()))
             what = f"{_brl(sum(sums.values()))} de {parts[0]['source']} ({detail})"
-        return f"Já existe {what} para o trabalho de {_day(work_date, ref)}. Ao confirmar, o painel pergunta se é o mesmo trabalho; “Não” registra outro."
-    return (f"Já existem {len(jobs)} trabalhos de {rows[0]['source']} para o trabalho de {_day(work_date, ref)}. Ao confirmar, o painel pergunta se "
-            "algum deles é o mesmo trabalho; “Não” registra outro.")
+        return f"Já existe {what} no trabalho de {_day(work_date, ref)}. Na confirmação, o painel pergunta se é o mesmo trabalho; “Não” registra outro."
+    return (f"Já existem {len(jobs)} trabalhos de {rows[0]['source']} em {_day(work_date, ref)}. Na confirmação, o painel pergunta se "
+            "algum é o mesmo trabalho; “Não” registra outro.")
 
 
 def _open_twin(d, state):
@@ -1746,7 +1746,7 @@ def _propose(reply, notes, proposal, d, msg, intent):
     ref = msg.state["date"]
     if _same_card(proposal, msg.state):
         what = "esse recebimento" if proposal["kind"] in ("payment", "receive") else "esse lançamento"
-        return _result(f"Já existe um cartão aberto para {what}. Confirme ou descarte o cartão que já está na conversa; não criei outro.", intent="register_duplicate")
+        return _result(f"Já existe um cartão aberto para {what}. Confirme ou descarte o que já está na conversa; não criei outro.", intent="register_duplicate")
     dated = [(label, proposal.get(field)) for field, label in (("work_date", "trabalho"), ("date", "recebimento" if proposal["kind"] in ("payment", "receive") else "pagamento"))]
     other_year = [f"{label} em {_dmy(value)}" for label, value in dated if value and value[:4] != ref[:4]]
     if other_year:
@@ -1810,7 +1810,7 @@ def _evaluate(d, msg):
         return _result(_clip(recap + _question(d, missing[0], msg.index, ref)), draft=d, intent="register_incomplete", options=_question_options(missing[0]))
     notes = []
     if d.get("source_guess"):
-        notes.append(f"Usei {d['source']}, a única origem com {CATEGORY_LABELS[category]} no seu histórico. Se for outra, toque em Editar.")
+        notes.append(f"Usei {d['source']}, única origem de {CATEGORY_LABELS[category]} no histórico. Se for outra, toque em Editar.")
     if d.get("multi_day"):
         notes.append(f"Usei o último dia citado ({_dm(d['work_date'] or d['date'])}).")
     base = {"source": d["source"], "amounts": [d["amount"]], "income_category": category}
@@ -1820,22 +1820,22 @@ def _evaluate(d, msg):
         state_label = {"received": "recebido", "pending": "a receber", "scheduled": "programado"}.get(elsewhere["status"], elsewhere["status"])
         where = f"com o trabalho em {_day(elsewhere['work_on'], ref)}" if elsewhere.get("work_on") else "sem o dia do trabalho"
         return _result(_clip(f"O trabalho de {_day(d['work_date'], ref)} da agenda de {elsewhere['source']} já tem lançamento ({_brl(elsewhere['amount_cents'])}, "
-                             f"{state_label}, {where}). Com os dias diferentes, o painel não consegue perguntar se é o mesmo trabalho; por isso não criei outro. "
-                             "Mesmo trabalho: corrija o dia em Registros. Outro trabalho: use “Registrar freelance”."),
+                             f"{state_label}, {where}). Com dias diferentes não dá para perguntar se é o mesmo trabalho; não criei outro. "
+                             "Mesmo trabalho: corrija o dia em Registros. Outro: use “Registrar freelance”."),
                        intent="register_duplicate")
     cents = _parse_number(d["amount"])
     if intent == "received":
         day = d.get("date") or ref
         if not d.get("date"):
-            notes.append(f"Considerei a data de hoje ({_dm(ref)}). Se foi outro dia, toque em Editar.")
+            notes.append(f"Usei a data de hoje ({_dm(ref)}). Se foi outro dia, toque em Editar.")
         # O valor igual na lista de a receber identifica o lançamento quando não há dia do trabalho para o painel perguntar: sem o dia
         # dito, ou com o dia dito e um lançamento em aberto sem dia (lançado sem data do trabalho). O cartão confirma esse recebimento.
         matches = [] if _same_day_rows(d, state, category) else [r for r in _matching_open_rows(d, state) if not d.get("work_date") or not r.get("work_on")]
         if matches:
             if len(matches) == 1:
-                return _propose("Encontrei esse valor na lista de pagamentos a receber. Confira para confirmar a entrada sem duplicar a receita.", notes,
+                return _propose("Achei esse valor nos pagamentos a receber. Confira para registrar a entrada sem duplicar.", notes,
                                 {"kind": "receive", "entry_id": matches[0]["id"], "date": day}, d, msg, "register_received")
-            return _result("Há mais de um pagamento com esse valor. Use a lista de recebimentos para escolher o correto.", intent="register_received")
+            return _result("Há mais de um pagamento com esse valor. Escolha o certo na lista de recebimentos.", intent="register_received")
         job = [r for r in _rows(state, ("pending", "scheduled")) if r["id"] in (d.get("job_rows") or [])]
         if job and len(job) == len(d["job_rows"]):
             # Decisão 8: "Sim, desse trabalho" é recebimento sobre o que está em aberto, igual à tela. Menor é parcial (o resto continua a
@@ -1843,14 +1843,14 @@ def _evaluate(d, msg):
             open_cents = sum(r["amount_cents"] for r in job)
             work = _day(job[0]["work_on"], ref)
             if cents < open_cents:
-                effect = f"{_brl(cents)} recebidos, {_brl(open_cents - cents)} continuam a receber, ligados ao mesmo trabalho."
+                effect = f"{_brl(cents)} recebidos, {_brl(open_cents - cents)} continuam a receber, no mesmo trabalho."
             elif cents > open_cents:
                 effect = f"{_brl(cents)} recebidos (eram {_brl(open_cents)} a receber); nada fica a receber."
             else:
                 effect = f"{_brl(cents)} recebidos; nada fica a receber."
             if len(job) == 1:
-                return _propose(f"Recebimento parcial do trabalho de {work} de {job[0]['source']}: {effect}" if cents < open_cents else
-                                f"Recebimento do trabalho de {work} de {job[0]['source']}: {effect}", notes,
+                return _propose(f"Parcial do trabalho de {work} ({job[0]['source']}): {effect}" if cents < open_cents else
+                                f"Trabalho de {work} ({job[0]['source']}): {effect}", notes,
                                 {"kind": "receive", "entry_id": job[0]["id"], "date": day, "amounts": [d["amount"]]}, d, msg, "register_received")
             # Mais de um lançamento em aberto no dia (a base e a diferença do turno, ou dois trabalhos): o cartão leva o dia, e a confirmação
             # pergunta "É o mesmo trabalho?" com o resultado de cada um (o chat não sabe se são um trabalho só, então não soma por conta própria).
@@ -1889,7 +1889,7 @@ def _evaluate(d, msg):
             pass
         elif other_job:
             # Mesmo valor em aberto, mas de outro dia de trabalho: pode ser outro serviço ou o dia dito errado. A pessoa decide.
-            notes.append(f"Atenção: há {_brl(cents)} a receber de {other_job['source']} com trabalho em {_day(other_job.get('work_on'), ref)}. "
+            notes.append(f"Atenção: há {_brl(cents)} a receber de {other_job['source']} (trabalho em {_day(other_job.get('work_on'), ref)}). "
                          f"Se for esse, descarte este cartão e escreva “recebi {_brl(cents)} de {other_job['source']}”.")
         elif d.get("work_date"):
             # Pagamento adiantado com o dia dito errado: o dia dito, ou o de um trabalho em aberto da mesma empresa a poucos
@@ -1902,10 +1902,10 @@ def _evaluate(d, msg):
                 row = near[0]
                 where = ("agendado" if row.get("status") == "scheduled" else "a receber") + f" de {row['source']}"
                 notes.append(f"Atenção: há {_brl(row['amount_cents'])} {where} com trabalho em {_day(row['work_on'], ref)}, não em {_day(d['work_date'], ref)}. "
-                             f"Se este recebimento for desse trabalho, descarte este cartão e escreva “recebi {_brl(cents)} de {row['source']} pelo freela do dia {_day(row['work_on'], ref)}”.")
+                             f"Se for desse trabalho, descarte este cartão e escreva “recebi {_brl(cents)} de {row['source']} pelo freela do dia {_day(row['work_on'], ref)}”.")
             elif near:
-                notes.append(f"Atenção: há {len(near)} lançamentos em aberto de {near[0]['source']} com trabalho perto de {_day(d['work_date'], ref)}. "
-                             "Se este recebimento for de um deles, descarte este cartão e escreva o dia certo do trabalho.")
+                notes.append(f"Atenção: há {len(near)} lançamentos em aberto de {near[0]['source']} perto de {_day(d['work_date'], ref)}. "
+                             "Se for de um deles, descarte este cartão e escreva o dia certo do trabalho.")
         elif not d.get("work_date") and not d.get("other_job"):
             # "Não, é outro" já respondeu sobre o trabalho em aberto: sem aviso de novo. Sem o dia do trabalho não dá para saber se quita um lançamento em aberto com outro valor (pagamento a mais, a menos
             # ou adiantado). Sem aviso, o cartão somaria um segundo valor ao do trabalho que já está nas metas.
@@ -1914,17 +1914,17 @@ def _evaluate(d, msg):
                 row = open_rows[0]
                 where = ("agendado" if row.get("status") == "scheduled" else "a receber") + f" de {row['source']}"
                 if row.get("work_on"):
-                    notes.append(f"Atenção: há {_brl(row['amount_cents'])} {where} com trabalho em {_day(row['work_on'], ref)}. Se este recebimento for desse trabalho, "
+                    notes.append(f"Atenção: há {_brl(row['amount_cents'])} {where} com trabalho em {_day(row['work_on'], ref)}. Se for desse trabalho, "
                                  f"descarte este cartão e escreva “recebi {_brl(cents)} de {row['source']} pelo freela do dia {_day(row['work_on'], ref)}”.")
                 else:
-                    notes.append(f"Atenção: há {_brl(row['amount_cents'])} {where}. Se este recebimento for desse lançamento, descarte este cartão "
-                                 "e marque o lançamento como recebido na lista, corrigindo o valor.")
+                    notes.append(f"Atenção: há {_brl(row['amount_cents'])} {where}. Se for esse lançamento, descarte este cartão "
+                                 "e marque-o como recebido na lista, corrigindo o valor.")
             elif open_rows:
-                notes.append(f"Atenção: há {len(open_rows)} lançamentos em aberto de {open_rows[0]['source']}. Se este recebimento for de um deles, "
+                notes.append(f"Atenção: há {len(open_rows)} lançamentos em aberto de {open_rows[0]['source']}. Se for de um deles, "
                              f"descarte este cartão e escreva o dia do trabalho, como “recebi {_brl(cents)} de {open_rows[0]['source']} pelo freela do dia 20/12”.")
         if any(_key(r.get("source")) == _key(d["source"]) and r["amount_cents"] == cents and r.get("received_on") == day for r in _rows(state, ("received",))):
-            notes.append(f"Atenção: já existe um recebimento igual em {_day(day, ref)}. Confirme só se for outro pagamento.")
-        return _propose("Confira esse novo recebimento antes de atualizar as metas.", notes, proposal, d, msg, "register_received")
+            notes.append(f"Atenção: já há um recebimento igual em {_day(day, ref)}. Confirme só se for outro pagamento.")
+        return _propose("Confira o recebimento; as metas só mudam ao confirmar.", notes, proposal, d, msg, "register_received")
     same_day = _same_day_rows(d, state, category) if d.get("work_date") else []
     if same_day:
         # Já há lançamento desse cliente e dia: o chat não decide sozinho. O cartão segue e a confirmação pergunta "É o mesmo trabalho?",
@@ -1937,29 +1937,29 @@ def _evaluate(d, msg):
             # lançamento contaria o mesmo dinheiro em dobro. Com o dia do trabalho, a pergunta "É o mesmo trabalho?" decide (acima).
             where = "agendado" if twin.get("status") == "scheduled" else "lançado como a receber"
             details = [twin["source"], _brl(twin["amount_cents"])] + (["pagamento em " + _day(twin["due_on"], ref)] if twin.get("due_on") else [])
-            return _result(_clip(f"Esse lançamento já está {where}: {' · '.join(details)}. Sem o dia do trabalho, o painel não consegue perguntar se é o "
-                                 f"mesmo trabalho; por isso não criei outro. Mesmo: quando o dinheiro entrar, escreva “recebi {_brl(twin['amount_cents'])} de "
+            return _result(_clip(f"Esse lançamento já está {where}: {' · '.join(details)}. Sem o dia do trabalho não dá para perguntar se é o "
+                                 f"mesmo trabalho; não criei outro. Se for o mesmo, quando o dinheiro entrar escreva “recebi {_brl(twin['amount_cents'])} de "
                                  f"{twin['source']}”. "
-                                 + ("Outro trabalho: diga o dia dele, como “… do trabalho de 20/12”." if category == "freelance" else
+                                 + ("Outro trabalho: diga o dia, como “… do trabalho de 20/12”." if category == "freelance" else
                                     "Outro valor: use “Incluir salário” ou “Incluir projeto” no botão ＋.")),
                            intent="register_duplicate")
     if d.get("work_date") and d.get("date") and d["date"] < d["work_date"]:
-        notes.append(f"Atenção: o pagamento ({_day(d['date'], ref)}) ficou antes do dia do trabalho ({_day(d['work_date'], ref)}). Se estiver trocado, toque em Editar.")
+        notes.append(f"Atenção: o pagamento ({_day(d['date'], ref)}) ficou antes do trabalho ({_day(d['work_date'], ref)}). Se estiver trocado, toque em Editar.")
     if intent == "pending":
         if d.get("no_forecast"):
             notes.append("Sem previsão: deixei para hoje, assim aparece em Esperando você.")
         elif d["date"] < ref:
-            notes.append(f"A data de pagamento ({_day(d['date'], ref)}) já passou: o valor vai aparecer como atrasado em Esperando você.")
+            notes.append(f"A data de pagamento ({_day(d['date'], ref)}) já passou: vai aparecer como atrasado em Esperando você.")
         proposal = {"kind": "pending", **base, "date": d["date"], "label": "Trabalho informado no chat"}
-        reply = "Confira o trabalho a receber. Só entra depois que você confirmar."
+        reply = "Confira o trabalho a receber. Só entra ao confirmar."
     else:
         if not d.get("date"):
             d["date"] = d["work_date"]
-            notes.append(f"Coloquei o pagamento para o dia do trabalho ({_dm(d['date'])}). Se pagam em outra data, toque em Editar.")
+            notes.append(f"Coloquei o pagamento no dia do trabalho ({_dm(d['date'])}). Se pagam em outra data, toque em Editar.")
         if d.get("work_from_payment"):
-            notes.append(f"Usei {_dm(d['work_date'])} também como dia do trabalho. Se foi outro dia, toque em Editar.")
+            notes.append(f"Usei {_dm(d['work_date'])} também como dia do trabalho. Se foi outro, toque em Editar.")
         proposal = {"kind": "scheduled", **base, "date": d["date"], "label": "Trabalho agendado pelo chat"}
-        reply = "Confira o valor programado. Só entra depois que você confirmar."
+        reply = "Confira o valor programado. Só entra ao confirmar."
     if d.get("work_date"):
         proposal["work_date"] = d["work_date"]
     return _propose(reply, notes, proposal, d, msg, "register_" + intent)
@@ -2080,7 +2080,7 @@ def _strong_intent(d, msg):
         if another:
             result = _register(msg)
             if result:
-                result["reply"] = _fit(["Deixei de lado o lançamento anterior, que estava incompleto.", _clip(result["reply"], REPLY_LIMIT - 70)])
+                result["reply"] = _fit(["Deixei de lado o lançamento anterior, incompleto.", _clip(result["reply"], REPLY_LIMIT - 70)])
                 return result
     return None
 
@@ -2108,7 +2108,7 @@ def _fill_draft(d, msg):
         return _evaluate(d, msg)
     d["misses"] += 1
     if d["misses"] >= 2:
-        return _result("Não consegui completar esse lançamento e descartei o rascunho. Nada foi gravado. Escreva de novo com empresa, valor e data.", intent="draft_cleared")
+        return _result("Não consegui completar e descartei o rascunho. Nada foi gravado. Escreva de novo com empresa, valor e data.", intent="draft_cleared")
     return _result(_clip(f"Não entendi. {_question(d, d.get('asked') or 'source', msg.index, msg.state['date'])} Para desistir, escreva “deixa pra lá”."), draft=d,
                    intent="register_incomplete", options=_question_options(d.get("asked")))
 
@@ -2247,7 +2247,7 @@ def proposal_summary(proposal, ref, row=None):
         who = f" de {row['source']}" if row and row.get("source") else ""
         note = " ".join(str(proposal.get("notes") or "").split())
         note = f" Observação: “{_clip(note, 120)}”." if note else ""
-        return _clip(f"Resumo: recebimento{value}{who} em {_day(day, ref)}, quitando o valor que já estava a receber.{note}")
+        return _clip(f"Resumo: recebimento{value}{who} em {_day(day, ref)}, quitando o que já estava a receber.{note}")
     category = proposal.get("income_category") if proposal.get("income_category") in CATEGORY_LABELS else "freelance"
     parts = [_auto_label(kind, category), str(proposal.get("source") or "").strip() or "empresa a conferir", _brl(cents) if cents else "valor a conferir"]
     if proposal.get("hours"):
@@ -2386,14 +2386,14 @@ def _guided_question(d, msg):
         names = _guided_companies(d["category"], msg.state, msg.index)
         maybe = d.get("maybe")
         if maybe:
-            return (f"Já existe “{maybe['known']}” no seu histórico. É ela ou uma empresa nova chamada “{maybe['typed']}”?",
+            return (f"Já existe “{maybe['known']}” no histórico. É ela ou uma empresa nova, “{maybe['typed']}”?",
                     [_option(maybe["known"]), _option("Empresa nova", "empresa nova")])
         if d["typing"]:
             return "Qual o nome da empresa?", []
         if not names:
             d["typing"] = True
-            return f"Ainda não há empresa de {CATEGORY_LABELS[d['category']]} no seu histórico. Qual o nome da empresa?", []
-        return ("De qual empresa? Toque em uma ou em “Outra empresa” para digitar o nome.",
+            return f"Ainda não há empresa de {CATEGORY_LABELS[d['category']]} no histórico. Qual o nome dela?", []
+        return ("De qual empresa? Toque em uma ou em “Outra empresa”.",
                 [_option(name) for name in names[:MAX_OPTIONS - 2]] + [_option("Outra empresa")])
     project = d["category"] == "project"
     if step == "mode":
@@ -2402,7 +2402,7 @@ def _guided_question(d, msg):
         order = (fixed, "Por hora") if d.get("registered") and d.get("place_mode") == "fixed" else ("Por hora", fixed)
         if d.get("registered") and d.get("place_mode"):
             current = "por hora" if d["place_mode"] == "hourly" else "valor fixo"
-            return f"Valor fixo ou por hora? No cadastro de {d['source']}: {current}. Escolher a outra forma muda o cadastro daqui em diante.", _options(*order)
+            return f"Valor fixo ou por hora? Cadastro de {d['source']}: {current}. Trocar muda o cadastro daqui em diante.", _options(*order)
         if project:
             return "Paga por hora ou valor fixo por entrega?", _options(*order)
         return "Paga por hora ou valor fixo por trabalho?", _options(*order)
@@ -2426,7 +2426,7 @@ def _guided_question(d, msg):
                 return (f"“{doubt['text']}” são {hours} trabalhadas ou {_brl(cents)}?",
                         [_option(f"{hours} trabalhadas", hours), _option(_brl(cents))])
             # Cliente por hora: número sozinho é hora; com R$ ou "reais", é o valor.
-            return f"Quantas horas, a {_brl(rate)} por hora? Escreva como 3:30 ou 3,5, ou o valor com R$.", []
+            return f"Quantas horas, a {_brl(rate)} por hora? Como 3:30 ou 3,5, ou o valor com R$.", []
         usual = _guided_usual_amount(d, msg.state)
         question = {"received": "Qual o valor recebido?", "pending": "Qual o valor a receber?"}.get(situation, "Qual o valor combinado?")
         place = _guided_place(d, msg.state) if d.get("registered") and d.get("mode") == d.get("place_mode") else None
@@ -2447,7 +2447,7 @@ def _guided_question(d, msg):
         if situation == "scheduled" and d["work_date"]:
             return "Qual a previsão de pagamento?", _options("No dia do trabalho", "Outra data")
         return "Qual a previsão de pagamento?", _options("Hoje", "Amanhã", "Outra data")
-    return "Quer acrescentar uma descrição? Escreva ou toque em “Sem descrição”.", _options("Sem descrição")
+    return "Quer uma descrição? Escreva ou toque em “Sem descrição”.", _options("Sem descrição")
 
 
 def _guided_ask(d, msg, lead="", tail=""):
@@ -2487,7 +2487,7 @@ def _guided_set_source(d, name, known, entry=None):
         d["source"], d["typing"] = None, False
         d.pop("maybe", None)
         other = "freelance" if entry["place_category"] == "freelance" else "projeto"
-        return f"“{entry['name']}” está cadastrado como {other}. Escolha outro cliente ou use outro nome."
+        return f"“{entry['name']}” está cadastrado como {other}. Escolha outro cliente ou outro nome."
     d["source"], d["known"], d["registered"], d["typing"] = name, bool(known), registered, False
     d.pop("maybe", None)
     # Forma do cadastro, para sugerir primeiro e para saber se a resposta troca a forma do cliente (issue #45).
@@ -2498,13 +2498,13 @@ def _guided_set_source(d, name, known, entry=None):
     d["place_commission"] = bool(entry.get("place_commission")) if registered else False
     if known:
         if d["category"] == "project" and not registered:
-            return f"“{name}” ainda não tem forma de pagamento cadastrada: cadastro junto com o lançamento."
+            return f"“{name}” ainda sem forma de pagamento: cadastro junto com o lançamento."
         return True
     if d["category"] == "freelance":
-        return f"“{name}” é nova: cadastro o local junto com o lançamento, depois que você confirmar."
+        return f"“{name}” é nova: cadastro o local ao confirmar o lançamento."
     if d["category"] == "project":
-        return f"“{name}” é nova: cadastro o cliente junto com o lançamento, depois que você confirmar."
-    return f"“{name}” é nova: ela fica registrada junto com o lançamento, depois que você confirmar."
+        return f"“{name}” é nova: cadastro o cliente ao confirmar o lançamento."
+    return f"“{name}” é nova: fica registrada ao confirmar o lançamento."
 
 
 def _guided_date(d, msg, field):
@@ -2747,7 +2747,7 @@ def _guided_detour(d, msg):
     if _guided_other_launch(d, msg):
         result = _register(msg)
         if result:
-            result["reply"] = _fit(["Deixei de lado o registro anterior, que estava incompleto.", _clip(result["reply"], REPLY_LIMIT - 70)])
+            result["reply"] = _fit(["Deixei de lado o registro anterior, incompleto.", _clip(result["reply"], REPLY_LIMIT - 70)])
             return result
     return None
 
@@ -2821,7 +2821,7 @@ def _guided(d, msg):
     if outcome is None:
         d["misses"] += 1
         if d["misses"] >= 3:
-            return _result("Não consegui continuar esse registro e parei por aqui. Nada foi gravado. Para recomeçar, toque em “Fazer um registro”.",
+            return _result("Não consegui continuar e parei aqui. Nada foi gravado. Para recomeçar, toque em “Fazer um registro”.",
                            intent="draft_cleared", options=_START_OPTIONS[:1])
         return _guided_ask(d, msg, "Não entendi.", " Para sair, escreva “cancelar”.")
     d["misses"] = 0
@@ -2839,7 +2839,7 @@ def _guided_start(msg, d=None):
     if d and d.get("intent") == "guided":
         lead = "Recomecei o registro do início." if d.get("category") else ""
     elif d and d.get("intent") in (None, "received", "pending", "scheduled"):
-        lead = "Deixei de lado o lançamento anterior, que estava incompleto."
+        lead = "Deixei de lado o lançamento anterior, incompleto."
     return _guided_ask(_guided_new(msg.state, _strong_category(msg.blank)), msg, lead)
 
 
@@ -2872,7 +2872,7 @@ def _browse(msg, draft):
     if not _BROWSE.fullmatch(msg.plain.strip(" .!")):
         return None
     name = _owner(msg.state)
-    return _result(f"Obrigado por conferir{', ' + name if name else ''}; quando quiser registrar algo, é só abrir o chat.", draft=draft, intent="day_browse", close=True)
+    return _result(f"Obrigado por conferir{', ' + name if name else ''}! Para registrar algo, é só abrir o chat.", draft=draft, intent="day_browse", close=True)
 
 
 # ---------------------------------------------------------------- passos sem rascunho
@@ -2881,8 +2881,8 @@ def _example_or_simulation(msg):
     text = msg.blank
     if _EXAMPLE.search(text):
         if re.search(r"\bposso (?:escrever|mandar|digitar)\b", text):
-            return _result("Pode, sim. Escreva sem aspas e eu monto o cartão para você confirmar. Nada foi lançado agora.", intent="no_launch")
-        return _result("Isso é só um exemplo: nada foi lançado. Para lançar de verdade, escreva sem o “por exemplo”.", intent="no_launch")
+            return _result("Pode. Escreva sem aspas que eu monto o cartão. Nada foi lançado agora.", intent="no_launch")
+        return _result("Só um exemplo: nada foi lançado. Para lançar, escreva sem o “por exemplo”.", intent="no_launch")
     if _HYPOTHESIS.search(text) or _PACE.search(text):
         return _simulate(msg)
     return None
@@ -2895,7 +2895,7 @@ def _help_request(msg):
 def _small_talk(msg):
     words = len(msg.plain.split())
     if words <= 5 and _GREETING.match(msg.plain):
-        return _result("Olá! Posso lançar um trabalho, cancelar o último lançamento ou dizer quanto falta. É só escrever.", intent="greeting", options=_START_OPTIONS)
+        return _result("Olá! Posso lançar um trabalho, cancelar o último lançamento ou dizer quanto falta.", intent="greeting", options=_START_OPTIONS)
     if words <= 5 and _THANKS.search(msg.plain):
         return _result("Por nada!", intent="thanks")
     return None
@@ -2919,9 +2919,9 @@ def _not_a_launch(msg):
             return _result(_q_receivable(msg, statement=True), intent="q_receivable")
         return _result("Certo, nada foi lançado.", intent="no_launch")
     if re.search(r"\b(?:queria|quero|gostaria de)\s+(?:receber|ganhar)\b|\bacho que\b|\btalvez\b|\buns \d", text):
-        return _result("Não lancei nada porque ainda não é certo. Quando confirmar, escreva “agendar 300 de <empresa> para <data>”.", intent="no_launch")
+        return _result("Não lancei nada: ainda não é certo. Quando for, escreva “agendar 300 de <empresa> para <data>”.", intent="no_launch")
     if re.search(r"\b(?:minha|a) meta (?:e|de|sera|vai ser)\b", text):
-        return _result("A meta não é alterada pelo chat. Use “Ajustar meta” no painel. Nada foi lançado.", intent="no_launch")
+        return _result("O chat não altera a meta: use “Ajustar meta” no painel. Nada foi lançado.", intent="no_launch")
     return None
 
 
@@ -2938,7 +2938,7 @@ def _launch_then_question(msg):
         return None
     result = _register(head)
     if result:
-        result["reply"] = _fit([_clip(result["reply"], REPLY_LIMIT - 80), "Montei só o lançamento. Faça a pergunta de novo depois de confirmar."])
+        result["reply"] = _fit([_clip(result["reply"], REPLY_LIMIT - 80), "Montei só o lançamento. Pergunte de novo depois de confirmar."])
     return result
 
 
@@ -2983,9 +2983,9 @@ def _guided_card_words(card, msg, gives_up):
         what = " de ".join(part for part in (_brl(cents) if cents else "", _clip(source, 60)) if part)
         return _result(f"Descartei o registro{' de ' + what if what else ''} que esperava confirmação. Nada foi gravado.", intent="guided_discard", discard=card["id"])
     if _CARD_CONFIRM.fullmatch(answer):
-        return _result("Para gravar, toque em “Confirmar lançamento” no cartão. Por mensagem eu não confirmo, para nada entrar sem você conferir.", intent="guided_card")
+        return _result("Para gravar, toque em “Confirmar lançamento” no cartão. Por mensagem não confirmo: você confere antes.", intent="guided_card")
     if _CARD_EDIT.match(answer) and len(answer.split()) <= 8 and not _launch_intent(msg)[0]:
-        return _result("Para mudar algum dado, toque em “Editar” no cartão; depois confira e toque em “Confirmar lançamento”.", intent="guided_card")
+        return _result("Para mudar algo, toque em “Editar” no cartão e depois em “Confirmar lançamento”.", intent="guided_card")
     return None
 
 
@@ -3014,7 +3014,7 @@ def _interpret(text, state, draft):
             return _result("Tudo bem. Nada foi lançado.", intent="draft_cleared")
         if alone:
             confirm = {"v": DRAFT_VERSION, "intent": "cancel_confirm", "day": state["date"], "turns": 0, "misses": 0}
-            return _result("Quer cancelar o último lançamento? Responda “sim” e eu mostro os mais recentes para você escolher.", draft=confirm,
+            return _result("Quer cancelar o último lançamento? Responda “sim” e eu mostro os mais recentes.", draft=confirm,
                            intent="cancel_confirm", options=[_option("Sim", "sim"), _option("Não", "não")])
         return _result("Tudo bem. Nada foi lançado.", intent="no_launch")
     browse = _browse(msg, d)

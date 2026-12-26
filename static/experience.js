@@ -60,7 +60,7 @@ function renderExperience(){
  renderMonthlyClosing();
  if(typeof renderGeneralGoals==='function')renderGeneralGoals();
  if(typeof renderAnalytics==='function')renderAnalytics();
- if(typeof renderAssistantPrivacy==='function')renderAssistantPrivacy();
+ if(typeof renderAssistantDataNotice==='function')renderAssistantDataNotice();
  if(typeof renderEmotion==='function')renderEmotion();
 }
 document.addEventListener('DOMContentLoaded',initializeExperience);

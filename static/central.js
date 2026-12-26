@@ -72,7 +72,7 @@ async function undoCentral(result,before){
  for(const row of state.ledger){const old=before.ledger.find(r=>r.id===row.id);if(!old)row.status='cancelled';else if(old.revision!==row.revision)Object.assign(row,old,{revision:row.revision+1});}
  for(const job of state.schedule){const old=before.schedule.find(r=>r.id===job.id);if(old&&old.revision!==job.revision)Object.assign(job,old,{revision:job.revision+1});}
  updateEverywhere();
- try{const saved=await api('/api/action',{action:'undo',event_id:result.event_id,request_key:crypto.randomUUID()});state={...state,...saved.state};centralBusy=false;updateEverywhere();centralNotice('Ação desfeita. Valores restaurados.'+(saved.removed_workplace?' O cliente “'+saved.removed_workplace+'”, cadastrado junto, também saiu do cadastro.':saved.kept_workplace?' O cliente “'+saved.kept_workplace+'” continua no cadastro porque já está em uso.':''),{},current);}
+ try{const saved=await api('/api/action',{action:'undo',event_id:result.event_id,request_key:crypto.randomUUID()});state={...state,...saved.state};centralBusy=false;updateEverywhere();centralNotice('Ação desfeita. Valores restaurados.'+(saved.removed_workplace?' O cliente “'+saved.removed_workplace+'” (cadastrado junto) também saiu do cadastro.':saved.kept_workplace?' O cliente “'+saved.kept_workplace+'” fica no cadastro: já está em uso.':''),{},current);}
  catch(error){state=current;centralBusy=false;updateEverywhere();toast(error.message,true);}
 }
 function paymentControls(row,compact=false){
@@ -233,7 +233,7 @@ function renderCentral(){
  if(!count){const empty=node('div','central-empty');empty.append(node('span','empty-check','✓'),node('div','','Tudo em dia. Bom trabalho, '+state.owner+'.'));const next=state.ledger.filter(r=>['pending','scheduled'].includes(r.status)&&r.due_on>state.date).sort((a,b)=>a.due_on.localeCompare(b.due_on))[0];if(next)empty.append(node('small','muted-note','Próximo pagamento: '+next.source+' · '+dateLabel(next.due_on)+'. Você também pode confirmar antecipadamente nos registros.'));list.append(empty);}
  for(const row of state.due){const card=node('article','confirmation-card');card.dataset.entryId=row.id;const head=node('div','confirmation-head');head.append(node('strong','',row.source),node('strong','confirmation-value',cash(row.amount_cents)));card.append(head,statusBadge(MetaPresentation.status(row,state.date)),node('small','',MetaPresentation.categoryLabel(row)+' · '+row.label+' · previsto '+dateLabel(row.due_on)),paymentControls(row),centralButton(row.notes?'Ver / editar notas':'Adicionar notas',()=>openEntryNotes(row)));if(row.notes)card.append(node('small','entry-note-preview',row.notes));list.append(card);}
  for(const job of jobs){const card=node('article','confirmation-card');card.append(node('strong','',job.place+' · '+dateLabel(job.date)),statusBadge(MetaPresentation.scheduleStatus(job,state)),node('small','',job.date<state.date?(MetaPresentation.agendaUsesShift(job,state.workplaces)?'Como foi o turno?':'Registre o valor do trabalho'):job.state==='possible'?'Possibilidade próxima · defina seu próximo passo':'Trabalho confirmado · horário a reconfirmar'),scheduleControls(job));list.append(card);}
- for(const p of proposals){const card=node('article','confirmation-card');card.append(node('small','muted-note','Sugerido pelo assistente · aguarda sua confirmação'),renderProposal(p));list.append(card);}
+ for(const p of proposals){const card=node('article','confirmation-card');card.append(node('small','muted-note','Do assistente · aguarda sua confirmação'),renderProposal(p));list.append(card);}
 }
 async function applyCentralProposal(p,amounts){
  if(centralBusy)return;centralBusy=true;centralEpoch++;const before=centralSnapshot();
@@ -241,7 +241,7 @@ async function applyCentralProposal(p,amounts){
  state.pending_proposals=(state.pending_proposals||[]).filter(r=>r.id!==p.id);updateEverywhere();
  try{const result=await api('/api/apply',{id:p.id,revision:p.revision||0,...(amounts?{amounts}:{})});state={...state,...result.state};centralBusy=false;updateEverywhere();centralNotice(result.message,result,before);}
  catch(error){state=before;centralBusy=false;updateEverywhere();try{const canonical=await api('/api/state');if(!centralBusy){state=canonical;updateEverywhere();}}catch{}
-  if(error.cancelled){toast('Nada foi gravado. O cartão continua na conversa para você confirmar depois ou descartar.');
+  if(error.cancelled){toast('Nada foi gravado. O cartão segue na conversa para confirmar ou descartar.');
    // Esc ou "Voltar" na pergunta: o foco volta ao "Confirmar" do cartão redesenhado ou, sem ele, ao campo do chat (não ao corpo da página).
    // O cartão pode estar no chat e em "Esperando você" ao mesmo tempo: vale o visível, de preferência o da conversa.
    setTimeout(()=>{const cards=[...document.querySelectorAll('[data-proposal-id]')].filter(n=>n.dataset.proposalId===String(p.id));
@@ -251,7 +251,7 @@ async function applyCentralProposal(p,amounts){
     target?.focus?.();
     if(!target||(document.activeElement!==undefined&&document.activeElement!==target))document.getElementById('message-input')?.focus?.();},60);
    return;}
-  toast(error.message+' Confira o painel atualizado antes de repetir.',true);}
+  toast(error.message+' Confira o painel antes de repetir.',true);}
 }
 document.addEventListener('DOMContentLoaded',()=>{
  $('pending-badge').addEventListener('click',()=>{showView('confirmations');$('central-title').focus({preventScroll:true});});

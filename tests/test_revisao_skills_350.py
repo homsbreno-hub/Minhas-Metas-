@@ -116,7 +116,7 @@ class CommissionClientGuidedTest(unittest.TestCase):
         state['workplaces'] = state['workplaces'] + [{'id': 'cli', 'name': 'Cliente Hora', 'mode': 'hourly', 'amount_cents': 8000,
                                                       'commission_divisor': None, 'category': 'freelance'}]
         asked = rules.talk(START, 'Freelance', 'Cliente Hora', 'Por hora', 'R$ 80,00', 'Já recebi', state=state)
-        self.assertEqual(asked['reply'], 'Quantas horas, a R$ 80,00 por hora? Escreva como 3:30 ou 3,5, ou o valor com R$.')
+        self.assertEqual(asked['reply'], 'Quantas horas, a R$ 80,00 por hora? Como 3:30 ou 3,5, ou o valor com R$.')
 
 
 class CardClientChangeTest(payment.ClientCase):
