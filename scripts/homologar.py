@@ -131,6 +131,10 @@ CHANGE_KINDS = {
     'esquema.coluna_nova': ('outros_dados', 'coluna nova numa tabela que já existia ("tabela.coluna" em "objeto")'),
     'esquema.marca': ('outros_dados', 'marca da migração em meta ("chave=valor" em "objeto"); declarada, tem de existir com esse valor'),
     'esquema.backup': ('outros_dados', 'backup automático antes da migração (prefixo do arquivo em "objeto"); declarado, um só, íntegro e de antes'),
+    'relatorio.ganhos_por_trabalho': ('totais', 'Meus trabalhos e ganhos conta por TRABALHO: tempo uma vez, dinheiro somando as linhas ativas, média = dinheiro ÷ tempo (conferido consulta a consulta)'),
+    'tela.registros_sem_totais_por_empresa': ('totais', 'Registros deixa de mostrar os totais por empresa, que passam para Meus trabalhos e ganhos (por cliente)'),
+    'acordo.previsao_combinada': ('gravacao', 'acordo do cliente: gravar o prazo não mexe em lançamento, e a data prevista combinada informada nunca é trocada pela do acordo'),
+    'texto.restante_sem_encadear': ('gravacao', 'restante de um restante fica com o nome dele, sem "Restante de Restante" (#63)'),
 }
 CHANGE_FIELDS = ('id', 'tipo', 'regra', 'decisao', 'o_que_muda')
 
@@ -443,6 +447,126 @@ def relatorios(app, token, state):
     return saida
 
 
+def conferir_ganhos(app, token, state):
+    """Meus trabalhos e ganhos (#29, 3.7.0), conferido aqui consulta a consulta pela regra do responsável técnico (26/12): o
+    relatório conta por TRABALHO (o job do retrato). Tempo uma vez por trabalho (todas as linhas com o mesmo tempo; com turno
+    encerrado ligado, o tempo do turno); dinheiro = soma das linhas ativas; média por hora = dinheiro ÷ tempo (meio para cima);
+    os totais batem com o relatório do período (#59) contado à mão. Só contagens saem daqui."""
+    from decimal import Decimal, ROUND_HALF_UP
+    status, corpo = pedir(app, "POST", "/api/earnings", {"period": "all"}, token)
+    if status == 404:
+        return {"existe": False}
+    linhas = {r["id"]: r for r in state.get("ledger", [])}
+    trabalho_de = lambda ident: (linhas.get(ident) or {}).get("job") or ident
+    turnos = {}
+    for r in state.get("ledger", []):
+        d = r.get("shift_detail") or {}
+        if d.get("ended_at") and (d.get("minutes") or 0) > 0:
+            turnos.setdefault(trabalho_de(r["id"]), set()).add(d["minutes"])
+    erros = {k: 0 for k in ("status", "trabalho", "tempo_por_linha", "tempo_do_turno", "dinheiro", "contagem", "tempo_total", "media", "relatorio")}
+    grupos_chaves = {"dinheiro": ("received_cents", "pending_cents", "scheduled_cents", "to_receive_cents", "total_cents", "cancelled_cents"),
+                     "contagem": ("count", "cancelled_count", "timed_count", "untimed_count"), "tempo_total": ("minutes", "received_minutes"),
+                     "media": ("received_timed_cents", "hourly_cents", "projected_timed_cents", "projected_hourly_cents")}
+
+    def taxa(c, m):
+        return None if not m or m <= 0 else int((Decimal(c) * 60 / Decimal(m)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+    def conta(rows):
+        ativos = [r for r in rows if r["status"] != "cancelled"]
+        soma = lambda itens: sum(r["amount_cents"] for r in itens)
+        por = lambda s: soma([r for r in ativos if r["status"] == s])
+        trabalhos = {}
+        for r in ativos:
+            trabalhos.setdefault(trabalho_de(r["id"]), []).append(r)
+        de_trabalho = [t for t in trabalhos.values() if any(r["income_category"] != "salary" for r in t)]
+        com_tempo = [t for t in de_trabalho if t[0].get("duration_minutes")]
+        recebidos = [t for t in com_tempo if any(r["status"] == "received" for r in t)]
+        minutos = sum(t[0]["duration_minutes"] for t in com_tempo)
+        min_rec = sum(t[0]["duration_minutes"] for t in recebidos)
+        din_rec = sum(r["amount_cents"] for t in recebidos for r in t if r["status"] == "received")
+        din = sum(r["amount_cents"] for t in com_tempo for r in t)
+        return {"count": len(trabalhos), "received_cents": por("received"), "pending_cents": por("pending"), "scheduled_cents": por("scheduled"),
+                "to_receive_cents": por("pending") + por("scheduled"), "total_cents": soma(ativos),
+                "cancelled_count": sum(1 for r in rows if r["status"] == "cancelled"), "cancelled_cents": soma([r for r in rows if r["status"] == "cancelled"]),
+                "timed_count": len(com_tempo), "untimed_count": len(de_trabalho) - len(com_tempo), "minutes": minutos, "received_minutes": min_rec,
+                "received_timed_cents": din_rec, "hourly_cents": taxa(din_rec, min_rec), "projected_timed_cents": din, "projected_hourly_cents": taxa(din, minutos)}
+
+    def confere(obtido, esperado):
+        for tipo, chaves in grupos_chaves.items():
+            if any(obtido.get(k) != esperado[k] for k in chaves):
+                erros[tipo] += 1
+
+    consultas = []
+    inicio, fim = state.get("goal_start"), state.get("deadline")
+    for base in ("payment", "work"):
+        consultas.append(({"period": "all", "basis": base}, None))
+    if inicio and fim:
+        periodos = [(inicio, fim)]
+        mes = _dt.date.fromisoformat(inicio).replace(day=1)
+        while mes.isoformat() <= fim:
+            proximo = (mes + _dt.timedelta(days=32)).replace(day=1)
+            periodos.append((mes.isoformat(), (proximo - _dt.timedelta(days=1)).isoformat()))
+            mes = proximo
+        for de, ate in periodos:
+            for base in ("payment", "work"):
+                for sem_dia in (True, False):
+                    consultas.append(({"period": "range", "from": de, "to": ate, "basis": base, "include_undated": sem_dia}, (de, ate, base, sem_dia)))
+    vistos, varias, com_tempo, com_turno = set(), set(), set(), set()
+    for filtros, periodo in consultas:
+        status, corpo = pedir(app, "POST", "/api/earnings", filtros, token)
+        if status != 200:
+            erros["status"] += 1
+            continue
+        r = json.loads(corpo)
+        rows = r.get("rows") or []
+        if any((row.get("job") or row["id"]) != trabalho_de(row["id"]) for row in rows):
+            erros["trabalho"] += 1
+        por_trabalho = {}
+        for row in rows:
+            por_trabalho.setdefault(trabalho_de(row["id"]), []).append(row)
+        for job, itens in por_trabalho.items():
+            tempos = {row.get("duration_minutes") for row in itens}
+            vistos.add(job)
+            if sum(1 for row in itens if row["status"] != "cancelled") > 1:
+                varias.add(job)
+            if len(tempos) > 1:
+                erros["tempo_por_linha"] += 1
+            if itens[0].get("duration_minutes"):
+                com_tempo.add(job)
+            if job in turnos:
+                com_turno.add(job)
+                if itens[0].get("duration_minutes") not in turnos[job]:
+                    erros["tempo_do_turno"] += 1
+        confere(r.get("totals") or {}, conta(rows))
+        for chave, campo in (("by_client", "source"), ("by_service", "service")):
+            grupos = r.get(chave) or []
+            nomes = {row.get(campo) for row in rows}
+            if len(grupos) != len(nomes):
+                erros["contagem"] += 1
+            for g in grupos:
+                nome = None if g.get("unclassified") else g.get("name")
+                confere(g, conta([row for row in rows if row.get(campo) == nome]))
+        esperado = conta([dict(l, duration_minutes=None) for l in state.get("ledger", [])]) if periodo is None else None
+        if periodo is None:
+            ok = all((r.get("totals") or {}).get(k) == esperado[k] for k in ("received_cents", "pending_cents", "scheduled_cents"))
+        else:
+            de, ate, base, sem_dia = periodo
+            mao = relatorio_esperado(state, de, ate, base, sem_dia)
+            nome = "relatorio[" + de + ".." + ate + "|" + base + "|" + ("com" if sem_dia else "sem") + " sem dia]"
+            ok = all((r.get("totals") or {}).get(k) == mao[nome + ".totals." + k] for k in ("received_cents", "pending_cents", "scheduled_cents"))
+        erros["relatorio"] += not ok
+    return {"existe": True, "consultas": len(consultas), "erros": erros, "trabalhos": len(vistos), "varias_linhas": len(varias),
+            "com_tempo": len(com_tempo), "com_turno": len(com_turno), "varias_com_tempo": len(varias & com_tempo)}
+
+
+def tela_registros(app, token):
+    """Página do painel servida à sessão do dono: Registros com ou sem os totais por empresa, e a área nova com a lista por cliente."""
+    status, pagina = pedir(app, "GET", "/", token=token)
+    texto = pagina.decode("utf-8", "replace") if status == 200 else ""
+    return {"status": status, "registros_totais": any('id="' + i + '"' in texto for i in ("report-received", "report-pending", "report-total", "company-results")),
+            "ganhos_por_cliente": 'id="earnings-by-client"' in texto}
+
+
 def escalar(valor):
     return valor if valor is None or isinstance(valor, (int, float, str, bool)) else json.dumps(valor, sort_keys=True, default=str)
 
@@ -568,6 +692,8 @@ def abrir():
     result["resumo"] = resumo(state)
     result["resumo"]["totais"].update(relatorios(app, token, state))
     result["resumo"]["relatorio_esperado"] = getattr(relatorios, "esperado", {})
+    result["resumo"]["ganhos"] = conferir_ganhos(app, token, state)
+    result["resumo"]["tela"] = tela_registros(app, token)
 
 
 def responder_perguntas(app, token, proposta, status, corpo, reaproveitado, perguntas, revisao=0):
@@ -656,6 +782,48 @@ def executar(app, token, sonda, dia):
                 status, corpo = pedir(app, "POST", "/api/apply", {"id": proposta, "revision": revisao}, token)
                 status, corpo = responder_perguntas(app, token, proposta, status, corpo,
                                                     sonda["alvo"] if sonda["resposta"] == "sim" else None, perguntas, revisao)
+        return status, perguntas, extra
+    if tipo == "restante":
+        # Recebimento parcial de uma linha e, depois, parcial do restante dela (o restante de um restante, #63): R$ 10,00 de cada vez.
+        alvo = sonda["lancamento"]
+        for vez in range(2):
+            estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
+            ids = {r["id"] for r in estado.get("ledger", [])}
+            linha = next((r for r in estado.get("ledger", []) if r["id"] == alvo), {})
+            status, _ = pedir(app, "POST", "/api/action", {"entity": "ledger", "action": "receive", "id": alvo, "revision": linha.get("revision", 0),
+                                                             "date": dia, "amount": "10.00", "request_key": chave + "-" + str(vez)}, token)
+            if status != 200:
+                return status, perguntas, extra
+            estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
+            novos = [r["id"] for r in estado.get("ledger", []) if r["id"] not in ids and r["status"] == "pending"]
+            if len(novos) != 1:
+                extra["restante"] = {"sem_restante": vez}
+                return 0, perguntas, extra
+            alvo = novos[0]
+        return 200, perguntas, extra
+    if tipo == "acordo":
+        # Acordo do cliente (#29): o prazo habitual gravado não mexe em nenhum lançamento, e o trabalho lançado depois, com a data
+        # prevista combinada informada, fica com ESSA data (a sugestão do acordo só preenche o campo vazio, na tela).
+        banco = Path(sonda["pasta"]) / "metas.sqlite3"
+        estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
+        lugar = next((p for p in sorted(estado.get("workplaces", []), key=lambda p: p["id"]) if p.get("mode") == "fixed"), None)
+        if not lugar:
+            extra["acordo"] = {"sem_cliente": True}
+            return 0, perguntas, extra
+        antes = fatos_sonda(banco)["lancamentos"]
+        status, _ = pedir(app, "POST", "/api/client-agreement", {"id": lugar["id"], "payment_days": str(sonda["prazo"]), "notes": "",
+                          "expected": {"payment_days": lugar.get("payment_days"), "notes": lugar.get("agreement_notes") or ""},
+                          "request_key": chave + "-acordo"}, token)
+        estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
+        gravado = next((p.get("payment_days") for p in estado.get("workplaces", []) if p["id"] == lugar["id"]), None)
+        extra["acordo"] = {"status": status, "gravado": gravado == sonda["prazo"], "lancamentos_mudaram": fatos_sonda(banco)["lancamentos"] != antes}
+        pedido = {"kind": "pending", "income_category": "freelance", "label": "Sonda do acordo", "date": sonda["data"], "work_date": sonda["dia"],
+                  "notes": "", "source": lugar["name"], "workplace_id": lugar["id"], "amounts": [sonda["valor"]]}
+        status, corpo = pedir(app, "POST", "/api/propose", dict(pedido, request_key=chave), token)
+        if status == 200:
+            proposta = json.loads(corpo)["id"]
+            status, corpo = pedir(app, "POST", "/api/apply", {"id": proposta, "revision": 0}, token)
+            status, corpo = responder_perguntas(app, token, proposta, status, corpo, None, perguntas)
         return status, perguntas, extra
     if tipo == "cenario":
         passos = cenario(app, token, Path(sonda["pasta"]) / "metas.sqlite3", sonda)
@@ -934,7 +1102,7 @@ def sondar():
                 # Recebimento parcial ou maior só vale sobre um a receber (o recebido continua como está, sem pergunta nova a conferir).
                 pre["aplicavel"] = bool(alvo) and (sonda["variante"] in ("igual", "programado") or linhas[alvo]["situacao"] == "pending")
                 pre["alvo"] = alvo
-            elif sonda["tipo"] in ("meta", "cenario"):
+            elif sonda["tipo"] in ("meta", "cenario", "acordo"):
                 sonda = dict(sonda, pasta=str(pasta))
             if pre.get("encerrou", 200) != 200 or pre.get("titular") is False or pre.get("aplicavel") is False:
                 status, perguntas, extra = 0, [], {}
@@ -947,6 +1115,9 @@ def sondar():
             if sonda["tipo"] == "formulario":
                 resposta["valor"] = sonda["valor"]
                 resposta["data"] = sonda["data"]
+            if sonda["tipo"] in ("cenario", "encerrar") and status == 200:
+                # Meus trabalhos e ganhos (#29) depois do turno encerrado e dos passos do cenário: trabalhos com várias linhas e tempo.
+                resposta["ganhos"] = conferir_ganhos(app, token, json.loads(pedir(app, "GET", "/api/state", token=token)[1]))
             if sonda["tipo"] == "encerrar" and status == 200:
                 estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
                 linha = next((r for r in estado.get("ledger", []) if r.get("shift_id") == sonda["turno"]), None)
@@ -1439,7 +1610,7 @@ def report_undated_moves(a, b, different):
     return accepted
 
 
-def rule_totals(published, candidate, reverted, approved=None):
+def rule_totals(published, candidate, reverted, approved=None, answers=None):
     lines, ok = [], True
     for label, a, b in (('publicada x candidata', published, candidate), ('publicada x reversão', published, reverted)):
         if not a or not b:
@@ -1478,7 +1649,49 @@ def rule_totals(published, candidate, reverted, approved=None):
             lines.append('  - ausentes na segunda: ' + ', '.join(missing))
         if hand_wrong:
             lines.append(f'  - relatório diferente da conta feita à mão pela regra do dono (#59): {len(hand_wrong)} valor(es): ' + ', '.join(hand_wrong[:20]))
+    if approved is not None and approved.has('relatorio.ganhos_por_trabalho'):
+        found_ok, found_lines = earnings_by_job(candidate, answers)
+        ok = ok and found_ok
+        lines += found_lines
+        if found_ok:
+            approved.allows('relatorio.ganhos_por_trabalho')
+    if approved is not None and approved.has('tela.registros_sem_totais_por_empresa'):
+        screens = [((x or {}).get('tela') or {}) for x in (published, candidate, reverted)]
+        right = screens[0].get('registros_totais') is True and screens[1].get('registros_totais') is False \
+            and screens[1].get('ganhos_por_cliente') is True and screens[2].get('registros_totais') is True \
+            and ((candidate or {}).get('ganhos') or {}).get('existe') is True
+        ok = ok and right
+        if right:
+            approved.allows('tela.registros_sem_totais_por_empresa')
+        lines.append('Registros (página do painel servida ao dono): totais por empresa na publicada '
+                     + ('sim' if screens[0].get('registros_totais') else 'NÃO') + ', na candidata '
+                     + ('SIM' if screens[1].get('registros_totais') else 'não') + ', na reversão '
+                     + ('sim' if screens[2].get('registros_totais') else 'NÃO') + '; lista por cliente em Meus trabalhos e ganhos na candidata: '
+                     + ('sim' if screens[1].get('ganhos_por_cliente') else 'NÃO'))
     return ok, lines
+
+
+EARNINGS_PROBLEMS = {'status': 'consulta recusada', 'trabalho': 'com linha em trabalho diferente do retrato',
+                     'tempo_por_linha': 'com tempos diferentes entre as linhas de um trabalho',
+                     'tempo_do_turno': 'com trabalho de turno encerrado e outro tempo', 'dinheiro': 'com dinheiro diferente da soma das linhas ativas',
+                     'contagem': 'com contagem de trabalhos errada', 'tempo_total': 'com o tempo somado diferente de uma vez por trabalho',
+                     'media': 'com a média por hora diferente de dinheiro ÷ tempo', 'relatorio': 'com totais diferentes do relatório do período (#59)'}
+
+
+def earnings_by_job(candidate, answers):
+    """Meus trabalhos e ganhos (#29), mudança declarada: a conferência feita pela candidata (conferir_ganhos) na cópia e depois de
+    cada encerramento e cenário (trabalhos com várias linhas e tempo de turno). Exige a área e nenhum erro."""
+    found = [((candidate or {}).get('ganhos'))] + [(a or {}).get('ganhos') for a in (answers or [])]
+    found = [g for g in found if g]
+    if not found or not found[0].get('existe'):
+        return False, ['Meus trabalhos e ganhos (#29): a candidata não tem a consulta (/api/earnings), declarada em mudancas_aprovadas.json']
+    total = {key: sum(g['erros'][key] for g in found if g.get('existe')) for key in EARNINGS_PROBLEMS}
+    count = lambda key: sum(g.get(key, 0) for g in found if g.get('existe'))
+    line = (f'Meus trabalhos e ganhos (#29), conta por trabalho: {count("consultas")} consulta(s) (na cópia e depois de {len(found) - 1} '
+            f'encerramento(s) e cenário(s)); {count("trabalhos")} trabalho(s) vistos, {count("varias_linhas")} com mais de uma linha ativa, '
+            f'{count("com_tempo")} com tempo, {count("varias_com_tempo")} com tempo e mais de uma linha, {count("com_turno")} com turno encerrado; '
+            + '; '.join(f'{total[key]} {text}' for key, text in EARNINGS_PROBLEMS.items()))
+    return not any(total.values()), [line]
 
 
 def ledger_changes(before, after):
@@ -1693,7 +1906,11 @@ def plan_write_probes(facts, day):
               {'tipo': 'desfazer', 'relogio': moment,
                'pedido': {'kind': 'payment', 'income_category': 'freelance', 'source': 'Sonda da homologação', 'label': 'Sonda desfeita',
                           'amounts': ['67.89'], 'date': day}},
-              {'tipo': 'exportar', 'relogio': moment}]
+              {'tipo': 'exportar', 'relogio': moment},
+              # Acordo do cliente (#29): prazo de 30 dias gravado e um trabalho lançado com a data combinada daqui a 5 dias, que fica.
+              {'tipo': 'acordo', 'relogio': moment, 'prazo': 30, 'dia': day, 'valor': '432.10',
+               'data': (date.fromisoformat(day) + timedelta(days=5)).isoformat(),
+               'esperado': {'valor': 43210, 'situacao': 'pending', 'prevista': (date.fromisoformat(day) + timedelta(days=5)).isoformat(), 'trabalho': day}}]
     ledger = facts['lancamentos']
     open_rows = sorted(i for i, row in ledger.items() if row['situacao'] in ('pending', 'scheduled') and not row['turno'])
     pending = [i for i in open_rows if ledger[i]['situacao'] == 'pending']
@@ -1708,6 +1925,13 @@ def plan_write_probes(facts, day):
         ident = projects[0]
         probes.append({'tipo': 'receber_linha', 'relogio': moment, 'lancamento': ident, 'valor': _cents_text(ledger[ident]['valor'] - 1000),
                        'esperado': {'valor': ledger[ident]['valor'] - 1000, 'recebido_em': day}})
+    # Parcial de uma linha e parcial do restante dela (#63: o restante de um restante): R$ 10,00 de cada vez, numa linha sem turno.
+    rests = [i for i in pending if ledger[i]['valor'] > 3000]
+    if rests:
+        ident = rests[-1]
+        probes.append({'tipo': 'restante', 'relogio': moment, 'lancamento': ident,
+                       'esperado': {'valor': ledger[ident]['valor'], 'recebido_em': day, 'prevista': ledger[ident]['prevista'],
+                                    'trabalho': ledger[ident]['trabalho'], 'tipo': ledger[ident]['tipo'] or 'freelance'}})
     target = (scheduled or pending[1:] or [None])[0]
     if target:
         cents = ledger[target]['valor']
@@ -2086,7 +2310,7 @@ def rule_open_shifts(facts, labels, published, candidate, reverted, probes, answ
     return ok, lines
 
 
-WRITE_TYPES = ('lancar', 'desfazer', 'exportar', 'receber_lista', 'receber_chat', 'receber_linha', 'meta', 'formulario', 'cenario')
+WRITE_TYPES = ('lancar', 'desfazer', 'exportar', 'receber_lista', 'receber_chat', 'receber_linha', 'meta', 'formulario', 'cenario', 'acordo', 'restante')
 FORM_PROBLEMS = ('encerramento', 'sem_lancamento_do_turno', 'recusado', 'sem_pergunta', 'pergunta_nao_declarada', 'turno_fora_dos_candidatos',
                  'duplicado', 'soma_mudou', 'novo_errado', 'outro_mudou', 'sim_errado', 'restante_errado')
 META_PROBLEMS = ('sem_mes', 'recusada', 'sem_backup', 'backup_invalido', 'backup_depois', 'meta_errada', 'sem_bloqueio', 'aceita_sem_backup',
@@ -2458,10 +2682,17 @@ def write_problem(probe, answer, approved=None):
     if any(_changed(f, before[i][f], after.get(i, {}).get(f, object())) for i in others for f in ('valor', 'prevista', 'situacao', 'recebido_em', 'trabalho', 'turno')):
         return True
     expected = probe.get('esperado') or {}
-    if probe['tipo'] == 'lancar':
+    if probe['tipo'] in ('lancar', 'acordo'):
         return len(new) != 1 or any(new[0][k] != v for k, v in expected.items())
     if probe['tipo'] == 'desfazer':
         return any(row['situacao'] != 'cancelled' for row in new)
+    if probe['tipo'] == 'restante':
+        # Duas vezes R$ 10,00: R$ 20,00 recebidos na data, e um só a receber com o resto, a previsão, o dia e o tipo da linha.
+        rows = [after[i] for i in set(after) - set(before)] + [after.get(probe['lancamento']) or {}]
+        got = [r for r in rows if r.get('situacao') == 'received']
+        owed = [(r['valor'], r['prevista'], r['trabalho'], r['tipo'] or 'freelance') for r in rows if r.get('situacao') in ('pending', 'scheduled')]
+        return sum(r['valor'] for r in got) != 2000 or any(r['recebido_em'] != expected['recebido_em'] for r in got) \
+            or owed != [(expected['valor'] - 2000, expected['prevista'], expected['trabalho'], expected['tipo'])]
     row = after.get(probe['lancamento']) or {}
     if probe['tipo'] == 'receber_linha' and not (approved is not None and approved.has('turno.conta_unica')):
         return False  # sem a decisão 7 declarada, vale a comparação com a publicada
@@ -2602,7 +2833,79 @@ def rule_writes(probes, candidate_answers, published_before, published_after, ap
              f'{reverted_wrong} falharam ou gravaram diferente do que a publicada grava antes da candidata']
     if not forms:
         lines.append('sem turno na base para a sonda do formulário: sem verificação')
+    if approved.has('acordo.previsao_combinada'):
+        found_ok, found_lines = agreement_check(probes, cand)
+        ok = ok and found_ok
+        lines += found_lines
+        if found_ok:
+            approved.allows('acordo.previsao_combinada')
+    if approved.has('texto.restante_sem_encadear'):
+        made, chained = rest_labels(probes, cand)
+        ok = ok and not chained
+        if not chained and made:
+            approved.allows('texto.restante_sem_encadear')
+        lines.append(f'nome do restante (#63): {made} restante(s) de um restante criado(s) nas sondas; {chained} com "Restante de Restante"'
+                     + ('; SEM VERIFICAÇÃO nesta base: nenhuma sonda recebeu em parte um restante' if not made else ''))
     return ok, lines
+
+
+def agreement_check(probes, cand):
+    """Acordo do cliente (#29, 3.7.0), mudança declarada: o prazo habitual é gravado, nenhum lançamento muda com isso, e o trabalho
+    lançado depois com a data prevista combinada fica com essa data (a previsão do acordo é só sugestão da tela, para o campo vazio)."""
+    found = {'sem_sonda': 0, 'sem_cliente': 0, 'recusado': 0, 'nao_gravado': 0, 'lancamento_mudou': 0, 'lancamento_errado': 0, 'data_trocada': 0}
+    items = [(p, cand.get(i)) for i, p in enumerate(probes) if p['tipo'] == 'acordo']
+    found['sem_sonda'] = int(not items)
+    for probe, answer in items:
+        info = (answer or {}).get('acordo') or {}
+        if info.get('sem_cliente'):
+            found['sem_cliente'] += 1
+            continue
+        found['recusado'] += info.get('status') != 200 or not (answer or {}).get('aceito')
+        found['nao_gravado'] += not info.get('gravado')
+        found['lancamento_mudou'] += info.get('lancamentos_mudaram') is not False
+        if answer and answer.get('aceito'):
+            before, after = answer['antes']['lancamentos'], answer['depois']['lancamentos']
+            new = [after[i] for i in set(after) - set(before)]
+            found['lancamento_errado'] += write_problem(probe, answer)
+            found['data_trocada'] += any(row['prevista'] != probe['data'] for row in new)
+    line = (f'acordo do cliente (#29): {len(items)} sonda(s) (prazo de {probes and next((p["prazo"] for p in probes if p["tipo"] == "acordo"), 0)} dias '
+            f'gravado e trabalho lançado com a data combinada); {found["recusado"]} recusada(s); {found["nao_gravado"]} sem o prazo gravado; '
+            f'{found["lancamento_mudou"]} com lançamento mudando ao gravar o acordo; {found["lancamento_errado"]} sem exatamente o lançamento '
+            f'pedido; {found["data_trocada"]} com a data combinada trocada pela do acordo'
+            + ('; SEM VERIFICAÇÃO: nenhum cliente de valor fixo na base' if found['sem_cliente'] else ''))
+    return not any(v for k, v in found.items() if k != 'sem_cliente'), [line]
+
+
+def rest_labels(probes, cand):
+    """Restante de um restante (#63) nas sondas da candidata: (criados, com "Restante de Restante"). Um restante de um restante é
+    um lançamento novo "Restante..." num passo em que um "Restante..." que já existia ficou recebido. Os nomes ficam aqui."""
+    made = chained = 0
+    steps = []
+    for i, probe in enumerate(probes):
+        answer = cand.get(i) or {}
+        if probe['tipo'] == 'cenario':
+            steps += [(s.get('antes'), s.get('depois')) for s in answer.get('passos') or []]
+            steps += [(s.get('desfeito'), s.get('refeito')) for s in answer.get('passos') or [] if s.get('refeito')]
+        elif probe['tipo'] == 'restante' and answer.get('aceito'):
+            # Parcial da linha e parcial do restante: o segundo restante é o restante de um restante.
+            b, a = answer['antes']['lancamentos'], answer['depois']['lancamentos']
+            rests = [a[i] for i in set(a) - set(b) if str(a[i].get('rotulo') or '').startswith('Restante')]
+            made += len(rests) == 2
+            chained += sum(1 for r in rests if str(r.get('rotulo') or '').startswith('Restante de Restante'))
+        elif answer.get('antes') and answer.get('depois'):
+            steps.append((answer['antes'], answer['depois']))
+    for before, after in steps:
+        if not before or not after:
+            continue
+        b, a = before['lancamentos'], after['lancamentos']
+        label = lambda row: str(row.get('rotulo') or '')
+        paid_rest = any(label(row).startswith('Restante') and row['situacao'] != a.get(i, {}).get('situacao') for i, row in b.items())
+        for ident in set(a) - set(b):
+            if label(a[ident]).startswith('Restante de Restante'):
+                chained += 1
+            if paid_rest and label(a[ident]).startswith('Restante'):
+                made += 1
+    return made, chained
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -2758,7 +3061,7 @@ def homologar(dados, publicada, candidata, dia=None, hora=None, trabalho=None, o
         rules = [
             ('abertura', rule_opening(openings, facts)),
             ('acesso', rule_access(openings, access_schemas)),
-            ('totais', rule_totals(*summaries, approved)),
+            ('totais', rule_totals(*summaries, approved, answers)),
             ('lancamentos', rule_ledger(facts, labels, *summaries)),
             ('outros_dados', rule_other_data(facts, labels, approved, new_backups)),
             ('agenda', rule_agenda(facts, labels, *summaries)),

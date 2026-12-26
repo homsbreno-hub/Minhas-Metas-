@@ -199,11 +199,11 @@ class Base(unittest.TestCase):
             cls.bases[turno] = (folder, hashlib.sha256((folder / 'metas.sqlite3').read_bytes()).hexdigest())
         return cls.bases[turno][0]
 
-    def candidate(self, name, wsgi='', domain='', cloud='', replace=()):
-        """Cópia desta árvore com trechos acrescentados e trocas de texto (arquivo, trecho, troca)."""
+    def candidate(self, name, wsgi='', domain='', cloud='', replace=(), source=REPO):
+        """Cópia desta árvore (ou de ``source``) com trechos acrescentados e trocas de texto (arquivo, trecho, troca)."""
         folder = self.tmp / ('candidata-' + name)
         if not folder.exists():
-            copy_code(REPO, folder)
+            copy_code(source, folder)
             for file, text in (('wsgi.py', wsgi), ('domain.py', domain), ('cloud_app.py', cloud)):
                 with (folder / file).open('a') as code:
                     code.write(text)
@@ -522,9 +522,8 @@ class MutationTest(Base):
                 self.assertFalse(self.rule(report, rule)['aprovada'])
                 self.assertIn(expected, self.lines(report, rule))
 
-    def test_370_candidate_with_its_migration(self):
-        # A 3.7.0 (PR #53; outra ponta em METAS_REF_370) cria entry_details e client_agreements vazias, grava schema_trabalhos=1
-        # e faz o backup antes-trabalhos-*. Declarado, isso passa; sem as declarações da 3.7.0, a mesma candidata reprova.
+    def tip_370(self):
+        """Código da 3.7.0: a ponta do PR #53 (outra em METAS_REF_370)."""
         ref = os.environ.get('METAS_REF_370', 'origin/feat/meus-trabalhos-e-ganhos')
         try:
             subprocess.run(['git', '-C', str(REPO), 'rev-parse', '--verify', ref + '^{commit}'], check=True, capture_output=True)
@@ -533,7 +532,14 @@ class MutationTest(Base):
         folder = self.tmp / 'candidata-370'
         if not folder.exists():
             versao_publicada.extract(ref, folder)
-        for turno in ('fixo', 'hora'):
+        return folder
+
+    def test_370_candidate_with_its_migration(self):
+        # A 3.7.0 cria entry_details e client_agreements vazias, grava schema_trabalhos=1 e faz o backup antes-trabalhos-*; a área
+        # nova conta por trabalho; Registros fica sem os totais por empresa; o acordo só sugere; o restante não encadeia o nome.
+        # Declarado, isso passa, conferido pela regra exata; sem as declarações da 3.7.0, a mesma candidata reprova.
+        folder = self.tip_370()
+        for turno in ('fixo', 'hora-pago-parcial'):
             with self.subTest(turno=turno):
                 approved, report, _ = self.run_check(folder, turno=turno, mudancas=[CHANGES_37])
                 for name, rule in report['regras'].items():
@@ -541,10 +547,50 @@ class MutationTest(Base):
                 other = self.lines(report, 'outros_dados')
                 self.assertIn('tabelas novas declaradas: 2 de 2, 0 com linhas', other)
                 self.assertIn('backup na troca para a candidata: 1 arquivo(s) novo(s)', other)
+                totals, writes = self.lines(report, 'totais'), self.lines(report, 'gravacao')
+                self.assertRegex(totals, r'conta por trabalho: [1-9]\d* consulta\(s\)')
+                self.assertRegex(totals, r'[1-9]\d* com tempo e mais de uma linha')
+                self.assertIn('totais por empresa na publicada sim, na candidata não, na reversão sim', totals)
+                self.assertRegex(writes, r'(?<!\d)0 com a data combinada trocada pela do acordo')
+                self.assertRegex(writes, r'(?<!\d)1 restante\(s\) de um restante criado\(s\) nas sondas; 0 com "Restante de Restante"')
+                for change in ('29-ganhos-por-trabalho', '29-registros-sem-totais-por-empresa', '29-acordo-so-sugere', '63-restante-sem-encadear'):
+                    self.assertGreaterEqual(report['mudancas_aprovadas'].get(change, 0), 1, change)
                 self.assertTrue(approved)
         approved, report, _ = self.run_check(folder, mudancas=[self.herdadas])
         self.assertFalse(approved)
         self.assertFalse(self.rule(report, 'outros_dados')['aprovada'])
+
+    def test_370_mutations_fail(self):
+        # Mutações sobre o código da 3.7.0, cada uma reprovando pela regra exata da mudança declarada.
+        tip = self.tip_370()
+        details = ("INSERT INTO entry_details(entry_id,service,minutes,request_key,created_at) "
+                   "SELECT id,'copiado',NULL,'copiado-'||id,created_at FROM ledger LIMIT 1;")
+        twice = ("\nimport earnings as _e370\n_e370_summarize = _e370.summarize\n"
+                 "_e370.summarize = lambda rows: _e370_summarize([dict(r, job=r['id']) for r in rows])\n")
+        overwrite = after_write('_novos', '''for _n in _novos:
+    _a = _db.execute("SELECT ca.payment_days FROM client_agreements ca JOIN workplaces w ON w.id=ca.workplace_id JOIN ledger l ON l.source=w.name "
+                     "WHERE l.id=? AND ca.payment_days IS NOT NULL", (_n,)).fetchone()
+    if _a:
+        _db.execute("UPDATE ledger SET due_on=date(?, '+' || ? || ' days') WHERE id=?", (_hoje, _a[0], _n))''')
+        chained = "\nStore.rest_label = staticmethod(lambda label: 'Restante de ' + label)\n"
+        cases = [
+            ('tabela-extra', 'hora', dict(wsgi=on_open('CREATE TABLE IF NOT EXISTS extra_370(x TEXT);')), 'outros_dados', '1 objeto(s) novo(s) não declarado(s)'),
+            ('linha-copiada', 'hora', dict(wsgi=on_open(details)), 'outros_dados', '1 com linhas (entry_details)'),
+            ('tempo-duas-vezes', 'hora-pago-parcial', dict(domain=twice), 'totais', 'com o tempo somado diferente de uma vez por trabalho'),
+            ('acordo-sobrescreve', 'fixo', dict(domain=overwrite), 'gravacao', '1 com a data combinada trocada pela do acordo'),
+            ('restante-encadeado', 'fixo', dict(domain=chained), 'gravacao', '1 com "Restante de Restante"'),
+            ('registros-com-totais', 'fixo', dict(replace=[('static/index.html', 'id="income-report">', 'id="income-report"><div id="company-results"></div>')]),
+             'totais', 'na candidata SIM'),
+        ]
+        for name, turno, mutation, rule, expected in cases:
+            with self.subTest(mutacao=name):
+                approved, report, _ = self.run_check(self.candidate('m370-' + name, source=tip, **mutation), turno=turno, mudancas=[CHANGES_37])
+                self.assertFalse(approved)
+                self.assertFalse(self.rule(report, rule)['aprovada'], rule)
+                self.assertRegex(self.lines(report, rule), r'(?<![\d(])' + re.escape(expected))
+        # O tempo contado duas vezes muda também a média por hora.
+        approved, report, _ = self.run_check(self.candidate('m370-tempo-duas-vezes', source=tip, domain=twice), turno='hora-pago-parcial', mudancas=[CHANGES_37])
+        self.assertRegex(self.lines(report, 'totais'), r'(?<!\d)[1-9]\d* com a média por hora diferente de dinheiro ÷ tempo')
 
     # ---- 3ª revisão, altos 1 e 2: a reversão continua gravando, e um gatilho novo aparece ---------------------------------
     def test_column_in_ledger_breaks_the_reverted_published(self):

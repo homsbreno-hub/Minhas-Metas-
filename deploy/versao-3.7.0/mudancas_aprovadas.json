@@ -89,6 +89,34 @@
       "objeto": "antes-trabalhos-",
       "decisao": "#29, plano da migração aprovado pelo dono em 25/12/2026 (seção 2, item 1)",
       "o_que_muda": "Backup automático do banco inteiro antes da migração, em data/backups/antes-trabalhos-<código>.sqlite3: um só, íntegro e com o banco de antes."
+    },
+    {
+      "id": "29-ganhos-por-trabalho",
+      "tipo": "relatorio.ganhos_por_trabalho",
+      "regra": "totais",
+      "decisao": "#29, decisão do responsável técnico em 26/12/2026 (PR #53, 9ee43ff)",
+      "o_que_muda": "A área nova \"Meus trabalhos e ganhos\" conta por TRABALHO (a base, os restantes e a diferença do turno ou das horas): o tempo conta uma vez por trabalho, o dinheiro soma todas as linhas ativas dele e a média por hora é dinheiro ÷ tempo. O verificador refaz a conta de cada consulta (período inteiro e mês a mês, por recebimento e por dia do trabalho, com e sem os valores sem dia), no total, por cliente e por serviço, e confere os totais com o relatório do período (#59)."
+    },
+    {
+      "id": "29-registros-sem-totais-por-empresa",
+      "tipo": "tela.registros_sem_totais_por_empresa",
+      "regra": "totais",
+      "decisao": "#29, decisão do dono (área \"Meus trabalhos e ganhos\", PR #53)",
+      "o_que_muda": "Registros fica só com a lista e o filtro de lançamentos; os totais por empresa e período passam para \"Meus trabalhos e ganhos\" (lista por cliente). O relatório do período (/api/report) continua igual e conferido contra a publicada."
+    },
+    {
+      "id": "29-acordo-so-sugere",
+      "tipo": "acordo.previsao_combinada",
+      "regra": "gravacao",
+      "decisao": "#29, decisão do dono (acordo por cliente vale só para o que for lançado depois)",
+      "o_que_muda": "O acordo do cliente (prazo habitual) só sugere a data prevista quando não há data combinada; gravar o acordo não mexe em nenhum lançamento, e o trabalho lançado com a data combinada fica com ela."
+    },
+    {
+      "id": "63-restante-sem-encadear",
+      "tipo": "texto.restante_sem_encadear",
+      "regra": "gravacao",
+      "decisao": "#63, textos aprovados para a 3.7.0 (item 3)",
+      "o_que_muda": "O restante de um restante fica com o nome dele (\"Restante do turno de ...\"), sem \"Restante de Restante\". Só o nome muda; valores, datas e situações seguem as regras da 3.6.0."
     }
   ]
 }
