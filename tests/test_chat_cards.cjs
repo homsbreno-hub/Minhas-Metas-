@@ -147,11 +147,47 @@ test('editar cartao por horas mostra as horas e so as envia quando mudam',async(
  const other=sandbox.renderStructuredProposal(plain);sandbox.editProposalInline(other,plain,['100.00']);
  assert.equal(flat(other).some(n=>n.label==='Horas trabalhadas'),false,'cartão por valor não mostra horas');
 });
-test('aviso de privacidade diz o que vai para a IA quando ela e chamada',()=>{
+test('issue #46: aviso dos dados enviados a IA fica em Ajustes e diz o que vai na chamada',()=>{
  const source=fs.readFileSync(path.join(__dirname,'../static/assistant.js'),'utf8');
  assert(source.includes('a conversa recente (incluindo mensagens já respondidas por regras e cartões em aberto)'));
- assert(source.includes('nessa chamada vai também a conversa recente'));
+ assert(source.includes('e o contexto das metas'));
+ assert(source.includes('O assistente só propõe: você confere e confirma no cartão antes de qualquer valor entrar nas metas.'));
  assert.equal(source.includes('ela só recebe a mensagem quando as regras não entendem'),false);
+});
+test('issue #46: o chat nao cita IA no cabecalho, sem faixa, sem "Saiba mais" e sem o dialogo "Sobre seus dados"',()=>{
+ const read=name=>fs.readFileSync(path.join(__dirname,'../static',name),'utf8');
+ for(const name of ['assistant.js','app.js','index.html','experience.js','style.css','experience.css','display-mode.css','display-mode.js']){
+  const source=read(name);
+  for(const banned of ['sem IA','Saiba mais','Sobre seus dados','privacy-dialog','chat-note','nada é enviado a serviços de IA','renderAssistantPrivacy'])
+   assert.equal(source.includes(banned),false,name+' ainda tem '+banned);
+ }
+ assert(read('app.js').includes("offline:'Assistente por regras'"),'subtítulo só "Assistente por regras"');
+ assert(read('index.html').includes('<h2 id="chat-title">IA sob consulta</h2>'),'o nome do chat fica');
+});
+test('issue #46: bloco de Ajustes so existe com a IA configurada',()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../static/assistant.js'),'utf8');
+ const start=source.indexOf('function renderAssistantDataNotice(){');assert(start>=0);
+ let depth=0,end=start;for(let i=source.indexOf('{',start);i<source.length;i++){if(source[i]==='{')depth++;else if(source[i]==='}'&&--depth===0){end=i+1;break;}}
+ const made=[];let dashboard;
+ const element=(tag,cls,text)=>{const e={tag,className:cls||'',textContent:text||'',children:[],dataset:{},hidden:false,attributes:{},parent:null,
+  append(...items){for(const item of items){item.parent=this;this.children.push(item);}},before(item){item.parent=this.parent;this.parent.children.splice(this.parent.children.indexOf(this),0,item);},
+  remove(){if(this.parent)this.parent.children.splice(this.parent.children.indexOf(this),1);this.parent=null;},setAttribute(k,v){this.attributes[k]=v;}};made.push(e);return e;};
+ const find=(root,id)=>{if(root.id===id)return root;for(const child of root.children){const hit=find(child,id);if(hit)return hit;}return null;};
+ const sandbox={state:null,node:element,document:{body:{dataset:{view:'settings'}},querySelector:sel=>sel==='.dashboard'?dashboard:null},$:id=>find(dashboard,id)};
+ vm.createContext(sandbox);vm.runInContext(source.slice(start,end),sandbox);
+ const text=e=>[e.textContent,...e.children.map(text)].join(' ');
+ dashboard=element('main','dashboard');const cloud=element('section','panel cloud-device');cloud.id='cloud-device';dashboard.append(cloud);
+ for(const state of [null,{ai_available:false}]){sandbox.state=state;sandbox.renderAssistantDataNotice();assert.equal(find(dashboard,'assistant-data'),null,'sem IA, nada aparece');}
+ sandbox.state={ai_available:true};sandbox.renderAssistantDataNotice();sandbox.renderAssistantDataNotice();
+ const block=find(dashboard,'assistant-data');assert(block,'com IA, o bloco existe');
+ assert.equal(dashboard.children.filter(c=>c.id==='assistant-data').length,1,'um bloco só, mesmo renderizando duas vezes');
+ assert.equal(block.dataset.view,'settings');assert.equal(block.hidden,false);
+ assert.equal(dashboard.children.indexOf(block),dashboard.children.indexOf(cloud)-1,'antes de "Computador emprestado?"');
+ assert.match(text(block),/Dados enviados à IA/);assert.match(text(block),/vão para a OpenAI a mensagem, as fotos, a conversa recente/);
+ assert.doesNotMatch(text(block),/sem IA|Se houver IA configurada/);
+ sandbox.document.body.dataset.view='home';sandbox.state={ai_available:false};sandbox.renderAssistantDataNotice();
+ assert.equal(find(dashboard,'assistant-data'),null,'IA desligada: o bloco sai');
+ sandbox.state={ai_available:true};sandbox.renderAssistantDataNotice();assert.equal(find(dashboard,'assistant-data').hidden,true,'fora de Ajustes, escondido');
 });
 test('atalhos do assistente: nenhum nome de empresa fixo e nenhum envio ao montar',()=>{
  const source=fs.readFileSync(path.join(__dirname,'../static/assistant.js'),'utf8');

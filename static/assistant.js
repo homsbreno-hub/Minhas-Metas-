@@ -8,11 +8,24 @@ function initializeAssistant(){
  const fab=centralButton('IA sob consulta',()=>toggleAssistant(true));fab.id='assistant-fab';fab.setAttribute('aria-label','Abrir IA sob consulta');const image=node('img');image.src='/lion-real.png';image.alt='';image.width=28;image.height=28;fab.prepend(image);document.body.append(fab);
  const mobile=node('button','mobile-assistant','IA sob consulta');mobile.type='button';mobile.addEventListener('click',()=>toggleAssistant(!assistantOpen));document.querySelector('.view-nav').append(mobile);
  const quick=$('quick-add-dialog').querySelector('.quick-actions');quick.append(node('span','eyebrow','EXPLORAR'));for(const [view,label]of[['analysis','Análises e projeções'],['settings','Empresas e ajustes']])quick.append(centralButton(label,()=>{$('quick-add-dialog').close();showView(view);}));
- document.body.append(template('<dialog id="privacy-dialog"><div class="dialog-heading"><h2>Sobre seus dados</h2><button type="button" class="close-dialog" aria-label="Fechar">×</button></div><p>O assistente responde primeiro por regras, neste servidor, sem IA.</p><p>Se houver IA configurada, ela só é chamada quando as regras não entendem o pedido ou quando há fotos. Nessa chamada vão para a OpenAI a mensagem, as fotos, a conversa recente (incluindo mensagens já respondidas por regras e cartões em aberto) e o contexto das metas.</p><p>O assistente só propõe: você confere e confirma no cartão antes de qualquer valor entrar nas metas.</p></dialog>'));
- $('privacy-dialog').querySelector('.close-dialog').addEventListener('click',()=>$('privacy-dialog').close());
- renderMessages=renderStructuredMessages;renderProposal=renderStructuredProposal;if(state){renderMessages();renderAssistantPrivacy();}
+ renderMessages=renderStructuredMessages;renderProposal=renderStructuredProposal;if(state){renderMessages();renderAssistantDataNotice();}
 }
-function renderAssistantPrivacy(){if(!$('privacy-dialog'))return;const box=$('chat-note');box.replaceChildren(node('span','',state.ai_available?'Regras primeiro. A IA (OpenAI) só é chamada quando elas não entendem ou há fotos; nessa chamada vai também a conversa recente.':'Funciona por regras: nada é enviado a serviços de IA. Você confirma antes de gravar.'),centralButton('Saiba mais',()=>$('privacy-dialog').showModal()));}
+/* Aviso dos dados enviados à IA (#46): bloco discreto em Ajustes, só com a IA configurada (state.ai_available). Sem IA, nada
+ * aparece, e um bloco que existia (a IA foi desligada) sai na próxima renderização. O chat não mostra faixa nem diálogo. */
+function renderAssistantDataNotice(){
+ const old=$('assistant-data');
+ if(!state||!state.ai_available){if(old)old.remove();return;}
+ if(old)return;
+ const block=node('section','panel assistant-data');block.id='assistant-data';block.dataset.view='settings';
+ block.hidden=(document.body.dataset.view||'home')!=='settings';block.setAttribute('aria-labelledby','assistant-data-title');
+ const title=node('h2','','Dados enviados à IA');title.id='assistant-data-title';
+ const more=node('details');
+ more.append(node('summary','','Quando o assistente usa a IA'),
+  node('p','muted-note','Ela só é chamada quando as regras não entendem o pedido ou quando há fotos. Nessa chamada vão para a OpenAI a mensagem, as fotos, a conversa recente (incluindo mensagens já respondidas por regras e cartões em aberto) e o contexto das metas.'),
+  node('p','muted-note','O assistente só propõe: você confere e confirma no cartão antes de qualquer valor entrar nas metas.'));
+ block.append(title,more);
+ const anchor=$('cloud-device');if(anchor)anchor.before(block);else{const dashboard=document.querySelector('.dashboard');if(dashboard)dashboard.append(block);}
+}
 // Data de um cartão: com o ano sempre que ele não for o ano de hoje, para "05/01" não esconder 2027.
 function cardDate(iso){return dateLabel(iso)+(iso&&state.date&&iso.slice(0,4)!==state.date.slice(0,4)?'/'+iso.slice(0,4):'');}
 const incomeTypes=[['salary','Salário'],['project','Projeto'],['freelance','Freelance']];

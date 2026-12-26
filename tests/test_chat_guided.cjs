@@ -280,11 +280,13 @@ test('fechamento automatico depois de So vim conferir e cancelado por qualquer o
  assert(experience.includes("assistantRestored=false;clearTimeout(assistantCloseTimer);"),'abrir ou fechar o painel à mão também cancela');
  assert.equal((app.match(/let [^;]*assistantCloseTimer/g)||[]).length+(experience.match(/let [^;]*assistantCloseTimer/g)||[]).length,1,'declarado uma única vez');
 });
-test('botoes de resposta quebram linha e a nota do chat nao empurra o campo com o teclado aberto',()=>{
+test('botoes de resposta quebram linha e o chat nao tem mais a faixa de nota (#46)',()=>{
  const experience=fs.readFileSync(path.join(__dirname,'../static/experience.css'),'utf8'),mode=fs.readFileSync(path.join(__dirname,'../static/display-mode.css'),'utf8');
  const rule=experience.match(/\.quick-replies \.button\{([^}]*)\}/)[1];
  for(const declaration of ['white-space:normal','max-width:100%','overflow-wrap:anywhere'])assert(rule.includes(declaration),declaration);
- assert(mode.includes('html[data-display-mode="mobile"][data-compact-viewport="true"] .chat-panel .chat-note>span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}'));
+ const index=fs.readFileSync(path.join(__dirname,'../static/index.html'),'utf8');
+ assert.equal(index.includes('id="chat-note"'),false,'sem a faixa, ela não empurra o campo com o teclado aberto');
+ assert.equal(mode.includes('.chat-note'),false);
  const central=fs.readFileSync(path.join(__dirname,'../static/central.js'),'utf8');
  assert(central.includes('saved.removed_workplace'),'o aviso do desfazer diz quando o local cadastrado junto saiu');
  assert(central.includes('saved.kept_workplace'),'e quando o cliente cadastrado junto ficou porque já está em uso');
