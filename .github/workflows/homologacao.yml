@@ -185,7 +185,9 @@ jobs:
   ensaio:
     name: Regras de negócio e instalação
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Os testes do verificador rodam a homologação inteira dezenas de vezes (mutações da 3.6.0 e da 3.7.0, ponta do #53): de 12 a
+    # 20 minutos no runner. Com folga para não cancelar no meio.
+    timeout-minutes: 40
     steps:
       # Histórico inteiro: o código da versão publicada é lido do commit registrado em deploy/versao-x/publicacao.json.
       - uses: actions/checkout@v4

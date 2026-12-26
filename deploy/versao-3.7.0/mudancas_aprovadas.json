@@ -1,13 +1,136 @@
 {
   "versao": "3.7.0",
-  "explicacao": "Mudanças de comportamento aprovadas pelo dono que a homologação (scripts/homologar.py) aceita nesta versão. Cada entrada vale só para o tipo e a regra indicados e aparece na saída com quantas vezes ocorreu. Qualquer outra diferença reprova. Ver docs/homologacao.md.",
+  "explicacao": "Mudanças de comportamento aprovadas pelo dono que a homologação (scripts/homologar.py) aceita na 3.7.0, cada uma conferida pela regra exata. As entradas com \"herdada\" são o comportamento da versão publicada (3.6.0): não são mudança, mas ligam a conferência exata dela também na candidata. Qualquer outra diferença reprova. Ver docs/homologacao.md.",
   "mudancas": [
     {
-      "id": "29-relatorio-trabalho-sem-dia",
-      "tipo": "relatorio.trabalho_valores_sem_dia",
+      "id": "58-pergunta-mesmo-trabalho",
+      "tipo": "encerramento.pergunta_mesmo_trabalho",
+      "regra": "turnos_abertos",
+      "decisao": "#58, decisão 3 do dono em 25/12/2026",
+      "o_que_muda": "Ao encerrar o turno com outro lançamento do mesmo cliente e dia, a versão pergunta \"É o mesmo trabalho?\", com a prova da pergunta e todos os candidatos; a homologação responde como a tela.",
+      "herdada": "3.6.0"
+    },
+    {
+      "id": "58-programado-vira-a-receber",
+      "tipo": "encerramento.programado_vira_a_receber",
+      "regra": "turnos_abertos",
+      "decisao": "#58, decisão 2 do dono em 25/12/2026",
+      "o_que_muda": "O programado reaproveitado com \"Sim\" ao encerrar o turno passa a a receber, com a mesma data prevista, e nunca a recebido.",
+      "herdada": "3.6.0"
+    },
+    {
+      "id": "58-diferenca-a-receber",
+      "tipo": "encerramento.diferenca_a_receber",
+      "regra": "turnos_abertos",
+      "decisao": "#58, decisões 1 e 5 do dono em 25/12/2026",
+      "o_que_muda": "Turno por hora com lançamento do mesmo trabalho feito antes (decisão 5) ou durante o turno (decisão 1), menor que o turno: com \"Sim\", esse lançamento fica como está e a diferença até o total do turno entra a receber, ligada ao turno. A homologação confere a diferença centavo a centavo (total calculado da base menos o lançamento), a data prevista, o tipo, a forma e o dia do trabalho.",
+      "herdada": "3.6.0"
+    },
+    {
+      "id": "58-publicada-sem-referencia",
+      "tipo": "encerramento.publicada_sem_referencia",
+      "regra": "turnos_abertos",
+      "decisao": "#58 (contagem dupla na produção)",
+      "o_que_muda": "Quando a publicada encerra o turno errado (conta duas vezes o pago antes do trabalho ou recusa o pago durante o turno), o encerramento da candidata é conferido só contra o valor calculado da base, sem comparação com a publicada.",
+      "herdada": "3.6.0"
+    },
+    {
+      "id": "58-formulario-pergunta-mesmo-trabalho",
+      "tipo": "formulario.pergunta_mesmo_trabalho",
+      "regra": "gravacao",
+      "decisao": "#58, decisões 1 a 4 do dono em 25/12/2026 (pergunta antes de qualquer registro)",
+      "o_que_muda": "Lançar pelo formulário ou pelo cartão do chat um trabalho do mesmo cliente e dia de um lançamento que já existe (inclusive o do turno encerrado) pergunta \"É o mesmo trabalho?\" antes de gravar. Com \"Sim\": o a receber vira recebido na data informada (valor igual); com valor menor, recebido com o valor que entrou e o restante a receber, com a mesma data prevista e o mesmo dia do trabalho; com valor maior, recebido com o valor que entrou; trabalho feito sobre um programado passa a a receber, com o mesmo valor e a mesma data prevista. Com \"Não\", um lançamento novo, recebido na data informada. A homologação exige a pergunta e confere cada valor contra o esperado.",
+      "herdada": "3.6.0"
+    },
+    {
+      "id": "58-conta-unica-do-turno",
+      "tipo": "turno.conta_unica",
+      "regra": "gravacao",
+      "decisao": "#58, decisões 1, 5, 6, 7, 8, 9, 10 e 11 do dono em 25/12/2026",
+      "o_que_muda": "O trabalho ligado ao turno tem uma conta só: base, restante, diferença e comandas. A soma do trabalho é max(total do turno, base, recebido) + as correções explícitas do dono num a receber que não é a base (nos dois sentidos; \"nada passa do turno\" vale só para o que o sistema calcula) − o que o dono cancelou depois do encerramento e não estava recebido (a base a receber ou programada, ou a diferença: sai da conta e nada é recriado, decisão 9); um recebido cancelado, da base ou não, volta a receber na hora, com a previsão do próprio lançamento; sem ela, a de outro lançamento do mesmo trabalho (a data combinada); sem nenhuma, hoje (decisões 10 e 11). O que foi recebido não muda e nada cancelado volta. \"Recebi\" e \"Outro valor\" numa linha, em \"Esperando você\" ou pelo cartão do chat (decisões 7 e 8): o valor exato quita a linha; o menor é parcial dela, com o restante nela (previsão e dia dela); o maior quita a linha e o excesso quita os outros a receber do trabalho, do mais antigo ao mais novo; o que passa do total em aberto vale o que entrou. O recebimento sem linha (chat) vale sobre o trabalho, do mais antigo ao mais novo. A diferença criada no encerramento com \"Sim\" fica com a previsão do lançamento que já existia; sem ela, a do diálogo. Comanda incluída ou cancelada depois do encerramento muda só o que falta receber (decisão 6); valor corrigido refaz a conta na hora; turno encerrado por uma versão anterior conta a partir do próprio encerramento. A publicada não faz essa conta: a homologação confere cada passo, com o Desfazer e o refazer, contra a conta calculada da base.",
+      "herdada": "3.6.0"
+    },
+    {
+      "id": "59-valores-sem-dia-pelo-mes",
+      "tipo": "relatorio.valores_sem_dia_pelo_mes",
       "regra": "totais",
-      "decisao": "#29 e #59 (Meus trabalhos e ganhos)",
-      "o_que_muda": "No relatório por dia do trabalho com \"Incluir valores sem data exata\", o valor sem dia entra pelo mês dele, como na visão por recebimento."
+      "decisao": "#59 e #29, decisão do dono no comentário de 25/12/2026, 01h19 (entra na 3.6.0)",
+      "o_que_muda": "No filtro pela data do trabalho, com \"Incluir valores sem data exata\" marcado, um lançamento sem dia de trabalho registrado entra no mês do recebimento; se ainda não foi recebido, no mês da data prevista. Com a opção desmarcada, fica fora. Sem mês nenhum conhecido, só aparece em \"Todo o histórico\", com aviso (no_month). O relatório ganha active_count e a lista dos sem mês, e a lista por cliente (também pelo recebimento) segue a mesma regra. A homologação confere o relatório inteiro, chave a chave, contra a conta feita à mão por essa regra; qualquer outra diferença reprova.",
+      "herdada": "3.6.0"
+    },
+    {
+      "id": "29-tabela-entry-details",
+      "tipo": "esquema.tabela_nova",
+      "regra": "outros_dados",
+      "objeto": "entry_details",
+      "decisao": "#29, plano da migração aprovado pelo dono em 25/12/2026 (deploy/versao-3.7.0/PLANO-MIGRACAO.md, seção 2)",
+      "o_que_muda": "Tabela nova \"detalhes do lançamento\" (serviço ou projeto e duração dali para frente). Nasce VAZIA: nenhuma linha copiada dos dados existentes."
+    },
+    {
+      "id": "29-tabela-client-agreements",
+      "tipo": "esquema.tabela_nova",
+      "regra": "outros_dados",
+      "objeto": "client_agreements",
+      "decisao": "#29, plano da migração aprovado pelo dono em 25/12/2026 (seção 2)",
+      "o_que_muda": "Tabela nova \"acordo do cliente\" (prazo habitual e observações). Nasce VAZIA."
+    },
+    {
+      "id": "29-marca-schema-trabalhos",
+      "tipo": "esquema.marca",
+      "regra": "outros_dados",
+      "objeto": "schema_trabalhos=1",
+      "decisao": "#29, plano da migração aprovado pelo dono em 25/12/2026 (seção 2, item 4)",
+      "o_que_muda": "Uma linha de marca em meta, schema_trabalhos = 1, para a migração não rodar de novo."
+    },
+    {
+      "id": "29-backup-antes-trabalhos",
+      "tipo": "esquema.backup",
+      "regra": "outros_dados",
+      "objeto": "antes-trabalhos-",
+      "decisao": "#29, plano da migração aprovado pelo dono em 25/12/2026 (seção 2, item 1)",
+      "o_que_muda": "Backup automático do banco inteiro antes da migração, em data/backups/antes-trabalhos-<código>.sqlite3: um só, íntegro e com o banco de antes."
+    },
+    {
+      "id": "29-ganhos-por-trabalho",
+      "tipo": "relatorio.ganhos_por_trabalho",
+      "regra": "totais",
+      "decisao": "#29, decisão do responsável técnico em 26/12/2026 (PR #53, 9ee43ff)",
+      "o_que_muda": "A área nova \"Meus trabalhos e ganhos\" conta por TRABALHO (a base, os restantes e a diferença do turno ou das horas): o tempo conta uma vez por trabalho, o dinheiro soma todas as linhas ativas dele e a média por hora é dinheiro ÷ tempo. O verificador refaz a conta de cada consulta (período inteiro e mês a mês, por recebimento e por dia do trabalho, com e sem os valores sem dia), no total, por cliente e por serviço, e confere os totais com o relatório do período (#59)."
+    },
+    {
+      "id": "29-registros-sem-totais-por-empresa",
+      "tipo": "tela.registros_sem_totais_por_empresa",
+      "regra": "totais",
+      "decisao": "#29, decisão do dono (área \"Meus trabalhos e ganhos\", PR #53)",
+      "o_que_muda": "Registros fica só com a lista e o filtro de lançamentos; os totais por empresa e período passam para \"Meus trabalhos e ganhos\" (lista por cliente). O relatório do período (/api/report) continua igual e conferido contra a publicada."
+    },
+    {
+      "id": "29-acordo-so-sugere",
+      "tipo": "acordo.previsao_combinada",
+      "regra": "gravacao",
+      "decisao": "#29, decisão do dono (acordo por cliente vale só para o que for lançado depois)",
+      "o_que_muda": "O acordo do cliente (prazo habitual) só sugere a data prevista quando não há data combinada; gravar o acordo não mexe em nenhum lançamento, e o trabalho lançado com a data combinada fica com ela."
+    },
+    {
+      "id": "29-horas-medida-mais-recente",
+      "tipo": "relatorio.horas_medida_mais_recente",
+      "regra": "gravacao",
+      "decisao": "#29 e #58, decisão 13 do dono (horas com \"Sim\" são a medida mais recente do tempo do trabalho), PR #53 57c1e84",
+      "o_que_muda": "Horas informadas com \"Sim\" num trabalho que já existia, mesmo sem diferença a lançar (valem menos que o já lançado), passam a ser o tempo do trabalho no relatório; o valor não muda e nada novo é lançado. A sonda lança 10 h em valor num cliente por hora e depois 3 h e 2 h com \"Sim\": o tempo tem de ser 180 e depois 120 minutos."
+    },
+    {
+      "id": "29-horas-abaixo-da-base",
+      "tipo": "conta.horas_abaixo_da_base",
+      "regra": "gravacao",
+      "decisao": "#29 e #58, decisões 13 e 9 do dono (regra do coordenador de 26/12/2026), defeito presente na 3.6.0 corrigido no PR #53",
+      "o_que_muda": "Horas registradas com \"Sim\" entram na conta do trabalho também abaixo da base, igual com e sem turno: valor = max(max(W, base) + ajustes − cancelados, recebido), com a base de cada medida = o lançado no momento dela (com as diferenças), corrigido pela raiz; um \"Recebi\" nunca muda o valor. Base corrigida para baixo: max(horas, base). Base a receber cancelada: decisão 9, como no turno (max(horas, base) − base). Horas com \"Sim\" DEPOIS de um turno encerrado do mesmo trabalho não mudam nada (o turno é a medida do dia, como na 3.6.0). A 3.6.0 deixava as horas abaixo da base fora da conta. Sondas: base de 10 h ou 2 h em valor com uma ou duas medidas, raiz corrigida ou cancelada e \"Recebi\"; medidas antes de um turno de 1 h; e horas depois do turno encerrado."
+    },
+    {
+      "id": "63-restante-sem-encadear",
+      "tipo": "texto.restante_sem_encadear",
+      "regra": "gravacao",
+      "decisao": "#63, textos aprovados para a 3.7.0 (item 3)",
+      "o_que_muda": "O restante de um restante fica com o nome dele (\"Restante do turno de ...\"), sem \"Restante de Restante\". Só o nome muda; valores, datas e situações seguem as regras da 3.6.0."
     }
   ]
 }

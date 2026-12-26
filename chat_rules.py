@@ -1232,7 +1232,11 @@ def _cancel_proposal(row, state):
     reply = f"Encontrei: {row['source']} · {_brl(row['amount_cents'])} · {moment}. Para cancelar, confirme no cartão. O registro continua no histórico."
     # Recebido de um trabalho de turno encerrado: pelas decisões 10 e 11, o valor volta a receber (o dinheiro não entrou), não sai das metas.
     shift_job = row.get("job") and any(r.get("job") == row["job"] and (r.get("shift_detail") or {}).get("ended_at") for r in state.get("ledger") or [])
-    extras = (["Esse valor consta como recebido. Ao cancelar (o dinheiro não entrou), ele volta a receber deste trabalho, com a mesma previsão."] if shift_job else
+    # Decisão 12 (trabalho sem turno com parcial), pelo mesmo critério de Operations._restore_partial: o trabalho tem a marca do parcial
+    # ou das horas, ou outro lançamento ativo ligado (issue #63).
+    partial_job = row.get("job") and (row.get("partial_job") or any(r.get("job") == row["job"] and r["id"] != row["id"] and r.get("status") != "cancelled"
+                                                                    for r in state.get("ledger") or []))
+    extras = (["Esse valor consta como recebido. Ao cancelar (o dinheiro não entrou), ele volta a receber deste trabalho, com a mesma previsão."] if shift_job or partial_job else
               ["Esse valor consta como recebido; ao cancelar, ele sai das metas."]) if row.get("status") == "received" else []
     if cards:
         # O cartão antigo foi feito antes de o lançamento mudar: ele só pode ser descartado, então sai um novo.

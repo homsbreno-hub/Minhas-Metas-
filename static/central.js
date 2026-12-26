@@ -167,13 +167,34 @@ function openAgendaEditor(job,complete=false){
  pay.append(choices);pay.hidden=complete;fields.append(pay);
  const rate=centralField(fields,'Valor da hora (R$)','text','','central-rate');rate.inputMode='decimal';
  const date=centralField(fields,complete?'Previsão de recebimento':'Data do trabalho','date',complete?state.date:job.date,'central-date');date.required=true;
+ // Issue #29: ao registrar os ganhos, a previsão vem do acordo do local (dia do trabalho + prazo habitual) e a pessoa confere.
+ // Enquanto a pessoa não muda a data, trocar o local troca a sugestão. Sem prazo no acordo, continua o dia de hoje.
+ // Previsão já combinada para este trabalho (na agenda ou no lançamento agendado ligado) não é trocada sozinha: ela é a
+ // sugestão, e o acordo aparece só como referência (mesma regra da #45).
+ const agreement=node('p','muted-note pay-line job-agreement');agreement.id='central-agreement';agreement.hidden=true;agreement.setAttribute('aria-live','polite');
+ if(complete)date.closest('label').after(agreement);
+ date.addEventListener('input',()=>{date.dataset.userEdited='true';});
+ function suggestDue(){
+  if(!complete)return;
+  const p=state.workplaces.find(r=>r.id===select.value),days=Number.isInteger(p?.payment_days)?p.payment_days:null,notes=String(p?.agreement_notes||'').trim(),parts=[];
+  const agreed=job.due_on||state.ledger.find(r=>r.id===job.entry_id)?.due_on||null;
+  const suggested=!agreed&&days!==null?MetaPresentation.agreementDueDate(job.date,days):null;
+  if(date.dataset.userEdited!=='true')date.value=agreed||suggested||state.date;
+  if(agreed&&days!==null)parts.push(MetaPresentation.agreementLabel(days)+' (referência). Este trabalho já tem previsão combinada: '+dateLabel(agreed)+'; confira antes de registrar.');
+  else if(suggested)parts.push(MetaPresentation.agreementLabel(days)+'. Previsão sugerida: '+dateLabel(suggested)+'; confira antes de registrar.');
+  if(notes)parts.push('Observações: '+notes);
+  agreement.hidden=!parts.length;agreement.textContent=parts.length?'Acordo: '+parts.join(' '):'';
+ }
  const start=centralField(fields,'Chegada'+(complete?'':' (opcional)'),'time',job.start_time||'','central-start');
  const end=centralField(fields,'Saída','time','','central-end');end.closest('label').hidden=!complete;
  const payment=centralField(fields,'Previsão de recebimento (se houver valor combinado)','date',job.due_on||'','central-payment');payment.closest('label').hidden=complete;
  const amount=centralField(fields,'Valor combinado (R$)','text',job.agreed_cents?(job.agreed_cents/100).toFixed(2).replace('.',','):'','central-amount');amount.inputMode='decimal';
  const tickets=centralField(fields,'Total das comandas fechadas (R$)','text','','central-tickets');tickets.inputMode='decimal';
+ // Issue #29: ao registrar os ganhos, serviço ou projeto e duração (opcionais). Por hora, a duração é a chegada até a saída.
+ const service=centralField(fields,'Serviço ou projeto (opcional)','text','','central-service');service.maxLength=100;service.closest('label').hidden=!complete;
+ const duration=centralField(fields,'Duração do trabalho (opcional)','text','','central-duration');duration.inputMode='decimal';duration.placeholder='3:30 ou 3,5';
  // Mesma regra da forma do trabalho (MetaPresentation.jobPayMode): no cliente do trabalho, a forma com que ele foi lançado; em outro cliente, a dele.
- function preview(){const p=state.workplaces.find(r=>r.id===select.value),hourly=(select.value===job.workplace_id?MetaPresentation.jobPayMode(job,state):p?.mode)==='hourly'&&p?.mode==='hourly';start.closest('label').hidden=complete&&!hourly;end.closest('label').hidden=!complete||!hourly;amount.closest('label').hidden=complete&&hourly;tickets.closest('label').hidden=!complete||p?.id!=='rt166';start.required=complete&&hourly;end.required=complete&&hourly;amount.required=complete&&!hourly;
+ function preview(){const p=state.workplaces.find(r=>r.id===select.value),hourly=(select.value===job.workplace_id?MetaPresentation.jobPayMode(job,state):p?.mode)==='hourly'&&p?.mode==='hourly';start.closest('label').hidden=complete&&!hourly;end.closest('label').hidden=!complete||!hourly;amount.closest('label').hidden=complete&&hourly;tickets.closest('label').hidden=!complete||p?.id!=='rt166';duration.closest('label').hidden=!complete||hourly;start.required=complete&&hourly;end.required=complete&&hourly;amount.required=complete&&!hourly;
   if(complete){text('central-dialog-title',hourly?'Como foi o turno?':'Valor do trabalho');rate.closest('label').hidden=true;}
   if(!complete){
    // Por hora pede o valor da hora e não tem valor combinado (o valor sai do turno), a não ser que o trabalho já tenha um; valor fixo
@@ -201,7 +222,8 @@ function openAgendaEditor(job,complete=false){
  }
  select.addEventListener('input',resetMode);resetMode();
  for(const input of [select,start,end,amount,tickets,rate])input.addEventListener('input',preview);preview();
- centralDialogAction=()=>centralCommand({...(complete?{}:termsChange(state.workplaces.find(r=>r.id===select.value),termsChangeOf())),entity:'agenda',action:complete?'complete':'edit',id:job.id,revision:job.revision,workplace_id:select.value,date:date.value,payment_date:payment.value,start_time:start.value,end_time:end.value,amount:amount.value,closed_total:tickets.closest('label').hidden?'':tickets.value});text('central-submit',complete?'Registrar a receber':'Salvar detalhes');$('central-dialog').showModal();
+ select.addEventListener('change',suggestDue);suggestDue();
+ centralDialogAction=()=>centralCommand({...(complete?{}:termsChange(state.workplaces.find(r=>r.id===select.value),termsChangeOf())),entity:'agenda',action:complete?'complete':'edit',id:job.id,revision:job.revision,workplace_id:select.value,date:date.value,payment_date:payment.value,start_time:start.value,end_time:end.value,amount:amount.value,closed_total:tickets.closest('label').hidden?'':tickets.value,...(complete?{service:service.value,duration:duration.closest('label').hidden?'':duration.value}:{})});text('central-submit',complete?'Registrar a receber':'Salvar detalhes');$('central-dialog').showModal();
 }
 function renderCentral(){
  const list=$('due-list');list.replaceChildren();

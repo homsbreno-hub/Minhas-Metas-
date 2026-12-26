@@ -28,6 +28,10 @@ A primeira abertura da versão com cadastro de clientes muda o esquema (coluna `
 
 O que se perde: o detalhe de horas e valor da hora de cada lançamento novo (`entry_terms`). O valor de cada lançamento continua em `ledger` e o tipo de renda em `meta`. Clientes de projeto continuam cadastrados e, no código anterior, aparecem como locais de freelance; o script lista quais são.
 
+## Versão com Meus trabalhos e ganhos (issue #29)
+
+A primeira abertura cria as tabelas `entry_details` e `client_agreements`, com backup `data/backups/antes-trabalhos-<id>.sqlite3` antes; nenhuma tabela existente muda. Para voltar à versão anterior basta reinstalar o código anterior e fazer Reload: ele não lê essas tabelas, e não há script de reversão de esquema. Isso é testado com o código publicado da 3.5.0 (`tests/test_trabalhos_350.py`): ele abre a base migrada, mostra os mesmos totais, lança e desfaz. Por isso `client_agreements` não tem chave estrangeira para `workplaces`: com ela, a 3.5.0 não conseguiria desfazer o lançamento que criou um cliente que ganhou acordo. Serviço, duração e acordos gravados continuam nelas e reaparecem se esta versão voltar. O script da issue #34 (`scripts/reverter_clientes.py`) continua funcionando com essas tabelas presentes.
+
 ## Migração para outra hospedagem
 
 1. Escolher um provedor compatível com WSGI, HTTPS e disco persistente; SQLite exige uma topologia que respeite seu bloqueio de arquivos.

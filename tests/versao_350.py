@@ -85,3 +85,8 @@ def make_base(code, data, config):
 
 
 open_with = versao_340.open_with  # abre a base com o código de uma pasta e devolve totais e lançamentos
+
+
+def names():
+    """Arquivos do commit da 3.5.0 (caminhos do repositório)."""
+    return git('ls-tree', '-r', '--name-only', COMMIT_350).decode().splitlines()

@@ -45,14 +45,16 @@ def backup_matches(source, dest):
     return all(source.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone() == dest.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone() for name in tables)
 
 
-def backup_database(db_path, folder):
+def backup_database(db_path, folder, prefix=BACKUP_PREFIX, subject='o cadastro de clientes', error=None):
     """Cópia completa pela API de backup do SQLite, conferida antes de qualquer mudança.
 
     A cópia precisa passar no ``integrity_check`` e ter, tabela por tabela, a mesma quantidade de linhas da base.
     Quem chama mantém a transação de escrita aberta: nada muda entre a cópia e a migração.
+    ``prefix``, ``subject`` e ``error`` deixam outra migração (issue #29) usar a mesma cópia com o próprio nome e aviso.
     """
+    failure = error or ClientMigrationError
     backups = folder / 'backups'
-    path = backups / (BACKUP_PREFIX + uuid.uuid4().hex + '.sqlite3')
+    path = backups / (prefix + uuid.uuid4().hex + '.sqlite3')
     handles = []
     try:
         backups.mkdir(mode=0o700, exist_ok=True)
@@ -62,10 +64,10 @@ def backup_database(db_path, folder):
         handles.append(dest)
         source.backup(dest)
         if not backup_matches(source, dest):
-            raise ClientMigrationError('O backup feito antes de atualizar o cadastro de clientes não conferiu. Nenhum dado foi alterado.')
+            raise failure(f'O backup feito antes de atualizar {subject} não conferiu. Nenhum dado foi alterado.')
         path.chmod(0o600)
         return path
-    except (sqlite3.Error, OSError, ClientMigrationError) as error:
+    except (sqlite3.Error, OSError, ClientMigrationError) as problem:
         for handle in handles:
             handle.close()
         handles = []
@@ -73,9 +75,9 @@ def backup_database(db_path, folder):
             path.unlink()  # uma cópia incompleta não pode passar por backup válido
         except OSError:
             pass
-        if isinstance(error, ClientMigrationError):
+        if isinstance(problem, ClientMigrationError):
             raise
-        raise ClientMigrationError('Não foi possível fazer o backup antes de atualizar o cadastro de clientes. Nenhum dado foi alterado.') from None
+        raise failure(f'Não foi possível fazer o backup antes de atualizar {subject}. Nenhum dado foi alterado.') from None
     finally:
         for handle in handles:
             handle.close()
@@ -129,7 +131,7 @@ def pay_label(place):
     from domain import brl
     if place['mode'] == 'hourly':
         return f"Por hora: {brl(place['amount_cents'])}/h"
-    unit = 'entrega' if place_category(place) == 'project' else 'turno'
+    unit = 'entrega' if place_category(place) == 'project' else 'trabalho'  # valor fixo não tem turno (#45)
     return f"Valor fixo por {unit}: " + (brl(place['amount_cents']) if place['amount_cents'] > 0 else 'varia a cada trabalho')
 
 
