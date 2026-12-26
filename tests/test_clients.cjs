@@ -286,9 +286,9 @@ test('issue #58: se os lancamentos mudam a cada resposta, o pedido para, nada e 
  ui.run(`var round=0,discarded=[];apiOnce=async(path,data)=>{if(path==='/api/discard'){discarded.push(data.id);return {ok:true};}if(path==='/api/propose')return {id:'cartao'};
   round++;const e=Error('Os lançamentos desse dia mudaram depois da pergunta.');e.status=400;e.question={entry_id:'e1',token:'t'+round,candidates:[{entry_id:'e1'}]};throw e;};
   askSameJob=async()=>'e1';`);
- await assert.rejects(ui.run("api('/api/apply',{id:'cartao'})"),error=>error.discard===true&&error.status===409&&/mudaram várias vezes/.test(error.message));
+ await assert.rejects(ui.run("api('/api/apply',{id:'cartao'})"),error=>error.discard===true&&error.status===409&&/mudaram enquanto você respondia/.test(error.message));
  assert.equal(ui.run('round'),4,'a pergunta inicial e três respostas');
- await assert.rejects(ui.run("directAction({kind:'payment',source:'Buffet Teste',amounts:['200'],date:'2026-12-10',work_date:'2026-12-10'})"),/mudaram várias vezes/);
+ await assert.rejects(ui.run("directAction({kind:'payment',source:'Buffet Teste',amounts:['200'],date:'2026-12-10',work_date:'2026-12-10'})"),/mudaram enquanto você respondia/);
  assert.deepEqual(JSON.parse(JSON.stringify(ui.run('discarded'))),['cartao'],'a proposta criada é descartada');
 });
 test('issue #58: a pergunta mostra todos os lancamentos do dia, cada um com o que "Sim" faz, e "Nao" e "Voltar"',async()=>{

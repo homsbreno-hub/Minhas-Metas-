@@ -22,7 +22,7 @@ async function api(path,data){
    catch(next){if(!next.question)throw next;asked=next;}
   }
   // Os lançamentos do dia mudaram a cada resposta (outro aparelho): nada foi gravado e o pedido não fica pendurado.
-  const changed=Error('Os lançamentos desse dia mudaram várias vezes enquanto você respondia. Nada foi gravado; confira os registros e tente de novo.');
+  const changed=Error('Os lançamentos desse dia mudaram enquanto você respondia. Nada foi gravado; confira os registros e tente de novo.');
   changed.status=409;changed.discard=true;throw changed;
  }
 }
@@ -58,9 +58,9 @@ function askSameJob(question,detail){
 async function apiOnce(path,data){
  const sending=data!==undefined;
  const opts=sending?{method:'POST',headers:{'Content-Type':'application/json','X-Meta-Request':'1'},body:JSON.stringify(data)}:{};
- const uncertain='Não foi possível confirmar o envio. Atualize o painel e confira o registro antes de tentar novamente.';
+ const uncertain='Não deu para confirmar o envio. Atualize o painel e confira o registro antes de repetir.';
  let r;
- try{r=await fetch(path,opts);}catch{throw Error(sending?uncertain:'Não foi possível conectar ao servidor. Confira sua conexão e tente carregar o painel novamente.');}
+ try{r=await fetch(path,opts);}catch{throw Error(sending?uncertain:'Sem conexão com o servidor. Confira a internet e recarregue o painel.');}
  let result;
  try{result=await r.json();}catch{throw Error(sending?uncertain:'O servidor retornou uma resposta inesperada. Tente carregar o painel novamente.');}
  if(r.status===401){window.location.replace('/entrar');throw Error('Sua sessão terminou. Entre novamente com sua senha.');}

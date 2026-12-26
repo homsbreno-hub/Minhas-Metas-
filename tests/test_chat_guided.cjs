@@ -208,7 +208,7 @@ test('fora do chat (Esperando voce) o cartao do passo a passo mostra empresa, va
  sandbox.state.received_cents=0;sandbox.state.pending_cents=0;sandbox.state.monthly_gap_cents=null;sandbox.renderStructuredMessages();
  assert.equal(flat(sandbox.messages).some(n=>n.className==='guided-summary'),false);
  const settle=sandbox.renderStructuredProposal({id:'g2',kind:'receive',status:'pending',guided:true,entry_id:'e1',date:'2026-12-23',notes:'pix do gerente',revision:0});
- assert(texts(settle).includes('Recebimento de R$ 250,00 de Bar Exemplo em 23/12, quitando o valor que já estava a receber. Observação: “pix do gerente”.'));
+ assert(texts(settle).includes('Recebimento de R$ 250,00 de Bar Exemplo em 23/12, quitando o que já estava a receber. Observação: “pix do gerente”.'));
  const hostile=sandbox.renderStructuredProposal(guidedCard({source:'<img src=x onerror=alert(1)>'}));
  assert.equal(flat(hostile).some(n=>n.tag==='img'),false,'o resumo entra por textContent');
 });
@@ -225,7 +225,7 @@ test('resumo do cartao acompanha a proposta: datas com ano, local novo so quando
  assert.equal(p.guidedSummary({...pending,new_workplace:{mode:'fixed',amount:'200.00'}},state).endsWith(' · local novo: valor fixo de R$ 200,00.'),true);
  assert.equal(p.guidedSummary({kind:'scheduled',guided:true,source:'Empresa Beta',amounts:['2800.00'],income_category:'salary',date:'2027-01-05',label:'Salário programado'},state),'Salário programado · Empresa Beta · R$ 2.800,00 · pagamento previsto para 05/01/2027.');
  assert.equal(p.guidedSummary({kind:'payment',guided:true},null),'Freelance recebido · empresa a conferir · valor a conferir · em sem data.');
- assert.equal(p.guidedSummary({kind:'receive',guided:true,entry_id:'sumiu',date:'2026-12-23'},state),'Recebimento em 23/12, quitando o valor que já estava a receber.');
+ assert.equal(p.guidedSummary({kind:'receive',guided:true,entry_id:'sumiu',date:'2026-12-23'},state),'Recebimento em 23/12, quitando o que já estava a receber.');
  // Local cadastrado escrito sem acento ou com espaços a mais é o mesmo local: o resumo não promete cadastrar de novo (mesma chave do servidor).
  const accented={...state,workplaces:[...(state.workplaces||[]),{id:'w-cafe',name:'Café Central'}]};
  for(const written of ['Cafe Central','café  central',' CAFÉ CENTRAL '])

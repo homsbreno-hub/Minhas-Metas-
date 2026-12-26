@@ -93,7 +93,7 @@
     const brl=cents=>{const digits=String(Math.round(cents)).padStart(3,'0');return 'R$ '+digits.slice(0,-2).replace(/\B(?=(\d{3})+(?!\d))/g,'.')+','+digits.slice(-2);};
     const row=p.entry_id?ledger.find(r=>r.id===p.entry_id):null,typed=p.amounts&&p.amounts.length?moneyCents(p.amounts[0]):null,cents=typed||(row?row.amount_cents:null);
     const note=String(p.notes||'').trim().replace(/\s+/g,' ');
-    if(p.kind==='receive')return 'Recebimento'+(cents?' de '+brl(cents):'')+(row&&row.source?' de '+row.source:'')+' em '+day(p.date)+', quitando o valor que já estava a receber.'+(note?' Observação: “'+note+'”.':'');
+    if(p.kind==='receive')return 'Recebimento'+(cents?' de '+brl(cents):'')+(row&&row.source?' de '+row.source:'')+' em '+day(p.date)+', quitando o que já estava a receber.'+(note?' Observação: “'+note+'”.':'');
     const category=incomeCategory(p),situation=p.kind==='payment'?'recebido':p.kind==='pending'?'a receber':category==='freelance'?'agendado':'programado';
     const automatic=categoryLabel(p)+' '+situation,source=String(p.source||'').trim(),parts=[automatic,source||'empresa a conferir',cents?brl(cents):'valor a conferir'];
     const minutes=p.hours?hoursMinutes(p.hours):null;if(minutes)parts[2]+=' ('+hoursLabel(minutes)+')';  // horas de cliente por hora (issue #34)
