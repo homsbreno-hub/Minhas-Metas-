@@ -2477,7 +2477,12 @@ def effect(answer):
         extra['perguntou'] = bool(answer.get('perguntas'))
     if not answer['aceito']:
         return {'status': answer['status'], **extra}
-    norm = lambda row: {f: (row[f][0] if f == 'forma' and row[f] else row[f]) for f in ('valor', 'prevista', 'tipo', 'forma', 'situacao', 'recebido_em', 'trabalho', 'turno')}
+    # Turnos criados dentro da sonda (o turno de 1 h da sonda das horas): sem o id, que muda em cada cópia.
+    shifts_before, shifts_after = answer['antes'].get('turnos', {}), answer['depois'].get('turnos', {})
+    made_shifts = sorted(set(shifts_after) - set(shifts_before), key=lambda i: json.dumps(shifts_after[i], sort_keys=True, default=str))
+    shift_alias = {ident: f'turno_novo{k}' for k, ident in enumerate(made_shifts)}
+    norm = lambda row: {f: (row[f][0] if f == 'forma' and row[f] else shift_alias.get(row[f], row[f]) if f == 'turno' else row[f])
+                        for f in ('valor', 'prevista', 'tipo', 'forma', 'situacao', 'recebido_em', 'trabalho', 'turno')}
     before, after = answer['antes']['lancamentos'], answer['depois']['lancamentos']
     new = sorted((json.dumps(norm(after[i]), sort_keys=True, default=str), i) for i in set(after) - set(before))
     alias = {ident: f'novo{k}' for k, (_, ident) in enumerate(new)}
@@ -2491,8 +2496,7 @@ def effect(answer):
             alias[ident] = f'criado{k}'
     agenda_before, agenda_after = answer['antes']['agenda'], answer['depois']['agenda']
     agenda = {i: [agenda_before.get(i), [v[0], alias.get(v[1], v[1])]] for i, v in agenda_after.items() if agenda_before.get(i) != v}
-    shifts_before, shifts_after = answer['antes'].get('turnos', {}), answer['depois'].get('turnos', {})
-    shifts = {i: [shifts_before.get(i), v] for i, v in shifts_after.items() if shifts_before.get(i) != v}
+    shifts = {shift_alias.get(i, i): [shifts_before.get(i), v] for i, v in shifts_after.items() if shifts_before.get(i) != v}
     return {'status': 200, 'novos': [json.loads(text) for text, _ in new], 'alterados': changed, 'sumiram': sorted(set(before) - set(after)),
             'agenda': agenda, 'turnos': shifts, 'detalhe': answer.get('detalhe'), **extra}
 
