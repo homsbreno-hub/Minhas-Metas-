@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import copy
 import hashlib
 import json
 import mimetypes
@@ -13,6 +14,7 @@ import threading
 import urllib.error
 import urllib.request
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -213,6 +215,51 @@ def consult_ai(ai, text, state, photo_ids, paths, store, agent, key, model):
     return reply, proposal, "openai"
 
 
+class _NestedTransaction:
+    """Conexão já dentro de uma transação: o ``BEGIN IMMEDIATE`` de cada método do Store vira parte dela."""
+
+    def __init__(self, db):
+        self._db = db
+
+    def execute(self, sql, *args):
+        if sql.strip().upper().startswith("BEGIN"):
+            return None
+        return self._db.execute(sql, *args)
+
+    def commit(self):
+        """Quem confirma é a transação de fora, no fim: um ``commit`` no meio quebraria o tudo ou nada."""
+
+    def __getattr__(self, name):
+        return getattr(self._db, name)
+
+
+class _AlreadyAnswered(Exception):
+    """A mesma mensagem já foi gravada por outra requisição: a resposta desta é desfeita inteira."""
+
+
+@contextmanager
+def single_transaction(store):
+    """Cópia do Store em que todos os métodos gravam numa única transação do SQLite: tudo ou nada.
+
+    Cada método do Store abre a própria conexão e confirma ao sair. A resposta do chat grava o cartão, a mensagem da
+    pessoa, a resposta, os botões e o rascunho; se algo falhasse no meio, o cartão ficava fora da conversa e a repetição
+    dizia que ele "já está na conversa" (#59). Aqui a cópia usa a mesma conexão, que só confirma no fim; qualquer erro
+    desfaz tudo, e a repetição da mensagem começa do zero. A cópia vale só para esta resposta: as demais requisições
+    continuam com o Store de sempre.
+    """
+    with store.connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        shared = _NestedTransaction(db)
+
+        @contextmanager
+        def same_connection():
+            yield shared
+
+        twin = copy.copy(store)
+        twin.connection = same_connection
+        yield twin
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "Leao30k"
     def log_message(self, *args):
@@ -285,7 +332,8 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(a, dict): raise ValueError("Envio inválido.")
             self.route_post(urlsplit(self.path).path, a)
         except (ValueError, KeyError, TypeError) as error:
-            self.respond({"error": str(error)[:300]}, 400)
+            # Pergunta "É o mesmo trabalho?" (issue #58): a tela mostra e reenvia com same_job.
+            self.respond({"error": str(error)[:300], **({"question": error.question} if getattr(error, "question", None) else {})}, 400)
         except sqlite3.IntegrityError:
             self.respond({"error": "Esse lançamento já existe ou conflita com um registro. Confira antes de repetir."}, 409)
         except Exception:
@@ -295,31 +343,40 @@ class Handler(BaseHTTPRequestHandler):
         """Responde uma mensagem do chat já reservada: resposta, cartão, botões e rascunho."""
         before = store.snapshot()
         draft = store.chat_draft()
-        # Rascunho parado há mais de 30 minutos: a mensagem é lida do zero e o chat avisa, uma vez, que o registro antigo ficou de lado.
-        expired = draft is None and store.drop_stale_chat_draft()
         answer = ask_model(text, before, photos, store, self.server.agent, draft)
         reply, proposal, mode, new_draft = answer
-        if expired:
-            lines = reply.split("\n")
-            while len(lines) > 1 and len(STALE_DRAFT_NOTE) + 1 + len("\n".join(lines)) > chat_rules.REPLY_LIMIT:
-                lines.pop()  # a resposta perde as últimas linhas inteiras para o aviso caber
-            if len(STALE_DRAFT_NOTE) + 1 + len("\n".join(lines)) <= chat_rules.REPLY_LIMIT:
-                reply = STALE_DRAFT_NOTE + "\n" + "\n".join(lines)
         options = store._clean_options(getattr(answer, "options", None))
-        # A proposta vem antes das mensagens: se for recusada, nada é gravado e o rascunho antigo continua.
-        proposal_id = store.proposal(proposal) if proposal else None
-        asked = store.message("user", text or "Fotos das comandas", photos, request_key=request_key)
-        discard = getattr(answer, "discard", None)
-        if discard and not store.discard(discard, announce=False):
-            # "cancelar" escrito com o cartão do passo a passo aberto descarta esse cartão; se ele já não esperava nada, o chat diz.
-            reply = "Esse registro já tinha sido confirmado ou descartado. Nada mudou."
-        answered = store.message("assistant", reply, proposal_id=proposal_id)
-        # Os botões de resposta valem para esta resposta; sem botões, os da resposta anterior deixam de existir.
-        store.set_chat_options(answered, options)
-        if getattr(answer, "intent", None) == "day_browse":
-            store.mark_opening_messages([asked, answered])  # "só vim conferir" faz parte da abertura do dia: some com ela
-        if new_draft != draft:
-            store.set_chat_draft(new_draft)
+        # Cartão, mensagens, botões e rascunho numa única transação: uma falha no meio não deixa o cartão fora da conversa.
+        try:
+            with single_transaction(store) as saving:
+                # Rascunho parado há mais de 30 minutos (chat_draft já o ignorou: a mensagem foi lida do zero): ele sai junto com a
+                # resposta, que avisa, uma vez, que o registro antigo ficou de lado. Se a resposta falhar, a repetição avisa de novo.
+                if draft is None and saving.drop_stale_chat_draft():
+                    lines = reply.split("\n")
+                    while len(lines) > 1 and len(STALE_DRAFT_NOTE) + 1 + len("\n".join(lines)) > chat_rules.REPLY_LIMIT:
+                        lines.pop()  # a resposta perde as últimas linhas inteiras para o aviso caber
+                    if len(STALE_DRAFT_NOTE) + 1 + len("\n".join(lines)) <= chat_rules.REPLY_LIMIT:
+                        reply = STALE_DRAFT_NOTE + "\n" + "\n".join(lines)
+                # A proposta vem antes das mensagens: se for recusada, nada é gravado e o rascunho antigo continua.
+                proposal_id = saving.proposal(proposal) if proposal else None
+                asked = saving.message("user", text or "Fotos das comandas", photos, request_key=request_key)
+                if asked is None:
+                    # A reserva venceu (CHAT_RESERVATION) e outro processo já respondeu esta mensagem: um segundo cartão
+                    # duplicaria o lançamento. A transação é desfeita e a resposta é a de repetição.
+                    raise _AlreadyAnswered()
+                discard = getattr(answer, "discard", None)
+                if discard and not saving.discard(discard, announce=False):
+                    # "cancelar" escrito com o cartão do passo a passo aberto descarta esse cartão; se ele já não esperava nada, o chat diz.
+                    reply = "Esse registro já tinha sido confirmado ou descartado. Nada mudou."
+                answered = saving.message("assistant", reply, proposal_id=proposal_id)
+                # Os botões de resposta valem para esta resposta; sem botões, os da resposta anterior deixam de existir.
+                saving.set_chat_options(answered, options)
+                if getattr(answer, "intent", None) == "day_browse":
+                    saving.mark_opening_messages([asked, answered])  # "só vim conferir" faz parte da abertura do dia: some com ela
+                if new_draft != draft:
+                    saving.set_chat_draft(new_draft)
+        except _AlreadyAnswered:
+            return self.respond({"ok": True, "repeated": True})
         body = {"ok": True, "mode": mode}
         if options:
             body["options"] = options
@@ -373,7 +430,7 @@ class Handler(BaseHTTPRequestHandler):
             with store.connection() as db:
                 version=db.execute('SELECT revision FROM proposal_versions WHERE proposal_id=?',(a['id'],)).fetchone()
             if version and version['revision'] and 'revision' not in a: raise ValueError('Esta proposta foi revisada. Atualize e confira antes de confirmar.')
-            message = store.apply(a["id"], a.get("amounts"),a.get('revision'))
+            message = store.apply(a["id"], a.get("amounts"),a.get('revision'),same_job=a.get('same_job'),same_job_entry=a.get('same_job_entry'),same_job_token=a.get('same_job_token'))
             with store.connection() as db:
                 event = db.execute("SELECT id,undo_until FROM action_events WHERE request_key=?", (a["id"],)).fetchone()
             return self.respond({"message":message, "state":store.snapshot(), **({"event_id":event["id"],"undo_until":event["undo_until"]} if event else {})})

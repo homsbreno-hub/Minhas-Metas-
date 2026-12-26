@@ -30,6 +30,7 @@ import server
 import xlsx
 from domain import Store
 from public_server import ReadOnlyStore
+from same_job_answer import answer
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((ROOT / 'config.example.json').read_text())
@@ -376,16 +377,18 @@ class DetailsUndoTest(Base):
 
 
 class RealShiftTimeTest(Base):
-    """Revisão do PR #53: a duração estimada no lançamento não pode prevalecer sobre o tempo real do contador."""
+    """Revisão do PR #53: a duração estimada no lançamento não pode prevalecer sobre o tempo real do contador. Com a 3.6.0, o turno é
+    só de trabalho por hora (#45) e o encerramento pergunta "É o mesmo trabalho?" (#58): com "Sim", o lançado maior que o turno fica
+    com o próprio valor (decisões 3 e 5) e o tempo real do turno vira a duração dele."""
 
     def close_on(self, place, start, end):
         self.store.apply(self.store.proposal({'kind': 'start', 'workplace_id': place, 'date': '2026-12-18', 'start_time': start}))
         pid = self.store.proposal({'kind': 'close', 'date': '2026-12-18', 'end_time': end})
-        self.store.apply(pid)
+        answer(self.store, pid, same_job=True)
         return pid
 
     def entry(self, label=None):
-        rows = self.store.snapshot(DAY)['ledger']
+        rows = [r for r in self.store.snapshot(DAY)['ledger'] if r['status'] != 'cancelled']
         return rows[0] if label is None else next(r for r in rows if r['label'] == label)
 
     def receive(self, row):
@@ -393,15 +396,17 @@ class RealShiftTimeTest(Base):
                             'revision': row['revision'], 'date': '2026-12-19'})
 
     def test_freelance_shift_reusing_a_scheduled_entry_uses_the_real_time(self):
-        buffet = self.client('Buffet Exemplo', 'freelance', 'fixed', '300')
-        self.launch(kind='scheduled', income_category='freelance', workplace_id=buffet, source='Buffet Exemplo', label='Evento',
+        # Bar Exemplo (R$ 30/h): R$ 300 agendados com 8h estimadas; turno das 19h às 23h (4h × 30 = 120), "Sim": o lançado maior fica
+        # com os 300 e passa a a receber; a duração vira as 4h reais.
+        bar = self.client('Bar Exemplo', 'freelance', 'hourly', '30')
+        self.launch(kind='scheduled', income_category='freelance', workplace_id=bar, source='Bar Exemplo', label='Evento',
                     amounts=['300'], date='2026-12-28', work_date='2026-12-18', duration='8')
-        pid = self.close_on(buffet, '19:00', '23:00')
+        pid = self.close_on(bar, '19:00', '23:00')
         row = self.entry()
-        self.assertEqual((row['amount_cents'], row['duration_minutes']), (30000, 240), 'o turno real teve 4h, não as 8h estimadas')
+        self.assertEqual((row['status'], row['amount_cents'], row['duration_minutes']), ('pending', 30000, 240), 'o turno real teve 4h, não as 8h estimadas')
         # Desfazer o fechamento volta à duração estimada; o fechamento de novo volta ao tempo real.
         with self.store.connection() as db:
-            event = db.execute('SELECT id FROM action_events WHERE request_key=?', ('close:' + pid,)).fetchone()['id']
+            event = db.execute("SELECT id FROM action_events WHERE entity='shift' AND request_key=?", (pid,)).fetchone()['id']
         self.store.command({'action': 'undo', 'event_id': event, 'request_key': 'desfaz-fechamento'})
         self.assertEqual((self.entry()['status'], self.entry()['duration_minutes']), ('scheduled', 480))
         with self.store.connection() as db:
@@ -412,27 +417,26 @@ class RealShiftTimeTest(Base):
         self.assertEqual((t['minutes'], t['received_minutes'], t['hourly_cents']), (240, 240, 7500))
 
     def test_hourly_project_counter_reusing_a_scheduled_entry_uses_the_real_time(self):
+        # Projeto por hora (R$ 100/h): R$ 800 agendados com 8h estimadas; contador das 9h às 11h (2h = 200), "Sim": o lançado maior fica
+        # com os 800 (decisão 5) e a duração vira as 2h reais.
         project = self.client('Cliente Exemplo', 'project', 'hourly', '100')
         self.launch(kind='scheduled', income_category='project', workplace_id=project, source='Cliente Exemplo', label='Sprint',
                     amounts=['800'], date='2026-12-28', work_date='2026-12-18', duration='8')
         self.close_on(project, '09:00', '11:00')
         row = self.entry()
-        self.assertEqual((row['amount_cents'], row['duration_minutes']), (20000, 120))
+        self.assertEqual((row['amount_cents'], row['duration_minutes']), (80000, 120))
         self.receive(row)
         t = self.report()['totals']
-        # À mão: 2h × R$ 100,00 = R$ 200,00 recebidos em 2 horas = R$ 100,00 por hora.
-        self.assertEqual((t['minutes'], t['hourly_cents']), (120, 10000))
+        # À mão: R$ 800,00 recebidos em 2 horas = R$ 400,00 por hora.
+        self.assertEqual((t['minutes'], t['hourly_cents']), (120, 40000))
 
     def test_prepaid_work_closed_by_the_counter_uses_the_real_time(self):
-        buffet = self.client('Buffet Exemplo', 'freelance', 'fixed', '300')
-        self.store.command({'entity': 'agenda', 'action': 'create', 'request_key': 'ag-pago', 'state': 'confirmed', 'workplace_id': buffet,
-                            'date': '2026-12-18', 'amount': '300', 'payment_date': '2026-12-17'})
-        job = next(j for j in self.store.snapshot(DAY)['schedule'] if j['workplace_id'] == buffet)
-        with self.store.connection() as db:
-            earnings.record_details(db, job['entry_id'], None, 600, 'estimativa')
-        row = self.entry()
-        self.store.command({'entity': 'ledger', 'action': 'receive', 'request_key': 'pago-antes', 'id': row['id'], 'revision': row['revision'], 'date': '2026-12-17'})
-        self.close_on(buffet, '18:00', '23:00')
+        # Bar Exemplo (R$ 30/h): R$ 300 pagos antes do trabalho, com 10h estimadas; turno das 18h às 23h (5h = 150), "Sim": um
+        # lançamento só, os 300 recebidos (lançado maior), com as 5h reais.
+        bar = self.client('Bar Exemplo', 'freelance', 'hourly', '30')
+        self.launch(kind='payment', income_category='freelance', workplace_id=bar, source='Bar Exemplo', label='Pago antes',
+                    amounts=['300'], date='2026-12-17', work_date='2026-12-18', duration='10')
+        self.close_on(bar, '18:00', '23:00')
         rows = [r for r in self.store.snapshot(DAY)['ledger'] if r['status'] != 'cancelled']
         self.assertEqual([(r['status'], r['amount_cents'], r['duration_minutes']) for r in rows], [('received', 30000, 300)],
                          'pago antes: um lançamento só, com as 5h reais')

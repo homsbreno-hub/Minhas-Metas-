@@ -18,6 +18,7 @@ from xml.etree import ElementTree
 
 from calculations import income_category
 from domain import Store
+from same_job_answer import answer
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((ROOT / 'config.example.json').read_text())
@@ -88,8 +89,10 @@ class ExportConsistencyTest(unittest.TestCase):
         self.cancel(e, 'cancela-e')
 
     def apply(self, payload):
+        # Com lançamento do mesmo cliente e dia, a 3.6.0 pergunta "É o mesmo trabalho?" (#58): aqui cada lançamento é outro
+        # trabalho ("Não"), como a base fictícia foi montada (o duplicado E é cancelado depois).
         key = self.store.proposal(payload)
-        self.store.apply(key)
+        answer(self.store, key, same_job=False)
         with self.store.connection() as db:
             return db.execute('SELECT entity_id FROM action_events WHERE request_key=?', (key,)).fetchone()['entity_id']
 

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from same_job_answer import answer
 from pathlib import Path
 
 import clients
@@ -347,7 +348,7 @@ class RevertClientsSchemaTest(unittest.TestCase):
         with self.assertRaisesRegex(self.revert.RevertError, 'contador aberto do projeto Cliente Alfa'):
             self.revert.revert(self.folder, confirm=True)
         self.assertEqual(dump(self.db_path), before)
-        store.apply(store.proposal({'kind': 'close', 'date': DAY, 'end_time': '12:00'}))
+        answer(store, store.proposal({'kind': 'close', 'date': DAY, 'end_time': '12:00'}), same_job=False)  # outro trabalho do dia (issue #58)
         before = dump(self.db_path)
         from unittest.mock import patch
         with patch.object(self.revert, 'backup', side_effect=self.revert.RevertError('Não foi possível fazer o backup antes de reverter. Nada foi alterado.')):

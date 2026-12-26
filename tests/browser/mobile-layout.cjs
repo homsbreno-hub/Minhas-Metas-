@@ -12,7 +12,10 @@ const output=process.env.MOBILE_QA_OUTPUT||'/tmp/minhas-metas-mobile-qa';
 fs.mkdirSync(output,{recursive:true});
 const state=buildState();
 const openBrowsers=[];
-const baselineRef=process.env.MOBILE_BASE_REF;
+/* Baseline mode (captures from a git ref, no checks): MOBILE_LAYOUT_BASELINE_REF. It used to be MOBILE_BASE_REF, the same
+ * name desktop-identical.cjs uses for its base, so exporting it for that test silently turned this one into 0 checks. */
+const baselineRef=process.env.MOBILE_LAYOUT_BASELINE_REF;
+if(process.env.MOBILE_BASE_REF&&!baselineRef)console.log('MOBILE_BASE_REF is for desktop-identical.cjs and is ignored here; use MOBILE_LAYOUT_BASELINE_REF for baseline captures.');
 /* The comfort audit always fails on HTML text under 12 px. MOBILE_STRICT=1 also fails on what later steps
  * of issue #25 still have to fix (chart text inside the SVG, touch targets under 44 px in the content);
  * without it those are only recorded in results.json. */
@@ -1157,9 +1160,10 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
   assert.deepEqual(await visibleWidths(page),[],`${label}: assistant fits`);
   await page.locator('#close-assistant').click();
   if(!mobile){
-   // The computer header keeps "Sair" and the layout toggle where they were; of the phone home only the two blocks the computer reuses exist.
+   // The computer header keeps "Sair"; the layout toggle lives at its end, not floating (#59: floating, it covered amounts); of the phone
+   // home only the two blocks the computer reuses exist.
    const place=await page.evaluate(()=>{const exit=[...document.querySelectorAll('.top-actions>button:not([id])')].find(button=>button.textContent.trim()==='Sair'),toggle=document.querySelector('#display-mode-toggle');return {exit:!!exit&&__qa.visible(exit),toggle:toggle.parentElement.className+'|'+getComputedStyle(toggle).position,chat:document.querySelector('#open-assistant').textContent+'|'+(document.querySelector('#open-assistant').getAttribute('aria-label')||''),extra:[...document.querySelectorAll('[id^="mobile-"],[class*="mobile-home-fold"],[class*="mobile-month"],.mobile-goal-details')].map(e=>e.id||e.className).join(' ')};});
-   check(place.exit&&place.toggle==='topbar|fixed'&&place.chat==='IA sob consulta|'&&place.extra==='mobile-due mobile-due-title mobile-upcoming mobile-upcoming-title',`${label}: the computer header must be untouched and only the computer home blocks must exist (${JSON.stringify(place)})`);
+   check(place.exit&&place.toggle==='topbar|static'&&place.chat==='IA sob consulta|'&&place.extra==='mobile-due mobile-due-title mobile-upcoming mobile-upcoming-title',`${label}: the computer header must be untouched and only the computer home blocks must exist (${JSON.stringify(place)})`);
    // Issue #30: "Sair" asks first on the computer too.
    await askChecks(page,check,`${label} "Sair"`,page.locator('.top-actions>button:not([id])',{hasText:'Sair'}),()=>held.exit,EXIT_COPY);
    check(await page.locator('html').getAttribute('data-display-mode')==='desktop',`${label}: the confirmation of "Sair" must leave the computer layout as it was`);
@@ -1204,6 +1208,7 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
     assert.equal(await page.locator('#assistant-panel').isVisible(),false,`${engine} ${width}: chat stays closed on the first access of the day`);
     assert.equal(await page.locator('#opening-teaser').innerText(),'Bom dia, Pessoa de teste!');
     assert(await page.locator('#opening-teaser').evaluate(e=>{const r=e.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth+1&&r.top>=0&&r.bottom<=innerHeight+1;}),`${engine} ${width}: day teaser fits the viewport`);
+    assert(await page.locator('#opening-teaser').evaluate(e=>e.getBoundingClientRect().height>=44),`${engine} ${width}: the day teaser must be a 44 px touch target (#59)`);
     // With the one-line header the "Chat" button sits on the right: the teaser hangs right under it and covers neither the header
     // controls, the amounts of the hero, the navigation bar nor the "+"; each of them still answers a tap while the teaser is shown.
     const teaser=await page.evaluate(()=>{
@@ -1241,6 +1246,9 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
  assert.deepEqual(failures,[],`${failures.length} layout check(s) failed`);
  if(!baselineRef)assert(served.dayOpenings()>=cases.length,'every load asks for the day opening');
  if(!baselineRef)assert(served.earningsQueries()>=cases.length,'every case opens "Meus trabalhos e ganhos" and reads its query');
+ // A run that checked nothing is not a pass (0 conferências).
+ if(!baselineRef&&!results.some(r=>r.views>0))throw Error('no checks ran (0 conferências)');
+ if(baselineRef)console.log(`MODO DE BASE (${baselineRef}): só capturas, 0 conferências.`);
  const phone=results.filter(r=>r.audits),sum=key=>phone.reduce((total,r)=>total+Object.values(r[key]).reduce((a,b)=>a+b,0),0);
  console.log(JSON.stringify({cases:results.length,viewChecks:baselineRef?0:results.length*5,forms:baselineRef?0:results.length*6,recordMenus:results.reduce((t,r)=>t+(r.recordMenus||0),0),inlineForms:results.reduce((t,r)=>t+(r.inlineForms||0),0),pendingAudit:baselineRef?undefined:{strict,smallText:sum('smallText'),smallTargets:sum('smallTargets')},writes,output}));
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{for(const browser of openBrowsers)await browser.close();served?.close();});

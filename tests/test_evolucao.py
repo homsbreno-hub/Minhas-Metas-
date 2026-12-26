@@ -42,7 +42,9 @@ class FinanceTest(unittest.TestCase):
         self.assertEqual(row['shift_detail']['sales_cents'],33000)
         with self.store.connection() as db:self.assertEqual(db.execute('select count(*) from tickets').fetchone()[0],1)
     def test_fixed_detail(self):
-        self.start(place='aplus',fixed_amount='180')
+        # Turno de valor fixo aberto numa versão anterior (hoje o início é recusado: turno só por hora).
+        from same_job_answer import legacy_fixed_shift
+        legacy_fixed_shift(self.store,'aplus','2026-11-13','10:00',18000)
         self.action(dict(kind='close',date='2026-11-13',end_time='15:00',payment_date='2026-11-14'))
         d=self.store.snapshot()['ledger'][0]['shift_detail']
         self.assertEqual(d['fixed_cents'],18000);self.assertEqual(d['total_cents'],18000)

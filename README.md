@@ -2,6 +2,14 @@
 
 Aplicação pessoal de metas: Python 3.13, WSGI, SQLite e HTML/CSS/JavaScript.
 
+## Estado em 25/12/2026
+
+No ar no PythonAnywhere: **versão 3.6.0** (commit `72f4131`), publicada em 25/12/2026 às 23h33 sobre a 3.5.0 (commit `4caafd9`). Instalada pelo instalador de `deploy/versao-3.6.0/`, depois da homologação na hospedagem (`scripts/homologar.py` sobre uma cópia do banco real: aprovado), com backup do banco e do código, ensaio numa cópia do banco e tabelas financeiras e esquema iguais antes e depois. Registro: `deploy/versao-3.6.0/publicacao.json`. O que mudou: `CHANGELOG.md`.
+
+- Página pública 200, `/entrar` 200, API sem sessão 401, `/health` ok e nenhum erro novo no log depois do Reload.
+- O dono conferiu os números do painel (iguais aos de antes), o endereço do limite de senha no computador e o "Sair".
+- Pendente: textos da issue #63 (3.6.1); a 3.7.0 ("Meus trabalhos e ganhos") vem em seguida.
+
 ## Estado em 24/12/2026
 
 No ar no PythonAnywhere: **versão 3.5.0** (commit `4caafd9`), publicada em 24/12/2026 logo depois da 3.4.0 (commit `b57b5fb`). As duas foram instaladas pelos instaladores de `deploy/versao-3.4.0/` e `deploy/versao-3.5.0/`, com backup do banco e do código, ensaio numa cópia do banco e tabelas financeiras iguais antes e depois. Registros: `deploy/versao-3.4.0/publicacao.json` e `deploy/versao-3.5.0/publicacao.json`. O que mudou: `CHANGELOG.md`.
@@ -46,7 +54,7 @@ RT166 continua com remuneração por hora e, em novos turnos desde 13/11/2026, t
 
 ## Publicação, backup e portabilidade
 
-Próxima versão: 3.4.0, ainda não publicada. O que entra está em `CHANGELOG.md`. O pacote, o instalador, a reversão e o passo a passo estão em `deploy/versao-3.4.0/` (comece por `ROTEIRO.md`). Depois dela vem a 3.5.0 (pagamento por cliente, com migração de banco), que parte da 3.4.0 publicada: `deploy/versao-3.5.0/ROTEIRO.md`.
+No ar: 3.5.0 (commit `4caafd9`, registro em `deploy/versao-3.5.0/publicacao.json`). Em preparo: 3.6.0 (Início no computador, #30), ainda não publicada, que parte da 3.5.0 publicada e não muda o banco. O pacote, o instalador, a reversão e o passo a passo estão em `deploy/versao-3.6.0/` (comece por `ROTEIRO.md`); o que entra está em `CHANGELOG.md`. As versões anteriores e os seus roteiros ficam em `deploy/versao-3.4.0/` e `deploy/versao-3.5.0/`.
 
 Consulte `HOSPEDAGEM.md` para execução WSGI, backup e migração para outro provedor. Os scripts em `deploy/layout-pos-login/` conferem a base publicada, fazem backup transacional do SQLite e do código, substituem somente cinco arquivos e verificam que o banco permaneceu igual. A reversão restaura apenas o código; não restaura banco antigo nem apaga lançamentos posteriores.
 
@@ -94,6 +102,12 @@ As três imagens da demonstração (`static/demo/*.webp`) são capturas reais do
 ```sh
 NODE_PATH="$HOME/Library/Caches/metas-browser/node_modules" node scripts/landing_demo/capture.cjs
 NODE_PATH="$HOME/Library/Caches/metas-browser/node_modules" node tests/browser/landing.cjs
+```
+
+Entrar e sair do painel, inclusive "Sair" com a sessão já vencida (issue #11), têm o teste `tests/browser/login-saida.cjs`, que sobe o `cloud_app.py` em 127.0.0.1 com base e senha fictícias (WebKit e Chrome, 390 e 1440 px):
+
+```sh
+NODE_PATH="$HOME/Library/Caches/metas-browser/node_modules" node tests/browser/login-saida.cjs
 ```
 
 O gerador falha se o texto fotografado ou as páginas públicas tiverem nomes reais, se a landing não repetir os números da captura ou se `width`/`height` das imagens no HTML não acompanharem a captura. Abra as três imagens e confira a olho antes de publicar.

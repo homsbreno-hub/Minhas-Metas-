@@ -9,6 +9,54 @@ let state, attached=[], busy=false, toastTimer, incomeReport=null, activeFilters
 function toast(text,error=false){presentToast();const n=$('toast');n.textContent=text;n.className='toast'+(error?' error':'');n.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>n.hidden=true,6500);}
 async function api(path,data){
  const sending=data!==undefined;
+ try{return await apiOnce(path,data);}
+ catch(error){
+  // Issue #58: já existe lançamento do mesmo cliente e dia. A pessoa responde e o mesmo pedido segue com a resposta e a prova da
+  // pergunta (token). Se os lançamentos do dia mudarem antes da resposta (outro aparelho), o servidor refaz a pergunta.
+  if(!sending||!error.question||'same_job' in data)throw error;
+  let asked=error;
+  for(let round=0;round<3;round++){
+   const answer=await askSameJob(asked.message,asked.question);
+   if(answer===null){const back=Error('Nada foi gravado.');back.cancelled=true;throw back;}
+   try{return await apiOnce(path,{...data,same_job:answer!==false,same_job_entry:answer||null,same_job_token:asked.question.token});}
+   catch(next){if(!next.question)throw next;asked=next;}
+  }
+  // Os lançamentos do dia mudaram a cada resposta (outro aparelho): nada foi gravado e o pedido não fica pendurado.
+  const changed=Error('Os lançamentos desse dia mudaram várias vezes enquanto você respondia. Nada foi gravado; confira os registros e tente de novo.');
+  changed.status=409;changed.discard=true;throw changed;
+ }
+}
+// Pergunta "É o mesmo trabalho?": mostra todos os lançamentos do dia, cada um com o que "Sim" faz com ele (texto do servidor).
+// Devolve o id do lançamento escolhido, false ("Não": trabalho novo) ou null (Voltar ou Esc: nada é gravado).
+function askSameJob(question,detail){
+ return new Promise(resolve=>{
+  let dialog=document.getElementById('same-job-dialog');if(dialog)dialog.remove();
+  // Aviso de erro antigo (de uma recusa) não fica por cima da pergunta. O aviso com "Desfazer" da ação anterior continua: o prazo dele corre.
+  const oldToast=document.getElementById('toast');if(oldToast&&!oldToast.hidden&&/\berror\b/.test(oldToast.className)){clearTimeout(toastTimer);oldToast.hidden=true;}
+  // Ao voltar, o foco vai para o diálogo que continua aberto (o formulário), não para o corpo da página.
+  const under=[...document.querySelectorAll('dialog[open]')].pop()||null;
+  dialog=document.createElement('dialog');dialog.id='same-job-dialog';
+  const box=node('div','same-job');const title=node('h2','',question);title.id='same-job-title';dialog.setAttribute('aria-labelledby','same-job-title');
+  const candidates=detail.candidates?.length?detail.candidates:[detail],single=candidates.length===1;
+  // O aviso (toast) pode ter ido para dentro desta pergunta enquanto ela estava aberta: volta para a página antes de ela sair.
+  const finish=value=>{const toastBox=document.getElementById('toast');if(toastBox&&dialog.contains(toastBox))document.body.append(toastBox);dialog.close();dialog.remove();resolve(value);
+   if(value===null&&under)setTimeout(()=>{const target=under.querySelector('button[type="submit"]:not([disabled])')||under.querySelector('input:not([type="hidden"]),select,textarea,button');target?.focus?.();},50);};
+  box.append(title,node('p','muted-note',single?'O que já existe:':'O que já existe neste dia (escolha qual é o mesmo trabalho):'));
+  const yesButtons=[];
+  for(const row of candidates){
+   const when=row.status==='received'&&row.received_on?'recebido em '+dateLabel(row.received_on):row.due_on?row.situation+', previsto para '+dateLabel(row.due_on):row.situation;
+   const item=node('div','same-job-option');item.append(node('strong','',cash(row.amount_cents)+' da '+row.source+' · '+when),node('small','',(row.label?row.label+'. ':'')+(row.effect||'')));
+   const yes=node('button','button primary full',single?'Sim, é o mesmo trabalho':'Sim, é este: '+cash(row.amount_cents));yes.type='button';yes.addEventListener('click',()=>finish(row.entry_id));
+   item.append(yes);yesButtons.push(yes);box.append(item);
+  }
+  const no=node('button','button full',single?'Não, é outro trabalho':'Não, nenhum deles: é outro trabalho');no.type='button';no.addEventListener('click',()=>finish(false));
+  const back=node('button','button quiet full','Voltar sem gravar');back.type='button';back.addEventListener('click',()=>finish(null));
+  dialog.addEventListener('cancel',e=>{e.preventDefault();finish(null);});
+  box.append(node('p','muted-note','“Não” registra um trabalho novo. “Voltar” não grava nada.'),no,back);dialog.append(box);document.body.append(dialog);dialog.showModal();yesButtons[0].focus();
+ });
+}
+async function apiOnce(path,data){
+ const sending=data!==undefined;
  const opts=sending?{method:'POST',headers:{'Content-Type':'application/json','X-Meta-Request':'1'},body:JSON.stringify(data)}:{};
  const uncertain='Não foi possível confirmar o envio. Atualize o painel e confira o registro antes de tentar novamente.';
  let r;
@@ -16,7 +64,7 @@ async function api(path,data){
  let result;
  try{result=await r.json();}catch{throw Error(sending?uncertain:'O servidor retornou uma resposta inesperada. Tente carregar o painel novamente.');}
  if(r.status===401){window.location.replace('/entrar');throw Error('Sua sessão terminou. Entre novamente com sua senha.');}
- if(!r.ok)throw Error(result.error||'Não foi possível concluir.');
+ if(!r.ok){const error=Error(result.error||'Não foi possível concluir.');error.status=r.status;if(result.question)error.question=result.question;throw error;}
  return result;
 }
 function text(id,value){$(id).textContent=value;}
@@ -56,8 +104,10 @@ function statusBadge(presentation){const badge=node('span','pill status-chip sta
 function addLine(parent,label,value,note,presentation){const row=node('div','data-line');const left=node('span','',label);if(note)left.append(node('small','',note));if(presentation){row.dataset.status=presentation.key;left.append(statusBadge(presentation));}row.append(left,node('b','',value));parent.append(row);return row;}
 function simulate(){if(!state)return;const parsed=MetaPresentation.moneyCents($('simulation').value);if(parsed===null){text('sim-total','Valor inválido');text('sim-gap','Use até duas casas decimais');return;}const extra=parsed;const total=state.mapped_cents+extra;text('sim-total',cash(total));text('sim-gap',cash(Math.max(0,state.goal_cents-total)));}
 const directRequestKeys=new Map();
-async function directAction(payload){if(centralBusy)throw Error('Aguarde a confirmação em andamento.');const before=centralSnapshot();centralBusy=true;centralEpoch++;try{const signature=JSON.stringify(payload);if(!directRequestKeys.has(signature))directRequestKeys.set(signature,crypto.randomUUID());const {id}=await api('/api/propose',{...payload,request_key:directRequestKeys.get(signature)});const result=await api('/api/apply',{id,revision:0});state={...state,...result.state};centralBusy=false;updateEverywhere();centralNotice(result.message,result,before);directRequestKeys.delete(signature);}finally{centralBusy=false;}}
-function actionButton(label,payload,primary=false){const b=node('button','button'+(primary?' primary':''),label);b.type='button';b.addEventListener('click',async()=>{b.disabled=true;try{await directAction(payload);}catch(e){toast(e.message,true);b.disabled=false;}});return b;}
+async function directAction(payload){if(centralBusy)throw Error('Aguarde a confirmação em andamento.');const before=centralSnapshot();centralBusy=true;centralEpoch++;try{const signature=JSON.stringify(payload);if(!directRequestKeys.has(signature))directRequestKeys.set(signature,crypto.randomUUID());const {id}=await api('/api/propose',{...payload,request_key:directRequestKeys.get(signature)});let result;try{result=await api('/api/apply',{id,revision:0});}catch(error){
+ // Voltar (ou Esc) na pergunta "É o mesmo trabalho?": a proposta criada é descartada e não vira um cartão em Esperando você.
+ if(error.cancelled||error.discard){directRequestKeys.delete(signature);try{await apiOnce('/api/discard',{id});}catch{}}throw error;}state={...state,...result.state};centralBusy=false;updateEverywhere();centralNotice(result.message,result,before);directRequestKeys.delete(signature);}finally{centralBusy=false;}}
+function actionButton(label,payload,primary=false){const b=node('button','button'+(primary?' primary':''),label);b.type='button';b.addEventListener('click',async()=>{b.disabled=true;try{await directAction(payload);}catch(e){toast(e.message,!e.cancelled);b.disabled=false;}});return b;}
 function renderDue(){renderCentral();}
 function paymentTick(row){return paymentControls(row,true);}
 function renderLedger(rows){const list=$('ledger');list.replaceChildren();text('ledger-count',rows.length+' '+(rows.length===1?'lançamento':'lançamentos'));if(!rows.length)list.append(node('p','muted-note','Nenhum lançamento nos filtros selecionados.'));for(const row of rows){const item=node('div','ledger-item');const presentation=MetaPresentation.status(row,state.date);item.dataset.status=presentation.key;const left=node('div');left.append(node('strong','',row.source),node('small','',row.label));if(row.work_on)left.append(node('small','','Trabalho: '+dateLabel(row.work_on)));left.append(node('small','',row.status==='cancelled'?'Cancelado · histórico preservado':row.status==='received'?(row.received_date_exact?'Recebido em '+dateLabel(row.received_on):'Dia do crédito não informado · posição em '+dateLabel(row.received_on)):'Pagamento previsto: '+dateLabel(row.due_on)));left.append(paymentTick(row));const right=node('div','ledger-money');right.append(node('b','',cash(row.amount_cents)),statusBadge(presentation));item.append(left,right);list.append(item);}}
@@ -68,11 +118,8 @@ function readFilters(){return {source:$('filter-source').value,income_category:$
 async function loadReport(filters){const sequence=++reportSequence;const button=$('apply-filters');button.disabled=true;$('report-error').hidden=true;text('filter-caption','Consultando seus lançamentos…');try{const result=MetaPresentation.report(state,filters);if(sequence!==reportSequence)return;incomeReport=result;activeFilters=result.filters;filterDirty=false;renderReport();}catch(error){if(sequence!==reportSequence)return;$('report-error').hidden=false;text('report-error',error.message);text('filter-caption',incomeReport?'Os resultados anteriores permanecem abaixo. Ajuste os filtros para tentar novamente.':'Não foi possível carregar a consulta.');throw error;}finally{if(sequence===reportSequence)button.disabled=false;}}
 // Registros fica só com a lista (issue #29): os totais por empresa e período estão em "Meus trabalhos e ganhos" (earnings.js).
 function renderReport(){const report=incomeReport,f=report.filters;text('filter-caption',(f.income_category?{salary:'Salário',project:'Projetos',freelance:'Freelances'}[f.income_category]:'Todos os tipos')+' · '+(f.source||'Todas as empresas')+' · '+(f.basis==='work'?'Data do trabalho':'Recebimento / previsão')+' · '+dateLabel(f.from)+' a '+dateLabel(f.to));
- const note=$('undated-note'),parts=[],description=f.basis==='payment'?'dia exato de recebimento':'data do trabalho',noMonth=report.no_month||{count:0};
- // Sem dia exato, o lançamento entra pelo mês dele; sem mês nenhum, não entra em período nenhum (regra do dono).
- if(report.undated.count)parts.push(cash(report.undated.mapped_cents)+' em '+report.undated.count+' lançamento(s) sem '+description+', do mês deste período. '+(f.include_undated?'Eles aparecem na lista abaixo, pelo mês, sem atribuir um dia a eles.':'Eles estão fora desta lista. Marque a opção acima para vê-los também.'));
- if(noMonth.count)parts.push(cash(noMonth.mapped_cents)+' em '+noMonth.count+' lançamento(s) sem data nenhuma ficam fora de qualquer período.');
- note.hidden=!parts.length;note.textContent=parts.join(' ');
+ // Sem dia exato, o lançamento entra pelo mês dele; sem mês nenhum, não entra em período nenhum (regra do dono, #59).
+ const note=$('undated-note'),parts=MetaPresentation.reportNotes(report,cash);note.hidden=!parts.length;note.textContent=parts.join(' ');
  renderLedger(report.rows);
 }
 $('income-filter-form').addEventListener('submit',async event=>{event.preventDefault();await loadReport(readFilters()).catch(()=>{});});
@@ -81,7 +128,8 @@ $('reset-filters').addEventListener('click',async()=>{setDefaultFilters();await 
 $('filter-this-month').addEventListener('click',async()=>{$('filter-from').value=state.month+'-01';$('filter-to').value=state.month_end;$('filter-undated').checked=$('filter-basis').value==='payment';await loadReport(readFilters()).catch(()=>{});});
 $('edit-goal-start').addEventListener('click',()=>{$('goal-start-input').value=state.goal_start;$('goal-start-input').max=state.date;$('goal-start-estimated').checked=state.goal_start_estimated;$('goal-start-dialog').showModal();});
 $('goal-start-form').addEventListener('submit',async event=>{event.preventDefault();const button=event.submitter;button.disabled=true;try{await api('/api/goal-start',{date:$('goal-start-input').value,estimated:$('goal-start-estimated').checked});activeFilters=null;await refresh();$('goal-start-dialog').close();toast('Início da meta atualizado. Seus lançamentos foram preservados.');}catch(error){toast(error.message,true);}finally{button.disabled=false;}});
-function renderShift(){const s=state.active_shift,root=$('shift-content');root.replaceChildren();text('shift-title',s?'Turno em andamento · '+s.source:'Seu turno');text('shift-button',s?'Encerrar turno':'Iniciar turno');if(!s){root.append(node('div','muted-note','Escolha o trabalho ao começar. O contador usa a forma de pagamento cadastrada: por hora ou valor fixo por turno.'));return;}const start=new Date(s.started_at).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',timeZone:'America/Sao_Paulo'});root.append(node('div','muted-note','Contando desde '+start+' · '+Math.floor(s.minutes/60)+'h'+String(s.minutes%60).padStart(2,'0')+' trabalhadas'));const grid=node('div','shift-stats');for(const [label,value]of[['Pelo trabalho até agora',s.hourly_cents+s.fixed_cents],['Comissão acumulada',s.commission_cents],['Total estimado do turno',s.total_cents]]){const box=node('div');box.append(node('span','',label),node('b','',cash(value)));grid.append(box);}root.append(grid);if(s.projected_total_cents!==null)root.append(node('div','muted-note','Na saída prevista: '+cash(s.projected_total_cents)+' com as comissões já registradas, sem supor novas vendas.'));root.append(node('div','ticket-list',s.tickets.length+' comanda(s) · vendas fechadas: '+cash(s.sales_cents)+'. Estimativa separada das metas até encerrar e receber.'));}
+// O cartão do turno é o de work.js (renderLiveShift), também antes de ele se iniciar: este, antigo, chamava o valor fixo de estimativa.
+function renderShift(){if(typeof renderLiveShift==='function')return renderLiveShift();const s=state.active_shift,root=$('shift-content');root.replaceChildren();text('shift-title',s?'Turno em andamento · '+s.source:'Seu turno');text('shift-button',s?'Encerrar turno':'Iniciar turno');if(!s){root.append(node('div','muted-note','Escolha o trabalho ao começar. O contador usa a forma de pagamento cadastrada: por hora ou valor fixo por turno.'));return;}const start=new Date(s.started_at).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',timeZone:'America/Sao_Paulo'});root.append(node('div','muted-note','Contando desde '+start+' · '+Math.floor(s.minutes/60)+'h'+String(s.minutes%60).padStart(2,'0')+' trabalhadas'));const grid=node('div','shift-stats');for(const [label,value]of[['Pelo trabalho até agora',s.hourly_cents+s.fixed_cents],['Comissão acumulada',s.commission_cents],['Total estimado do turno',s.total_cents]]){const box=node('div');box.append(node('span','',label),node('b','',cash(value)));grid.append(box);}root.append(grid);if(s.projected_total_cents!==null)root.append(node('div','muted-note','Na saída prevista: '+cash(s.projected_total_cents)+' com as comissões já registradas, sem supor novas vendas.'));root.append(node('div','ticket-list',s.tickets.length+' comanda(s) · vendas fechadas: '+cash(s.sales_cents)+'. Estimativa separada das metas até encerrar e receber.'));}
 // Clientes agrupados por tipo, cada um com a forma de pagamento e o botão para alterá-la.
 function renderClientList(){
  const list=$('places');list.replaceChildren();
@@ -89,7 +137,7 @@ function renderClientList(){
   const group=state.workplaces.filter(p=>MetaPresentation.clientCategory(p)===category);if(!group.length)continue;
   list.append(node('h4','client-group-title',title));
   for(const place of group){
-   const value=place.mode==='hourly'?cash(place.amount_cents)+'/h':place.amount_cents?cash(place.amount_cents)+(category==='project'?'/entrega':'/turno'):(category==='project'?'Valor por entrega a combinar':'Valor por turno a combinar');
+   const value=place.mode==='hourly'?cash(place.amount_cents)+'/h':place.amount_cents?cash(place.amount_cents)+(category==='project'?'/entrega':' · valor fixo'):(category==='project'?'Valor por entrega a combinar':'Valor fixo a combinar');
    const row=addLine(list,place.name,value,place.commission_divisor?'Comissão extraída das comandas fechadas':null);row.classList.add('client-row');row.dataset.clientId=place.id;
    if(!document.body.classList.contains('public-access')){const edit=node('button','button client-edit','Alterar forma de pagamento');edit.type='button';edit.setAttribute('aria-label','Alterar forma de pagamento de '+place.name);edit.addEventListener('click',()=>openClientDialog({place}));const actions=node('div','client-actions');actions.append(edit);row.append(actions);}
   }
@@ -108,7 +156,7 @@ function fillShiftPlaces(){
  }
  select.value=state.workplaces.some(p=>p.id===selected&&MetaPresentation.usesCounter(p))?selected:'';
 }
-function renderPlaces(){renderClientList();fillShiftPlaces();const upcoming=$('upcoming-jobs');upcoming.replaceChildren();const jobs=state.ledger.filter(r=>['pending','scheduled'].includes(r.status)&&r.work_on&&r.work_on>=state.date&&!state.schedule.some(j=>j.entry_id===r.id&&!['cancelled','worked'].includes(j.state))).sort((a,b)=>a.work_on.localeCompare(b.work_on));for(const job of jobs){addLine(upcoming,dateLabel(job.work_on)+' · '+job.source,cash(job.amount_cents),job.label+' · pagamento previsto: '+dateLabel(job.due_on),MetaPresentation.status(job,state.date));}if(!jobs.length)upcoming.append(node('div','muted-note','Cadastre o local, a data do trabalho, o valor e a data prevista do recebimento.'));const schedule=$('schedule');schedule.replaceChildren();for(const job of state.schedule.filter(j=>MetaPresentation.agendaListed(j,state.date))){const presentation=MetaPresentation.scheduleStatus(job);const row=node('div','data-line schedule-row');row.dataset.status=presentation.key;const label=node('div');label.append(node('b','',dateLabel(job.date)+' · '+job.place),node('small','',job.time_note));row.append(label,statusBadge(presentation));row.append(scheduleControls(job));schedule.append(row);}}
+function renderPlaces(){renderClientList();fillShiftPlaces();const upcoming=$('upcoming-jobs');upcoming.replaceChildren();const jobs=state.ledger.filter(r=>['pending','scheduled'].includes(r.status)&&r.work_on&&r.work_on>=state.date&&!state.schedule.some(j=>j.entry_id===r.id&&!['cancelled','worked'].includes(j.state))).sort((a,b)=>a.work_on.localeCompare(b.work_on));for(const job of jobs){addLine(upcoming,dateLabel(job.work_on)+' · '+job.source,cash(job.amount_cents),job.label+' · pagamento previsto: '+dateLabel(job.due_on),MetaPresentation.status(job,state.date));}if(!jobs.length)upcoming.append(node('div','muted-note','Cadastre o local, a data do trabalho, o valor e a data prevista do recebimento.'));const schedule=$('schedule');schedule.replaceChildren();for(const job of state.schedule.filter(j=>MetaPresentation.agendaListed(j,state.date))){const presentation=MetaPresentation.scheduleStatus(job,state);const row=node('div','data-line schedule-row');row.dataset.status=presentation.key;const label=node('div');label.append(node('b','',dateLabel(job.date)+' · '+job.place),node('small','',job.time_note));row.append(label,statusBadge(presentation));row.append(scheduleControls(job));schedule.append(row);}}
 function renderMessages(){const box=$('messages');const nearBottom=box.scrollHeight-box.scrollTop-box.clientHeight<100;box.replaceChildren();if(!state.messages.length){const welcome=node('div','message assistant');welcome.append(node('span','message-title','Assistente'),node('span','','Vamos transformar seus trabalhos em conquistas. Use “Novo freelance” para agendar uma oportunidade, registre a chegada em “Iniciar turno” ou me conte um recebimento. Suas metas serão atualizadas a cada registro confirmado.'));box.append(welcome);}for(const m of state.messages){const item=node('div','message '+m.role);item.append(node('span','message-title',m.role==='user'?'Você':'Assistente'),node('span','',m.text));for(const id of m.photo_ids){const image=node('img');image.src='/api/photos/'+encodeURIComponent(id);image.alt='Foto anexada por você';image.loading='lazy';item.append(image);}if(m.proposal)item.append(renderProposal(m.proposal));box.append(item);}if(nearBottom||busy)box.scrollTop=box.scrollHeight;}
 function renderProposal(p){
  const root=node('div','proposal');if(p.status!=='pending'){root.append(node('strong','',p.status==='applied'?'✓ Registrado':'Descartado'));return root;}
@@ -122,7 +170,9 @@ function renderProposal(p){
  if(p.start_time||p.end_time)root.append(node('pre','',dateLabel(p.date||state.date)+' · '+(p.start_time||p.end_time)));
  else if(p.date)root.append(node('pre','',(p.kind==='scheduled'||p.kind==='pending'?'Pagamento previsto: ':'Data: ')+dateLabel(p.date)));
  if(p.expected_end)root.append(node('pre','','Saída prevista: '+p.expected_end));if(p.fixed_amount)root.append(node('pre','','Valor fechado: R$ '+p.fixed_amount));
- if(p.kind==='receive'||p.kind==='not_received'){const row=state.ledger.find(r=>r.id===p.entry_id);if(row)root.append(node('pre','',row.source+' · '+cash(row.amount_cents)));}
+ // Recebimento com outro valor (decisões 7 e 8): o cartão mostra o resultado, não o valor previsto. Menor é parcial; maior vale o que entrou.
+ if(p.kind==='receive'||p.kind==='not_received'){const row=state.ledger.find(r=>r.id===p.entry_id);if(row){const paid=p.kind==='receive'&&p.amounts?.length?centralMoney(String(p.amounts[0])):row.amount_cents;
+  root.append(node('pre','',row.source+' · '+(paid>0&&paid<row.amount_cents?cash(paid)+' recebidos, '+cash(row.amount_cents-paid)+' continuam a receber':paid>row.amount_cents?cash(paid)+' recebidos (eram '+cash(row.amount_cents)+' previstos)':cash(row.amount_cents))));}}
  const controls=node('div','proposal-actions');const confirm=node('button','button primary','Confirmar');confirm.type='button';confirm.disabled=centralBusy;
  confirm.addEventListener('click',()=>applyCentralProposal(p,area?area.value.split(/\n/).map(s=>s.trim()).filter(Boolean):undefined));
  const cancel=node('button','button','Descartar');cancel.type='button';cancel.disabled=centralBusy;cancel.addEventListener('click',async()=>{try{await api('/api/discard',{id:p.id});await refresh();}catch(e){toast(e.message,true);}});const edit=centralButton('Editar',()=>{if(area){area.focus();area.select();}else if(p.entry_id){const row=state.ledger.find(r=>r.id===p.entry_id);if(row)openPaymentEditor(row);}});if((area||p.entry_id)&&p.kind!=='cancel_entry')controls.append(edit);controls.append(confirm,cancel);root.append(controls);return root;
@@ -132,7 +182,7 @@ function updateShiftPlace(){
  $('fixed-amount-field').hidden=!fixed;if(fixed)$('shift-fixed').value=place.amount_cents?(place.amount_cents/100).toFixed(2).replace('.',','):'';
  if($('shift-pay-line'))text('shift-pay-line',place?(MetaPresentation.clientCategory(place)==='project'?'Projeto · ':'Freelance · ')+MetaPresentation.clientPayLabel(place):'Escolha o trabalho para ver como ele paga.');
  // A regra da comissão só aparece para o cliente que tem comissão cadastrada.
- text('shift-rule',!place?'O contador usa a forma de pagamento cadastrada do trabalho escolhido.':place.commission_divisor?place.name+': '+cash(place.amount_cents)+'/h + total com serviço '+MetaPresentation.commissionFormula(state.active_shift?.commission_divisor??MetaPresentation.commissionDivisor(place,$("shift-date").value||state.date))+'.':place.mode==='hourly'?'A estimativa vai somar '+cash(place.amount_cents)+' por hora trabalhada.':'Usaremos o valor fixo combinado para este turno.');
+ text('shift-rule',!place?'O contador usa a forma de pagamento cadastrada do trabalho escolhido.':place.commission_divisor?place.name+': '+cash(place.amount_cents)+'/h + total com serviço '+MetaPresentation.commissionFormula(state.active_shift?.commission_divisor??MetaPresentation.commissionDivisor(place,$("shift-date").value||state.date))+'.':place.mode==='hourly'?'A estimativa vai somar '+cash(place.amount_cents)+' por hora trabalhada.':'Valor fixo: trabalho de valor fixo não tem turno e fica aguardando o recebimento.');
 }
 function updateJobCategory(){
  const category=$('job-category').value,freelance=category==='freelance';
@@ -158,19 +208,33 @@ function fillJobClients(category){
 function jobClient(){const value=$('job-client').value;return value.startsWith('id:')?{place:state.workplaces.find(p=>p.id===value.slice(3))}:value.startsWith('old:')?{legacy:value.slice(4)}:value==='new'?{fresh:true}:{};}
 // "+ Cliente novo" com o nome de um cadastro (sem diferença de maiúsculas e acentos): o cadastro já existe e tem a forma de pagamento dele.
 function freshNameClash(choice){const key=choice.fresh?nameKey($('job-source').value):'';return key?state.workplaces.find(p=>nameKey(p.name)===key)||null:null;}
-function jobMode(choice){return choice.place?choice.place.mode:choice.legacy||choice.fresh?radioValue('job-mode'):'';}
-function jobRate(choice){return choice.place?choice.place.amount_cents:MetaPresentation.moneyCents($('job-rate').value);}
+// "Como paga?" aparece para todo cliente (issue #45); no cadastrado vem marcada a forma do cadastro.
+function jobMode(choice){return choice.place||choice.legacy||choice.fresh?radioValue('job-mode')||(choice.place?choice.place.mode:''):'';}
+// Cliente cadastrado com outra forma ou outro valor da hora escolhido: o cadastro muda dali em diante, sem reescrever lançamentos antigos.
+function jobClientChange(choice){
+ const place=choice.place,mode=jobMode(choice);if(!place||!mode)return null;
+ if(mode==='hourly')return mode!==place.mode||MetaPresentation.moneyCents($('job-rate').value)!==place.amount_cents?{mode,amount:$('job-rate').value}:null;
+ return mode!==place.mode?{mode,amount:$('job-varies').checked?'0':$('job-rate').value}:null;
+}
+function jobRate(choice){return choice.place&&!jobClientChange(choice)?choice.place.amount_cents:MetaPresentation.moneyCents($('job-rate').value);}
+// Ao escolher o cliente ou trocar a forma: o valor da hora do cadastro vem preenchido quando a forma é a dele.
+function prefillJobTerms(){const choice=jobClient(),place=choice.place;if(!place)return;$('job-varies').checked=false;$('job-rate').value=jobMode(choice)===place.mode&&place.mode==='hourly'&&place.amount_cents?(place.amount_cents/100).toFixed(2).replace('.',','):'';}
+// A troca da forma vai no próprio lançamento (workplace_change) e o servidor grava os dois numa transação só (issue #45): recusado o
+// lançamento, a forma do cliente fica como estava.
+const termsChange=(place,change)=>change?{workplace_change:{id:place.id,...change,expected:{mode:place.mode,amount_cents:place.amount_cents}}}:{};
 // Cliente com comissão (RT166): horas × valor da hora deixariam a comissão de fora. O lançamento manual vai em reais.
 function jobCommission(choice){return !!(choice.place&&choice.place.commission_divisor);}
 function updateJobClient(){
- const category=$('job-category').value,client=category!=='salary',choice=client?jobClient():{},mode=client?jobMode(choice):'',asks=client&&!!(choice.fresh||choice.legacy),commission=jobCommission(choice);
+ const category=$('job-category').value,client=category!=='salary',choice=client?jobClient():{},mode=client?jobMode(choice):'',asks=client&&!!(choice.fresh||choice.legacy||choice.place),commission=jobCommission(choice);
+ // Os termos do cliente são pedidos no cliente novo ou sem cadastro, e no cadastrado quando a forma escolhida é outra.
+ const terms=!!(choice.fresh||choice.legacy)||!!(choice.place&&mode&&mode!==choice.place.mode),change=client?jobClientChange(choice):null;
  $('job-client-field').hidden=!client;$('job-client').required=client;
  const typed=!client||!!choice.fresh;$('job-source-field').hidden=!typed;$('job-source').required=typed;text('job-source-label',client?'Nome do cliente':'Origem');
- $('job-new-client').hidden=!asks;$('job-varies-field').hidden=!asks||mode!=='fixed';$('job-rate-field').hidden=!asks||!mode||(mode==='fixed'&&$('job-varies').checked);$('job-rate').required=!$('job-rate-field').hidden;
- text('job-rate-label',mode==='hourly'?'Valor da hora (R$)':'Valor combinado por '+(category==='project'?'entrega':'turno')+' (R$)');
+ $('job-new-client').hidden=!asks;$('job-varies-field').hidden=!asks||!terms||mode!=='fixed';$('job-rate-field').hidden=!asks||!mode||(mode==='fixed'&&(!terms||$('job-varies').checked));$('job-rate').required=!$('job-rate-field').hidden;
+ text('job-rate-label',mode==='hourly'?'Valor da hora (R$)':'Valor combinado por '+(category==='project'?'entrega':'trabalho')+' (R$)');
  const clash=client?freshNameClash(choice):null,clashText=clash?'“'+clash.name+'” já está cadastrado'+(MetaPresentation.clientCategory(clash)===category?' ('+MetaPresentation.clientPayLabel(clash)+'). Escolha-o na lista de clientes.':' como '+(MetaPresentation.clientCategory(clash)==='project'?'projeto':'freelance')+'. Cada nome tem um tipo só; use outro nome.'):'';
  $('job-source').setCustomValidity(clashText);
- const pay=$('job-client-pay');pay.hidden=!client||!(choice.place||choice.legacy||clash);pay.textContent=clash?clashText:choice.place?MetaPresentation.clientPayLabel(choice.place)+(commission?'. Paga comissão: informe o valor em reais, com a comissão.':''):choice.legacy?'Ainda sem forma de pagamento: diga como ele paga e o cadastro é feito junto.':'';
+ const pay=$('job-client-pay');pay.hidden=!client||!(choice.place||choice.legacy||clash);pay.textContent=clash?clashText:choice.place?MetaPresentation.clientPayLabel(choice.place)+(commission?'. Paga comissão: informe o valor em reais, com a comissão.':'')+(change?'. Isso muda a forma de pagamento de '+choice.place.name+' daqui em diante: este lançamento e os próximos seguem a nova forma. Lançamentos antigos não mudam.':''):choice.legacy?'Ainda sem forma de pagamento: diga como ele paga e o cadastro é feito junto.':'';
  const hourly=client&&mode==='hourly'&&!jobByValue&&!commission;
  $('job-value-field').hidden=hourly;$('job-value').required=!hourly;$('job-hours-field').hidden=!hourly;$('job-hours').required=hourly;
  $('job-hours-toggle').hidden=!(client&&mode==='hourly'&&!commission);text('job-hours-toggle',jobByValue?'Informar as horas trabalhadas':'Informar o valor em reais');
@@ -215,7 +279,7 @@ function jobPayload(){
  if(category==='salary')return {...payload,source:$('job-source').value,amounts:[$('job-value').value]};
  const choice=jobClient(),mode=jobMode(choice);
  if(!choice.place&&!choice.legacy&&!choice.fresh)throw Error('Escolha o cliente ou toque em “+ Cliente novo”.');
- if(choice.place)Object.assign(payload,{workplace_id:choice.place.id,source:choice.place.name});
+ if(choice.place)Object.assign(payload,{workplace_id:choice.place.id,source:choice.place.name},termsChange(choice.place,jobClientChange(choice)));
  else{if(freshNameClash(choice))throw Error($('job-source').validationMessage);if(!mode)throw Error('Diga como esse cliente paga: por hora ou valor fixo.');Object.assign(payload,{source:choice.legacy||$('job-source').value,new_workplace:{mode,amount:mode==='fixed'&&$('job-varies').checked?'0':$('job-rate').value}});}
  if(mode==='hourly'&&!jobByValue&&!jobCommission(choice)){
   const minutes=MetaPresentation.hoursMinutes($('job-hours').value),rate=jobRate(choice);
@@ -228,20 +292,22 @@ function jobPayload(){
 $('job-work-date').addEventListener('input',()=>{$('job-work-date').dataset.userEdited='true';suggestJobDate();});
 $('job-date').addEventListener('input',()=>{$('job-date').dataset.userEdited='true';});
 $('job-category').addEventListener('change',()=>{$('job-category').dataset.userEdited='true';updateJobCategory();if($('job-category').value!=='freelance'&&$('job-work-date').dataset.userEdited!=='true')$('job-work-date').value='';jobByValue=false;fillJobClients($('job-category').value);updateJobClient();});
-$('job-client').addEventListener('change',()=>{const choice=jobClient();for(const input of document.querySelectorAll('input[name="job-mode"]'))input.checked=false;$('job-varies').checked=false;$('job-rate').value='';jobByValue=false;
+$('job-client').addEventListener('change',()=>{const choice=jobClient();setRadio('job-mode',choice.place?choice.place.mode:'');$('job-varies').checked=false;$('job-rate').value='';prefillJobTerms();jobByValue=false;
  // Valor fixo combinado: já vem preenchido e pode ser editado.
  $('job-value').value=choice.place?.mode==='fixed'&&choice.place.amount_cents?(choice.place.amount_cents/100).toFixed(2).replace('.',','):'';updateJobClient();});
+for(const input of document.querySelectorAll('input[name="job-mode"]'))input.addEventListener('change',()=>{jobByValue=false;prefillJobTerms();});
 for(const id of ['job-new-client'])$(id).addEventListener('change',updateJobClient);
+$('job-rate').addEventListener('input',updateJobClient);
 for(const id of ['job-hours','job-rate'])$(id).addEventListener('input',previewJobHours);
 $('job-source').addEventListener('input',()=>{if($('job-client').value==='new')updateJobClient();});
 $('job-hours-toggle').addEventListener('click',()=>{jobByValue=!jobByValue;updateJobClient();(jobByValue?$('job-value'):$('job-hours')).focus();});
 $('job-source').addEventListener('change',()=>{const known=MetaPresentation.incomeCategory({source:$('job-source').value});if(known!=='freelance'&&known!==$('job-category').value&&$('job-category').dataset.userEdited!=='true'){const fresh=$('job-client').value==='new';$('job-category').value=known;if($('job-work-date').dataset.userEdited!=='true')$('job-work-date').value='';updateJobCategory();fillJobClients(known);if(fresh&&known!=='salary')$('job-client').value='new';updateJobClient();}});
 $('new-job').addEventListener('click',openJob);$('schedule-job').addEventListener('click',openJob);
 $('job-status').addEventListener('change',()=>{text('job-date-label',$('job-status').value==='payment'?'Data em que recebeu':'Data prevista do pagamento');suggestJobDate();});
-$('job-form').addEventListener('submit',async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{await directAction(jobPayload());$('job-dialog').close();$('job-form').reset();}catch(err){toast(err.message,true);}finally{b.disabled=false;}});
+$('job-form').addEventListener('submit',async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{await directAction(jobPayload());$('job-dialog').close();$('job-form').reset();}catch(err){toast(err.message,!err.cancelled);}finally{b.disabled=false;}});
 $('shift-button').addEventListener('click',()=>{const close=!!state.active_shift;for(const id of ['shift-dialog-title','shift-submit'])text(id,close?'Encerrar turno':'Iniciar turno');text('shift-time-label',close?'Hora real da saída':'Hora que começa a contar');$('shift-location-fields').hidden=close;$('expected-end-field').hidden=close;$('shift-date').value=state.date;$('shift-time').value=new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',timeZone:'America/Sao_Paulo'});updateShiftPlace();$('shift-dialog').showModal();});
 $('shift-place').addEventListener('change',updateShiftPlace);
-$('shift-form').addEventListener('submit',async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;const close=!!state.active_shift;try{await directAction({kind:close?'close':'start',date:$('shift-date').value,[close?'end_time':'start_time']:$('shift-time').value,workplace_id:$('shift-place').value,fixed_amount:$('shift-fixed').value,expected_end:close?null:$('shift-expected').value});$('shift-dialog').close();}catch(err){toast(err.message,true);}finally{b.disabled=false;}});
+$('shift-form').addEventListener('submit',async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;const close=!!state.active_shift;try{await directAction({kind:close?'close':'start',date:$('shift-date').value,[close?'end_time':'start_time']:$('shift-time').value,workplace_id:$('shift-place').value,fixed_amount:$('shift-fixed').value,expected_end:close?null:$('shift-expected').value});$('shift-dialog').close();}catch(err){toast(err.message,!err.cancelled);}finally{b.disabled=false;}});
 // Novo cliente e "Alterar forma de pagamento": uma decisão por vez. O campo de valor só aparece depois de escolher como paga,
 // e mostra só o que se aplica (valor da hora ou valor combinado).
 let clientEditing=null,clientRequestKey=null;
@@ -251,7 +317,7 @@ function updateClientDialog(){
  const category=clientEditing?MetaPresentation.clientCategory(clientEditing):radioValue('place-category')||'freelance',mode=radioValue('place-mode'),varies=$('place-varies').checked;
  $('place-amount-field').hidden=!mode||(mode==='fixed'&&varies);$('place-varies-field').hidden=mode!=='fixed';
  $('place-amount').required=!$('place-amount-field').hidden;
- text('place-amount-label',mode==='hourly'?'Valor da hora (R$)':'Valor combinado por '+(category==='project'?'entrega':'turno')+' (R$)');
+ text('place-amount-label',mode==='hourly'?'Valor da hora (R$)':'Valor combinado por '+(category==='project'?'entrega':'trabalho')+' (R$)');
  $('place-amount').placeholder=mode==='hourly'?'80,00':category==='project'?'1.500,00':'180,00';
  text('place-note',clientEditing?'A mudança vale só para o que for lançado depois. Lançamentos antigos e um contador já aberto continuam com o valor da época.':category==='project'?'Projeto por hora usa o contador de iniciar e encerrar. Projeto de valor fixo é lançado entrega por entrega.':'Novos clientes começam sem comissão por comanda.');
 }
@@ -318,3 +384,19 @@ setInterval(()=>{if(panelIdle())refresh().then(openDay).catch(()=>{});},60000);
 // Aba que voltou do segundo plano (celular) ou do histórico: atualiza na hora e, se o dia virou, pede a abertura do novo dia.
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&panelIdle())refresh().then(openDay).catch(()=>{});});
 window.addEventListener('pageshow',event=>{if(event.persisted&&panelIdle())refresh().then(openDay).catch(()=>{});});
+// Selo de pendências (#59): no celular de menos de 360 px, o número e o resto do texto ficam em partes separadas, para a tela mostrar
+// só o número com um ícone (display-mode.css). O texto do selo não muda (quem o escreve continua lendo e gravando textContent), e o
+// texto completo fica também no aria-label e no title. Nas telas maiores o selo continua com um único texto, como antes.
+(()=>{const badge=$('pending-badge');if(!badge||typeof MutationObserver!=='function'||typeof matchMedia!=='function')return; // sem DOM de verdade (testes em Node), não há selo a separar
+ const narrow=matchMedia('(max-width:359px)');
+ const split=()=>{
+  const text=badge.textContent,match=/^(\s*\d+)(.*)$/s.exec(text);
+  const parted=badge.childNodes.length===2&&badge.firstElementChild?.className==='badge-count'&&badge.lastElementChild?.className==='badge-word';
+  if(narrow.matches&&match&&!parted){const count=document.createElement('span'),word=document.createElement('span');count.className='badge-count';word.className='badge-word';count.textContent=match[1];word.textContent=match[2];badge.replaceChildren(count,word);}
+  else if(!narrow.matches&&badge.children.length)badge.textContent=text;
+  const label=badge.textContent.trim();
+  if(badge.getAttribute('aria-label')!==label)badge.setAttribute('aria-label',label);
+  if(badge.title!==label)badge.title=label;
+ };
+ new MutationObserver(split).observe(badge,{childList:true,subtree:true,characterData:true});narrow.addEventListener?.('change',split);split();
+})();

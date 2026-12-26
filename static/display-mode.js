@@ -12,6 +12,9 @@
    note:names.slice(0,2).join(names.length===2?' e ':', ')+(names.length>2?' e mais '+(names.length-2):'')+' · esperando sua confirmação'};
  }
  /* The three next jobs of "Próximos agendados": the two lists the agenda shows under "Próximos freelances", jobs of the agenda and future work registered as an entry (app.js renderPlaces). Entries use the same filter; of the agenda only jobs still to be done count, so a job already marked worked that waits for its shift (MetaPresentation.agendaListed keeps it in the agenda) is not "next". Read only. */
+ /* The form of a job (issue #45): MetaPresentation.jobPayMode when the page has it; this file also runs alone (node tests), where the
+    same rule is the server's pay_mode, else the client's current form. */
+ const payMode=(job,data,place)=>typeof MetaPresentation!=='undefined'?MetaPresentation.jobPayMode(job,data):job.pay_mode||place?.mode||null;
  function upcomingLines(data){
   if(!data)return [];
   const active=job=>!['cancelled','worked'].includes(job.state),schedule=data.schedule||[];
@@ -19,7 +22,8 @@
   const jobs=schedule.filter(job=>job.date>=data.date&&active(job)).map(job=>{
    const place=(data.workplaces||[]).find(item=>item.id===job.workplace_id);
    return {date:job.date,time:job.start_time||'',when:when(job.date,job.start_time),place:job.place||'Local a definir',possible:job.state==='possible',
-    value:job.agreed_cents?money(job.agreed_cents):place?.amount_cents?money(place.amount_cents)+(place.mode==='hourly'?'/h':'/turno'):'Valor a combinar'};
+    // Valor fixo não tem turno (issue #45): o valor do cadastro aparece como valor fixo, não por turno.
+    value:job.agreed_cents?money(job.agreed_cents):place?.amount_cents?money(place.amount_cents)+(payMode(job,data,place)==='hourly'?'/h':' · valor fixo'):'Valor a combinar'};
   });
   const entries=(data.ledger||[]).filter(row=>['pending','scheduled'].includes(row.status)&&row.work_on&&row.work_on>=data.date&&!schedule.some(job=>job.entry_id===row.id&&active(job)))
    .map(row=>({date:row.work_on,time:'',when:when(row.work_on),place:row.source,possible:false,value:money(row.amount_cents)}));

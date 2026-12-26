@@ -1,0 +1,233 @@
+"""Ensaio de homologação do CI: base fictícia do dono, verificador de regras e instalação com reversão. Só dados fictícios.
+
+Uso, na raiz do repositório (com o histórico inteiro do Git, para ler o commit publicado):
+    python3 tests/homologacao/ensaio.py [--pasta /tmp/ensaio] [--etapas regras,instalacao]
+
+1. Versão publicada: o commit do ``deploy/versao-x/publicacao.json`` mais recente. O código dela é extraído do Git.
+2. Base: ``base_dono.py`` cria o banco com o código da 3.5.0 (``versao_publicada.BASE_COMMIT``), na forma que a produção tem,
+   com "hoje" em 24/12/2026; a publicada do momento abre a base em seguida (primeiro passo do verificador). Além da base com
+   o turno de valor fixo aberto pela agenda (como na produção), há duas variações: turno fixo sem vínculo com a agenda e
+   turno por hora na RT166.
+3. Regras (``scripts/homologar.py``): publicada x candidata (a árvore atual) sobre a mesma cópia, com o painel em ontem, hoje
+   e amanhã em relação à base, e as variações no dia.
+4. Instalação (se houver ``deploy/versao-y/`` sem publicação): o gerador monta o pacote do HEAD; uma hospedagem fictícia
+   recebe o código da publicada e a base; o verificador roda como na hospedagem (pacote extraído); o instalador instala; a
+   versão nova responde /health; o reverter devolve o código; a publicada volta a responder; as tabelas financeiras e o
+   esquema ficam iguais aos de antes da instalação.
+Sai com 0 só se tudo passar. A saída não tem valores (a base é fictícia, mas o formato é o da hospedagem).
+"""
+import argparse
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+from datetime import date, timedelta
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(REPO / 'scripts'))
+import base_dono  # noqa: E402
+import homologar  # noqa: E402
+import versao_publicada  # noqa: E402
+
+HEALTH = r'''
+import io, json, sys
+from pathlib import Path
+code = Path(sys.argv[1]).resolve()
+sys.path.insert(0, str(code))
+import wsgi
+host = json.loads((code / "data" / "deployment.json").read_text())["origin"].split("//", 1)[1]
+answer = {}
+body = b"".join(wsgi.application({"PATH_INFO": "/health", "REQUEST_METHOD": "GET", "HTTP_HOST": host, "wsgi.url_scheme": "https",
+                                  "wsgi.input": io.BytesIO(b""), "REMOTE_ADDR": "127.0.0.1"}, lambda s, h: answer.update(status=s)))
+print("ok" if answer.get("status", "").startswith("200") and json.loads(body).get("status") == "ok" else "falhou")
+'''
+
+
+class Etapas:
+    def __init__(self):
+        self.resultados = []
+
+    def rodar(self, nome, funcao):
+        inicio = time.monotonic()
+        print(f'\n=== {nome}', flush=True)
+        try:
+            ok = funcao()
+        except SystemExit as erro:
+            print(f'parou: {erro}', flush=True)
+            ok = False
+        except Exception as erro:  # base fictícia: o erro completo ajuda a corrigir
+            print(f'erro: {type(erro).__name__}: {erro}', flush=True)
+            ok = False
+        duracao = time.monotonic() - inicio
+        self.resultados.append((nome, bool(ok), duracao))
+        print(f'--- {nome}: {"OK" if ok else "FALHOU"} ({duracao:.1f} s)', flush=True)
+        return ok
+
+
+def run(*command, cwd=REPO, check_output=False):
+    done = subprocess.run([str(c) for c in command], cwd=str(cwd), capture_output=True, text=True, timeout=1800)
+    for line in (done.stdout + done.stderr).strip().splitlines()[-40:]:
+        print('    ' + line, flush=True)
+    return done
+
+
+def health(code):
+    done = subprocess.run([sys.executable, '-I', '-B', '-c', HEALTH, str(code)], cwd=str(code), capture_output=True, text=True, timeout=600)
+    return done.returncode == 0 and done.stdout.strip().endswith('ok')
+
+
+def mudancas_da_versao():
+    """mudancas_aprovadas.json da próxima versão (deploy/versao-y sem publicação), quando houver."""
+    pasta = versao_publicada.candidate()
+    arquivo = pasta / 'mudancas_aprovadas.json' if pasta else None
+    return [arquivo] if arquivo and arquivo.is_file() else []
+
+
+def versao_da_candidata():
+    """Versão da próxima versão (deploy/versao-y sem publicação): a candidata, que é o código desta árvore."""
+    pasta = versao_publicada.candidate()
+    return pasta.name.removeprefix('versao-') if pasta else None
+
+
+def regras(pasta, publicada, dados, variacoes):
+    hoje = date.fromisoformat(base_dono.HOJE)
+    rodadas = [(f'base do dono, painel {nome}', dados, dia.isoformat()) for nome, dia in
+               (('antes do dia (ontem)', hoje - timedelta(days=1)), ('no dia (hoje)', hoje), ('depois do dia (amanhã)', hoje + timedelta(days=1)))]
+    rodadas += [(f'variação: turno {turno}, painel no dia', pasta_base, hoje.isoformat()) for turno, pasta_base in variacoes.items()]
+    aprovado = True
+    for nome, base, dia in rodadas:
+        print(f'\n-- {nome}: {dia}', flush=True)
+        ok, _ = homologar.homologar(base, publicada, REPO, dia=dia, hora='12:00', trabalho=pasta, mudancas=mudancas_da_versao(), versao=versao_da_candidata(),
+                                    out=lambda line: print('    ' + line, flush=True))
+        aprovado = aprovado and ok
+    return aprovado
+
+
+def codigo(raiz):
+    """Conteúdo do código da hospedagem fictícia, sem dados e sem os .pyc que o Python grava ao subir a aplicação."""
+    return {p.relative_to(raiz): p.read_bytes() for p in raiz.rglob('*') if p.is_file() and 'data' not in p.relative_to(raiz).parts
+            and '__pycache__' not in p.parts}
+
+
+def commit_flag(script):
+    """Opção do gerador com o commit da versão anterior (por exemplo, --commit-350), lida do próprio gerador."""
+    found = re.findall(r"add_argument\(\s*'(--commit-\d+)'", script.read_text())
+    if len(found) != 1:
+        raise SystemExit(f'Não achei a opção --commit-<versão anterior> em {script}.')
+    return found[0]
+
+
+def instalacao(pasta, publicada, commit_publicado, dados, verificador):
+    pasta_versao = versao_publicada.candidate()
+    if pasta_versao is None:
+        print('Nenhuma deploy/versao-y/ sem publicacao.json: não há versão candidata para instalar. Nada a ensaiar.')
+        return True
+    print(f'versão candidata: {pasta_versao.name}; publicada: commit {commit_publicado[:7]}', flush=True)
+    gerador = pasta_versao / 'gerar_pacote.py'
+    dist = pasta / 'dist'
+    feito = run(sys.executable, gerador, '--commit', 'HEAD', commit_flag(gerador), commit_publicado, '--saida', dist)
+    pacotes = sorted(dist.glob('*.zip'))
+    if feito.returncode or len(pacotes) != 1:
+        print('o gerador não produziu o pacote')
+        return False
+    pacote = pacotes[0]
+    # Hospedagem fictícia: código da publicada, configuração e a base do dono (com acesso e origem fictícios).
+    raiz = pasta / 'home' / 'Behoms' / 'metas'
+    shutil.copytree(publicada, raiz)
+    shutil.copytree(dados, raiz / 'data')
+    shutil.copy2(raiz / 'data' / 'config.json', raiz / 'config.json')
+    backups = pasta / 'home' / 'Behoms' / 'backups'
+    extraido = pasta / 'deploy'
+    with zipfile.ZipFile(pacote) as zipado:
+        zipado.extractall(extraido)
+    antes = homologar.read_facts(raiz / 'data' / 'metas.sqlite3')
+    codigo_antes = codigo(raiz)
+
+    print('\n-- verificador como na hospedagem: --publicada <raiz> --candidata <pacote extraído>', flush=True)
+    # Como na hospedagem: o mudancas_aprovadas.json da versão vai junto do homologar.py, na pasta scripts/ do pacote extraído.
+    for arquivo in mudancas_da_versao():
+        shutil.copy2(arquivo, extraido / 'scripts' / 'mudancas_aprovadas.json')
+    ok_regras, _ = homologar.homologar(raiz / 'data', raiz, extraido, dia=base_dono.HOJE, hora='12:00', trabalho=pasta,
+                                       out=lambda line: print('    ' + line, flush=True))
+    depois_regras = homologar.read_facts(raiz / 'data' / 'metas.sqlite3')
+    intacta = depois_regras['financeiro'] == antes['financeiro'] and depois_regras['agenda'] == antes['agenda']
+    print(f'    base de origem intacta depois do verificador: {"sim" if intacta else "NÃO"}', flush=True)
+
+    print('\n-- instalador', flush=True)
+    feito = run(sys.executable, extraido / 'scripts' / 'instalar.py', pacote, '--raiz', raiz, '--backups', backups, cwd=extraido)
+    instalado = feito.returncode == 0 and '"status": "instalado_aguardando_reload"' in feito.stdout
+    nova_responde = instalado and health(raiz)
+    print(f'    instalado: {"sim" if instalado else "NÃO"}; versão nova responde /health: {"sim" if nova_responde else "NÃO"}', flush=True)
+
+    print('\n-- reversão', flush=True)
+    copias = sorted(backups.glob('antes-*')) if backups.is_dir() else []
+    revertido = False
+    if copias:
+        feito = run(sys.executable, extraido / 'scripts' / 'reverter.py', copias[-1], cwd=extraido)
+        revertido = feito.returncode == 0 and '"esquema_igual_ao_de_antes": true' in feito.stdout
+    mesmo_codigo = codigo(raiz) == codigo_antes
+    publicada_responde = revertido and health(raiz)
+    depois = homologar.read_facts(raiz / 'data' / 'metas.sqlite3')
+    mesmo_financeiro = depois['financeiro'] == antes['financeiro'] and depois['turnos_abertos'] == antes['turnos_abertos']
+    print(f'    revertido: {"sim" if revertido else "NÃO"}; código igual ao de antes: {"sim" if mesmo_codigo else "NÃO"}; '
+          f'publicada responde /health: {"sim" if publicada_responde else "NÃO"}; tabelas financeiras e turno aberto iguais aos de antes: '
+          f'{"sim" if mesmo_financeiro else "NÃO"}; integridade: {depois["integridade"]}', flush=True)
+    # O verificador reprovado vira uma etapa à parte no resumo: a instalação e a reversão são conferidas mesmo assim.
+    verificador.append(ok_regras and intacta)
+    return all((instalado, nova_responde, revertido, mesmo_codigo, publicada_responde, mesmo_financeiro, depois['integridade'] == 'ok'))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='Ensaio de homologação com a base fictícia do dono.')
+    parser.add_argument('--pasta', type=Path, help='pasta de trabalho (padrão: temporária, apagada no fim)')
+    parser.add_argument('--etapas', default='regras,instalacao', help='regras, instalacao ou as duas (padrão)')
+    args = parser.parse_args(argv)
+    etapas = set(args.etapas.split(','))
+    pasta = args.pasta.resolve() if args.pasta else Path(tempfile.mkdtemp(prefix='ensaio-homologacao-'))
+    pasta.mkdir(parents=True, exist_ok=True)
+    resultado = Etapas()
+    try:
+        versao, commit = versao_publicada.published()
+        print(f'versão publicada: {versao} (commit {commit[:7]}); base fictícia com "hoje" em {base_dono.HOJE}', flush=True)
+        publicada = pasta / 'publicada'
+        codigo_base = pasta / 'codigo-da-base'
+        dados = pasta / 'base-dono'
+        variacoes = {turno: pasta / ('base-dono-' + turno) for turno in base_dono.TURNOS if turno != 'fixo'}
+
+        def preparar():
+            versao_publicada.extract(commit, publicada)
+            versao_publicada.extract(versao_publicada.BASE_COMMIT, codigo_base)
+            print(f'    base criada pelo código de {versao_publicada.BASE_COMMIT[:7]}: '
+                  + json.dumps(base_dono.criar(codigo_base, dados), ensure_ascii=False), flush=True)
+            for turno, pasta_base in variacoes.items():
+                print(f'    variação {turno}: ' + json.dumps(base_dono.criar(codigo_base, pasta_base, turno=turno), ensure_ascii=False), flush=True)
+            return True
+
+        resultado.rodar('código da publicada e base fictícia do dono', preparar)
+        if 'regras' in etapas:
+            resultado.rodar('regras de negócio: publicada x candidata (ontem, hoje, amanhã e variações do turno aberto)',
+                            lambda: regras(pasta, publicada, dados, variacoes))
+        if 'instalacao' in etapas:
+            verificador = []
+            resultado.rodar('ensaio de instalação e reversão da versão candidata',
+                            lambda: instalacao(pasta, publicada, commit, dados, verificador))
+            if verificador:
+                resultado.resultados.append(('verificador como na hospedagem (pacote extraído), base de origem intacta', verificador[0], 0.0))
+    finally:
+        if not args.pasta:
+            shutil.rmtree(pasta, ignore_errors=True)
+    print('\nResumo do ensaio:')
+    for nome, ok, duracao in resultado.resultados:
+        print(f'  [{"OK" if ok else "FALHOU"}] {nome} ({duracao:.1f} s)')
+    return 0 if resultado.resultados and all(ok for _, ok, _ in resultado.resultados) else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -71,6 +71,46 @@ print("ok")
 '''
 
 
+# Com a 3.6.0: R$ 80 da RT166 lançados antes do turno de 03/12 (10h–15h) e o encerramento com "Sim": a base fica com 80 e a diferença,
+# ligada ao turno (shift_id), com o resto. Depois da reversão, a 3.5.0 inclui uma comanda tardia nesse turno.
+JOB_ACCOUNT_360 = r'''
+import copy, json, sys
+from pathlib import Path
+code, data, config = Path(sys.argv[1]), Path(sys.argv[2]), json.loads(sys.argv[3])
+sys.path.insert(0, str(code))
+import domain
+from domain import SameJobQuestion, Store
+domain.today = lambda: "2026-12-03"
+store = Store(data, copy.deepcopy(config))
+def answer(card):
+    try:
+        return store.apply(card)
+    except SameJobQuestion as asked:
+        return store.apply(card, same_job=True, same_job_entry=asked.question["entry_id"], same_job_token=asked.question["token"])
+answer(store.proposal({"kind": "payment", "source": "RT166", "amounts": ["80"], "date": "2026-12-02", "work_date": "2026-12-03",
+                       "label": "Lançado antes", "income_category": "freelance"}))
+store.apply(store.proposal({"kind": "start", "date": "2026-12-03", "start_time": "10:00", "workplace_id": "rt166"}))
+answer(store.proposal({"kind": "close", "date": "2026-12-03", "end_time": "15:00", "payment_date": "2026-12-20"}))
+rows = [r for r in store.snapshot("2026-12-20")["ledger"] if r["source"] == "RT166" and r.get("work_on") == "2026-12-03" and r["status"] != "cancelled"]
+print(json.dumps({"shift": next(r["shift_id"] for r in rows if r.get("shift_id")), "rows": sorted([r["status"], r["amount_cents"]] for r in rows)}))
+'''
+
+# Com a 3.5.0, depois da reversão: comanda tardia de R$ 330 no turno encerrado pela 3.6.0.
+LATE_TICKET_350 = r'''
+import copy, json, sys
+from pathlib import Path
+code, data, config, shift = Path(sys.argv[1]), Path(sys.argv[2]), json.loads(sys.argv[3]), sys.argv[4]
+sys.path.insert(0, str(code))
+import domain
+from domain import Store
+domain.today = lambda: "2026-12-03"
+store = Store(data, copy.deepcopy(config))
+store.apply(store.proposal({"kind": "tickets", "shift_id": shift, "amounts": ["330"], "ticket_times": ["14:00"]}))
+rows = [r for r in store.snapshot("2026-12-20")["ledger"] if r["source"] == "RT166" and r["status"] != "cancelled" and r["amount_cents"] in (8000, 3000, 12000)]
+print(json.dumps(sorted([r["status"], r["amount_cents"]] for r in rows)))
+'''
+
+
 # Instalador do pacote extraído que recebe SIGTERM (sem tratamento: o processo morre na hora, como com o console fechado)
 # quando a aplicação nova vai subir sobre a base real, depois da troca dos arquivos.
 DIE_IN_FINAL_CHECK = r'''
@@ -376,7 +416,7 @@ class InstallTest(Base):
         self.assertEqual(arquivos.schema_summary(self.database), before_schema)
         backup = Path(receipt['backup'])
         self.assertEqual(backup.parent, self.backups.resolve())
-        self.assertEqual(sorted(p.name for p in backup.iterdir()), ['codigo-anterior.zip', 'metas.sqlite3', 'recibo.json', 'reversao.json'])
+        self.assertEqual(sorted(p.name for p in backup.iterdir()), ['codigo-anterior.zip', 'metas.sqlite3', 'recibo.json', 'reversao.json', 'troca-iniciada.json'])
         self.assertEqual(backup.stat().st_mode & 0o777, 0o700)
         self.assertEqual(arquivos.financial_summary(backup / 'metas.sqlite3'), before_money)
         # A 3.6.0 abre a base com os mesmos totais e lançamentos.
@@ -404,6 +444,27 @@ class InstallTest(Base):
         self.assertEqual(arquivos.financial_summary(self.database), used)
         # Reversão repetida (por exemplo, depois de uma interrupção) não acusa mudança.
         self.assertEqual(reverter.revert(backup, out=self.lines.append)['alterados_depois_da_instalacao'], [])
+
+    def test_revert_lists_shifts_with_job_account_and_warns_about_tickets(self):
+        # Conta do trabalho feita pela 3.6.0 (80 recebidos antes + diferença de 30 = turno de R$ 110). A reversão lista o turno e avisa
+        # para não incluir comanda nele com a 3.5.0. O teste documenta por quê: a 3.5.0 grava o total do turno (R$ 120 com a comanda)
+        # no lançamento com o vínculo, a diferença, e o trabalho passa a 80 + 120 = R$ 200 em vez de R$ 120.
+        receipt = self.install()
+        run = lambda script, code, *extra: subprocess.run([sys.executable, '-I', '-c', script, str(code), str(self.root / 'data'), json.dumps(CONFIG), *extra],
+                                                          cwd=str(code), capture_output=True, text=True, timeout=300)
+        done = run(JOB_ACCOUNT_360, self.root)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        made = json.loads(done.stdout)
+        self.assertEqual(made['rows'], [['pending', 3000], ['received', 8000]])
+        result = reverter.revert(Path(receipt['backup']), out=self.lines.append)
+        self.assertEqual([(item['turno'], item['dia'], item['cliente']) for item in result['turnos_com_conta_do_trabalho']], [(made['shift'], '2026-12-03', 'RT166')])
+        self.assertIn('não inclua nem cancele comanda nesses turnos', self.lines[-1])
+        self.assertIn('03/12 (RT166)', self.lines[-1])
+        code = self.tmp / 'codigo-350'
+        versao_350.extract(code)
+        done = run(LATE_TICKET_350, code, made['shift'])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout), [['pending', 12000], ['received', 8000]])  # 80 + 120 = 200: o risco do aviso
 
     def test_code_that_is_not_the_350_stops_before_any_change(self):
         (self.root / 'static' / 'app.js').write_text('// correção feita direto na hospedagem\n')
@@ -678,6 +739,182 @@ class InstallTest(Base):
             with self.assertRaises(OSError):
                 instalar.atomic_write(target, b'conteudo')
         self.assertEqual(list(self.tmp.glob('arquivo.txt*')), [])
+
+    def test_failure_before_the_swap_leaves_no_orphan_copy_of_the_database(self):
+        """#59: uma falha no backup ou no ensaio deixava a cópia do banco desta tentativa (dados privados) ocupando o disco."""
+        real_copy = shutil.copy2
+
+        def disk_full_on_the_trial_copy(source, target, *args, **kwargs):
+            # A segunda cópia do banco (a do ensaio) é a que enche o disco: o backup já está gravado.
+            if Path(target).name == 'metas.sqlite3' and 'conferencia' in Path(target).parts:
+                Path(target).write_bytes(Path(source).read_bytes()[:4096])
+                raise OSError(errno.ENOSPC, 'No space left on device')
+            return real_copy(source, target, *args, **kwargs)
+
+        real_backup = instalar.database_backup
+
+        def disk_full_in_the_backup(database, target):
+            target.write_bytes(self.database.read_bytes()[:4096])  # cópia pela metade
+            raise OSError(errno.ENOSPC, 'No space left on device')
+
+        broken = self.package(append('domain.py', '\nraise RuntimeError("falha simulada na abertura")\n'), 'repo-quebrado')[0]
+        cases = (
+            ('cópia do ensaio', patch.object(instalar.shutil, 'copy2', side_effect=disk_full_on_the_trial_copy), None, OSError),
+            ('backup do banco', patch.object(instalar, 'database_backup', side_effect=disk_full_in_the_backup), None, OSError),
+            ('abertura no ensaio', patch.object(instalar, 'database_backup', side_effect=real_backup), broken, instalar.InstallError),
+        )
+        before = self.tree(self.root)
+        for name, failure, archive, kind in cases:
+            with self.subTest(falha=name):
+                self.lines.clear()
+                with failure, self.assertRaises(kind) as stopped:
+                    self.install(archive)
+                said = str(stopped.exception) + ' ' + ' '.join(self.lines)
+                self.assertIn('A cópia do banco feita para esta tentativa foi apagada.', said)
+                self.assertEqual(self.tree(self.root), before)
+                self.assertEqual(list(self.backups.iterdir()), [], 'nenhuma cópia do banco pode ficar órfã')
+        # Com o disco liberado, o mesmo comando instala, e só a pasta desta instalação fica.
+        receipt = self.install()
+        self.assertEqual(receipt['status'], 'instalado_aguardando_reload')
+        self.assertEqual([p.resolve() for p in self.backups.iterdir()], [Path(receipt['backup'])])
+
+    def test_busy_database_says_nothing_about_a_copy_it_never_made(self):
+        holder = sqlite3.connect(self.database, isolation_level=None)
+        self.addCleanup(holder.close)
+        holder.execute('BEGIN IMMEDIATE')
+        with patch.object(instalar.sqlite3, 'connect', side_effect=lambda *a, **k: sqlite3.Connection(*a, **{**k, 'timeout': 0.2})):
+            with self.assertRaises(instalar.InstallError) as stopped:
+                self.install()
+        holder.execute('ROLLBACK')
+        self.assertNotIn('cópia do banco', str(stopped.exception))
+        self.assertEqual(list(self.backups.iterdir()), [])
+
+    def test_attempts_killed_before_the_swap_are_removed_by_the_next_run(self):
+        """Console fechado no backup, no ensaio ou logo depois dele: a pasta da tentativa, com a cópia do banco, ficava para sempre."""
+        def attempt(stamp, *names, partial=False):
+            folder = self.backups / f'antes-3.6.0-20261224T{stamp}000000Z'
+            folder.mkdir(parents=True)
+            for name in names:
+                (folder / name).parent.mkdir(parents=True, exist_ok=True)
+                if name.endswith('metas.sqlite3'):
+                    shutil.copy2(self.database, folder / name)
+                else:
+                    (folder / name).write_text('{}')
+            if partial:
+                (folder / 'metas.sqlite3').write_bytes(self.database.read_bytes()[:4096])  # morta no meio da cópia
+            return folder
+        in_backup = attempt('2010', partial=True)
+        in_trial = attempt('2000', 'metas.sqlite3', 'reversao.json', 'conferencia/codigo/data/metas.sqlite3')
+        # Morta entre o fim do ensaio e a gravação do marcador: antes, a pasta parecia um backup de retorno e ficava.
+        after_trial = attempt('2020', 'metas.sqlite3', 'codigo-anterior.zip', 'reversao.json')
+        right_after_mkdir = attempt('2030')
+        # Tentativa que chegou à troca (o código voltou e o marcador saiu): é backup de retorno e fica.
+        kept = attempt('1900', 'metas.sqlite3', 'reversao.json', instalar.SWAP_STARTED)
+        receipt = self.install()
+        self.assertEqual(receipt['status'], 'instalado_aguardando_reload')
+        for gone in (in_trial, in_backup, after_trial):
+            self.assertFalse(gone.exists())
+            self.assertIn(f'Tentativa interrompida antes da troca dos arquivos apagada, com a cópia do banco dela: {gone.resolve()}', self.lines)
+        self.assertFalse(right_after_mkdir.exists())
+        # Sem cópia do banco, a mensagem não fala de uma cópia que não existia.
+        self.assertIn(f'Tentativa interrompida antes da troca dos arquivos apagada: {right_after_mkdir.resolve()}', self.lines)
+        self.assertTrue(kept.is_dir())
+        self.assertEqual(sorted(p.resolve() for p in self.backups.iterdir()), sorted([kept.resolve(), Path(receipt['backup'])]))
+
+    def test_stale_attempt_that_cannot_be_removed_is_reported_not_called_removed(self):
+        """Pasta de tentativa morta que não sai inteira (permissão, erro de disco): antes ficava em silêncio, com a cópia do banco."""
+        stuck = self.backups / 'antes-3.6.0-20261224T200000000000Z'
+        locked = stuck / 'conferencia' / 'codigo' / 'data'
+        locked.mkdir(parents=True)
+        shutil.copy2(self.database, locked / 'metas.sqlite3')
+        shutil.copy2(self.database, stuck / 'metas.sqlite3')
+        locked.chmod(0o500)  # o arquivo dentro dela não pode ser apagado
+        self.addCleanup(locked.chmod, 0o700)
+        # Pasta de instalação concluída (com recibo.json), ainda sem troca-iniciada.json: nunca é apagada.
+        done = self.backups / 'antes-3.6.0-20261224T190000000000Z'
+        done.mkdir()
+        (done / 'recibo.json').write_text('{}')
+        receipt = self.install()
+        self.assertEqual(receipt['status'], 'instalado_aguardando_reload')
+        self.assertTrue((locked / 'metas.sqlite3').exists())
+        self.assertIn(f'Não consegui apagar a pasta {stuck.resolve()} de uma tentativa interrompida antes da troca '
+                      '(ainda com cópia do banco, dados privados): apague-a à mão.', self.lines)
+        self.assertFalse(any(line.startswith('Tentativa interrompida antes da troca dos arquivos apagada') for line in self.lines))
+        self.assertTrue((done / 'recibo.json').is_file())
+
+    def test_stale_attempt_message_says_what_is_left_after_the_removal(self):
+        """A frase dizia "cópia do banco" sobre uma pasta que, depois da tentativa de apagar, já não tinha a cópia."""
+        stuck = self.backups / 'antes-3.6.0-20261224T200000000000Z'
+        locked = stuck / 'sem-permissao'
+        locked.mkdir(parents=True)
+        (locked / 'nota.txt').write_text('arquivo que não sai')
+        shutil.copy2(self.database, stuck / 'metas.sqlite3')  # esta sai: a pasta dela aceita apagar
+        locked.chmod(0o500)
+        self.addCleanup(locked.chmod, 0o700)
+        self.assertEqual(self.install()['status'], 'instalado_aguardando_reload')
+        self.assertFalse((stuck / 'metas.sqlite3').exists())
+        self.assertIn(f'Não consegui apagar a pasta {stuck.resolve()} de uma tentativa interrompida antes da troca: apague-a à mão.', self.lines)
+
+    def test_failure_before_the_swap_message_says_what_is_left(self):
+        """Na falha da própria execução, a frase também diz o que ficou depois de apagar, não o que havia antes."""
+        real = instalar.discard_attempt
+
+        def partial(backup):
+            (backup / 'metas.sqlite3').unlink()  # a cópia sai; o resto da pasta fica
+            return False
+        archive = self.package(append('domain.py', '\nraise RuntimeError("falha simulada na abertura")\n'), 'repo-quebrado')[0]
+        with patch.object(instalar, 'discard_attempt', side_effect=partial):
+            with self.assertRaises(instalar.InstallError) as stopped:
+                self.install(archive)
+        self.assertIn('desta tentativa (a cópia do banco já saiu): apague-a à mão.', str(stopped.exception))
+        self.assertNotIn('ainda com cópia do banco', str(stopped.exception))
+        for leftover in self.backups.iterdir():
+            real(leftover)
+
+    def test_failure_writing_the_marker_leaves_no_orphan_copy(self):
+        """Falha entre o fim do ensaio e a troca (gravação do marcador): nada mudou no ar e a cópia do banco sai junto."""
+        real = instalar.atomic_write
+        before = self.tree(self.root)
+
+        for name in (instalar.INSTALL_MARKER, instalar.SWAP_STARTED):
+            with self.subTest(arquivo=name):
+                self.lines.clear()
+                calls = []
+
+                def failing(path, data):
+                    if Path(path).name == name:
+                        calls.append(name)
+                        raise OSError(errno.ENOSPC, 'No space left on device')
+                    return real(path, data)
+                with patch.object(instalar, 'atomic_write', side_effect=failing), self.assertRaises(OSError):
+                    self.install()
+                self.assertEqual(calls, [name])
+                self.assertIn('A cópia do banco feita para esta tentativa foi apagada.', self.lines)
+                self.assertEqual(self.tree(self.root), before)
+                self.assertEqual(list(self.backups.iterdir()), [])
+        self.assertEqual(self.install()['status'], 'instalado_aguardando_reload')
+
+    def test_second_install_or_revert_at_the_same_time_stops_without_changing_anything(self):
+        before = self.tree(self.root)
+        with instalar.app_lock(self.root.resolve()):
+            with self.assertRaisesRegex(instalar.InstallError, 'Outra instalação ou reversão está rodando agora'):
+                self.install()
+        self.assertEqual(self.tree(self.root), before)
+        self.assertFalse(self.backups.exists())
+        receipt = self.install()
+        self.assertEqual(receipt['status'], 'instalado_aguardando_reload')
+        installed = self.code_tree(self.root)
+        with instalar.app_lock(self.root.resolve()):
+            with self.assertRaisesRegex(reverter.RevertError, 'instalação ou outra reversão está rodando agora'):
+                reverter.revert(Path(receipt['backup']), out=self.lines.append)
+        self.assertEqual(self.code_tree(self.root), installed)
+        self.assertEqual(reverter.revert(Path(receipt['backup']), out=self.lines.append)['status'], 'codigo_anterior_restaurado')
+
+    def test_disk_without_locks_still_installs_with_a_warning(self):
+        with patch.object(instalar.fcntl, 'flock', side_effect=OSError(errno.ENOLCK, 'No locks available')):
+            receipt = self.install()
+        self.assertEqual(receipt['status'], 'instalado_aguardando_reload')
+        self.assertTrue(any(line.startswith('Aviso: não consegui travar') and 'No locks available' in line for line in self.lines))
 
     def die_in_the_final_check(self):
         """Roda o instalador do pacote extraído e o mata com SIGTERM na subida sobre a base real (etapa 8), como um console fechado."""

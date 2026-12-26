@@ -10,7 +10,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from cloud_app import CloudApplication, SESSION_COOKIE
-from domain import Store
+from domain import Store, money
+from same_job_answer import answer, command, legacy_fixed_shift, question
 
 CONFIG = json.loads((Path(__file__).parents[1] / 'config.example.json').read_text())
 CONFIG.update(owner='Pessoa fictícia', seed=[], schedule=[], monthly_goals={'2026-12': 50000})
@@ -40,8 +41,9 @@ class Scenario(unittest.TestCase):
 
     def book(self, key, amount='200', state='confirmed', day=WORK):
         known = {job['id'] for job in self.store.snapshot()['schedule']}
-        self.store.command({'entity': 'agenda', 'action': 'create', 'request_key': key, 'state': state, 'workplace_id': self.place,
-                            'date': day, **({'amount': amount, 'payment_date': DUE} if amount else {})})
+        # Outro trabalho com valor no mesmo local e dia: o agendamento pergunta "É o mesmo trabalho?" (issue #58); aqui é outro ("Não").
+        command(self.store, {'entity': 'agenda', 'action': 'create', 'request_key': key, 'state': state, 'workplace_id': self.place,
+                             'date': day, 'same_job': False, **({'amount': amount, 'payment_date': DUE} if amount else {})})
         return next(job['id'] for job in self.store.snapshot()['schedule'] if job['id'] not in known)
 
     def job(self, ident=None):
@@ -66,14 +68,32 @@ class Scenario(unittest.TestCase):
         self.clock.return_value = WORK
         payload = {'kind': 'start', 'date': WORK, 'start_time': time, 'workplace_id': self.place, 'fixed_amount': amount}
         if linked:
-            payload['agenda_id'] = agenda or self.job_id
-        return self.store.apply(self.store.proposal(payload))
+            # Issue #45: o local é de valor fixo, que não usa turno pela agenda. O vínculo é recusado sem gravar nada e o turno
+            # segue pelo botão geral, sem agenda; o fechamento acha o trabalho pelo local e dia, como antes.
+            kept = lambda: {name: rows for name, rows in self.tables().items() if name in ('ledger', 'agenda', 'shifts', 'shift_agenda', 'job_dates', 'entry_versions')}
+            before = kept()
+            with self.assertRaisesRegex(ValueError, 'valor fixo'):
+                self.store.apply(self.store.proposal({**payload, 'agenda_id': agenda or self.job_id}))
+            self.assertEqual(kept(), before)
+        # Turno só por hora (regra do dono): o botão geral também recusa o valor fixo. O turno de valor fixo que ficou aberto numa
+        # versão anterior continua podendo ser encerrado; é ele que estes cenários encerram.
+        with self.assertRaisesRegex(ValueError, 'valor fixo'):
+            self.store.apply(self.store.proposal(payload))
+        return legacy_fixed_shift(self.store, self.place, WORK, time, money(amount) if amount else 15000)  # sem valor: o do local
+
+    def refused_link(self, agenda=None, amount='200', time='10:00'):
+        """Turno pela agenda num local de valor fixo: recusado (issue #45), sem gravar nada."""
+        self.clock.return_value = WORK
+        with self.assertRaisesRegex(ValueError, 'valor fixo'):
+            self.store.apply(self.store.proposal({'kind': 'start', 'date': WORK, 'start_time': time, 'workplace_id': self.place,
+                                                  'fixed_amount': amount, 'agenda_id': agenda or self.job_id}))
 
     def closing(self, time='15:00'):
         return self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': time, 'payment_date': ASKED})
 
-    def close(self, time='15:00'):
-        return self.store.apply(self.closing(time))
+    def close(self, time='15:00', same_job=True, entry=None):
+        # Issue #58: o turno do dia é o mesmo trabalho do lançamento que já existe (a resposta da pergunta "É o mesmo trabalho?").
+        return answer(self.store, self.closing(time), same_job=same_job, same_job_entry=entry)
 
     def tables(self):
         return self.store.export()['tables']
@@ -111,12 +131,13 @@ class ShiftAfterEarlyPaymentTest(Scenario):
         self.assert_totals(20000, 0)
         self.start(linked)
         message = self.close()
-        self.assertIn('já estava recebido', message)
-        self.assertNotIn('a receber', message)
+        # Issue #58: "é o mesmo trabalho" mantém valor, data prevista e situação; o turno só ganha o vínculo e o tempo.
+        self.assertEqual(message, 'Turno encerrado e ligado ao trabalho que já existia: R$ 200,00 da Buffet fictício, recebido em 04/12. '
+                                  'Valor, data prevista e situação ficaram iguais; nada novo foi lançado.')
         self.assert_one_received_entry()
         with self.store.connection() as db:
             links = [tuple(r) for r in db.execute('SELECT agenda_id FROM shift_agenda')]
-        self.assertEqual(links, [(self.job_id,)] if linked else [])
+        self.assertEqual(links, [])  # local de valor fixo: o turno nunca fica ligado à agenda (issue #45)
         self.open_store()
         self.assert_one_received_entry()
 
@@ -161,40 +182,37 @@ class ShiftAfterEarlyPaymentTest(Scenario):
         self.close()
         self.assert_one_received_entry()
 
-    def test_c_different_amount_is_refused_without_partial_change(self):
-        for linked in (True, False):
-            with self.subTest(linked=linked):
+    def test_c_different_amount_asks_and_keeps_the_received_or_adds_a_new_job(self):
+        # Issue #58: turno de R$ 250 no dia do trabalho já recebido (R$ 200). Sem resposta, a pergunta volta e nada muda; "Sim" mantém
+        # os R$ 200 recebidos e só liga o turno; "Não" registra um trabalho novo de R$ 250 a receber.
+        for same_job, expected in ((True, [('received', 20000, True)]), (False, [('pending', 25000, True), ('received', 20000, False)])):
+            with self.subTest(same_job=same_job):
                 self.restart()
                 self.pay()
-                self.start(linked, amount='250')
+                self.start(linked=False, amount='250')
                 closing = self.closing()
                 before = self.tables()
-                with self.assertRaisesRegex(ValueError, r'recebido antecipadamente \(R\$ 200,00\) difere do fechamento \(R\$ 250,00\)'):
+                with self.assertRaisesRegex(ValueError, r'^Já existe R\$ 200,00 da Buffet fictício para 05/12\. É o mesmo trabalho\?$'):
                     self.store.apply(closing)
                 self.assertEqual(self.tables(), before)
-                state = self.store.snapshot()
-                self.assertEqual((state['active_shift']['status'], state['active_shift']['ended_at']), ('open', None))
-                self.assertEqual([(r['status'], r['amount_cents'], r['shift_id']) for r in state['ledger']], [('received', 20000, None)])
-                self.assertEqual(self.job()['state'], 'worked')
-                self.assert_totals(20000, 0)
-                # O caminho indicado na mensagem: corrigir o recebimento e encerrar de novo.
-                row = state['ledger'][0]
-                self.store.command({'action': 'edit', 'id': row['id'], 'revision': row['revision'], 'amount': '250', 'request_key': 'corrigir-recebido'})
-                self.store.apply(closing)
-                self.assert_one_received_entry(25000)
+                self.assertEqual(self.store.snapshot()['active_shift']['status'], 'open')
+                answer(self.store, closing, same_job=same_job)
+                rows = sorted((r['status'], r['amount_cents'], bool(r['shift_id'])) for r in self.store.snapshot()['ledger'])
+                self.assertEqual(rows, expected)
+                self.assert_totals(20000, 25000 if same_job is False else 0)
 
     def test_shift_goes_first_to_the_job_still_waiting_and_then_to_the_paid_one(self):
         self.pay()
         other = self.book('segundo-trabalho', amount='150')
         self.start(linked=False, amount='150', time='08:00')
-        self.close('12:00')
+        self.close('12:00', entry=self.job(other)['entry_id'])  # há dois lançamentos no dia: a resposta diz qual é o mesmo trabalho
         state = self.store.snapshot()
         rows = {r['id']: (r['status'], r['amount_cents'], bool(r['shift_id'])) for r in state['ledger']}
         self.assertEqual(rows, {self.job(other)['entry_id']: ('pending', 15000, True), self.job()['entry_id']: ('received', 20000, False)})
         self.assertEqual(self.job(other)['state'], 'worked')
         self.assert_totals(20000, 15000)
         self.start(linked=False, time='13:00')
-        self.close('18:00')
+        self.close('18:00', entry=self.job()['entry_id'])
         state = self.store.snapshot()
         rows = {r['id']: (r['status'], r['amount_cents'], bool(r['shift_id'])) for r in state['ledger']}
         self.assertEqual(rows, {self.job(other)['entry_id']: ('pending', 15000, True), self.job()['entry_id']: ('received', 20000, True)})
@@ -210,15 +228,17 @@ class ShiftAfterEarlyPaymentTest(Scenario):
         self.store.command({'action': 'receive', 'id': entry['id'], 'revision': entry['revision'], 'date': WORK, 'request_key': 'receber-depois'})
         registered = self.entry()
         before = self.tables()
-        with self.assertRaisesRegex(ValueError, 'Confira o local e a data'):
-            self.start(linked=True, amount='250')
+        self.refused_link(amount='250')
         self.store.discard(next(p['id'] for p in self.store.snapshot()['pending_proposals']))
         self.assertEqual({k: v for k, v in self.tables().items() if k != 'proposals'}, {k: v for k, v in before.items() if k != 'proposals'})
-        # Outro turno no mesmo dia não é barrado pela regra do pagamento antecipado nem altera o que já foi recebido.
+        # Issue #58: um turno do mesmo local e dia pergunta se é o mesmo trabalho; "Sim" mantém o recebido (R$ 200) e só liga o turno.
         self.start(linked=False, amount='250')
-        self.close()
+        with self.assertRaisesRegex(ValueError, 'É o mesmo trabalho'):
+            self.close(same_job=None)
         self.assertEqual(self.entry(), registered)
-        self.assertIsNone(registered['shift_id'])
+        self.close()
+        rows = self.store.snapshot()['ledger']
+        self.assertEqual([(r['id'], r['status'], r['amount_cents'], bool(r['shift_id'])) for r in rows], [(registered['id'], 'received', 20000, True)])
 
 
 class UndoAroundEarlyPaymentTest(Scenario):
@@ -231,9 +251,10 @@ class UndoAroundEarlyPaymentTest(Scenario):
         self.undo(event)
         self.assertEqual((self.job()['state'], self.entry()['status']), ('confirmed', 'scheduled'))
         message = self.close()
-        self.assertIn('a receber', message)
+        self.assertIn('a receber, previsto para 10/12', message)
         state = self.store.snapshot()
-        self.assertEqual([(r['status'], r['amount_cents'], r['due_on'], bool(r['shift_id'])) for r in state['ledger']], [('pending', 20000, ASKED, True)])
+        # "Sim" mantém valor e data prevista (10/12); o programado passa a "a receber", porque o trabalho aconteceu.
+        self.assertEqual([(r['status'], r['amount_cents'], r['due_on'], bool(r['shift_id'])) for r in state['ledger']], [('pending', 20000, DUE, True)])
         self.assertEqual((self.job()['state'], self.job()['entry_id']), ('worked', state['ledger'][0]['id']))
         self.assert_totals(0, 20000)
 
@@ -245,7 +266,8 @@ class UndoAroundEarlyPaymentTest(Scenario):
                 self.start(linked)
                 self.close()
                 before = self.tables()
-                with self.assertRaisesRegex(ValueError, 'recebeu outra alteração'):
+                # Bateria 4 do PR #47: o trabalho mudou depois do pagamento (o encerramento); a recusa diz isso.
+                with self.assertRaisesRegex(ValueError, 'recebeu outra alteração|Este trabalho mudou depois desta ação'):
                     self.undo(event)
                 self.assertEqual(self.tables(), before)
                 self.assert_one_received_entry()
@@ -256,9 +278,9 @@ class UndoAroundEarlyPaymentTest(Scenario):
         other = self.book('outra-agenda', amount=None)
         before = self.tables()
         job = self.job()
-        attempts = [({'id': job['id'], 'revision': job['revision'], 'action': 'complete', 'amount': '200', 'date': DUE}, 'já foi concluído'),
+        attempts = [({'id': job['id'], 'revision': job['revision'], 'action': 'complete', 'amount': '200', 'date': DUE}, r'já está registrado: R\$ 200,00, recebido'),
                     ({'id': job['id'], 'revision': job['revision'], 'action': 'cancel'}, 'já foi concluído'),
-                    ({'id': other, 'revision': self.job(other)['revision'], 'action': 'complete', 'amount': '200', 'date': DUE}, 'Já existe um lançamento deste local nesta data')]
+                    ({'id': other, 'revision': self.job(other)['revision'], 'action': 'complete', 'amount': '200', 'date': DUE}, r'^Já existe R\$ 200,00 da Buffet fictício para 05/12\. É o mesmo trabalho\?$')]
         for index, (attempt, reason) in enumerate(attempts):
             with self.subTest(attempt['action'], agenda='paga' if attempt['id'] == job['id'] else 'outra'):
                 with self.assertRaisesRegex(ValueError, reason):
@@ -351,8 +373,7 @@ class CancelAfterEarlyPaymentTest(Scenario):
     def test_cancelled_job_no_longer_receives_the_shift_of_the_day(self):
         self.pay()
         self.cancel_entry()
-        with self.assertRaisesRegex(ValueError, 'Confira o local e a data'):
-            self.start(linked=True)
+        self.refused_link()
         self.store.discard(next(p['id'] for p in self.store.snapshot()['pending_proposals']))
         self.start(linked=False)
         self.close()
@@ -417,28 +438,26 @@ class PaidJobStillWaitsForTheShiftTest(Scenario):
         self.store.command({'action': 'receive', 'id': entry['id'], 'revision': entry['revision'], 'date': WORK, 'request_key': 'receber-depois'})
         self.assertEqual(self.awaiting(), [('worked', False)])
 
-    def test_open_shift_with_the_wrong_agreed_amount_can_be_corrected_when_closing(self):
+    def test_open_shift_with_another_agreed_amount_keeps_the_received_value(self):
+        # Issue #58: o turno aberto com R$ 150 (o padrão do local) e o trabalho já recebido de R$ 200. "Sim" mantém os R$ 200.
         self.pay()
-        self.start(linked=False, amount='')  # sem vínculo, a tela antiga preenchia o padrão do local (R$ 150)
+        self.start(linked=False, amount='')
         self.assertEqual(self.store.snapshot()['active_shift']['fixed_cents'], 15000)
-        before = self.tables()
-        refused = self.closing()
-        with self.assertRaisesRegex(ValueError, r'recebido antecipadamente \(R\$ 200,00\) difere do fechamento \(R\$ 150,00\)\. Se o recebimento está certo, corrija o valor combinado'):
-            self.store.apply(refused)
-        self.store.discard(refused)
-        self.assertEqual({k: v for k, v in self.tables().items() if k != 'proposals'}, {k: v for k, v in before.items() if k != 'proposals'})
-        message = self.store.apply(self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '15:00', 'payment_date': ASKED, 'agreed_amount': '200'}))
-        self.assertIn('já estava recebido', message)
-        self.assert_one_received_entry()
-        with self.store.connection() as db:
-            self.assertEqual([tuple(r) for r in db.execute('SELECT status, fixed_cents FROM shifts')], [('closed', 20000)])
+        message = self.close()
+        self.assertIn('R$ 200,00 da Buffet fictício, recebido em 04/12', message)
+        self.assertEqual([(r['status'], r['amount_cents'], bool(r['shift_id'])) for r in self.store.snapshot()['ledger']], [('received', 20000, True)])
+        self.assert_totals(20000, 0)
 
-    def test_agreed_amount_at_closing_also_serves_a_shift_still_to_be_paid(self):
-        self.start(linked=True, amount='150')
+    def test_agreed_amount_at_closing_counts_for_a_new_job(self):
+        # Sem lançamento no dia, o valor combinado corrigido no encerramento vale para o lançamento novo: R$ 180.
+        with self.store.connection() as db:
+            entry = self.job()['entry_id']
+        job = self.job()
+        self.store.command({'entity': 'agenda', 'action': 'cancel', 'id': job['id'], 'revision': job['revision'], 'request_key': 'sem-agenda'})
+        self.start(linked=False, amount='150')
         self.store.apply(self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '15:00', 'payment_date': ASKED, 'agreed_amount': '180,00'}))
-        state = self.store.snapshot()
-        self.assertEqual([(r['status'], r['amount_cents'], r['due_on'], bool(r['shift_id'])) for r in state['ledger']], [('pending', 18000, ASKED, True)])
-        self.assert_totals(0, 18000)
+        rows = [(r['status'], r['amount_cents'], r['due_on'], bool(r['shift_id'])) for r in self.store.snapshot()['ledger'] if r['id'] != entry]
+        self.assertEqual(rows, [('pending', 18000, ASKED, True)])
 
     def test_agreed_amount_at_closing_is_refused_when_invalid_or_for_hourly_shifts(self):
         self.start(linked=True, amount='150')
@@ -472,19 +491,22 @@ class ManualEntryForThePaidJobTest(Scenario):
                    'work_date': WORK, 'amounts': ['200'], 'income_category': 'freelance', **changes}
         return self.store.proposal(payload)
 
-    def test_manual_or_chat_entry_for_the_paid_job_is_refused_without_change(self):
+    def test_manual_or_chat_entry_for_the_paid_job_asks_if_it_is_the_same_job(self):
+        # Issue #58: o mesmo cliente e dia já tem R$ 200 recebidos. Sem resposta, nada é gravado; "Sim" não lança nada; "Não" lança.
         self.pay()
         for kind in ('pending', 'payment'):
             with self.subTest(kind=kind):
                 proposal = self.register(kind)
                 before = self.tables()
-                with self.assertRaisesRegex(ValueError, r'já foi pago antes \(R\$ 200,00 em 04/12/2026\).*Inicie o turno'):
+                with self.assertRaisesRegex(ValueError, r'^Já existe R\$ 200,00 da Buffet fictício para 05/12\. É o mesmo trabalho\?$'):
                     self.store.apply(proposal)
                 self.assertEqual(self.tables(), before)
-                self.store.discard(proposal)
+                self.assertIn('nada novo foi lançado', answer(self.store, proposal, same_job=True))
         self.assertEqual([(r['status'], r['amount_cents']) for r in self.store.snapshot()['ledger']], [('received', 20000)])
         self.assert_totals(20000, 0)
-        self.assertTrue(self.job()['awaiting_shift'])
+        answer(self.store, self.register('pending', label='Outro trabalho do dia'), same_job=False)
+        self.assertEqual(sorted((r['status'], r['amount_cents']) for r in self.store.snapshot()['ledger']), [('pending', 20000), ('received', 20000)])
+        self.assert_totals(20000, 20000)
 
     def test_other_places_days_and_income_types_are_not_affected(self):
         self.pay()
@@ -498,7 +520,7 @@ class ManualEntryForThePaidJobTest(Scenario):
         self.pay()
         self.start(linked=True)
         self.close()
-        self.store.apply(self.register(amounts=['80'], label='Segundo trabalho do dia'))
+        answer(self.store, self.register(amounts=['80'], label='Segundo trabalho do dia'), same_job=False)  # "Não": outro trabalho
         self.assertEqual(sorted((r['status'], r['amount_cents']) for r in self.store.snapshot()['ledger']), [('pending', 8000), ('received', 20000)])
         self.assert_totals(20000, 8000)
 
@@ -516,20 +538,19 @@ class PlaceTypedWithAnotherCaseTest(Scenario):
     TYPED = ('buffet fictício', '  BUFFET FICTICIO ', 'Buffet  Fictício')
     register = ManualEntryForThePaidJobTest.register
 
-    def test_paid_job_is_refused_whatever_the_case_or_accents_typed(self):
+    def test_paid_job_asks_whatever_the_case_or_accents_typed(self):
         self.pay()
         for typed in self.TYPED:
             for kind in ('pending', 'payment'):
                 with self.subTest(typed=typed, kind=kind):
                     proposal = self.register(kind, source=typed)
                     before = self.tables()
-                    with self.assertRaisesRegex(ValueError, r'já foi pago antes \(R\$ 200,00 em 04/12/2026\).*Inicie o turno'):
+                    with self.assertRaisesRegex(ValueError, r'^Já existe R\$ 200,00 da Buffet fictício para 05/12\. É o mesmo trabalho\?$'):
                         self.store.apply(proposal)
                     self.assertEqual(self.tables(), before)
                     self.store.discard(proposal)
         self.assertEqual([(r['status'], r['amount_cents']) for r in self.store.snapshot()['ledger']], [('received', 20000)])
         self.assert_totals(20000, 0)
-        self.assertTrue(self.job()['awaiting_shift'])
 
     def test_job_without_value_is_linked_and_the_shift_does_not_count_it_again(self):
         for typed in self.TYPED:
@@ -544,7 +565,7 @@ class PlaceTypedWithAnotherCaseTest(Scenario):
                 self.assertEqual((self.job(other)['state'], self.job(other)['entry_id']), ('worked', created['id']))
                 # A agenda já está concluída por esse lançamento: o turno por ela não registra o mesmo trabalho outra vez.
                 payload = {'kind': 'start', 'date': '2026-12-08', 'start_time': '10:00', 'workplace_id': self.place, 'fixed_amount': '200', 'agenda_id': other}
-                with self.assertRaisesRegex(ValueError, 'Confira o local e a data'):
+                with self.assertRaisesRegex(ValueError, 'valor fixo'):
                     self.store.apply(self.store.proposal(payload))
                 self.assertEqual([(r['status'], r['amount_cents']) for r in self.store.snapshot()['ledger'] if r['work_on'] == '2026-12-08'], [('pending', 20000)])
 
@@ -569,8 +590,7 @@ class CancelledJobDoesNotHideTheConfirmedOneTest(Scenario):
         self.assertEqual((self.job(other)['state'], self.job(other)['entry_id']), ('worked', created['id']))
         # A agenda cancelada continua com o lançamento cancelado: nada foi ligado duas vezes.
         self.assertEqual((self.job()['state'], self.job()['entry_id']), ('worked', first['id']))
-        with self.assertRaisesRegex(ValueError, 'Confira o local e a data'):
-            self.start(linked=True, agenda=other, time='21:00')
+        self.refused_link(agenda=other, time='21:00')
         self.assert_totals(0, 20000)
 
     def test_without_a_confirmed_job_the_cancelled_one_is_relinked(self):
@@ -672,38 +692,32 @@ class TwoPaidJobsOnTheSameDayTest(Scenario):
     def rows(self):
         return sorted((r['status'], r['amount_cents'], bool(r['shift_id'])) for r in self.store.snapshot()['ledger'])
 
-    def test_shift_goes_to_the_paid_job_with_the_same_amount(self):
+    def test_each_shift_goes_to_the_paid_job_the_answer_names(self):
+        # Issue #58: dois trabalhos pagos antes no mesmo dia (R$ 200 e R$ 150). Cada turno pergunta; a resposta diz qual é o mesmo
+        # trabalho, e o recebido fica como está (soma conferida: R$ 350 recebidos, nada a receber).
         self.pay_both()
         self.start(linked=False, amount='200', time='08:00')
-        self.assertIn('já estava recebido', self.close('12:00'))
+        card = self.closing('12:00')
+        with self.assertRaisesRegex(ValueError, r'^Já existem 2 lançamentos da Buffet fictício para 05/12\. Algum deles é o mesmo trabalho\?$'):
+            self.store.apply(card)
+        asked = question(lambda: self.store.apply(card))
+        self.assertEqual(sorted(c['amount_cents'] for c in asked['candidates']), [15000, 20000])  # a pergunta mostra os dois
+        with self.assertRaisesRegex(ValueError, 'mesmo trabalho'):
+            self.store.apply(card, same_job=True, same_job_token=asked['token'])  # "Sim" sem dizer qual dos dois: a pergunta volta
+        self.assertIn('recebido em 04/12', answer(self.store, card, same_job=True, same_job_entry=self.entry()['id']))
         self.assertEqual(self.rows(), [('received', 15000, False), ('received', 20000, True)])
         self.assertEqual((self.job()['awaiting_shift'], self.job(self.other)['awaiting_shift']), (False, True))
-        self.assert_totals(35000, 0)
         self.start(linked=False, amount='150', time='13:00')
-        self.close('18:00')
+        self.close('18:00', entry=self.entry(self.other)['id'])
         self.assertEqual(self.rows(), [('received', 15000, True), ('received', 20000, True)])
         self.assert_totals(35000, 0)
 
-    def test_no_paid_job_with_the_closing_amount_is_refused_and_can_be_corrected(self):
+    def test_a_shift_that_is_another_job_adds_one_entry(self):
         self.pay_both()
         self.start(linked=False, amount='100')
-        closing = self.closing()
-        before = self.tables()
-        with self.assertRaisesRegex(ValueError, r'mais de um trabalho já pago.*R\$ 200,00 e R\$ 150,00.*fechamento \(R\$ 100,00\)'):
-            self.store.apply(closing)
-        self.assertEqual(self.tables(), before)
-        self.store.apply(self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '15:00', 'payment_date': ASKED, 'agreed_amount': '150'}))
-        self.assertEqual(self.rows(), [('received', 15000, True), ('received', 20000, False)])
-        self.assert_totals(35000, 0)
-
-    def test_paid_jobs_with_equal_amounts_are_used_one_per_shift(self):
-        self.pay_both(second='200')
-        for start, end in (('08:00', '12:00'), ('13:00', '18:00')):
-            self.start(linked=False, time=start)
-            self.close(end)
-        self.assertEqual(self.rows(), [('received', 20000, True), ('received', 20000, True)])
-        self.assertEqual([job['awaiting_shift'] for job in self.store.snapshot()['schedule']], [False, False])
-        self.assert_totals(40000, 0)
+        self.close(same_job=False)
+        self.assertEqual(self.rows(), [('pending', 10000, True), ('received', 15000, False), ('received', 20000, False)])
+        self.assert_totals(35000, 10000)
 
 
 def money_cents(text):
@@ -773,8 +787,8 @@ class PaidAfterTheWorkDayTest(Scenario):
         self.clock.return_value = ASKED
         for kind in ('pending', 'payment'):
             with self.subTest(kind=kind):
-                self.store.apply(self.store.proposal({'kind': kind, 'source': 'Buffet fictício', 'label': 'Hora extra ' + kind,
-                                                      'date': ASKED, 'work_date': WORK, 'amounts': ['50'], 'income_category': 'freelance'}))
+                answer(self.store, self.store.proposal({'kind': kind, 'source': 'Buffet fictício', 'label': 'Hora extra ' + kind,
+                                                      'date': ASKED, 'work_date': WORK, 'amounts': ['50'], 'income_category': 'freelance'}), same_job=False)
         self.assertEqual(sorted((r['status'], r['amount_cents']) for r in self.store.snapshot()['ledger']),
                          [('pending', 5000), ('received', 5000), ('received', 20000)])
         self.assertEqual(self.job()['state'], 'worked')
@@ -830,26 +844,38 @@ class EarlyPaymentHttpTest(Scenario):
         paid = self.http('/api/action', {'action': 'receive', 'id': entry['id'], 'revision': entry['revision'], 'date': PAID, 'request_key': 'receber'})
         self.assertEqual((paid['status'], paid['body']['state']['schedule'][0]['state']), (200, 'worked'))
         self.clock.return_value = WORK
-        started = self.act('iniciar', kind='start', date=WORK, start_time='10:00', workplace_id=self.place, fixed_amount='250', agenda_id=self.job_id)
-        self.assertEqual(started['status'], 200)
+        linked = self.act('iniciar-pela-agenda', kind='start', date=WORK, start_time='10:00', workplace_id=self.place, fixed_amount='250', agenda_id=self.job_id)
+        self.assertEqual(linked['status'], 400)  # valor fixo não usa turno pela agenda (issue #45)
+        started = self.act('iniciar', kind='start', date=WORK, start_time='10:00', workplace_id=self.place, fixed_amount='250')
+        self.assertEqual(started['status'], 400)  # turno só por hora: o botão geral também recusa o valor fixo
+        legacy_fixed_shift(self.store, self.place, WORK, '10:00', 25000)  # turno aberto por uma versão anterior
         before = self.tables()
-        refused = self.act('encerrar', kind='close', date=WORK, end_time='15:00', payment_date=ASKED)
-        self.assertEqual(refused['status'], 400)
-        self.assertEqual(refused['body']['error'], 'O valor recebido antecipadamente (R$ 200,00) difere do fechamento (R$ 250,00). Se o recebimento está certo, corrija o valor combinado do turno ao encerrar; se o valor do turno está certo, edite o recebimento antes de encerrar.')
+        # Issue #58, pela API: sem a resposta, 400 com a pergunta e o lançamento existente; nada muda.
+        asked = self.act('encerrar', kind='close', date=WORK, end_time='15:00', payment_date=ASKED)
+        self.assertEqual(asked['status'], 400)
+        self.assertEqual(asked['body']['error'], 'Já existe R$ 200,00 da Buffet fictício para 05/12. É o mesmo trabalho?')
+        question = asked['body']['question']
+        self.assertEqual((question['entry_id'], question['amount_cents'], question['status'], question['received_on']), (entry['id'], 20000, 'received', PAID))
         after = self.tables()
         for table in ('ledger', 'shifts', 'agenda', 'entry_versions', 'action_events', 'shift_agenda', 'shift_settlements', 'job_dates'):
             self.assertEqual(after[table], before[table], table)
-        row = self.store.snapshot()['ledger'][0]
-        fixed = self.http('/api/action', {'action': 'edit', 'id': row['id'], 'revision': row['revision'], 'amount': '250', 'request_key': 'corrigir'})
-        self.assertEqual(fixed['status'], 200)
-        closed = self.act('encerrar', kind='close', date=WORK, end_time='15:00', payment_date=ASKED)
+        card = next(p['id'] for p in self.store.snapshot()['pending_proposals'] if p['kind'] == 'close')
+        wrong = self.http('/api/apply', {'id': card, 'revision': 0, 'same_job': 'sim'})
+        self.assertEqual((wrong['status'], wrong['body']['error']), (400, 'Responda se é o mesmo trabalho.'))
+        # Resposta sem a prova da pergunta, ou com uma prova inventada: a pergunta volta e nada muda.
+        unproven = self.http('/api/apply', {'id': card, 'revision': 0, 'same_job': True, 'same_job_entry': question['entry_id']})
+        forged = self.http('/api/apply', {'id': card, 'revision': 0, 'same_job': True, 'same_job_entry': question['entry_id'], 'same_job_token': 'f' * 40})
+        self.assertEqual((unproven['status'], unproven['body']['question']['stale']), (400, False))
+        self.assertEqual((forged['status'], forged['body']['question']['stale']), (400, True))
+        self.assertEqual(self.tables()['ledger'], before['ledger'])
+        closed = self.http('/api/apply', {'id': card, 'revision': 0, 'same_job': True, 'same_job_entry': question['entry_id'], 'same_job_token': question['token']})
         self.assertEqual(closed['status'], 200)
-        self.assertIn('já estava recebido', closed['body']['message'])
+        self.assertEqual(closed['body']['message'], 'Turno encerrado e ligado ao trabalho que já existia: R$ 200,00 da Buffet fictício, recebido em 04/12. '
+                                                    'Valor, data prevista e situação ficaram iguais; nada novo foi lançado.')
         state = closed['body']['state']
-        self.assertEqual([(r['status'], r['amount_cents']) for r in state['ledger']], [('received', 25000)])
-        self.assertEqual((state['received_cents'], state['pending_cents']), (25000, 0))
-        self.assert_one_received_entry(25000)
-
+        self.assertEqual([(r['status'], r['amount_cents'], r['due_on']) for r in state['ledger']], [('received', 20000, DUE)])
+        self.assertEqual((state['received_cents'], state['pending_cents']), (20000, 0))
+        self.assertIn('event_id', closed['body'])  # o encerramento pode ser desfeito por 10 segundos
 
 if __name__ == '__main__':
     unittest.main()

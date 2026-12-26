@@ -1,0 +1,31 @@
+# Rótulos que mudam a homologação (issue #55): muda-computador (o dono pediu mudança no computador; o desktop-identical
+# deixa de comparar com a base do PR) e deploy (PR que vai para a produção; roda também o job macOS). Pôr ou tirar um deles
+# dispara a "Homologação" de novo, no branch do PR. Outros rótulos (urgente etc.) não disparam nada nem cancelam a rodada
+# em andamento. O disparo usa workflow_dispatch, que só existe depois que homologacao.yml está na main.
+name: "Homologação: rótulos"
+
+on:
+  pull_request:
+    types: [labeled, unlabeled]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  disparar:
+    name: Disparar a homologação
+    if: github.event.label.name == 'muda-computador' || github.event.label.name == 'deploy'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Homologação de novo no branch do PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RAMO: ${{ github.event.pull_request.head.ref }}
+          PR: ${{ github.event.pull_request.number }}
+          ROTULO: ${{ github.event.label.name }}
+          ACAO: ${{ github.event.action }}
+        run: |
+          gh workflow run homologacao.yml --repo "$GITHUB_REPOSITORY" --ref "$RAMO" -f pr="$PR"
+          echo "Rótulo $ROTULO ($ACAO) no PR #$PR: Homologação disparada de novo no branch $RAMO." >> "$GITHUB_STEP_SUMMARY"
