@@ -998,11 +998,13 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
                 self._check_details(a)
                 service, duration = earnings.clean_service(a.get('service')), earnings.clean_duration(a.get('duration'))
                 if same:
+                    launched = self._family_worth(db, same['id'])  # o que o trabalho tinha lançado antes deste "Sim" (base da medida de horas)
                     result = self._same_registration(db, same, status, value, day, proposal_id, now, minutes is not None, minutes)
                     # "Sim": o serviço e a duração informados ficam no lançamento escolhido, e as horas são a medida mais recente do tempo
                     # do trabalho, também sem diferença a lançar (decisão 13). O Desfazer da confirmação volta aos de antes.
                     earnings.record_details(db, same['id'], service, duration, proposal_id)
-                    if minutes and not same.get('_account_shift'): earnings.record_hours(db, same['id'], minutes, proposal_id)
+                    if minutes and not same.get('_account_shift'):
+                        earnings.record_hours(db, same['id'], minutes, proposal_id, value, launched)
                     result += self._details_kept(db, same, service, duration or (minutes if not same.get('_account_shift') else None), proposal_id)
                 else:
                     entry_id = uuid.uuid4().hex
@@ -1194,6 +1196,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
                 # do trabalho; a previsão é a do lançamento existente (data combinada mantida, #29).
                 work = members[0].get('_work_on') or same.get('_work_on') or day
                 made = self._create_rest(db, members[0], diff, next(keys), f"Diferença das horas de {work[8:10]}/{work[5:7]}")
+                db.execute('INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)', ('hours_diff:' + made, '1'))  # diferença das horas (ver Operations._hours_subtree)
                 self._mark_partial(db, made, value, proposal_id, partial=False, minutes=minutes)  # o trabalho passou a valer as horas (ver _job_worth)
                 first_due = members[0]['due_on']
                 due_text = f", prevista para {first_due[8:10]}/{first_due[5:7]}, como o lançamento existente" if first_due else ""

@@ -341,6 +341,88 @@ class Operations:
             info['hours']=hours['worth']-owner
         db.execute('INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)',('shift_account:'+shift_id,json.dumps(info)))
 
+    def _hours_subtree(self, db, family):
+        """Linhas de diferença das horas do trabalho (marca ``hours_diff:`` ou ``partial_value`` sem parcial) e os restantes delas."""
+        family=list(family)
+        if not family: return set()
+        starts={r['key'][len('hours_diff:'):] for r in db.execute('SELECT key FROM meta WHERE key IN (%s)'%','.join('?'*len(family)),tuple('hours_diff:'+i for i in family))}
+        for r in db.execute('SELECT key,value FROM meta WHERE key IN (%s)'%','.join('?'*len(family)),tuple('partial_value:'+i for i in family)).fetchall():
+            try: info=json.loads(r['value'])
+            except (TypeError,ValueError): continue
+            if isinstance(info,dict) and info.get('partial') is False: starts.add(r['key'][len('partial_value:'):])
+        ids,todo=set(starts),list(starts)
+        while todo:
+            for c in db.execute("SELECT key FROM meta WHERE key LIKE 'partial_of:%' AND value=?",(todo.pop(),)).fetchall():
+                child=c['key'][len('partial_of:'):]
+                if child not in ids: ids.add(child);todo.append(child)
+        return ids
+
+    def _family_root(self, db, family):
+        """A raiz do trabalho: a primeira linha lançada (a que não é restante nem diferença de outra)."""
+        children={r['key'][len('partial_of:'):] for r in db.execute('SELECT key FROM meta WHERE key IN (%s)'%','.join('?'*len(family)),tuple('partial_of:'+i for i in family))} if family else set()
+        roots=[i for i in family if i not in children]
+        order=self._ledger_order(db,roots)
+        return min(roots,key=lambda i:order[i]) if roots else None
+
+    def _hours_mark(self, db, family):
+        """Medida de VALOR do trabalho sem turno: as horas registradas com "Sim" mais recentes (``hours_measure:`` com ``worth``), com a
+        base daquele momento e a posição. None sem ela (o trabalho segue a regra do parcial, decisão 12)."""
+        family=set(family);marks=[]
+        for r in db.execute("SELECT value FROM meta WHERE key LIKE 'hours_measure:%'").fetchall():
+            try: info=json.loads(r['value'])
+            except (TypeError,ValueError): continue
+            if isinstance(info,dict) and info.get('entry') in family and isinstance(info.get('worth'),int) and isinstance(info.get('base'),int):
+                marks.append(((info.get('seq') or 0,info.get('n') or 0),info))
+        if not marks: return None
+        info=max(marks,key=lambda m:m[0])[1]
+        return {'worth':info['worth'],'base':info['base'],'seq':info.get('seq') or 0,'root':self._family_root(db,family)}
+
+    def _hours_target(self, db, family, mark):
+        """Conta do trabalho sem turno com horas registradas (decisões 9, 13 e a da base corrigida, como no turno): max(max(horas, base)
+        − o que o dono tirou depois, recebido). A base é a da medida, corrigida pelo que o dono corrigiu na raiz depois dela."""
+        ids=list(family)
+        adjusted,corrected=self._owner_adjustments(db,ids,mark['seq'],set(ids),mark['root'])
+        rows=[self._effective_entry(db,r) for r in db.execute('SELECT * FROM ledger WHERE id IN (%s)'%','.join('?'*len(ids)),tuple(ids)).fetchall()]
+        received=sum(r['amount_cents'] for r in rows if r['status']=='received')
+        base=mark['base']-corrected.get(mark['root'],0)
+        return max(max(mark['worth'],base)-adjusted,received)
+
+    def _settle_hours(self, db, row, key):
+        """A base (a raiz) a receber corrigida ou cancelada pelo dono num trabalho sem turno com horas registradas com "Sim": a conta é
+        refeita como no turno (_hours_target). A diferença das horas acompanha (nasce quando falta, com o nome do dia do trabalho), com
+        chaves ``balance:<key>:h<n>`` que o "Desfazer" devolve. Devolve o aviso (vazio sem mudança)."""
+        if self._account_of(db,[row['id']]): return ''
+        family=self._family(db,[row['id']]);mark=self._hours_mark(db,family)
+        if not mark or row['id']!=mark['root']: return ''
+        rows=[self._effective_entry(db,r) for r in db.execute('SELECT * FROM ledger WHERE id IN (%s)'%','.join('?'*len(family)),tuple(family)).fetchall()]
+        order=self._ledger_order(db,family)
+        active=[r for r in rows if r['status']!='cancelled']
+        open_rows=sorted((r for r in active if r['status'] in ('pending','scheduled') and r['id']!=mark['root']),key=lambda r:(r['created_at'],order[r['id']]))
+        current=sum(r['amount_cents'] for r in open_rows)
+        fixed=sum(r['amount_cents'] for r in active)-current
+        change=max(0,self._hours_target(db,family,mark)-fixed)-current
+        if not change: return ''
+        steps=iter(range(1,1000));k=lambda:f'balance:{key}:h{next(steps)}'
+        if change>0 and open_rows:
+            last=open_rows[-1]
+            self._ledger_change(db,db.execute('SELECT * FROM ledger WHERE id=?',(last['id'],)).fetchone(),{'amount_cents':last['amount_cents']+change},k())
+        elif change>0:
+            root=next(r for r in rows if r['id']==mark['root'])
+            work=root.get('_work_on') or (root.get('created_at') or '')[:10]
+            made=self._create_rest(db,root,change,k(),f"Diferença das horas de {work[8:10]}/{work[5:7]}")
+            db.execute('INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)',('hours_diff:'+made,'1'))
+        else:
+            left=-change
+            for item in reversed(open_rows):
+                if left<=0: break
+                raw=db.execute('SELECT * FROM ledger WHERE id=?',(item['id'],)).fetchone()
+                if item['amount_cents']>left: self._ledger_change(db,raw,{'amount_cents':item['amount_cents']-left},k());left=0
+                else: self._ledger_change(db,raw,{'status':'cancelled'},k());left-=item['amount_cents']
+        from domain import brl
+        total=current+change;sign=('+' if change>0 else '−')+brl(abs(change))
+        rest=f"o a receber deste trabalho passa a {brl(total)}" if total else "não fica nada a receber deste trabalho"
+        return f" A conta do trabalho foi refeita pelas horas registradas: {rest} ({sign})."
+
     def _hours_part(self, db, family):
         """A diferença das horas ligada ao trabalho (marca ``partial=False``): o valor das horas, a posição, a diferença e os restantes
         dela (``ids``) e o lançamento de que ela é diferença (``root``). None sem horas registradas."""
@@ -351,22 +433,13 @@ class Operations:
             except (TypeError,ValueError): continue
             if not isinstance(info,dict) or info.get('partial',True) or not isinstance(info.get('worth'),int): continue
             marks.append((info.get('seq') or 0,r['key'][len('partial_value:'):],info['worth']))
-        if not marks: return None
+        # Medidas de horas com "Sim" sem diferença (hours_measure com valor) também entram (decisão 13: max(turno, horas, base)).
+        measured=self._hours_mark(db,family)
+        if not marks and not measured: return None
         # Ordem fixa: vale a medida de horas mais recente (maior seq); as diferenças de todas as medidas ficam fora da base.
-        seq,diff,worth=max(marks)
-        ids=set()
-        for _,start,_ in marks:
-            todo=[start];ids.add(start)
-            while todo:
-                for c in db.execute("SELECT key FROM meta WHERE key LIKE 'partial_of:%' AND value=?",(todo.pop(),)).fetchall():
-                    child=c['key'][len('partial_of:'):]
-                    if child not in ids: ids.add(child);todo.append(child)
-        root=diff
-        while True:
-            up=db.execute('SELECT value FROM meta WHERE key=?',('partial_of:'+root,)).fetchone()
-            if not up or up['value'] in ids: break
-            root=up['value']
-        return {'worth':worth,'seq':seq,'ids':ids,'root':root}
+        best=max([(seq,0,worth) for seq,_,worth in marks]+([(measured['seq'],1,measured['worth'])] if measured else []))
+        ids=self._hours_subtree(db,family)
+        return {'worth':best[2],'seq':best[0],'ids':ids,'root':self._family_root(db,family)}
 
     def _settle(self, db, shift, total, key, base_id=None, label=None, due=None, category=None, prefer_due=None, returning=False):
         """Aplica a conta: ajusta o "a receber que equilibra" (o mais novo dos a receber do trabalho), cria um só quando não há nenhum
@@ -545,7 +618,8 @@ class Operations:
         ids=self._family(db,[row['id']])-{row['id']}
         # Só o trabalho com recebimento parcial: o recebido inteiro corrigido (mesmo com a diferença das horas ligada) só corrige a linha.
         mark=self._job_worth(db,ids|{row['id']})
-        if mark is None: return ''
+        hours=self._hours_mark(db,ids|{row['id']})
+        if mark is None and not hours: return ''
         rests=[self._effective_entry(db,r) for r in db.execute('SELECT * FROM ledger WHERE id IN (%s)'%','.join('?'*len(ids)),tuple(ids)).fetchall()] if ids else []
         open_rows=[r for r in rests if r['status'] in ('pending','scheduled')]
         order=self._ledger_order(db,[r['id'] for r in open_rows])
@@ -553,10 +627,14 @@ class Operations:
         current=sum(r['amount_cents'] for r in open_rows)
         # O que o trabalho valia no primeiro parcial (a soma das linhas dele, gravada na marca) e o que o dono fez depois dele (o que
         # ele corrigiu antes já está na marca: não conta de novo).
-        worth,since=mark
-        owner,_=self._owner_adjustments(db,[r['id'] for r in rests]+[row['id']],since)
         others=sum(r['amount_cents'] for r in rests if r['status']=='received')  # outra parte do trabalho já recebida (o restante pago)
-        target=max(0,worth-value-others-owner)
+        if hours:
+            # Horas registradas com "Sim" (decisão 13): a conta do trabalho é a das horas, como no turno (_hours_target).
+            target=max(0,self._hours_target(db,ids|{row['id']},hours)-value-others)
+        else:
+            worth,since=mark
+            owner,_=self._owner_adjustments(db,[r['id'] for r in rests]+[row['id']],since)
+            target=max(0,worth-value-others-owner)
         change=target-current
         if not change: return ''
         step=0
@@ -661,7 +739,8 @@ class Operations:
             if settled is None:
                 return self._restore_partial(db,row,key) or ('',None)
             return self._account_note(settled),None
-        return '',None
+        # A base a receber cancelada num trabalho sem turno com horas registradas: a conta das horas (decisão 9 como no turno).
+        return self._settle_hours(db,row,key),None
 
     def _family_worth(self, db, entry_id):
         """O que o trabalho deste lançamento vale agora: a soma dos lançamentos ativos ligados a ele (a linha, os restantes e a
@@ -728,7 +807,8 @@ class Operations:
         members=[self._effective_entry(db,r) for r in db.execute('SELECT * FROM ledger WHERE id IN (%s)'%','.join('?'*len(ids)),tuple(ids)).fetchall()]
         # Sem parcial (a marca), só o trabalho com outra linha ativa (a diferença das horas): o restante cancelado de um parcial desfeito
         # não faz do trabalho um parcial.
-        if mark is None and not any(m['id']!=row['id'] and m['status']!='cancelled' for m in members): return None
+        hours=self._hours_mark(db,ids)
+        if mark is None and not hours and not any(m['id']!=row['id'] and m['status']!='cancelled' for m in members): return None
         open_rows=[m for m in members if m['status'] in ('pending','scheduled')]
         order=self._ledger_order(db,[m['id'] for m in open_rows])
         open_rows.sort(key=lambda m:(m['created_at'],order[m['id']]))
@@ -742,6 +822,9 @@ class Operations:
             # Sem parcial: o trabalho vale o que estava lançado logo antes deste cancelamento (já com as correções do dono).
             worth,owner=row['amount_cents']+current+received,0
         change=max(0,worth-received-owner)-current
+        if hours:
+            # Horas registradas com "Sim" (decisão 13): a conta do trabalho é a das horas, como no turno (_hours_target).
+            change=max(0,self._hours_target(db,ids,hours)-received)-current
         if change<=0: return None
         due=row['due_on'] or next((m['due_on'] for m in members if m['id']!=row['id'] and m.get('due_on')),None) or today()
         same=next((m for m in reversed(open_rows) if m['due_on']==due),None)
@@ -863,6 +946,12 @@ class Operations:
         ids=list(members)
         later=db.execute("SELECT request_key FROM action_events WHERE rowid>? AND undone=0 AND ((entity='ledger' AND entity_id IN (%s)) OR (entity='account' AND entity_id=?))"
                          %','.join('?'*len(ids)),(start,*ids,shift_id)).fetchall()
+        # Horas registradas com "Sim" depois desta ação, sem lançamento novo (issue #29, decisão 13: elas definem o valor do trabalho).
+        for mark in db.execute("SELECT key,value FROM meta WHERE key LIKE 'hours_measure:%'").fetchall():
+            try: info=json.loads(mark['value'])
+            except (TypeError,ValueError): continue
+            if isinstance(info,dict) and info.get('entry') in members and (info.get('seq') or 0)>=start and not own(mark['key'][len('hours_measure:'):]):
+                later=list(later)+[{'request_key':mark['key']}]
         if any(not own(r['request_key']) for r in later):
             raise ActionValidationError('Este trabalho mudou depois desta ação (em outra tela, outro aparelho ou por outra ação). Nada foi desfeito: '
                                         'desfazer só esta ação deixaria a conta do trabalho errada. Confira os registros e corrija pela ação certa.')
@@ -1139,6 +1228,7 @@ class Operations:
                     # Valor corrigido num lançamento de turno encerrado: a conta do trabalho é refeita na hora, com "Desfazer".
                     note=self._account_note(self._resettle(db,[row['id']],key))
                     if not note and row['status']=='received': note=self._correct_rest(db,row,changes['amount_cents'],key)
+                    elif not note: note=self._settle_hours(db,row,key)  # a base a receber corrigida num trabalho com horas (decisão 13)
                     if note: result={**result,'message':'Valor corrigido.'+note}
                 return result
             if entity!='agenda': raise ActionValidationError('Registro não reconhecido.')
@@ -1254,6 +1344,7 @@ class Operations:
                                     'action:'+key,self._agenda_effect('complete',hourly,own))
                 if same and self._agenda_refuses(db,a,same,row['id']): raise ActionValidationError(self._already_on_agenda(same))
                 if same:
+                    launched=self._family_worth(db,same['id'])  # o que o trabalho tinha lançado antes deste "Sim" (base da medida de horas)
                     # "Sim": a agenda fica com o trabalho existente; o agendado próprio desta agenda, se houver, é o mesmo trabalho em
                     # dobro e sai (cancelado, no histórico, e a pergunta avisa).
                     if own: self._ledger_change(db,db.execute('SELECT * FROM ledger WHERE id=?',(own['id'],)).fetchone(),{'status':'cancelled'},'agenda-ledger:'+key)
@@ -1266,12 +1357,13 @@ class Operations:
                     diff=(hourly-same.get('_family_total',same['amount_cents'])) if hourly and not same.get('_account_shift') else 0
                     if diff>0:
                         made=self._create_rest(db,self._effective_entry(db,chosen),diff,'balance:'+key+':c1',f"Diferença das horas de {before['date'][8:10]}/{before['date'][5:7]}")
+                        db.execute('INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)',('hours_diff:'+made,'1'))
                         self._mark_partial(db,made,hourly,key,partial=False,minutes=worked)  # o trabalho passou a valer as horas (ver _job_worth)
                     # Issue #29 com "Sim": o serviço e a duração informados ficam no lançamento escolhido (o desfazer volta aos de antes). No
                     # trabalho de um turno encerrado, o tempo é o do turno (o real dá lugar ao informado), e só o serviço é gravado.
                     earnings.record_details(db,same['id'],service,None if same.get('_account_shift') or hourly else worked,key)
                     # Por hora, a chegada até a saída é a medida de horas do trabalho, a mais recente, também sem diferença (decisão 13).
-                    if hourly and not same.get('_account_shift'): earnings.record_hours(db,same['id'],worked,key)
+                    if hourly and not same.get('_account_shift'): earnings.record_hours(db,same['id'],worked,key,hourly,launched)
                     after.update(state='worked',entry_id=same['id'],place=place['name'],workplace_id=place['id'])
                     revision=row['revision']+1
                     db.execute('UPDATE agenda SET payload=?,revision=? WHERE id=?',(json.dumps(after),revision,row['id']))

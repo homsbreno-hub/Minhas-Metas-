@@ -164,16 +164,19 @@ def enrich_entry(row, details, terms):
     row['client_id'] = term.get('workplace_id')
 
 
-def record_hours(db, entry_id, minutes, key):
+def record_hours(db, entry_id, minutes, key, worth=None, base=None):
     """Medida de horas de um trabalho que já existia ("Sim" com horas, no formulário, no chat ou no "Registrar ganhos" por hora), mesmo
     sem diferença a lançar (decisão 13: a medida mais recente é o tempo do trabalho). Chave própria ``hours_measure:<ação>``, que não
-    entra na conta do trabalho; o Desfazer da ação a tira (Operations._unmark_partial)."""
+    entra na conta do trabalho; o Desfazer da ação a tira (Operations._unmark_partial). Com ``worth`` (as horas com "Sim" num trabalho que já
+    existia), ela é também a medida de VALOR do trabalho (decisão 13: max(horas, base)), com ``base``, o que o lançado do trabalho
+    valia nesse momento (sem a diferença das horas); ver Operations._hours_target."""
     if not minutes:
         return
     seq = db.execute('SELECT COALESCE(MAX(rowid),0) FROM action_events').fetchone()[0]
     # Duas medidas sem evento no meio têm a mesma posição: a ordem de gravação (n) desempata.
     n = db.execute("SELECT COUNT(*) FROM meta WHERE key LIKE 'hours_measure:%'").fetchone()[0] + 1
-    db.execute('INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)', ('hours_measure:' + key, json.dumps({'entry': entry_id, 'minutes': minutes, 'seq': seq, 'n': n})))
+    db.execute('INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)', ('hours_measure:' + key, json.dumps({'entry': entry_id, 'minutes': minutes, 'seq': seq, 'n': n,
+                                                                                      **({'worth': worth, 'base': base} if worth is not None else {})})))
 
 
 def hours_marks(db):

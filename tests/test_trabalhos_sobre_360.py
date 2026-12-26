@@ -295,5 +295,73 @@ class SpreadsheetByJobTest(LineHelpers):
         self.assertEqual(len(rows), 3)
 
 
+class HoursValueTest(LineHelpers):
+    """Decisão 13 (defeito da 3.6.0, corrigido na 3.7.0): horas registradas com "Sim" sempre definem o valor do trabalho, como o turno,
+    também sem diferença: o trabalho vale max(horas, base) + ajustes − cancelados; a base é só a raiz (a primeira linha lançada)."""
+
+    def hours(self, hours, amount):
+        return answer(self.store, self.store.proposal({'kind': 'pending', 'source': 'Bar Hora', 'workplace_id': self.hourly, 'hours': hours,
+                                                       'amounts': [amount], 'date': DUE, 'work_date': WORK, 'label': 'Horas', 'income_category': 'freelance'}),
+                      same_job=True)
+
+    def job(self, base='200'):
+        self.store.apply(self.card('pending', base, source='Bar Hora'))
+        return self.pending()[0]
+
+    def test_corrected_base_below_the_hours(self):
+        # Bar Hora: R$ 200 lançados em valor; 5h "Sim" (150): continua 200. Base corrigida para 100: 100 + 50 = 150 (3.6.0: 100).
+        # O Desfazer da correção volta a 200.
+        base = self.job()
+        self.hours('5', '150')
+        self.assertEqual(self.totals(), (0, 20000))
+        key, result = self.edit(self.row(base['id']), '100')
+        self.assertEqual(self.totals(), (0, 15000))
+        self.assertIn('A conta do trabalho foi refeita pelas horas registradas', result['message'])
+        self.undo(key)
+        self.assertEqual(self.totals(), (0, 20000))
+
+    def test_cancelled_base_follows_decision_9(self):
+        # 200 + 5h "Sim" (150): cancelar a base a receber dá max(150, 200) − 200 = 0; nada é recriado.
+        base = self.job()
+        self.hours('5', '150')
+        self.cancel(self.row(base['id']))
+        self.assertEqual(self.totals(), (0, 0))
+
+    def test_latest_measure_sets_the_value(self):
+        # 200 + 5h e depois 4h "Sim": continua 200. Base corrigida para 100: max(120, 100) = 120 → 100 + 20.
+        base = self.job()
+        self.hours('5', '150')
+        self.hours('4', '120')
+        self.edit(self.row(base['id']), '100')
+        self.assertEqual(self.totals(), (0, 12000))
+
+    def test_corrected_base_with_the_hours_difference(self):
+        # 80 + 70 (5h = 150, "Sim"). Base corrigida de 80 para 60: 60 + 90 = 150 (3.6.0: 60 + 70 = 130).
+        base = self.job('80')
+        self.hours('5', '150')
+        self.assertEqual(self.totals(), (0, 15000))
+        self.edit(self.row(base['id']), '60')
+        self.assertEqual(self.totals(), (0, 15000))
+        self.assertEqual(sorted(r['amount_cents'] for r in self.pending()), [6000, 9000])
+
+    def test_correcting_the_difference_is_still_a_discount(self):
+        # Guarda: corrigir a diferença das horas (70 → 50) continua desconto do dono: 80 + 50 = 130.
+        self.job('80')
+        self.hours('5', '150')
+        diff = next(r for r in self.pending() if r['amount_cents'] == 7000)
+        self.edit(diff, '50')
+        self.assertEqual(self.totals(), (0, 13000))
+
+    def test_with_a_shift_the_hours_also_count(self):
+        # 200 + 5h "Sim" (150); turno 10h–13h (90), "Sim": max(90, 150, 200) = 200. Base corrigida para 100: max(90, 150, 100) = 150.
+        base = self.job()
+        self.hours('5', '150')
+        self.start(self.hourly)
+        self.close(end='13:00', entry=base['id'])
+        self.assertEqual(self.totals(), (0, 20000))
+        self.edit(self.row(base['id']), '100')
+        self.assertEqual(self.totals(), (0, 15000))
+
+
 if __name__ == '__main__':
     unittest.main()
