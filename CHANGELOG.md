@@ -1,6 +1,8 @@
 # Histórico de versões
 
-## 3.8.0 (não publicada)
+## 3.8.0 (publicada em 26/12/2026)
+
+Publicada em 26/12/2026 às 18h27 (horário de Brasília), commit `bfad269`, sobre a 3.7.0 (commit `5e406c4`). Homologação na hospedagem aprovada na 2ª rodada, depois da correção do verificador (PR #72); tabelas financeiras e esquema iguais antes e depois. Registro: `deploy/versao-3.8.0/publicacao.json`.
 
 Parte da 3.7.0 e não muda o banco de dados. Só texto e o cabeçalho do chat: nenhuma regra de negócio, valor, data ou situação muda. Decisões do dono de 26/12/2026 na issue #46 (proposta `dist/chat-3.8.0/PROPOSTA-CHAT-3.8.0.md`).
 
