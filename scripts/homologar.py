@@ -127,6 +127,16 @@ CHANGE_KINDS = {
     'esquema.gatilho': ('outros_dados', 'gatilho novo no banco (nome em "objeto")'),
     'esquema.visao': ('outros_dados', 'visão nova no banco (nome em "objeto")'),
     'esquema.indice_financeiro': ('outros_dados', 'índice novo numa tabela financeira (nome em "objeto")'),
+    'esquema.tabela_nova': ('outros_dados', 'tabela nova criada pela migração, VAZIA (nome em "objeto"); declarada, tem de existir'),
+    'esquema.coluna_nova': ('outros_dados', 'coluna nova numa tabela que já existia ("tabela.coluna" em "objeto")'),
+    'esquema.marca': ('outros_dados', 'marca da migração em meta ("chave=valor" em "objeto"); declarada, tem de existir com esse valor'),
+    'esquema.backup': ('outros_dados', 'backup automático antes da migração (prefixo do arquivo em "objeto"); declarado, um só, íntegro e de antes'),
+    'relatorio.ganhos_por_trabalho': ('totais', 'Meus trabalhos e ganhos conta por TRABALHO: tempo uma vez, dinheiro somando as linhas ativas, média = dinheiro ÷ tempo (conferido consulta a consulta)'),
+    'tela.registros_sem_totais_por_empresa': ('totais', 'Registros deixa de mostrar os totais por empresa, que passam para Meus trabalhos e ganhos (por cliente)'),
+    'acordo.previsao_combinada': ('gravacao', 'acordo do cliente: gravar o prazo não mexe em lançamento, e a data prevista combinada informada nunca é trocada pela do acordo'),
+    'relatorio.horas_medida_mais_recente': ('gravacao', 'horas com "Sim" sem diferença: o tempo do trabalho no relatório passa a ser a medida mais recente (decisão 13)'),
+    'conta.horas_abaixo_da_base': ('gravacao', 'horas com "Sim" na conta do trabalho: base corrigida para baixo dá max(horas, base); base cancelada, max(horas, base) − base (decisões 13 e 9)'),
+    'texto.restante_sem_encadear': ('gravacao', 'restante de um restante fica com o nome dele, sem "Restante de Restante" (#63)'),
 }
 CHANGE_FIELDS = ('id', 'tipo', 'regra', 'decisao', 'o_que_muda')
 
@@ -149,8 +159,12 @@ class Approved:
         return any(entry['tipo'] == kind for entry in self.entries)
 
     def lines(self):
-        return [f'[MUDANÇA APROVADA {entry["decisao"]}] {entry["id"]} ({entry["regra"]}): {entry["o_que_muda"]} '
+        return [(f'[COMPORTAMENTO DA PUBLICADA {entry["herdada"]}, conferido pela regra exata {entry["decisao"]}] ' if entry.get('herdada') else
+                 f'[MUDANÇA APROVADA {entry["decisao"]}] ') + f'{entry["id"]} ({entry["regra"]}): {entry["o_que_muda"]} '
                 f'Ocorreu {self.count.get(entry["id"], 0)} vez(es) nesta base.' for entry in self.entries]
+
+    def objects(self, kind):
+        return [entry.get('objeto') for entry in self.entries if entry['tipo'] == kind]
 
 
 def _no_repeated_keys(pairs):
@@ -202,6 +216,8 @@ def load_changes(paths, versao=None):
                 raise HomologacaoError(f'{path.name}: mudança {entry["id"]} com tipo desconhecido ou regra errada para o tipo.')
             if entry['tipo'].startswith('esquema.') and not entry.get('objeto'):
                 raise HomologacaoError(f'{path.name}: mudança {entry["id"]} de esquema precisa do nome do objeto.')
+            if 'herdada' in entry and (not isinstance(entry['herdada'], str) or not re.fullmatch(r'\d+\.\d+\.\d+', entry['herdada'])):
+                raise HomologacaoError(f'{path.name}: mudança {entry["id"]} com "herdada" sem a versão publicada (x.y.z).')
             if not re.search(r'(?<![\w#])#[1-9]\d*\b', entry['decisao']):
                 raise HomologacaoError(f'{path.name}: mudança {entry["id"]} sem a issue da decisão do dono (#número).')
             if any(e['id'] == entry['id'] for e in entries):
@@ -433,6 +449,177 @@ def relatorios(app, token, state):
     return saida
 
 
+def conferir_ganhos(app, token, state):
+    """Meus trabalhos e ganhos (#29, 3.7.0), conferido aqui consulta a consulta pela regra do responsável técnico (26/12): o
+    relatório conta por TRABALHO (o job do retrato). Tempo uma vez por trabalho (todas as linhas com o mesmo tempo; com turno
+    encerrado ligado, o tempo do turno); dinheiro = soma das linhas ativas; média por hora = dinheiro ÷ tempo (meio para cima);
+    os totais batem com o relatório do período (#59) contado à mão. Só contagens saem daqui."""
+    from decimal import Decimal, ROUND_HALF_UP
+    status, corpo = pedir(app, "POST", "/api/earnings", {"period": "all"}, token)
+    if status == 404:
+        return {"existe": False}
+    linhas = {r["id"]: r for r in state.get("ledger", [])}
+    trabalho_de = lambda ident: (linhas.get(ident) or {}).get("job") or ident
+    turnos = {}
+    for r in state.get("ledger", []):
+        d = r.get("shift_detail") or {}
+        if d.get("ended_at") and (d.get("minutes") or 0) > 0:
+            turnos.setdefault(trabalho_de(r["id"]), set()).add(d["minutes"])
+    erros = {k: 0 for k in ("status", "trabalho", "tempo_por_linha", "tempo_do_turno", "dinheiro", "contagem", "tempo_total", "media", "relatorio", "planilha")}
+    grupos_chaves = {"dinheiro": ("received_cents", "pending_cents", "scheduled_cents", "to_receive_cents", "total_cents", "cancelled_cents"),
+                     "contagem": ("count", "cancelled_count", "timed_count", "untimed_count"), "tempo_total": ("minutes", "received_minutes"),
+                     "media": ("received_timed_cents", "hourly_cents", "projected_timed_cents", "projected_hourly_cents")}
+
+    def taxa(c, m):
+        return None if not m or m <= 0 else int((Decimal(c) * 60 / Decimal(m)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+    def conta(rows):
+        ativos = [r for r in rows if r["status"] != "cancelled"]
+        soma = lambda itens: sum(r["amount_cents"] for r in itens)
+        por = lambda s: soma([r for r in ativos if r["status"] == s])
+        trabalhos = {}
+        for r in ativos:
+            trabalhos.setdefault(trabalho_de(r["id"]), []).append(r)
+        de_trabalho = [t for t in trabalhos.values() if any(r["income_category"] != "salary" for r in t)]
+        com_tempo = [t for t in de_trabalho if t[0].get("duration_minutes")]
+        recebidos = [t for t in com_tempo if any(r["status"] == "received" for r in t)]
+        minutos = sum(t[0]["duration_minutes"] for t in com_tempo)
+        min_rec = sum(t[0]["duration_minutes"] for t in recebidos)
+        din_rec = sum(r["amount_cents"] for t in recebidos for r in t if r["status"] == "received")
+        din = sum(r["amount_cents"] for t in com_tempo for r in t)
+        return {"count": len(trabalhos), "received_cents": por("received"), "pending_cents": por("pending"), "scheduled_cents": por("scheduled"),
+                "to_receive_cents": por("pending") + por("scheduled"), "total_cents": soma(ativos),
+                "cancelled_count": sum(1 for r in rows if r["status"] == "cancelled"), "cancelled_cents": soma([r for r in rows if r["status"] == "cancelled"]),
+                "timed_count": len(com_tempo), "untimed_count": len(de_trabalho) - len(com_tempo), "minutes": minutos, "received_minutes": min_rec,
+                "received_timed_cents": din_rec, "hourly_cents": taxa(din_rec, min_rec), "projected_timed_cents": din, "projected_hourly_cents": taxa(din, minutos)}
+
+    def confere(obtido, esperado):
+        for tipo, chaves in grupos_chaves.items():
+            if any(obtido.get(k) != esperado[k] for k in chaves):
+                erros[tipo] += 1
+
+    consultas = []
+    inicio, fim = state.get("goal_start"), state.get("deadline")
+    for base in ("payment", "work"):
+        consultas.append(({"period": "all", "basis": base}, None))
+    if inicio and fim:
+        periodos = [(inicio, fim)]
+        mes = _dt.date.fromisoformat(inicio).replace(day=1)
+        while mes.isoformat() <= fim:
+            proximo = (mes + _dt.timedelta(days=32)).replace(day=1)
+            periodos.append((mes.isoformat(), (proximo - _dt.timedelta(days=1)).isoformat()))
+            mes = proximo
+        for de, ate in periodos:
+            for base in ("payment", "work"):
+                for sem_dia in (True, False):
+                    consultas.append(({"period": "range", "from": de, "to": ate, "basis": base, "include_undated": sem_dia}, (de, ate, base, sem_dia)))
+    vistos, varias, com_tempo, com_turno = set(), set(), set(), set()
+    planilhas = 0
+    for filtros, periodo in consultas:
+        status, corpo = pedir(app, "POST", "/api/earnings", filtros, token)
+        if status != 200:
+            erros["status"] += 1
+            continue
+        r = json.loads(corpo)
+        rows = r.get("rows") or []
+        if any((row.get("job") or row["id"]) != trabalho_de(row["id"]) for row in rows):
+            erros["trabalho"] += 1
+        por_trabalho = {}
+        for row in rows:
+            por_trabalho.setdefault(trabalho_de(row["id"]), []).append(row)
+        for job, itens in por_trabalho.items():
+            tempos = {row.get("duration_minutes") for row in itens}
+            vistos.add(job)
+            if sum(1 for row in itens if row["status"] != "cancelled") > 1:
+                varias.add(job)
+            if len(tempos) > 1:
+                erros["tempo_por_linha"] += 1
+            if itens[0].get("duration_minutes"):
+                com_tempo.add(job)
+            if job in turnos:
+                com_turno.add(job)
+                if itens[0].get("duration_minutes") not in turnos[job]:
+                    erros["tempo_do_turno"] += 1
+        confere(r.get("totals") or {}, conta(rows))
+        if filtros.get("period") == "all" or periodo == (inicio, fim, "payment", True):
+            planilhas += 1
+            erros["planilha"] += not conferir_planilha(app, token, filtros, (r.get("totals") or {}).get("minutes") or 0)
+        for chave, campo in (("by_client", "source"), ("by_service", "service")):
+            grupos = r.get(chave) or []
+            nomes = {row.get(campo) for row in rows}
+            if len(grupos) != len(nomes):
+                erros["contagem"] += 1
+            for g in grupos:
+                nome = None if g.get("unclassified") else g.get("name")
+                confere(g, conta([row for row in rows if row.get(campo) == nome]))
+        esperado = conta([dict(l, duration_minutes=None) for l in state.get("ledger", [])]) if periodo is None else None
+        if periodo is None:
+            ok = all((r.get("totals") or {}).get(k) == esperado[k] for k in ("received_cents", "pending_cents", "scheduled_cents"))
+        else:
+            de, ate, base, sem_dia = periodo
+            mao = relatorio_esperado(state, de, ate, base, sem_dia)
+            nome = "relatorio[" + de + ".." + ate + "|" + base + "|" + ("com" if sem_dia else "sem") + " sem dia]"
+            ok = all((r.get("totals") or {}).get(k) == mao[nome + ".totals." + k] for k in ("received_cents", "pending_cents", "scheduled_cents"))
+        erros["relatorio"] += not ok
+    return {"existe": True, "consultas": len(consultas), "erros": erros, "planilhas": planilhas, "trabalhos": len(vistos), "varias_linhas": len(varias),
+            "com_tempo": len(com_tempo), "com_turno": len(com_turno), "varias_com_tempo": len(varias & com_tempo)}
+
+
+def ler_planilha(dados):
+    """Abas de um .xlsx: {nome: [linhas]}, cada linha uma lista de células (texto ou número). Só para conferir contas; nada sai daqui."""
+    import zipfile, xml.etree.ElementTree as ET
+    ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+    rel = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+    with zipfile.ZipFile(io.BytesIO(dados)) as z:
+        livro = ET.fromstring(z.read("xl/workbook.xml"))
+        alvos = {r.get("Id"): r.get("Target") for r in ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))}
+        abas = {}
+        for aba in livro.find("m:sheets", ns):
+            alvo = alvos[aba.get(rel)].lstrip("/")
+            caminho = alvo if alvo.startswith("xl/") else "xl/" + alvo
+            linhas = []
+            for linha in ET.fromstring(z.read(caminho)).iter("{%s}row" % ns["m"]):
+                celulas = {}
+                for c in linha.findall("m:c", ns):
+                    ref = "".join(ch for ch in c.get("r") if ch.isalpha())
+                    coluna = 0
+                    for ch in ref:
+                        coluna = coluna * 26 + ord(ch) - 64
+                    if c.get("t") == "inlineStr":
+                        celulas[coluna - 1] = "".join(x.text or "" for x in c.iter("{%s}t" % ns["m"]))
+                    elif c.find("m:v", ns) is not None:
+                        celulas[coluna - 1] = float(c.find("m:v", ns).text)
+                linhas.append([celulas.get(i) for i in range(max(celulas) + 1)] if celulas else [])
+            abas[aba.get("name")] = linhas
+    return abas
+
+
+def conferir_planilha(app, token, filtros, total_minutos):
+    """Planilha da área nova (#29): o tempo do Resumo ("Horas informadas") e a soma da coluna de duração da aba Lançamentos são o
+    tempo do relatório (uma vez por trabalho). Devolve True quando bate."""
+    status, corpo = pedir(app, "POST", "/api/earnings/xlsx", filtros, token)
+    if status != 200:
+        return False
+    try:
+        abas = ler_planilha(corpo)
+        resumo = next(l for l in abas["Resumo"] if l and l[0] == "Horas informadas")
+        cabecalho = abas["Lançamentos"][0]
+        coluna = next(i for i, c in enumerate(cabecalho) if isinstance(c, str) and c.startswith("Duração"))
+        soma = sum(l[coluna] for l in abas["Lançamentos"][1:] if len(l) > coluna and isinstance(l[coluna], float))
+    except (KeyError, StopIteration, ValueError, IndexError):
+        return False
+    resumo_min = resumo[1] * 60 if len(resumo) > 1 and isinstance(resumo[1], float) else 0
+    return abs(resumo_min - total_minutos) < 0.5 and abs(soma * 60 - total_minutos) < 0.5
+
+
+def tela_registros(app, token):
+    """Página do painel servida à sessão do dono: Registros com ou sem os totais por empresa, e a área nova com a lista por cliente."""
+    status, pagina = pedir(app, "GET", "/", token=token)
+    texto = pagina.decode("utf-8", "replace") if status == 200 else ""
+    return {"status": status, "registros_totais": any('id="' + i + '"' in texto for i in ("report-received", "report-pending", "report-total", "company-results")),
+            "ganhos_por_cliente": 'id="earnings-by-client"' in texto}
+
+
 def escalar(valor):
     return valor if valor is None or isinstance(valor, (int, float, str, bool)) else json.dumps(valor, sort_keys=True, default=str)
 
@@ -558,6 +745,8 @@ def abrir():
     result["resumo"] = resumo(state)
     result["resumo"]["totais"].update(relatorios(app, token, state))
     result["resumo"]["relatorio_esperado"] = getattr(relatorios, "esperado", {})
+    result["resumo"]["ganhos"] = conferir_ganhos(app, token, state)
+    result["resumo"]["tela"] = tela_registros(app, token)
 
 
 def responder_perguntas(app, token, proposta, status, corpo, reaproveitado, perguntas, revisao=0):
@@ -646,6 +835,215 @@ def executar(app, token, sonda, dia):
                 status, corpo = pedir(app, "POST", "/api/apply", {"id": proposta, "revision": revisao}, token)
                 status, corpo = responder_perguntas(app, token, proposta, status, corpo,
                                                     sonda["alvo"] if sonda["resposta"] == "sim" else None, perguntas, revisao)
+        return status, perguntas, extra
+    if tipo == "horas_turno":
+        # Decisão 13 com turno (#29 e #58, comportamento da 3.6.0): o turno encerrado é a medida daquele dia. Horas com "Sim" DEPOIS
+        # dele, no mesmo trabalho, não mudam nada ("As horas desse dia já estão no turno encerrado"), e o "Recebi" não muda o valor.
+        status, _, _ = executar(app, token, sonda["encerrar"], dia)
+        if status != 200:
+            extra["horas_turno"] = {"encerrou": status}
+            return 200, perguntas, extra
+        texto = lambda v: str(v // 100) + "." + "%02d" % (v % 100)
+
+        def do_turno():
+            linhas = json.loads(pedir(app, "GET", "/api/state", token=token)[1]).get("ledger", [])
+            raiz = next((r for r in linhas if r.get("shift_id") == sonda["turno"]), None)
+            if not raiz:
+                return []
+            if raiz.get("job"):
+                return [r for r in linhas if r.get("job") == raiz["job"]]
+            return [r for r in linhas if r["source"] == raiz["source"] and r.get("work_on") == raiz.get("work_on")]
+        ativos = lambda rs: sum(r["amount_cents"] for r in rs if r["status"] != "cancelled")
+        recebidos = lambda rs: sum(r["amount_cents"] for r in rs if r["status"] == "received")
+        rs = do_turno()
+        info = {"encerrou": 200, "total": ativos(rs), "hora": sonda["hora"]}
+        for horas in (5, 4):
+            pedido = {"kind": "pending", "income_category": sonda["categoria"], "date": dia, "work_date": sonda["dia"], "notes": "",
+                      "source": sonda["origem"], "workplace_id": sonda["cliente"], "label": "Horas", "hours": str(horas),
+                      "amounts": [texto(sonda["hora"] * horas)]}
+            status, corpo = pedir(app, "POST", "/api/propose", dict(pedido, request_key=chave + "-" + str(horas)), token)
+            if status == 200:
+                proposta = json.loads(corpo)["id"]
+                status, corpo = pedir(app, "POST", "/api/apply", {"id": proposta, "revision": 0}, token)
+                avisos = ["já estão no turno encerrado" in corpo.decode("utf-8", "replace")]
+                status, corpo = responder_perguntas(app, token, proposta, status, corpo, "*", perguntas)
+                avisos.append("já estão no turno encerrado" in corpo.decode("utf-8", "replace"))
+                info["avisos"] = info.get("avisos", 0) + any(avisos)
+            if status != 200:
+                info["parou"] = horas
+                extra["horas_turno"] = info
+                return status, perguntas, extra
+        rs = do_turno()
+        info.update(apos_medidas=ativos(rs), recebido_antes=recebidos(rs))
+        aberto = next((r for r in sorted(rs, key=lambda r: -r["amount_cents"]) if r["status"] == "pending"), None)
+        if aberto:
+            status, _ = pedir(app, "POST", "/api/action", {"entity": "ledger", "action": "receive", "id": aberto["id"], "revision": aberto.get("revision", 0),
+                                                             "date": dia, "amount": texto(aberto["amount_cents"]), "request_key": chave + "-recebi"}, token)
+            rs = do_turno()
+            info.update(recebi=aberto["amount_cents"], apos_recebi=ativos(rs), recebido_depois=recebidos(rs))
+        extra["horas_turno"] = info
+        return status, perguntas, extra
+    if tipo == "horas_base":
+        # Decisão 13 (#29 e #58): horas com "Sim" entram na conta do trabalho também abaixo da base. Base lançada em valor (10 h ou 2 h),
+        # 3 h com "Sim", e então o dono corrige a base para 1 h (o trabalho fica com max(horas, base)) ou cancela a base a receber
+        # (decisão 9, como no turno: max(horas, base) − base cancelada).
+        estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
+        lugar = next((p for p in sorted(estado.get("workplaces", []), key=lambda p: p["id"]) if p.get("mode") == "hourly"
+                      and (p.get("amount_cents") or 0) > 0 and p["id"] != "rt166" and not p.get("commission_divisor")), None)
+        if not lugar:
+            extra["horas_base"] = {"sem_cliente": True}
+            return 200, perguntas, extra
+        texto = lambda v: str(v // 100) + "." + "%02d" % (v % 100)
+        base = {"kind": "pending", "income_category": "project" if lugar.get("category") == "project" else "freelance",
+                "date": sonda["prevista"], "work_date": sonda["dia"], "notes": "", "source": lugar["name"]}
+        ids = {r["id"] for r in estado.get("ledger", [])}
+        status, corpo = pedir(app, "POST", "/api/propose", dict(base, label="Sonda da base", amounts=[texto(lugar["amount_cents"] * sonda["base_horas"])],
+                                                                request_key=chave), token)
+        if status == 200:
+            proposta = json.loads(corpo)["id"]
+            status, corpo = pedir(app, "POST", "/api/apply", {"id": proposta, "revision": 0}, token)
+            status, corpo = responder_perguntas(app, token, proposta, status, corpo, None, perguntas)
+        estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
+        novos = [r["id"] for r in estado.get("ledger", []) if r["id"] not in ids]
+        if status != 200 or len(novos) != 1:
+            extra["horas_base"] = {"lancado": False}
+            return status or 0, perguntas, extra
+        alvo = novos[0]
+        for horas in sonda.get("medidas", [3]):
+            status, corpo = pedir(app, "POST", "/api/propose", dict(base, workplace_id=lugar["id"], label="Horas", hours=str(horas),
+                                                                    amounts=[texto(lugar["amount_cents"] * horas)], request_key=chave + "-horas-" + str(horas)), token)
+            if status == 200:
+                proposta = json.loads(corpo)["id"]
+                status, corpo = pedir(app, "POST", "/api/apply", {"id": proposta, "revision": 0}, token)
+                status, corpo = responder_perguntas(app, token, proposta, status, corpo, "*", perguntas)
+            if status != 200:
+                return status, perguntas, extra
+        soma = lambda: sum(r["amount_cents"] for r in json.loads(pedir(app, "GET", "/api/state", token=token)[1]).get("ledger", [])
+                           if r["id"] not in ids and r["status"] != "cancelled")
+        apos_turno = None
+        if sonda.get("turno"):
+            # Medidas ANTES do turno: um turno de 1 h no mesmo dia, encerrado com "Sim" no mesmo trabalho; o turno usa
+            # max(turno, horas, base). Sem outro turno aberto na cópia descartável.
+            with sqlite3.connect(str(Path(sonda["pasta"]) / "metas.sqlite3")) as db:
+                db.execute("UPDATE shifts SET status='closed',ended_at=started_at WHERE status='open'")
+            inicio = {"kind": "start", "date": sonda["dia"], "start_time": "08:00", "workplace_id": lugar["id"]}
+            status, corpo = pedir(app, "POST", "/api/propose", dict(inicio, request_key=chave + "-inicio"), token)
+            if status == 200:
+                status, corpo = pedir(app, "POST", "/api/apply", {"id": json.loads(corpo)["id"], "revision": 0}, token)
+            if status == 200:
+                fim = {"kind": "close", "date": sonda["dia"], "end_time": "09:00", "workplace_id": lugar["id"], "fixed_amount": "", "expected_end": None}
+                status, corpo = pedir(app, "POST", "/api/propose", dict(fim, request_key=chave + "-fim"), token)
+                if status == 200:
+                    proposta = json.loads(corpo)["id"]
+                    status, corpo = pedir(app, "POST", "/api/apply", {"id": proposta, "revision": 0}, token)
+                    status, corpo = responder_perguntas(app, token, proposta, status, corpo, "*", perguntas)
+            if status != 200:
+                extra["horas_base"] = {"lancado": True, "base": alvo, "valor_hora": lugar["amount_cents"], "turno": status}
+                return status, perguntas, extra
+            apos_turno = soma()
+        estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
+        linha = next((r for r in estado.get("ledger", []) if r["id"] == alvo), {})
+        pedido = {"entity": "ledger", "action": "cancel" if sonda["variante"] == "cancelar" else "edit", "id": alvo,
+                  "revision": linha.get("revision", 0), "request_key": chave + "-base"}
+        if sonda["variante"] != "cancelar":
+            pedido["amount"] = texto(lugar["amount_cents"] * sonda["novo_meias"] // 2)
+        status, _ = pedir(app, "POST", "/api/action", pedido, token)
+        extra["horas_base"] = {"lancado": True, "base": alvo, "valor_hora": lugar["amount_cents"], "apos_acao": soma(), "apos_turno": apos_turno}
+        if status == 200 and sonda.get("recebi"):
+            # "Recebi" inteiro no maior a receber do trabalho: o valor do trabalho não muda.
+            estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
+            abertos = sorted((r for r in estado.get("ledger", []) if r["id"] not in ids and r["status"] == "pending"), key=lambda r: -r["amount_cents"])
+            if abertos:
+                status, _ = pedir(app, "POST", "/api/action", {"entity": "ledger", "action": "receive", "id": abertos[0]["id"],
+                                                                 "revision": abertos[0].get("revision", 0), "date": dia,
+                                                                 "amount": texto(abertos[0]["amount_cents"]), "request_key": chave + "-recebi"}, token)
+                extra["horas_base"].update(recebi=abertos[0]["amount_cents"], apos_recebi=soma())
+        return status, perguntas, extra
+    if tipo == "horas":
+        # Decisão 13 (#29): horas com "Sim" que não geram diferença (valem menos que o já lançado) são a medida mais recente do tempo
+        # do trabalho. Um trabalho de R$ 10 horas lançado em valor, depois 3 h com "Sim" e depois 2 h com "Sim": o valor não muda, nada
+        # novo, e o tempo no relatório passa a 180 e depois 120 minutos.
+        estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
+        # Cliente por hora com valor da hora e sem comissão (a comissão do RT166 não cabe em horas): freelance ou projeto.
+        lugar = next((p for p in sorted(estado.get("workplaces", []), key=lambda p: p["id"]) if p.get("mode") == "hourly"
+                      and (p.get("amount_cents") or 0) > 0 and p["id"] != "rt166" and not p.get("commission_divisor")), None)
+        if not lugar:
+            extra["horas"] = {"sem_cliente": True}
+            return 200, perguntas, extra
+        texto = lambda v: str(v // 100) + "." + "%02d" % (v % 100)
+        base = {"kind": "pending", "income_category": "project" if lugar.get("category") == "project" else "freelance",
+                "date": sonda["prevista"], "work_date": sonda["dia"], "notes": "",
+                "source": lugar["name"], "workplace_id": lugar["id"]}
+        ids = {r["id"] for r in estado.get("ledger", [])}
+        # Em valor, como o lançamento manual sem as horas (sem o cliente cadastrado no pedido, só o nome).
+        valor = {k: v for k, v in base.items() if k != "workplace_id"}
+        status, corpo = pedir(app, "POST", "/api/propose", dict(valor, label="Sonda das horas", amounts=[texto(lugar["amount_cents"] * 10)], request_key=chave), token)
+        if status == 200:
+            proposta = json.loads(corpo)["id"]
+            status, corpo = pedir(app, "POST", "/api/apply", {"id": proposta, "revision": 0}, token)
+            status, corpo = responder_perguntas(app, token, proposta, status, corpo, None, perguntas)
+        estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
+        novos = [r["id"] for r in estado.get("ledger", []) if r["id"] not in ids]
+        if status != 200 or len(novos) != 1:
+            extra["horas"] = {"lancado": False}
+            return status or 0, perguntas, extra
+        alvo = novos[0]
+        medidas = []
+        for horas in (3, 2):
+            status, corpo = pedir(app, "POST", "/api/propose", dict(base, label="Horas", hours=str(horas), amounts=[texto(lugar["amount_cents"] * horas)],
+                                                                    request_key=chave + "-" + str(horas)), token)
+            if status == 200:
+                proposta = json.loads(corpo)["id"]
+                status, corpo = pedir(app, "POST", "/api/apply", {"id": proposta, "revision": 0}, token)
+                status, corpo = responder_perguntas(app, token, proposta, status, corpo, alvo, perguntas)
+            if status != 200:
+                return status, perguntas, extra
+            s, c = pedir(app, "POST", "/api/earnings", {"period": "all"}, token)
+            linhas = json.loads(c).get("rows", []) if s == 200 else []
+            medidas.append(next((r.get("duration_minutes") for r in linhas if r["id"] == alvo), "ausente") if s == 200 else None)
+        extra["horas"] = {"lancado": True, "medidas": medidas, "valor_hora": lugar["amount_cents"]}
+        return 200, perguntas, extra
+    if tipo == "restante":
+        # Recebimento parcial de uma linha e, depois, parcial do restante dela (o restante de um restante, #63): R$ 10,00 de cada vez.
+        alvo = sonda["lancamento"]
+        for vez in range(2):
+            estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
+            ids = {r["id"] for r in estado.get("ledger", [])}
+            linha = next((r for r in estado.get("ledger", []) if r["id"] == alvo), {})
+            status, _ = pedir(app, "POST", "/api/action", {"entity": "ledger", "action": "receive", "id": alvo, "revision": linha.get("revision", 0),
+                                                             "date": dia, "amount": "10.00", "request_key": chave + "-" + str(vez)}, token)
+            if status != 200:
+                return status, perguntas, extra
+            estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
+            novos = [r["id"] for r in estado.get("ledger", []) if r["id"] not in ids and r["status"] == "pending"]
+            if len(novos) != 1:
+                extra["restante"] = {"sem_restante": vez}
+                return 0, perguntas, extra
+            alvo = novos[0]
+        return 200, perguntas, extra
+    if tipo == "acordo":
+        # Acordo do cliente (#29): o prazo habitual gravado não mexe em nenhum lançamento, e o trabalho lançado depois, com a data
+        # prevista combinada informada, fica com ESSA data (a sugestão do acordo só preenche o campo vazio, na tela).
+        banco = Path(sonda["pasta"]) / "metas.sqlite3"
+        estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
+        lugar = next((p for p in sorted(estado.get("workplaces", []), key=lambda p: p["id"]) if p.get("mode") == "fixed"), None)
+        if not lugar:
+            extra["acordo"] = {"sem_cliente": True}
+            return 0, perguntas, extra
+        antes = fatos_sonda(banco)["lancamentos"]
+        status, _ = pedir(app, "POST", "/api/client-agreement", {"id": lugar["id"], "payment_days": str(sonda["prazo"]), "notes": "",
+                          "expected": {"payment_days": lugar.get("payment_days"), "notes": lugar.get("agreement_notes") or ""},
+                          "request_key": chave + "-acordo"}, token)
+        estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
+        gravado = next((p.get("payment_days") for p in estado.get("workplaces", []) if p["id"] == lugar["id"]), None)
+        extra["acordo"] = {"status": status, "gravado": gravado == sonda["prazo"], "lancamentos_mudaram": fatos_sonda(banco)["lancamentos"] != antes}
+        pedido = {"kind": "pending", "income_category": "freelance", "label": "Sonda do acordo", "date": sonda["data"], "work_date": sonda["dia"],
+                  "notes": "", "source": lugar["name"], "workplace_id": lugar["id"], "amounts": [sonda["valor"]]}
+        status, corpo = pedir(app, "POST", "/api/propose", dict(pedido, request_key=chave), token)
+        if status == 200:
+            proposta = json.loads(corpo)["id"]
+            status, corpo = pedir(app, "POST", "/api/apply", {"id": proposta, "revision": 0}, token)
+            status, corpo = responder_perguntas(app, token, proposta, status, corpo, None, perguntas)
         return status, perguntas, extra
     if tipo == "cenario":
         passos = cenario(app, token, Path(sonda["pasta"]) / "metas.sqlite3", sonda)
@@ -905,9 +1303,11 @@ def sondar():
             pre = {}
             if sonda["tipo"] == "formulario":
                 # Primeiro o encerramento do turno (como a sonda de encerrar), depois o formulário: o "antes" é o banco já encerrado.
+                base_ids = sorted(antes["lancamentos"])
                 if sonda.get("encerrar"):
                     status, pre_perguntas, _ = executar(app, token, sonda["encerrar"], sonda["relogio"][:10])
                     pre = {"encerrou": status, "perguntas_encerrar": len(pre_perguntas)}
+                pre["ids_base"] = base_ids  # os lançamentos criados no encerramento têm outro id em cada cópia
                 antes = fatos_sonda(pasta / "metas.sqlite3")
                 linhas = antes["lancamentos"]
                 if sonda.get("alvo"):  # alvo escolhido pela base (o programado do trabalho feito)
@@ -922,7 +1322,7 @@ def sondar():
                 # Recebimento parcial ou maior só vale sobre um a receber (o recebido continua como está, sem pergunta nova a conferir).
                 pre["aplicavel"] = bool(alvo) and (sonda["variante"] in ("igual", "programado") or linhas[alvo]["situacao"] == "pending")
                 pre["alvo"] = alvo
-            elif sonda["tipo"] in ("meta", "cenario"):
+            elif sonda["tipo"] in ("meta", "cenario", "acordo", "horas", "horas_base", "horas_turno"):
                 sonda = dict(sonda, pasta=str(pasta))
             if pre.get("encerrou", 200) != 200 or pre.get("titular") is False or pre.get("aplicavel") is False:
                 status, perguntas, extra = 0, [], {}
@@ -935,6 +1335,9 @@ def sondar():
             if sonda["tipo"] == "formulario":
                 resposta["valor"] = sonda["valor"]
                 resposta["data"] = sonda["data"]
+            if sonda["tipo"] in ("cenario", "encerrar") and status == 200:
+                # Meus trabalhos e ganhos (#29) depois do turno encerrado e dos passos do cenário: trabalhos com várias linhas e tempo.
+                resposta["ganhos"] = conferir_ganhos(app, token, json.loads(pedir(app, "GET", "/api/state", token=token)[1]))
             if sonda["tipo"] == "encerrar" and status == 200:
                 estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
                 linha = next((r for r in estado.get("ledger", []) if r.get("shift_id") == sonda["turno"]), None)
@@ -1148,7 +1551,7 @@ def schema_definition(db):
     return {'tabelas': tables, 'objetos': objects}
 
 
-def schema_changes(before, after, approved=None, financial=()):
+def schema_changes(before, after, approved=None, financial=(), strict=False):
     """O que a abertura mudou no esquema. Acréscimos (tabela, coluna, índice fora das tabelas financeiras) passam; qualquer
     remoção ou alteração do que existia reprova, e gatilho, visão ou índice numa tabela financeira novos só passam declarados."""
     out = {'removidos': 0, 'alterados': 0, 'nao_declarados': 0, 'declarados': 0, 'acrescimos': 0}
@@ -1162,22 +1565,37 @@ def schema_changes(before, after, approved=None, financial=()):
                 out['removidos'] += 1
             elif later['colunas'][column] != definition:
                 out['alterados'] += 1
-        out['acrescimos'] += len(set(later['colunas']) - set(table['colunas']))
+        for column in set(later['colunas']) - set(table['colunas']):
+            if not strict:
+                out['acrescimos'] += 1
+            elif approved is not None and approved.allows('esquema.coluna_nova', f'{name}.{column}'):
+                out['declarados'] += 1
+            else:
+                out['nao_declarados'] += 1
         for index, definition in table['indices'].items():
             if index not in later['indices']:
                 out['removidos'] += 1
             elif later['indices'][index] != definition:
                 out['alterados'] += 1
         for index in set(later['indices']) - set(table['indices']):
-            if name in financial and not index.startswith('sqlite_autoindex'):
+            if (name in financial or strict) and not index.startswith('sqlite_autoindex'):
                 if approved is not None and approved.allows('esquema.indice_financeiro', index):
                     out['declarados'] += 1
                 else:
                     out['nao_declarados'] += 1
+            elif strict:
+                out['nao_declarados'] += 1  # índice automático novo numa tabela que já existia: UNIQUE ou chave nova
             else:
                 out['acrescimos'] += 1
         out['removidos'] += len(set(table['fks']) - set(later['fks']))
-    out['acrescimos'] += len(set(after['tabelas']) - set(before['tabelas']))
+    for name in set(after['tabelas']) - set(before['tabelas']):
+        # Tabela nova: na troca para a candidata, só a declarada (com os índices e chaves dela).
+        if not strict:
+            out['acrescimos'] += 1
+        elif approved is not None and approved.allows('esquema.tabela_nova', name):
+            out['declarados'] += 1
+        else:
+            out['nao_declarados'] += 1
     for key, definition in before['objetos'].items():
         if key not in after['objetos']:
             out['removidos'] += 1
@@ -1194,7 +1612,7 @@ def schema_changes(before, after, approved=None, financial=()):
 
 def schema_text(changes):
     return (f'esquema: {changes["removidos"]} objeto(s) removido(s), {changes["alterados"]} alterado(s) (colunas, índices, UNIQUE, '
-            f'gatilhos ou visões), {changes["nao_declarados"]} gatilho(s), visão(ões) ou índice(s) financeiro(s) novos não declarados, '
+            f'gatilhos ou visões), {changes["nao_declarados"]} objeto(s) novo(s) não declarado(s) (tabela, coluna, índice, gatilho ou visão), '
             f'{changes["declarados"]} declarado(s), {changes["acrescimos"]} acréscimo(s)')
 
 
@@ -1236,9 +1654,11 @@ def read_facts(database):
         if 'action_events' in names:
             for r in db.execute("SELECT entity_id,before_json,created_at FROM action_events WHERE entity='workplace' AND undone=0 ORDER BY created_at"):
                 edits.setdefault(r['entity_id'], []).append((r['created_at'], r['before_json']))
+    with closing(sqlite3.connect('file:' + str(database) + '?mode=ro', uri=True, timeout=30)) as db:
+        counts = {name: db.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0] for name in sorted(names) if not name.startswith('sqlite_')}
     return {'integridade': integrity, 'chaves_estrangeiras': foreign, 'financeiro': financial, 'outros': others, 'definicao': definition,
             'lancamentos': ledger, 'agenda': agenda, 'clientes': workplaces, 'turnos_abertos': open_shifts,
-            'mudancas_de_forma': edits}
+            'mudancas_de_forma': edits, 'contagens': counts}
 
 
 def expected_mode(facts, job):
@@ -1410,7 +1830,7 @@ def report_undated_moves(a, b, different):
     return accepted
 
 
-def rule_totals(published, candidate, reverted, approved=None):
+def rule_totals(published, candidate, reverted, approved=None, answers=None):
     lines, ok = [], True
     for label, a, b in (('publicada x candidata', published, candidate), ('publicada x reversão', published, reverted)):
         if not a or not b:
@@ -1449,7 +1869,51 @@ def rule_totals(published, candidate, reverted, approved=None):
             lines.append('  - ausentes na segunda: ' + ', '.join(missing))
         if hand_wrong:
             lines.append(f'  - relatório diferente da conta feita à mão pela regra do dono (#59): {len(hand_wrong)} valor(es): ' + ', '.join(hand_wrong[:20]))
+    if approved is not None and approved.has('relatorio.ganhos_por_trabalho'):
+        found_ok, found_lines = earnings_by_job(candidate, answers)
+        ok = ok and found_ok
+        lines += found_lines
+        if found_ok:
+            approved.allows('relatorio.ganhos_por_trabalho')
+    if approved is not None and approved.has('tela.registros_sem_totais_por_empresa'):
+        screens = [((x or {}).get('tela') or {}) for x in (published, candidate, reverted)]
+        right = screens[0].get('registros_totais') is True and screens[1].get('registros_totais') is False \
+            and screens[1].get('ganhos_por_cliente') is True and screens[2].get('registros_totais') is True \
+            and ((candidate or {}).get('ganhos') or {}).get('existe') is True
+        ok = ok and right
+        if right:
+            approved.allows('tela.registros_sem_totais_por_empresa')
+        lines.append('Registros (página do painel servida ao dono): totais por empresa na publicada '
+                     + ('sim' if screens[0].get('registros_totais') else 'NÃO') + ', na candidata '
+                     + ('SIM' if screens[1].get('registros_totais') else 'não') + ', na reversão '
+                     + ('sim' if screens[2].get('registros_totais') else 'NÃO') + '; lista por cliente em Meus trabalhos e ganhos na candidata: '
+                     + ('sim' if screens[1].get('ganhos_por_cliente') else 'NÃO'))
     return ok, lines
+
+
+EARNINGS_PROBLEMS = {'status': 'consulta recusada', 'trabalho': 'com linha em trabalho diferente do retrato',
+                     'tempo_por_linha': 'com tempos diferentes entre as linhas de um trabalho',
+                     'tempo_do_turno': 'com trabalho de turno encerrado e outro tempo', 'dinheiro': 'com dinheiro diferente da soma das linhas ativas',
+                     'contagem': 'com contagem de trabalhos errada', 'tempo_total': 'com o tempo somado diferente de uma vez por trabalho',
+                     'media': 'com a média por hora diferente de dinheiro ÷ tempo', 'relatorio': 'com totais diferentes do relatório do período (#59)',
+                     'planilha': 'planilha(s) com a duração somada ou o tempo do Resumo diferente do tempo do relatório'}
+
+
+def earnings_by_job(candidate, answers):
+    """Meus trabalhos e ganhos (#29), mudança declarada: a conferência feita pela candidata (conferir_ganhos) na cópia e depois de
+    cada encerramento e cenário (trabalhos com várias linhas e tempo de turno). Exige a área e nenhum erro."""
+    found = [((candidate or {}).get('ganhos'))] + [(a or {}).get('ganhos') for a in (answers or [])]
+    found = [g for g in found if g]
+    if not found or not found[0].get('existe'):
+        return False, ['Meus trabalhos e ganhos (#29): a candidata não tem a consulta (/api/earnings), declarada em mudancas_aprovadas.json']
+    total = {key: sum(g['erros'][key] for g in found if g.get('existe')) for key in EARNINGS_PROBLEMS}
+    count = lambda key: sum(g.get(key, 0) for g in found if g.get('existe'))
+    line = (f'Meus trabalhos e ganhos (#29), conta por trabalho: {count("consultas")} consulta(s) (na cópia e depois de {len(found) - 1} '
+            f'encerramento(s) e cenário(s)); {count("trabalhos")} trabalho(s) vistos, {count("varias_linhas")} com mais de uma linha ativa, '
+            f'{count("com_tempo")} com tempo, {count("varias_com_tempo")} com tempo e mais de uma linha, {count("com_turno")} com turno encerrado, '
+            f'{count("planilhas")} planilha(s) conferida(s); '
+            + '; '.join(f'{total[key]} {text}' for key, text in EARNINGS_PROBLEMS.items()))
+    return not any(total.values()), [line]
 
 
 def ledger_changes(before, after):
@@ -1495,20 +1959,46 @@ def rule_ledger(facts, labels, published, candidate, reverted):
     return ok, lines
 
 
-def rule_other_data(facts, labels, approved):
+def rule_other_data(facts, labels, approved, backups=None):
+    """Notas, mensagens, propostas, metas, histórico e o esquema iguais entre as aberturas. A primeira abertura (a publicada sobre a
+    cópia) pode fazer a migração dela, já publicada. Na troca para a candidata e na reversão, só o que a migração declarou: tabela
+    nova VAZIA (e ela tem de aparecer), coluna nova, a marca com o valor exato e um backup de antes; qualquer outro objeto, coluna,
+    índice, linha nas tabelas novas ou valor que já existia reprova."""
     lines, ok = [], True
+    declared_tables = set(approved.objects('esquema.tabela_nova')) if approved is not None else set()
     for index, (label, before, after) in enumerate(transitions(labels, facts)):
+        strict = index > 0
         allowed = {'action_events'} if index == 0 else set()  # a primeira abertura pode registrar a reconciliação da agenda
         changed = sorted(t for t in set(before['outros']) | set(after['outros'])
                          if t not in allowed and t != 'meta' and table_changed(before['outros'].get(t), after['outros'].get(t)))
-        altered, removed_keys, new_keys, schema_keys = meta_changes(before['outros'].get('meta'), after['outros'].get('meta'))
+        altered, removed_keys, new_keys, schema_keys = meta_changes(before['outros'].get('meta'), after['outros'].get('meta'), approved, strict)
         if altered or removed_keys or new_keys:
             changed = sorted(changed + ['meta'])
-        schema = schema_changes(before['definicao'], after['definicao'], approved, FINANCIAL_TABLES)
-        ok = ok and not changed and not schema['removidos'] and not schema['alterados'] and not schema['nao_declarados']
+        schema = schema_changes(before['definicao'], after['definicao'], approved, FINANCIAL_TABLES, strict)
+        filled = sorted(t for t in declared_tables if (after.get('contagens') or {}).get(t))
+        missing = sorted(t for t in declared_tables if t not in (after.get('contagens') or {})) if index == 1 else []
+        marks_missing = []
+        if index == 1 and approved is not None:
+            meta_after = {row['key']: row['value'] for row in (after['outros'].get('meta') or {'linhas': []})['linhas']}
+            marks_missing = [m for m in approved.objects('esquema.marca') if f'{m.split("=", 1)[0]}={meta_after.get(m.split("=", 1)[0])}' != m]
+        ok = ok and not changed and not schema['removidos'] and not schema['alterados'] and not schema['nao_declarados'] \
+            and not filled and not missing and not marks_missing
         lines.append(f'{label}: dados mudados em {", ".join(changed) or "nenhuma tabela"} (em meta: {altered} chave(s) alterada(s), '
                      f'{removed_keys} removida(s), {new_keys} nova(s) fora das marcas de migração, {schema_keys} marca(s) de migração nova(s)); '
-                     + schema_text(schema))
+                     + schema_text(schema)
+                     + (f'; tabelas novas declaradas: {len(declared_tables) - len(missing)} de {len(declared_tables)}, {len(filled)} com linhas'
+                        f'{" (" + ", ".join(filled) + ")" if filled else ""}' if declared_tables and strict else '')
+                     + (f'; marca declarada ausente ou com outro valor: {", ".join(marks_missing)}' if marks_missing else ''))
+    if backups is not None:
+        expected = approved.objects('esquema.backup') if approved is not None else []
+        good = [b for b in backups if any(b['nome'].startswith(prefix) for prefix in expected) and b['integro'] and b['de_antes']]
+        wrong = len(backups) != len(expected) or len(good) != len(expected)
+        for prefix in expected:
+            if any(b['nome'].startswith(prefix) for b in good):
+                approved.allows('esquema.backup', prefix)
+        ok = ok and not wrong
+        lines.append(f'backup na troca para a candidata: {len(backups)} arquivo(s) novo(s) na pasta de backups da cópia, {len(good)} íntegro(s), '
+                     f'de antes da migração e com o nome declarado; {len(expected)} declarado(s)')
     return ok, lines
 
 
@@ -1526,12 +2016,23 @@ def table_changed(before, after):
     return len(before['linhas']) != len(after['linhas']) or projected(before) != projected(after)
 
 
-def meta_changes(before, after):
-    """(alteradas, removidas, novas não permitidas, marcas de migração novas) entre duas leituras de meta."""
+def meta_changes(before, after, approved=None, strict=False):
+    """(alteradas, removidas, novas não permitidas, marcas de migração novas) entre duas leituras de meta. Na troca para a candidata
+    (``strict``), a marca de migração só passa declarada (esquema.marca, com o valor exato) e o registro de backup só com o backup
+    declarado (esquema.backup)."""
     old = {row['key']: row['value'] for row in (before or {'linhas': []})['linhas']}
     new = {row['key']: row['value'] for row in (after or {'linhas': []})['linhas']}
     added = [key for key in new if key not in old]
-    allowed = [key for key in added if key.startswith(NEW_META_ALLOWED)]
+    if strict:
+        marks = set(approved.objects('esquema.marca')) if approved is not None else set()
+        backups = approved.objects('esquema.backup') if approved is not None else []
+        allowed = [key for key in added if (key.startswith('schema_') and f'{key}={new[key]}' in marks)
+                   or (key.startswith('auto_backup:') and backups)]
+        for key in allowed:
+            if key.startswith('schema_'):
+                approved.allows('esquema.marca', f'{key}={new[key]}')
+    else:
+        allowed = [key for key in added if key.startswith(NEW_META_ALLOWED)]
     return (sum(1 for key in old if key in new and new[key] != old[key]), sum(1 for key in old if key not in new),
             len(added) - len(allowed), len(allowed))
 
@@ -1627,7 +2128,11 @@ def plan_write_probes(facts, day):
               {'tipo': 'desfazer', 'relogio': moment,
                'pedido': {'kind': 'payment', 'income_category': 'freelance', 'source': 'Sonda da homologação', 'label': 'Sonda desfeita',
                           'amounts': ['67.89'], 'date': day}},
-              {'tipo': 'exportar', 'relogio': moment}]
+              {'tipo': 'exportar', 'relogio': moment},
+              # Acordo do cliente (#29): prazo de 30 dias gravado e um trabalho lançado com a data combinada daqui a 5 dias, que fica.
+              {'tipo': 'acordo', 'relogio': moment, 'prazo': 30, 'dia': day, 'valor': '432.10',
+               'data': (date.fromisoformat(day) + timedelta(days=5)).isoformat(),
+               'esperado': {'valor': 43210, 'situacao': 'pending', 'prevista': (date.fromisoformat(day) + timedelta(days=5)).isoformat(), 'trabalho': day}}]
     ledger = facts['lancamentos']
     open_rows = sorted(i for i, row in ledger.items() if row['situacao'] in ('pending', 'scheduled') and not row['turno'])
     pending = [i for i in open_rows if ledger[i]['situacao'] == 'pending']
@@ -1642,6 +2147,27 @@ def plan_write_probes(facts, day):
         ident = projects[0]
         probes.append({'tipo': 'receber_linha', 'relogio': moment, 'lancamento': ident, 'valor': _cents_text(ledger[ident]['valor'] - 1000),
                        'esperado': {'valor': ledger[ident]['valor'] - 1000, 'recebido_em': day}})
+    # Horas com "Sim" sem diferença (#29, decisão 13): um trabalho novo, dez dias antes, num cliente por hora.
+    probes.append({'tipo': 'horas', 'relogio': moment, 'dia': (date.fromisoformat(day) - timedelta(days=10)).isoformat(), 'prevista': day})
+    # Horas com "Sim" abaixo da base e depois a base corrigida para baixo ou cancelada (decisão 13): outro trabalho, em outro dia.
+    # Esperado em meias horas: max(max(W, base) + ajustes − cancelados, recebido), com a base de cada medida = o lançado no momento dela,
+    # corrigido pela raiz. 10 h e 3 h, raiz para 1 h: 3 h. 10 h e 3 h, raiz cancelada: max(3, 10) − 10 = 0. 2 h e 3 h (diferença de
+    # 1 h), raiz para 1 h: 3 h. 2 h, 5 h e 4 h (lançado 5 h), raiz para 1,5 h: max(4, 5 − 0,5) = 4,5 h; e o "Recebi" não muda nada.
+    for k, (variant, hours, measures, new, expected, paid) in enumerate((('corrigir', 10, [3], 2, 6, False), ('cancelar', 10, [3], None, 0, False),
+                                                                          ('corrigir', 2, [3], 2, 6, False), ('raiz', 2, [5, 4], 3, 9, True),
+                                                                          ('turno', 2, [5, 4], 3, 9, True))):
+        work = (date.fromisoformat(day) - timedelta(days=12 + k)).isoformat()
+        # Com turno (medidas ANTES dele): turno de 1 h no dia do trabalho, com o relógio nesse dia; depois do turno, 5 h (10 meias horas).
+        probes.append({'tipo': 'horas_base', 'variante': variant, 'base_horas': hours, 'medidas': measures, 'novo_meias': new,
+                       'esperado_meias': expected, 'recebi': paid, 'turno': variant == 'turno', 'esperado_turno_meias': 10,
+                       'relogio': work + 'T12:00:00' if variant == 'turno' else moment, 'prevista': work if variant == 'turno' else day, 'dia': work})
+    # Parcial de uma linha e parcial do restante dela (#63: o restante de um restante): R$ 10,00 de cada vez, numa linha sem turno.
+    rests = [i for i in pending if ledger[i]['valor'] > 3000]
+    if rests:
+        ident = rests[-1]
+        probes.append({'tipo': 'restante', 'relogio': moment, 'lancamento': ident,
+                       'esperado': {'valor': ledger[ident]['valor'], 'recebido_em': day, 'prevista': ledger[ident]['prevista'],
+                                    'trabalho': ledger[ident]['trabalho'], 'tipo': ledger[ident]['tipo'] or 'freelance'}})
     target = (scheduled or pending[1:] or [None])[0]
     if target:
         cents = ledger[target]['valor']
@@ -1659,6 +2185,22 @@ def plan_write_probes(facts, day):
 # (decisão 1, recebimento parcial); "maior": R$ 10 a mais (decisão 4).
 FORM_VARIANTS = (('igual', 'sim', 'form'), ('igual', 'nao', 'form'), ('menor', 'sim', 'form'), ('maior', 'sim', 'form'),
                  ('menor', 'sim', 'chat'), ('maior', 'sim', 'chat'))
+
+
+def plan_hours_shift_probes(facts, closing, day):
+    """Decisão 13 com turno: para cada turno aberto por hora, com valor da hora e sem comissão (o RT166 não aceita horas), o encerramento
+    da sonda de encerrar, depois 5 h e 4 h com "Sim" no trabalho dele e um "Recebi" inteiro."""
+    probes = []
+    for probe in closing:
+        shift = facts['turnos_abertos'][probe['turno']]
+        place = facts['clientes'].get(shift.get('workplace_id')) or {}
+        if place.get('mode') != 'hourly' or not shift.get('rate_cents') or shift.get('workplace_id') == 'rt166':
+            continue
+        probes.append({'tipo': 'horas_turno', 'turno': probe['turno'], 'encerrar': {k: probe[k] for k in ('tipo', 'pedido', 'reaproveitado')},
+                       'relogio': probe['relogio'], 'dia': str(shift['started_at'])[:10], 'cliente': place.get('id'),
+                       'origem': place.get('name') or shift.get('source'), 'hora': shift['rate_cents'],
+                       'categoria': 'project' if place.get('category') == 'project' else 'freelance'})
+    return probes
 
 
 def plan_form_probes(facts, closing, day):
@@ -1930,19 +2472,31 @@ def effect(answer):
         return None
     # Formulário: se perguntou e se o encerramento antes dele passou. Meta: o que aconteceu com a meta e os backups.
     extra = {k: answer[k] for k in ('encerrou', 'titular', 'meta', 'cenario') if k in answer}
+    extra.pop('ids_base', None)
     if 'titular' in answer:
         extra['perguntou'] = bool(answer.get('perguntas'))
     if not answer['aceito']:
         return {'status': answer['status'], **extra}
-    norm = lambda row: {f: (row[f][0] if f == 'forma' and row[f] else row[f]) for f in ('valor', 'prevista', 'tipo', 'forma', 'situacao', 'recebido_em', 'trabalho', 'turno')}
+    # Turnos criados dentro da sonda (o turno de 1 h da sonda das horas): sem o id, que muda em cada cópia.
+    shifts_before, shifts_after = answer['antes'].get('turnos', {}), answer['depois'].get('turnos', {})
+    made_shifts = sorted(set(shifts_after) - set(shifts_before), key=lambda i: json.dumps(shifts_after[i], sort_keys=True, default=str))
+    shift_alias = {ident: f'turno_novo{k}' for k, ident in enumerate(made_shifts)}
+    norm = lambda row: {f: (row[f][0] if f == 'forma' and row[f] else shift_alias.get(row[f], row[f]) if f == 'turno' else row[f])
+                        for f in ('valor', 'prevista', 'tipo', 'forma', 'situacao', 'recebido_em', 'trabalho', 'turno')}
     before, after = answer['antes']['lancamentos'], answer['depois']['lancamentos']
     new = sorted((json.dumps(norm(after[i]), sort_keys=True, default=str), i) for i in set(after) - set(before))
     alias = {ident: f'novo{k}' for k, (_, ident) in enumerate(new)}
     changed = {i: [norm(before[i]), norm(after[i])] for i in before if i in after and norm(before[i]) != norm(after[i])}
+    if answer.get('ids_base') is not None:
+        # Lançamentos criados dentro da própria sonda (o encerramento antes do formulário): sem o id, que muda em cada cópia.
+        base = set(answer['ids_base'])
+        made = sorted((json.dumps(value, sort_keys=True, default=str), i) for i, value in changed.items() if i not in base)
+        for k, (_, ident) in enumerate(made):
+            changed[f'criado{k}'] = changed.pop(ident)
+            alias[ident] = f'criado{k}'
     agenda_before, agenda_after = answer['antes']['agenda'], answer['depois']['agenda']
     agenda = {i: [agenda_before.get(i), [v[0], alias.get(v[1], v[1])]] for i, v in agenda_after.items() if agenda_before.get(i) != v}
-    shifts_before, shifts_after = answer['antes'].get('turnos', {}), answer['depois'].get('turnos', {})
-    shifts = {i: [shifts_before.get(i), v] for i, v in shifts_after.items() if shifts_before.get(i) != v}
+    shifts = {shift_alias.get(i, i): [shifts_before.get(i), v] for i, v in shifts_after.items() if shifts_before.get(i) != v}
     return {'status': 200, 'novos': [json.loads(text) for text, _ in new], 'alterados': changed, 'sumiram': sorted(set(before) - set(after)),
             'agenda': agenda, 'turnos': shifts, 'detalhe': answer.get('detalhe'), **extra}
 
@@ -2012,7 +2566,8 @@ def rule_open_shifts(facts, labels, published, candidate, reverted, probes, answ
     return ok, lines
 
 
-WRITE_TYPES = ('lancar', 'desfazer', 'exportar', 'receber_lista', 'receber_chat', 'receber_linha', 'meta', 'formulario', 'cenario')
+WRITE_TYPES = ('lancar', 'desfazer', 'exportar', 'receber_lista', 'receber_chat', 'receber_linha', 'meta', 'formulario', 'cenario', 'acordo', 'restante', 'horas', 'horas_base',
+               'horas_turno')
 FORM_PROBLEMS = ('encerramento', 'sem_lancamento_do_turno', 'recusado', 'sem_pergunta', 'pergunta_nao_declarada', 'turno_fora_dos_candidatos',
                  'duplicado', 'soma_mudou', 'novo_errado', 'outro_mudou', 'sim_errado', 'restante_errado')
 META_PROBLEMS = ('sem_mes', 'recusada', 'sem_backup', 'backup_invalido', 'backup_depois', 'meta_errada', 'sem_bloqueio', 'aceita_sem_backup',
@@ -2384,10 +2939,28 @@ def write_problem(probe, answer, approved=None):
     if any(_changed(f, before[i][f], after.get(i, {}).get(f, object())) for i in others for f in ('valor', 'prevista', 'situacao', 'recebido_em', 'trabalho', 'turno')):
         return True
     expected = probe.get('esperado') or {}
-    if probe['tipo'] == 'lancar':
+    if probe['tipo'] in ('lancar', 'acordo'):
         return len(new) != 1 or any(new[0][k] != v for k, v in expected.items())
     if probe['tipo'] == 'desfazer':
         return any(row['situacao'] != 'cancelled' for row in new)
+    if probe['tipo'] == 'horas_turno':
+        return False  # conferida pela regra declarada (hours_shift_problem); a reversão compara com a publicada antes da candidata
+    if probe['tipo'] == 'horas_base':
+        return not (answer.get('horas_base') or {}).get('lancado') and not (answer.get('horas_base') or {}).get('sem_cliente')
+    if probe['tipo'] == 'horas':
+        # Um lançamento novo (o trabalho em valor), a receber, com 10 horas de valor; as horas com "Sim" não criam nada nem mudam o valor.
+        info = answer.get('horas') or {}
+        if info.get('sem_cliente'):
+            return False
+        return not info.get('lancado') or len(new) != 1 or new[0]['situacao'] != 'pending' or new[0]['valor'] != info.get('valor_hora', 0) * 10 \
+            or new[0]['trabalho'] != probe['dia']
+    if probe['tipo'] == 'restante':
+        # Duas vezes R$ 10,00: R$ 20,00 recebidos na data, e um só a receber com o resto, a previsão, o dia e o tipo da linha.
+        rows = [after[i] for i in set(after) - set(before)] + [after.get(probe['lancamento']) or {}]
+        got = [r for r in rows if r.get('situacao') == 'received']
+        owed = [(r['valor'], r['prevista'], r['trabalho'], r['tipo'] or 'freelance') for r in rows if r.get('situacao') in ('pending', 'scheduled')]
+        return sum(r['valor'] for r in got) != 2000 or any(r['recebido_em'] != expected['recebido_em'] for r in got) \
+            or owed != [(expected['valor'] - 2000, expected['prevista'], expected['trabalho'], expected['tipo'])]
     row = after.get(probe['lancamento']) or {}
     if probe['tipo'] == 'receber_linha' and not (approved is not None and approved.has('turno.conta_unica')):
         return False  # sem a decisão 7 declarada, vale a comparação com a publicada
@@ -2430,6 +3003,7 @@ def rule_writes(probes, candidate_answers, published_before, published_after, ap
     after = dict(zip(map(id, reference), published_after))
     wrong = differs = declared_skip = month_missing = scenarios = 0
     scenario = {key: 0 for key in SCENARIO_PROBLEMS}
+    hours_below = {'sondas': 0, 'erradas': 0, 'turno': 0}
     form = {key: 0 for key in FORM_PROBLEMS}
     meta = {key: 0 for key in META_PROBLEMS}
     kinds = sum(kind_changes(cand.get(i)) for i, p in enumerate(probes) if p['tipo'] in WRITE_TYPES + ('encerrar',))
@@ -2449,6 +3023,16 @@ def rule_writes(probes, candidate_answers, published_before, published_after, ap
                 declared_skip += 1  # a publicada não tem a conta única do trabalho: a candidata fica com a conta da base, declarada
             else:
                 differs += effect(answer) != effect(reference_answer)
+            continue
+        if probe['tipo'] in ('horas_base', 'horas_turno') and approved.has('conta.horas_abaixo_da_base'):
+            bad = hours_below_base_problem(probe, answer) if probe['tipo'] == 'horas_base' else hours_shift_problem(probe, answer)
+            hours_below['turno'] += probe['tipo'] == 'horas_turno' and ((answer or {}).get('horas_turno') or {}).get('encerrou') == 200
+            wrong += bad
+            hours_below['sondas'] += 1
+            hours_below['erradas'] += bad
+            if not bad:
+                approved.allows('conta.horas_abaixo_da_base')
+            declared_skip += 1  # a publicada deixa as horas fora da conta (o defeito corrigido): sem comparação com ela
             continue
         if probe['tipo'] in ('formulario', 'meta'):
             found = form_problems(probe, answer, approved) if probe['tipo'] == 'formulario' else meta_problems(probe, answer, reference_answer)
@@ -2528,7 +3112,143 @@ def rule_writes(probes, candidate_answers, published_before, published_after, ap
              f'{reverted_wrong} falharam ou gravaram diferente do que a publicada grava antes da candidata']
     if not forms:
         lines.append('sem turno na base para a sonda do formulário: sem verificação')
+    if approved.has('acordo.previsao_combinada'):
+        found_ok, found_lines = agreement_check(probes, cand)
+        ok = ok and found_ok
+        lines += found_lines
+        if found_ok:
+            approved.allows('acordo.previsao_combinada')
+    if approved.has('relatorio.horas_medida_mais_recente'):
+        items = [(p, cand.get(i)) for i, p in enumerate(probes) if p['tipo'] == 'horas']
+        measured = [((a or {}).get('horas') or {}) for _, a in items]
+        usable = [m for m in measured if not m.get('sem_cliente')]
+        wrong_time = sum(1 for m in usable if m.get('medidas') != [180, 120])
+        ok = ok and bool(items) and not wrong_time
+        if usable and not wrong_time:
+            approved.allows('relatorio.horas_medida_mais_recente')
+        lines.append(f'horas com "Sim" sem diferença (decisão 13): {len(usable)} sonda(s) (trabalho de 10 h lançado em valor, depois 3 h e 2 h com '
+                     f'"Sim"); {wrong_time} com o tempo do relatório diferente da medida mais recente (180 e depois 120 minutos)'
+                     + ('; SEM VERIFICAÇÃO: nenhum cliente por hora com valor da hora na base' if not usable else ''))
+    if approved.has('conta.horas_abaixo_da_base'):
+        ok = ok and hours_below['sondas'] > 0
+        lines.append(f'horas com "Sim" na conta do trabalho (decisão 13): {hours_below["sondas"]} sonda(s) (sem turno: base de 10 h ou 2 h em valor, '
+                     f'uma ou duas medidas com "Sim", a raiz corrigida ou cancelada e um "Recebi"; com turno: {hours_below["turno"]}, o turno encerrado, '
+                     f'5 h e 4 h com "Sim" e um "Recebi"); {hours_below["erradas"]} com o trabalho diferente de max(max(W, base) + ajustes − cancelados, '
+                     f'recebido), com a base de cada medida = o lançado no momento dela, ou com o "Recebi" mudando o valor do trabalho'
+                     + ('; com turno SEM VERIFICAÇÃO nesta base (nenhum turno aberto por hora sem comissão)' if not hours_below['turno'] else ''))
+    if approved.has('texto.restante_sem_encadear'):
+        made, chained = rest_labels(probes, cand)
+        ok = ok and not chained
+        if not chained and made:
+            approved.allows('texto.restante_sem_encadear')
+        lines.append(f'nome do restante (#63): {made} restante(s) de um restante criado(s) nas sondas; {chained} com "Restante de Restante"'
+                     + ('; SEM VERIFICAÇÃO nesta base: nenhuma sonda recebeu em parte um restante' if not made else ''))
     return ok, lines
+
+
+def hours_below_base_problem(probe, answer):
+    """Decisão 13, horas com "Sim" na conta do trabalho: valor = max(max(W, base) + ajustes − cancelados, recebido), com a base de cada
+    medida = o que estava lançado no momento dela (com as diferenças), corrigido pela raiz. Os lançamentos ativos do trabalho somam o
+    esperado da sonda (em meias horas), a raiz corrigida fica com o valor pedido, nenhum outro lançamento muda e o "Recebi" não muda
+    o valor do trabalho."""
+    info = (answer or {}).get('horas_base') or {}
+    if info.get('sem_cliente'):
+        return False
+    if not answer or not answer.get('aceito') or not info.get('lancado'):
+        return True
+    before, after = answer['antes']['lancamentos'], answer['depois']['lancamentos']
+    if any(_changed(f, before[i][f], after.get(i, {}).get(f, object())) for i in before for f in ('valor', 'prevista', 'situacao', 'recebido_em')):
+        return True
+    new = {i: after[i] for i in set(after) - set(before)}
+    rate = info['valor_hora']
+    active = [r for r in new.values() if r['situacao'] != 'cancelled']
+    base = new.get(info['base']) or {}
+    if probe['variante'] == 'cancelar':
+        wrong_base = base.get('situacao') != 'cancelled'
+    else:
+        wrong_base = base.get('valor') != rate * probe['novo_meias'] // 2
+    expected = rate * probe['esperado_meias'] // 2
+    paid = [r for r in active if r['situacao'] == 'received']
+    if probe.get('turno') and info.get('apos_turno') != rate * probe['esperado_turno_meias'] // 2:
+        return True
+    if probe.get('recebi'):
+        return wrong_base or info.get('apos_acao') != expected or info.get('apos_recebi') != expected or sum(r['valor'] for r in paid) != info.get('recebi') \
+            or sum(r['valor'] for r in active) != expected
+    return sum(r['valor'] for r in active) != expected or bool(paid) or wrong_base or info.get('apos_acao') != expected
+
+
+def hours_shift_problem(probe, answer):
+    """Decisão 13 com turno (comportamento da 3.6.0): horas com "Sim" DEPOIS do turno encerrado do mesmo trabalho não viram medida. Depois
+    de 5 h e 4 h com "Sim" pelo formulário, o trabalho continua com o total do turno, e o "Recebi" não muda o valor do trabalho. (O aviso
+    "As horas desse dia já estão no turno encerrado" é do "Registrar ganhos" da agenda, na 3.6.0 e na 3.7.0; o formulário diz "nada novo
+    foi lançado": o aviso só é contado.)"""
+    info = (answer or {}).get('horas_turno') or {}
+    if info.get('encerrou') != 200:
+        return True
+    if not answer.get('aceito'):
+        return True
+    expected = info['total']
+    return info.get('apos_medidas') != expected or ('recebi' in info and (info.get('apos_recebi') != expected
+                                                                         or info.get('recebido_depois') != info.get('recebido_antes') + info['recebi']))
+
+
+def agreement_check(probes, cand):
+    """Acordo do cliente (#29, 3.7.0), mudança declarada: o prazo habitual é gravado, nenhum lançamento muda com isso, e o trabalho
+    lançado depois com a data prevista combinada fica com essa data (a previsão do acordo é só sugestão da tela, para o campo vazio)."""
+    found = {'sem_sonda': 0, 'sem_cliente': 0, 'recusado': 0, 'nao_gravado': 0, 'lancamento_mudou': 0, 'lancamento_errado': 0, 'data_trocada': 0}
+    items = [(p, cand.get(i)) for i, p in enumerate(probes) if p['tipo'] == 'acordo']
+    found['sem_sonda'] = int(not items)
+    for probe, answer in items:
+        info = (answer or {}).get('acordo') or {}
+        if info.get('sem_cliente'):
+            found['sem_cliente'] += 1
+            continue
+        found['recusado'] += info.get('status') != 200 or not (answer or {}).get('aceito')
+        found['nao_gravado'] += not info.get('gravado')
+        found['lancamento_mudou'] += info.get('lancamentos_mudaram') is not False
+        if answer and answer.get('aceito'):
+            before, after = answer['antes']['lancamentos'], answer['depois']['lancamentos']
+            new = [after[i] for i in set(after) - set(before)]
+            found['lancamento_errado'] += write_problem(probe, answer)
+            found['data_trocada'] += any(row['prevista'] != probe['data'] for row in new)
+    line = (f'acordo do cliente (#29): {len(items)} sonda(s) (prazo de {probes and next((p["prazo"] for p in probes if p["tipo"] == "acordo"), 0)} dias '
+            f'gravado e trabalho lançado com a data combinada); {found["recusado"]} recusada(s); {found["nao_gravado"]} sem o prazo gravado; '
+            f'{found["lancamento_mudou"]} com lançamento mudando ao gravar o acordo; {found["lancamento_errado"]} sem exatamente o lançamento '
+            f'pedido; {found["data_trocada"]} com a data combinada trocada pela do acordo'
+            + ('; SEM VERIFICAÇÃO: nenhum cliente de valor fixo na base' if found['sem_cliente'] else ''))
+    return not any(v for k, v in found.items() if k != 'sem_cliente'), [line]
+
+
+def rest_labels(probes, cand):
+    """Restante de um restante (#63) nas sondas da candidata: (criados, com "Restante de Restante"). Um restante de um restante é
+    um lançamento novo "Restante..." num passo em que um "Restante..." que já existia ficou recebido. Os nomes ficam aqui."""
+    made = chained = 0
+    steps = []
+    for i, probe in enumerate(probes):
+        answer = cand.get(i) or {}
+        if probe['tipo'] == 'cenario':
+            steps += [(s.get('antes'), s.get('depois')) for s in answer.get('passos') or []]
+            steps += [(s.get('desfeito'), s.get('refeito')) for s in answer.get('passos') or [] if s.get('refeito')]
+        elif probe['tipo'] == 'restante' and answer.get('aceito'):
+            # Parcial da linha e parcial do restante: o segundo restante é o restante de um restante.
+            b, a = answer['antes']['lancamentos'], answer['depois']['lancamentos']
+            rests = [a[i] for i in set(a) - set(b) if str(a[i].get('rotulo') or '').startswith('Restante')]
+            made += len(rests) == 2
+            chained += sum(1 for r in rests if str(r.get('rotulo') or '').startswith('Restante de Restante'))
+        elif answer.get('antes') and answer.get('depois'):
+            steps.append((answer['antes'], answer['depois']))
+    for before, after in steps:
+        if not before or not after:
+            continue
+        b, a = before['lancamentos'], after['lancamentos']
+        label = lambda row: str(row.get('rotulo') or '')
+        paid_rest = any(label(row).startswith('Restante') and row['situacao'] != a.get(i, {}).get('situacao') for i, row in b.items())
+        for ident in set(a) - set(b):
+            if label(a[ident]).startswith('Restante de Restante'):
+                chained += 1
+            if paid_rest and label(a[ident]).startswith('Restante'):
+                made += 1
+    return made, chained
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -2635,7 +3355,21 @@ def homologar(dados, publicada, candidata, dia=None, hora=None, trabalho=None, o
             if no_space(error):
                 raise HomologacaoError(DISK_FULL.format(base=base)) from None
             raise
+        backups_dir = data / 'backups'
+        backups_before = set(backups_dir.glob('*')) if backups_dir.is_dir() else set()
+        before_tables = set(facts[-1]['contagens'])
         second = child('candidata', 'abrir', {'relogio': moment, 'senha': password})
+        new_backups = []
+        for path in sorted((set(backups_dir.glob('*')) if backups_dir.is_dir() else set()) - backups_before):
+            try:
+                with closing(sqlite3.connect('file:' + str(path) + '?mode=ro', uri=True)) as copy:
+                    sound = copy.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
+                    tables = {r[0] for r in copy.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+                    rows = copy.execute('SELECT COUNT(*) FROM ledger').fetchone()[0] if 'ledger' in tables else None
+            except sqlite3.Error:
+                sound, tables, rows = False, set(), None
+            # De antes da migração: as mesmas tabelas e os mesmos lançamentos do banco antes da candidata.
+            new_backups.append({'nome': path.name, 'integro': sound, 'de_antes': tables == before_tables and rows == len(facts[-1]['lancamentos'])})
         openings.append(('candidata', second))
         facts.append(read_facts(db))
         access_schemas.append(read_access_schema(access_db))
@@ -2644,6 +3378,7 @@ def homologar(dados, publicada, candidata, dia=None, hora=None, trabalho=None, o
         probes = probes + plan_write_probes(facts[2], day)
         probes = probes + plan_form_probes(facts[2], [p for p in probes if p['tipo'] == 'encerrar'], day)
         probes = probes + plan_scenario_probes(facts[2], [p for p in probes if p['tipo'] == 'encerrar'], day)
+        probes = probes + plan_hours_shift_probes(facts[2], [p for p in probes if p['tipo'] == 'encerrar'], day)
         reference_probes = [p for p in probes if p['tipo'] in WRITE_TYPES + ('encerrar',)]
         answers = published_answers = reverted_answers = None
         if cand_summary is not None:
@@ -2670,9 +3405,9 @@ def homologar(dados, publicada, candidata, dia=None, hora=None, trabalho=None, o
         rules = [
             ('abertura', rule_opening(openings, facts)),
             ('acesso', rule_access(openings, access_schemas)),
-            ('totais', rule_totals(*summaries, approved)),
+            ('totais', rule_totals(*summaries, approved, answers)),
             ('lancamentos', rule_ledger(facts, labels, *summaries)),
-            ('outros_dados', rule_other_data(facts, labels, approved)),
+            ('outros_dados', rule_other_data(facts, labels, approved, new_backups)),
             ('agenda', rule_agenda(facts, labels, *summaries)),
             ('regra_45', rule_45(facts[2], cand_summary, probes, classes, answers)),
             ('turnos_abertos', rule_open_shifts(facts, labels, *summaries, probes, answers, published_answers, approved)),

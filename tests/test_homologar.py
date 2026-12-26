@@ -42,6 +42,8 @@ HAS_45 = '_job_pay_mode' in (REPO / 'operations.py').read_text()
 # Issue #58 ("É o mesmo trabalho?"): sem ela, o encerramento de um turno sem agenda não reaproveita o recebido antes do
 # trabalho e conta o mesmo trabalho duas vezes (o erro que está na produção).
 HAS_58 = 'SameJobQuestion' in (REPO / 'domain.py').read_text()
+# 3.7.0 (#29, PR #53): a migração cria entry_details e client_agreements.
+HAS_37 = (REPO / 'earnings.py').is_file() and 'entry_details' in (REPO / 'earnings.py').read_text()
 # As classes que rodam o verificador inteiro (cerca de 50 execuções, alguns minutos) rodam no job de homologação do CI, que
 # define METAS_HOMOLOGACAO=1. Na suíte geral (workflow "Testes"), só as regras, o workflow e a base rodam.
 FULL = os.environ.get('METAS_HOMOLOGACAO') == '1'
@@ -180,14 +182,14 @@ class Base(unittest.TestCase):
         versao_publicada.extract(versao_publicada.published()[1], cls.code)
         cls.current = copy_code(REPO, cls.tmp / 'candidata')
         cls.bases = {}
-        # A 3.6.0 EXIGE a pergunta "É o mesmo trabalho?" no formulário e a conta única do trabalho ligado ao turno (#58). Sem a #58
-        # nesta árvore (a main), os testes que não são dela usam as mudanças da 3.6.0 sem essas duas; os da #58 conferem os dois lados.
-        cls.changes = CHANGES_36
-        if not HAS_58:
-            data = json.loads(CHANGES_36.read_text())
-            data['mudancas'] = [m for m in data['mudancas'] if m['tipo'] not in ('formulario.pergunta_mesmo_trabalho', 'turno.conta_unica')]
-            cls.changes = cls.tmp / 'mudancas-sem-formulario.json'
-            cls.changes.write_text(json.dumps(data))
+        # A publicada é a 3.6.0, e a próxima, a 3.7.0. As mudanças da 3.7.0 trazem o comportamento da 3.6.0 ("herdada", conferido pela
+        # regra exata) e a migração dela, que, declarada, tem de acontecer. Sem a 3.7.0 nesta árvore (a main), os testes usam só as
+        # herdadas; os da 3.7.0 conferem os dois lados.
+        data = json.loads(CHANGES_37.read_text())
+        data['mudancas'] = [m for m in data['mudancas'] if m.get('herdada')]
+        cls.herdadas = cls.tmp / 'mudancas-herdadas.json'
+        cls.herdadas.write_text(json.dumps(data))
+        cls.changes = CHANGES_37 if HAS_37 else cls.herdadas
 
     @classmethod
     def base(cls, turno='fixo'):
@@ -197,11 +199,11 @@ class Base(unittest.TestCase):
             cls.bases[turno] = (folder, hashlib.sha256((folder / 'metas.sqlite3').read_bytes()).hexdigest())
         return cls.bases[turno][0]
 
-    def candidate(self, name, wsgi='', domain='', cloud='', replace=()):
-        """Cópia desta árvore com trechos acrescentados e trocas de texto (arquivo, trecho, troca)."""
+    def candidate(self, name, wsgi='', domain='', cloud='', replace=(), source=REPO):
+        """Cópia desta árvore (ou de ``source``) com trechos acrescentados e trocas de texto (arquivo, trecho, troca)."""
         folder = self.tmp / ('candidata-' + name)
         if not folder.exists():
-            copy_code(REPO, folder)
+            copy_code(source, folder)
             for file, text in (('wsgi.py', wsgi), ('domain.py', domain), ('cloud_app.py', cloud)):
                 with (folder / file).open('a') as code:
                     code.write(text)
@@ -329,7 +331,8 @@ class NothingChangesTest(Base):
     def test_base_is_created_by_the_350_code_even_when_the_published_one_is_newer(self):
         # Achado 8: a base nasce do commit fixo da 3.5.0 e uma publicada mais nova (aqui, esta árvore) a abre depois.
         self.assertEqual(versao_publicada.BASE_COMMIT, '4caafd940b07ee0b96f754e54bd2f3cc91a7376e')
-        _, report, _ = self.run_check(self.current, published=self.current)
+        # A publicada aqui é esta árvore: as mudanças de tela da próxima versão não se aplicam (sem diferença), só as herdadas.
+        _, report, _ = self.run_check(self.current, published=self.current, mudancas=[self.herdadas])
         self.assert_only(report)
 
     def test_main_without_pr_47_offers_shift_for_fixed_jobs(self):
@@ -471,17 +474,44 @@ class MutationTest(Base):
         self.assertIn('monthly_received_cents', self.lines(report, 'totais'))
 
     # ---- 2ª rodada, achado 1: migração que só acrescenta é aceita; mudança em dado que existia, não -----------------
-    def test_additive_migration_is_accepted(self):
-        for name, sql in (('tabela-nova', 'CREATE TABLE extra_teste(id TEXT PRIMARY KEY, valor INTEGER NOT NULL); CREATE INDEX extra_teste_valor ON extra_teste(valor);'),
-                          # Coluna nova numa tabela que a aplicação grava pelo nome das colunas (workplaces). Em ledger e shifts
-                          # a aplicação grava por posição: uma migração ali teria de mudar o código junto.
-                          ('coluna-nova', "ALTER TABLE workplaces ADD COLUMN notes TEXT NOT NULL DEFAULT '';"),
-                          ('marca-de-migracao', "INSERT INTO meta VALUES('schema_teste','1'); INSERT INTO meta VALUES('auto_backup:antes-teste.sqlite3','{}');")):
+    def declared(self, *entries):
+        """Arquivo de mudanças da 3.7.0 com as herdadas e as entradas de esquema dadas (tipo, objeto). Com o código da 3.7.0 nesta
+        árvore, entram também as declarações da migração dela (a candidata a faz de verdade)."""
+        data = json.loads(CHANGES_37.read_text())
+        data['mudancas'] = [m for m in data['mudancas'] if m.get('herdada') or HAS_37 and m['tipo'].startswith('esquema.')] + [
+            {'id': f'teste-{i}', 'tipo': kind, 'regra': 'outros_dados', 'objeto': obj, 'decisao': '#29 (teste)', 'o_que_muda': 'Teste.'}
+            for i, (kind, obj) in enumerate(entries)]
+        path = self.tmp / ('mudancas-' + hashlib.sha256(json.dumps(entries).encode()).hexdigest()[:10] + '.json')
+        path.write_text(json.dumps(data))
+        return path
+
+    MIGRATION = ("CREATE TABLE extra_teste(id TEXT PRIMARY KEY, valor INTEGER NOT NULL); CREATE INDEX extra_teste_valor ON extra_teste(valor);"
+                 "ALTER TABLE workplaces ADD COLUMN notes TEXT NOT NULL DEFAULT ''; INSERT INTO meta VALUES('schema_teste','1');")
+    DECLARED = (('esquema.tabela_nova', 'extra_teste'), ('esquema.coluna_nova', 'workplaces.notes'), ('esquema.marca', 'schema_teste=1'))
+
+    def test_declared_migration_is_accepted_and_nothing_else(self):
+        # Pedido da 3.7.0: a migração só passa declarada, exatamente. Tabela nova vazia, coluna nova e a marca com o valor exato.
+        declared = self.declared(*self.DECLARED)
+        _, report, _ = self.run_check(self.candidate('migracao-declarada', wsgi=on_open(self.MIGRATION)), mudancas=[declared])
+        self.assertTrue(self.rule(report, 'outros_dados')['aprovada'], self.lines(report, 'outros_dados'))
+        tables = 3 if HAS_37 else 1  # com a 3.7.0 nesta árvore, entry_details e client_agreements também são declaradas
+        self.assertIn(f'tabelas novas declaradas: {tables} de {tables}, 0 com linhas', self.lines(report, 'outros_dados'))
+        # Sem a declaração, a mesma migração reprova.
+        _, report, _ = self.run_check(self.candidate('migracao-declarada', wsgi=on_open(self.MIGRATION)))
+        self.assertFalse(self.rule(report, 'outros_dados')['aprovada'])
+        for name, sql, expected in (
+                # Mutações pedidas: tabela a mais na migração; linha copiada para a tabela nova.
+                ('tabela-extra', self.MIGRATION + "CREATE TABLE outra_teste(id TEXT);", r'[1-9]\d* objeto\(s\) novo\(s\) não declarado'),
+                ('linha-copiada', self.MIGRATION + "INSERT INTO extra_teste SELECT id, amount_cents FROM ledger LIMIT 1;", r'1 com linhas \(extra_teste\)'),
+                ('marca-com-outro-valor', self.MIGRATION.replace("'schema_teste','1'", "'schema_teste','2'"), r'marca declarada ausente ou com outro valor'),
+                ('tabela-declarada-ausente', self.MIGRATION.replace("CREATE TABLE extra_teste(id TEXT PRIMARY KEY, valor INTEGER NOT NULL); CREATE INDEX extra_teste_valor ON extra_teste(valor);", ''),
+                 rf'tabelas novas declaradas: {tables - 1} de {tables}'),
+                ('indice-a-mais', self.MIGRATION + "CREATE INDEX ledger_teste ON ledger(source);", r'[1-9]\d* objeto\(s\) novo\(s\) não declarado')):
             with self.subTest(migracao=name):
-                _, report, _ = self.run_check(self.candidate(name, wsgi=on_open(sql)))
-                self.assert_only(report)
-                # A aplicação continua funcionando com o esquema novo (sem a #47, a regra_45 reprova por outro motivo).
-                self.assertIn('cada um no dia dele: 2; 0 sem turno', self.lines(report, 'regra_45'))
+                approved, report, _ = self.run_check(self.candidate('migracao-' + name, wsgi=on_open(sql)), mudancas=[declared])
+                self.assertFalse(approved)
+                self.assertFalse(self.rule(report, 'outros_dados')['aprovada'])
+                self.assertRegex(self.lines(report, 'outros_dados'), expected)
 
     def test_migration_that_changes_existing_data_fails(self):
         for name, sql, rule, expected in (
@@ -495,24 +525,90 @@ class MutationTest(Base):
                 self.assertFalse(self.rule(report, rule)['aprovada'])
                 self.assertIn(expected, self.lines(report, rule))
 
-    def test_370_candidate_with_its_migration(self):
-        # A 3.7.0 (PR #53) cria entry_details e client_agreements e grava schema_trabalhos: tudo isso é acréscimo.
+    def tip_370(self):
+        """Código da 3.7.0: a ponta do PR #53 (outra em METAS_REF_370)."""
+        ref = os.environ.get('METAS_REF_370', 'origin/feat/meus-trabalhos-e-ganhos')
         try:
-            subprocess.run(['git', '-C', str(REPO), 'rev-parse', '--verify', 'origin/feat/meus-trabalhos-e-ganhos^{commit}'],
-                           check=True, capture_output=True)
+            subprocess.run(['git', '-C', str(REPO), 'rev-parse', '--verify', ref + '^{commit}'], check=True, capture_output=True)
         except subprocess.CalledProcessError:
-            self.skipTest('o branch do PR #53 não está neste clone')
+            self.skipTest('a ponta da 3.7.0 (PR #53) não está neste clone')
         folder = self.tmp / 'candidata-370'
         if not folder.exists():
-            versao_publicada.extract('origin/feat/meus-trabalhos-e-ganhos', folder)
-        _, report, _ = self.run_check(folder, mudancas=[CHANGES_37])
-        for name in OTHER_RULES:
-            self.assertTrue(self.rule(report, name)['aprovada'], name + ': ' + self.lines(report, name))
-        self.assertIn('1 marca(s) de migração nova(s)', self.lines(report, 'outros_dados'))
-        # A mudança do relatório por dia do trabalho da 3.7.0 só passa declarada, e só a diferença que os valores sem dia explicam.
-        self.assertGreaterEqual(report['mudancas_aprovadas'].get('29-relatorio-trabalho-sem-dia', 0), 1)
-        _, report, _ = self.run_check(folder, mudancas=[])
-        self.assertFalse(self.rule(report, 'totais')['aprovada'])
+            versao_publicada.extract(ref, folder)
+        return folder
+
+    def test_370_candidate_with_its_migration(self):
+        # A 3.7.0 cria entry_details e client_agreements vazias, grava schema_trabalhos=1 e faz o backup antes-trabalhos-*; a área
+        # nova conta por trabalho; Registros fica sem os totais por empresa; o acordo só sugere; o restante não encadeia o nome.
+        # Declarado, isso passa, conferido pela regra exata; sem as declarações da 3.7.0, a mesma candidata reprova.
+        folder = self.tip_370()
+        for turno in ('fixo', 'hora-pago-parcial'):
+            with self.subTest(turno=turno):
+                approved, report, _ = self.run_check(folder, turno=turno, mudancas=[CHANGES_37])
+                for name, rule in report['regras'].items():
+                    self.assertTrue(rule['aprovada'], name + ': ' + ' | '.join(rule['linhas']))
+                other = self.lines(report, 'outros_dados')
+                self.assertIn('tabelas novas declaradas: 2 de 2, 0 com linhas', other)
+                self.assertIn('backup na troca para a candidata: 1 arquivo(s) novo(s)', other)
+                totals, writes = self.lines(report, 'totais'), self.lines(report, 'gravacao')
+                self.assertRegex(totals, r'conta por trabalho: [1-9]\d* consulta\(s\)')
+                self.assertRegex(totals, r'[1-9]\d* com tempo e mais de uma linha')
+                self.assertIn('totais por empresa na publicada sim, na candidata não, na reversão sim', totals)
+                self.assertRegex(writes, r'(?<!\d)0 com a data combinada trocada pela do acordo')
+                self.assertRegex(writes, r'(?<!\d)1 restante\(s\) de um restante criado\(s\) nas sondas; 0 com "Restante de Restante"')
+                self.assertRegex(totals, r'[1-9]\d* planilha\(s\) conferida\(s\); ')
+                self.assertRegex(totals, r'(?<!\d)0 planilha\(s\) com a duração somada')
+                self.assertRegex(writes, r'(?<!\d)1 sonda\(s\) \(trabalho de 10 h lançado em valor, depois 3 h e 2 h com "Sim"\); 0 com o tempo')
+                self.assertRegex(writes, r'horas com "Sim" na conta do trabalho \(decisão 13\): [4-9] sonda\(s\)[^|]*\); 0 com o trabalho diferente')
+                for change in ('29-ganhos-por-trabalho', '29-registros-sem-totais-por-empresa', '29-acordo-so-sugere', '63-restante-sem-encadear',
+                               '29-horas-medida-mais-recente', '29-horas-abaixo-da-base'):
+                    self.assertGreaterEqual(report['mudancas_aprovadas'].get(change, 0), 1, change)
+                self.assertTrue(approved)
+        approved, report, _ = self.run_check(folder, mudancas=[self.herdadas])
+        self.assertFalse(approved)
+        self.assertFalse(self.rule(report, 'outros_dados')['aprovada'])
+
+    def test_370_mutations_fail(self):
+        # Mutações sobre o código da 3.7.0, cada uma reprovando pela regra exata da mudança declarada.
+        tip = self.tip_370()
+        details = ("INSERT INTO entry_details(entry_id,service,minutes,request_key,created_at) "
+                   "SELECT id,'copiado',NULL,'copiado-'||id,created_at FROM ledger LIMIT 1;")
+        twice = ("\nimport earnings as _e370\n_e370_summarize = _e370.summarize\n"
+                 "_e370.summarize = lambda rows: _e370_summarize([dict(r, job=r['id']) for r in rows])\n")
+        overwrite = after_write('_novos', '''for _n in _novos:
+    _a = _db.execute("SELECT ca.payment_days FROM client_agreements ca JOIN workplaces w ON w.id=ca.workplace_id JOIN ledger l ON l.source=w.name "
+                     "WHERE l.id=? AND ca.payment_days IS NOT NULL", (_n,)).fetchone()
+    if _a:
+        _db.execute("UPDATE ledger SET due_on=date(?, '+' || ? || ' days') WHERE id=?", (_hoje, _a[0], _n))''')
+        chained = "\nStore.rest_label = staticmethod(lambda label: 'Restante de ' + label)\n"
+        ignored = "\nimport earnings as _e371\n_e371.record_hours = lambda *a, **k: None\n"
+        paid_changes = after_write('_p.get("kind") == "acao:receive"', 'if _p.get("id"):\n    _src = _db.execute("SELECT source FROM ledger WHERE id=?", (_p["id"],)).fetchone()\n    if _src:\n        _o = _db.execute("SELECT id FROM ledger WHERE source=? AND id<>? AND status=\'pending\' AND amount_cents>200 ORDER BY amount_cents DESC LIMIT 1",\n                         (_src[0], _p["id"])).fetchone()\n        if _o:\n            _db.execute("UPDATE ledger SET amount_cents=amount_cents-100 WHERE id=?", (_o[0],))')
+        below = after_write('_p.get("kind") == "acao:edit"', 'for _n in _novos:\n    _db.execute("UPDATE ledger SET amount_cents=1 WHERE id=?", (_n,))\nfor _i, (_v, _s) in _antes.items():\n    if _i != _p.get("id"):\n        _db.execute("UPDATE ledger SET amount_cents=? WHERE id=? AND amount_cents<>?", (_v, _i, _v))')
+        repeated = ("\nimport earnings as _e372\n_e372_sheet = _e372.spreadsheet\n"
+                    "_e372.spreadsheet = lambda report, owner='': _e372_sheet(dict(report, rows=[dict(r, job=r['id']) for r in report['rows']]), owner)\n")
+        cases = [
+            ('tabela-extra', 'hora', dict(wsgi=on_open('CREATE TABLE IF NOT EXISTS extra_370(x TEXT);')), 'outros_dados', '1 objeto(s) novo(s) não declarado(s)'),
+            ('linha-copiada', 'hora', dict(wsgi=on_open(details)), 'outros_dados', '1 com linhas (entry_details)'),
+            ('tempo-duas-vezes', 'hora-pago-parcial', dict(domain=twice), 'totais', 'com o tempo somado diferente de uma vez por trabalho'),
+            ('acordo-sobrescreve', 'fixo', dict(domain=overwrite), 'gravacao', '1 com a data combinada trocada pela do acordo'),
+            ('restante-encadeado', 'fixo', dict(domain=chained), 'gravacao', '1 com "Restante de Restante"'),
+            ('horas-ignoradas', 'hora', dict(domain=ignored), 'gravacao', '1 com o tempo do relatório diferente da medida mais recente'),
+            ('horas-abaixo-da-base-ignoradas', 'hora', dict(domain=below), 'gravacao', 'com o trabalho diferente de max(max(W, base)'),
+            ('recebi-muda-o-trabalho', 'hora', dict(domain=paid_changes), 'gravacao', 'com o trabalho diferente de max(max(W, base)'),
+            ('planilha-repete-a-duracao', 'hora-pago-parcial', dict(domain=repeated), 'totais', 'planilha(s) com a duração somada'),
+            ('registros-com-totais', 'fixo', dict(replace=[('static/index.html', 'id="income-report">', 'id="income-report"><div id="company-results"></div>')]),
+             'totais', 'na candidata SIM'),
+        ]
+        for name, turno, mutation, rule, expected in cases:
+            with self.subTest(mutacao=name):
+                approved, report, _ = self.run_check(self.candidate('m370-' + name, source=tip, **mutation), turno=turno, mudancas=[CHANGES_37])
+                self.assertFalse(approved)
+                self.assertFalse(self.rule(report, rule)['aprovada'], rule)
+                pattern = r'[1-9]\d* ' + re.escape(expected) if expected.startswith(('planilha', 'com o trabalho')) else r'(?<![\d(])' + re.escape(expected)
+                self.assertRegex(self.lines(report, rule), pattern)
+        # O tempo contado duas vezes muda também a média por hora.
+        approved, report, _ = self.run_check(self.candidate('m370-tempo-duas-vezes', source=tip, domain=twice), turno='hora-pago-parcial', mudancas=[CHANGES_37])
+        self.assertRegex(self.lines(report, 'totais'), r'(?<!\d)[1-9]\d* com a média por hora diferente de dinheiro ÷ tempo')
 
     # ---- 3ª revisão, altos 1 e 2: a reversão continua gravando, e um gatilho novo aparece ---------------------------------
     def test_column_in_ledger_breaks_the_reverted_published(self):
@@ -528,11 +624,9 @@ class MutationTest(Base):
         mutated = self.candidate('g1', wsgi=on_open(trigger))
         approved, report, _ = self.run_check(mutated, turno='hora')
         self.assertFalse(approved)
-        self.assertIn('1 gatilho(s), visão(ões) ou índice(s) financeiro(s) novos não declarados', self.lines(report, 'outros_dados'))
+        self.assertIn('1 objeto(s) novo(s) não declarado(s)', self.lines(report, 'outros_dados'))
         # Declarado, o gatilho deixa de reprovar o esquema, mas o que ele grava continua errado: lançamento e reversão reprovam.
-        declared = self.tmp / 'gatilho-declarado.json'
-        declared.write_text(json.dumps({'versao': '3.6.0', 'mudancas': [{'id': 'gatilho-teste', 'tipo': 'esquema.gatilho', 'regra': 'outros_dados', 'objeto': 'homolog_t',
-                                                      'decisao': 'teste #55', 'o_que_muda': 'Gatilho de teste.'}]}))
+        declared = self.declared(('esquema.gatilho', 'homolog_t'))
         approved, report, _ = self.run_check(mutated, turno='hora', mudancas=[declared])
         self.assertTrue(self.rule(report, 'outros_dados')['aprovada'], self.lines(report, 'outros_dados'))
         self.assertFalse(self.rule(report, 'gravacao')['aprovada'])
@@ -606,10 +700,11 @@ Store.report = _r_vaza
     def test_report_change_passes_only_when_declared(self):
         if 'no_month' not in (REPO / 'domain.py').read_text():
             self.skipTest('a #59 (valor sem dia pelo mês) ainda não está nesta árvore')
-        approved, report, _ = self.run_check(self.current, mudancas=[])
+        # A 3.6.0 já está publicada: o mecanismo é conferido com a 3.5.0 (o código que cria as bases) como publicada.
+        approved, report, _ = self.run_check(self.current, mudancas=[], published=self.base_code)
         self.assertFalse(self.rule(report, 'totais')['aprovada'])
         self.assertIn('|work|com sem dia]', self.lines(report, 'totais'))
-        _, report, text = self.run_check(self.current, mudancas=[CHANGES_36])
+        _, report, text = self.run_check(self.current, mudancas=[CHANGES_36], published=self.base_code)
         self.assertTrue(self.rule(report, 'totais')['aprovada'], self.lines(report, 'totais'))
         self.assertIn('valores sem dia pelo mês, conferidos um a um', self.lines(report, 'totais'))
         self.assertIn('[MUDANÇA APROVADA #59 e #29', text)
@@ -738,7 +833,7 @@ class FormAndGoalProbeTest(Base):
         # encerrado, sem perguntar; o verificador reprova a gravação. Com a #58, aprova.
         for turno in ('fixo', 'hora-pago-parcial'):
             with self.subTest(turno=turno):
-                _, report, text = self.run_check(self.current, turno=turno, mudancas=[CHANGES_36])
+                _, report, text = self.run_check(self.current, turno=turno, mudancas=[self.changes])
                 lines = self.lines(report, 'gravacao')
                 self.assertIn('formulário e cartão do chat (mesmo cliente e dia; 1 turno(s) aberto(s) encerrado(s) antes, 1 já encerrado(s) e '
                               '2 trabalho(s) feito(s) sobre programado', lines)
@@ -761,14 +856,14 @@ class FormAndGoalProbeTest(Base):
                                                f"[r for r in {self.FORM_ANCHOR} if not r['shift_id']]")])
         for turno in ('fixo', 'hora', 'hora-pago-parcial'):
             with self.subTest(turno=turno):
-                approved, report, _ = self.run_check(mutated, turno=turno, mudancas=[CHANGES_36])
+                approved, report, _ = self.run_check(mutated, turno=turno, mudancas=[self.changes])
                 self.assertFalse(approved)
                 self.assertIn('gravacao', self.failed(report))
                 self.assertEqual([r for r in self.failed(report) if r not in ('gravacao', 'regra_45')], [])
                 lines = self.lines(report, 'gravacao')
                 self.assertRegex(lines, r'[1-9] sem a pergunta "É o mesmo trabalho\?"|[1-9] sem o lançamento do turno entre os candidatos')
                 # Sem a mutação, a mesma árvore erra menos (com o #47 pronto, nada: o teste da ponta do #47 confere a aprovação).
-                _, reference, _ = self.run_check(source if source != REPO else self.current, turno=turno, mudancas=[CHANGES_36])
+                _, reference, _ = self.run_check(source if source != REPO else self.current, turno=turno, mudancas=[self.changes])
                 wrong = lambda found: int(re.search(r'(\d+) com resultado da candidata diferente do esperado', self.lines(found, 'gravacao')).group(1))
                 self.assertGreater(wrong(report), wrong(reference))
 
@@ -980,7 +1075,8 @@ class DecisionMutationTest(Base):
 class CommandLineTest(Base):
     def cli(self, *extra, cwd=None, candidate=None):
         # As mudanças da 3.6.0, como na hospedagem (a candidata com a #58 pergunta no formulário, e isso só passa declarado).
-        changes = [] if '--mudancas-aprovadas' in extra else ['--mudancas-aprovadas', str(self.changes), '--versao', '3.6.0']
+        changes = [] if '--mudancas-aprovadas' in extra else ['--mudancas-aprovadas', str(self.changes), '--versao',
+                                                              json.loads(Path(self.changes).read_text())['versao']]
         args = ['--dados', str(self.base()), '--publicada', str(self.code), '--candidata', str(candidate or self.current),
                 '--dia', base_dono.HOJE, '--hora', '12:00', *changes, *extra]
         output = io.StringIO()
@@ -1614,8 +1710,15 @@ class RuleTest(unittest.TestCase):
             homologar.candidate_version(package, '3.6.0')
         approved = homologar.load_changes([CHANGES_37], '3.7.0')
         self.assertFalse(approved.allows('esquema.gatilho', 'qualquer'))
-        self.assertTrue(approved.allows('relatorio.trabalho_valores_sem_dia'))
+        self.assertFalse(approved.allows('esquema.tabela_nova', 'outra_tabela'))
+        self.assertTrue(approved.allows('esquema.tabela_nova', 'entry_details'))
         self.assertIn('Ocorreu 1 vez(es)', ' '.join(approved.lines()))
+        # O comportamento da 3.6.0 publicada vem marcado como herdado: liga a conferência exata, sem contar como mudança.
+        self.assertIn('[COMPORTAMENTO DA PUBLICADA 3.6.0', ' '.join(approved.lines()))
+        herdada = folder / 'herdada.json'
+        herdada.write_text(json.dumps({'versao': '3.7.0', 'mudancas': [{**good, 'herdada': '3.6'}]}))
+        with self.assertRaises(homologar.HomologacaoError):
+            homologar.load_changes([herdada], '3.7.0')
         self.assertEqual(len(homologar.load_changes([CHANGES_36], '3.6.0').entries), len(json.loads(CHANGES_36.read_text())['mudancas']))
 
     def test_schema_changes_see_unique_and_triggers(self):
