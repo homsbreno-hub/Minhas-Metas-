@@ -253,7 +253,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
                 seed = seed_rows.get(row["request_key"], {})
                 if row.get("shift_id") in shift_rows:
                     summary = self.shift_summary(db, shift_rows[row["shift_id"]])
-                    row["shift_detail"] = {"minutes": summary["minutes"], "started_at": summary["started_at"], "ended_at": summary["ended_at"], "rate_cents": summary["rate_cents"], "fixed_cents": summary["fixed_cents"], "total_cents": summary["total_cents"], "commission_divisor": summary["commission_divisor"], "hourly_cents": summary["hourly_cents"], "commission_cents": summary["commission_cents"], "sales_cents": summary["sales_cents"], "tickets": [{"id": t["id"], "created_at": t["created_at"], "total_cents": t["total_cents"]} for t in summary["tickets"]]}
+                    row["shift_detail"] = {"workplace_id": shift_rows[row["shift_id"]]["workplace_id"], "minutes": summary["minutes"], "started_at": summary["started_at"], "ended_at": summary["ended_at"], "rate_cents": summary["rate_cents"], "fixed_cents": summary["fixed_cents"], "total_cents": summary["total_cents"], "commission_divisor": summary["commission_divisor"], "hourly_cents": summary["hourly_cents"], "commission_cents": summary["commission_cents"], "sales_cents": summary["sales_cents"], "tickets": [{"id": t["id"], "created_at": t["created_at"], "total_cents": t["total_cents"]} for t in summary["tickets"]]}
                 row["work_on"] = dates.get(row["id"]) or shift_dates.get(row["shift_id"]) or seed.get("work_on")
                 version = versions.get(row["id"], {})
                 row["revision"] = version.get("revision", 0)

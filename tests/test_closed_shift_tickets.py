@@ -40,6 +40,10 @@ class ClosedShiftTicketsTest(unittest.TestCase):
         self.assertEqual(self.entry()['amount_cents'], hourly + commission)
         self.assertEqual(self.entry()['status'], 'pending')
 
+    def test_shift_detail_carries_the_client_of_the_shift(self):
+        # Limpeza da #16: a tela mostra "Comandas" pelo cliente do turno (rt166), não pelo nome da origem do lançamento.
+        self.assertEqual(self.entry()['shift_detail']['workplace_id'], 'rt166')
+
     def test_duplicate_reference_is_checked_against_the_target_shift(self):
         self.add('A1')
         amount = self.entry()['amount_cents']
