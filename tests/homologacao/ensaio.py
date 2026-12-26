@@ -83,6 +83,29 @@ def health(code):
     return done.returncode == 0 and done.stdout.strip().endswith('ok')
 
 
+def tabelas_declaradas():
+    """Tabelas novas da migração declaradas em mudancas_aprovadas.json (esquema.tabela_nova): as únicas que podem ficar no banco
+    depois da reversão."""
+    return {m.get('objeto') for arquivo in mudancas_da_versao() for m in json.loads(arquivo.read_text()).get('mudancas', [])
+            if m.get('tipo') == 'esquema.tabela_nova'}
+
+
+def reversao_certa(saida):
+    """Resposta do reverter.py: código anterior restaurado e o esquema de antes igual. Sem migração (3.6.0), o esquema inteiro é o
+    de antes ("esquema_igual_ao_de_antes"). Com migração (3.7.0), o que existia antes fica igual ("esquema_anterior_igual") e só
+    as tabelas novas declaradas ficam ("tabelas_da_versao_que_ficam")."""
+    linhas = [linha for linha in saida.splitlines() if linha.strip().startswith('{')]
+    try:
+        resposta = json.loads(linhas[0]) if linhas else {}
+    except ValueError:
+        return False
+    if resposta.get('status') != 'codigo_anterior_restaurado':
+        return False
+    if resposta.get('esquema_igual_ao_de_antes') is True:
+        return True
+    return resposta.get('esquema_anterior_igual') is True and set(resposta.get('tabelas_da_versao_que_ficam') or []) <= tabelas_declaradas()
+
+
 def mudancas_da_versao():
     """mudancas_aprovadas.json da próxima versão (deploy/versao-y sem publicação), quando houver."""
     pasta = versao_publicada.candidate()
@@ -171,7 +194,7 @@ def instalacao(pasta, publicada, commit_publicado, dados, verificador):
     revertido = False
     if copias:
         feito = run(sys.executable, extraido / 'scripts' / 'reverter.py', copias[-1], cwd=extraido)
-        revertido = feito.returncode == 0 and '"esquema_igual_ao_de_antes": true' in feito.stdout
+        revertido = feito.returncode == 0 and reversao_certa(feito.stdout)
     mesmo_codigo = codigo(raiz) == codigo_antes
     publicada_responde = revertido and health(raiz)
     depois = homologar.read_facts(raiz / 'data' / 'metas.sqlite3')
