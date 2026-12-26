@@ -442,9 +442,13 @@ class Fuzz(Base):
                 chosen = next((c['entry_id'] for c in asked.question['candidates'] if c['entry_id'] in rows), None)
                 self.assertIsNotNone(chosen, 'o trabalho está entre as opções da pergunta')
                 self.store.apply(card, same_job=True, same_job_entry=chosen, same_job_token=asked.question['token'])
-            if hours * 3000 <= sum(r['amount_cents'] for r in active):
-                return None  # nada muda (o lançado já cobre as horas): não é uma mudança do trabalho
-            m.update(kind='parcial', V=hours * 3000, removed=0, hours_time=hours * 60)
+            # Horas com "Sim" são sempre a medida mais recente do tempo do trabalho (decisão 13), também sem diferença a lançar (o lançado
+            # já cobre as horas: o valor não muda, e o "Desfazer" tira a medida).
+            if hours * 3000 > sum(r['amount_cents'] for r in active):
+                m.update(kind='parcial', V=hours * 3000, removed=0)
+            else:
+                self.time_only = True  # só o tempo muda: o Desfazer de uma ação anterior continua valendo
+            m['hours_time'] = hours * 60
             return f'{hours}h com Sim', ('proposta', card), None
         if kind == 'acordo':
             # Acordo do cliente salvo (#29): prazo habitual e observações; vale só para o que for lançado depois, nada muda no trabalho.
@@ -485,12 +489,14 @@ class Fuzz(Base):
                     raise
             grew = hours * 3000 > sum(r['amount_cents'] for r in active)
             if grew:
-                m.update(kind='parcial', V=hours * 3000, removed=0, hours_time=hours * 60)
+                m.update(kind='parcial', V=hours * 3000, removed=0)
+            else:
+                self.time_only = True
+            m['hours_time'] = hours * 60  # a chegada até a saída é a medida de horas mais recente, com ou sem diferença
             def details(after, chosen=chosen, m=m):
                 # O serviço é do trabalho (todas as linhas); o tempo é o do trabalho, uma vez só (conferido em hourly_matches).
                 self.assertEqual((after[chosen]['service'], after[chosen]['duration_minutes']), ('Garçom', self.job_time(m)), 'serviço e tempo do trabalho')
-            # Horas que o lançado já cobre não mudam o trabalho (só a agenda e os detalhes): o Desfazer seguinte é o da ação de antes.
-            return f'Registrar ganhos {hours}h com Sim', result.get('event_id') if grew else None, details
+            return f'Registrar ganhos {hours}h com Sim', result.get('event_id'), details
         if kind == 'remarcar' and open_rows:
             row = rng.choice(open_rows)
             day = rng.choice([d for d in NEW_DUES if d != row['due_on']])
@@ -635,7 +641,8 @@ class Fuzz(Base):
                 history.append(('desfazer', None, None, None))
                 self.check(m, where())
                 continue
-            if kind == 'desfazer_antigo' and len(history) >= 2 and history[-2][3] and history[-1][0] not in ('desfazer', 'recusado'):
+            # Depois de uma ação que só muda o tempo do trabalho (horas que o lançado já cobre), o Desfazer da anterior continua valendo.
+            if kind == 'desfazer_antigo' and len(history) >= 2 and history[-2][3] and history[-1][0] not in ('desfazer', 'recusado', 'tempo'):
                 before = self.view(m)
                 trail.append('desfazer antigo')
                 with self.assertRaisesRegex(ValueError, 'mudou depois desta ação|recebeu outra alteração|mudou depois do encerramento', msg=where()):
@@ -649,6 +656,7 @@ class Fuzz(Base):
             all_cancelled = rows and all(r['status'] == 'cancelled' for r in rows.values())
             if kind in ('comanda', 'cancelar_comanda') and all_cancelled:
                 continue
+            self.time_only = False
             try:
                 done = self.run_step(m, kind, rng, rows)
             except ValueError as refused:
@@ -664,7 +672,7 @@ class Fuzz(Base):
                     raise AssertionError(f'{where()}: {error}') from None
             self.check(m, where())
             if event is not None:  # sem Desfazer (acordo salvo): não muda o trabalho, e o Desfazer seguinte é o da ação de antes
-                history.append((kind, before_view, before_model, event))
+                history.append(('tempo' if self.time_only else kind, before_view, before_model, event))
 
     def test_random_sequences_follow_the_model(self):
         for seed in range(FIRST_SEED, FIRST_SEED + SEQUENCES):

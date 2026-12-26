@@ -686,6 +686,7 @@ class Operations:
             try: info=json.loads(r['value'])
             except (TypeError,ValueError): continue
             if isinstance(info,dict) and info.get('key')==key: db.execute('DELETE FROM meta WHERE key=?',(r['key'],))
+        db.execute('DELETE FROM meta WHERE key=?',('hours_measure:'+key,))  # medida de horas da ação (issue #29, decisão 13)
 
     @staticmethod
     def _job_worth(db, ids):
@@ -1267,7 +1268,9 @@ class Operations:
                         self._mark_partial(db,made,hourly,key,partial=False,minutes=worked)  # o trabalho passou a valer as horas (ver _job_worth)
                     # Issue #29 com "Sim": o serviço e a duração informados ficam no lançamento escolhido (o desfazer volta aos de antes). No
                     # trabalho de um turno encerrado, o tempo é o do turno (o real dá lugar ao informado), e só o serviço é gravado.
-                    earnings.record_details(db,same['id'],service,None if same.get('_account_shift') else worked,key)
+                    earnings.record_details(db,same['id'],service,None if same.get('_account_shift') or hourly else worked,key)
+                    # Por hora, a chegada até a saída é a medida de horas do trabalho, a mais recente, também sem diferença (decisão 13).
+                    if hourly and not same.get('_account_shift'): earnings.record_hours(db,same['id'],worked,key)
                     after.update(state='worked',entry_id=same['id'],place=place['name'],workplace_id=place['id'])
                     revision=row['revision']+1
                     db.execute('UPDATE agenda SET payload=?,revision=? WHERE id=?',(json.dumps(after),revision,row['id']))
@@ -1283,7 +1286,8 @@ class Operations:
                 else:
                     db.execute('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)',(ident,place['name'],'Trabalho de '+before['date'],value,'pending',None,due,None,datetime.now(TZ).isoformat(),key))
                     db.execute('INSERT INTO job_dates VALUES(?,?)',(ident,before['date']))
-                earnings.record_details(db,ident,service,worked,key)
+                earnings.record_details(db,ident,service,None if hourly else worked,key)
+                if hourly: earnings.record_hours(db,ident,worked,key)  # por hora, a chegada até a saída é a medida de horas
                 after.update(state='worked',entry_id=ident,place=place['name'],workplace_id=place['id'])
             else: raise ActionValidationError('Ação da agenda não reconhecida.')
             revision=row['revision']+1
@@ -1377,10 +1381,18 @@ class Operations:
         event=db.execute('SELECT * FROM action_events WHERE id=?',(a.get('event_id'),)).fetchone()
         if not event: raise ActionValidationError('Ação não encontrada.')
         if event['undone']: return {'repeated':True}
-        if event['entity'] not in ('ledger','agenda','shift','account'): raise ActionValidationError('Esta alteração não pode ser desfeita. Edite o cadastro de novo, se precisar.')
+        if event['entity'] not in ('ledger','agenda','shift','account','details'): raise ActionValidationError('Esta alteração não pode ser desfeita. Edite o cadastro de novo, se precisar.')
         if datetime.now(TZ)>datetime.fromisoformat(event['undo_until']): raise ActionValidationError('O prazo de 10 segundos terminou. Você pode editar o registro.')
         before=json.loads(event['before_json']) if event['before_json'] is not None else None
         if event['entity']=='shift': return self._undo_close(db,event,a)
+        if event['entity']=='details':
+            # "Sim" sem mudança de valor que gravou serviço, duração ou horas (issue #29): o Desfazer volta os detalhes de antes. Recusado
+            # quando o trabalho mudou depois, como o de qualquer ação do trabalho.
+            self._refuse_if_job_changed(db,{'request_key':event['request_key'],'entity':'ledger','entity_id':event['entity_id'],'id':event['id']})
+            earnings.forget_details(db,event['request_key'])
+            db.execute('DELETE FROM meta WHERE key=?',('hours_measure:'+event['request_key'],))
+            db.execute('UPDATE action_events SET undone=1 WHERE id=?',(event['id'],))
+            return {'undone':True}
         if event['entity'] in ('ledger','account'): self._refuse_if_job_changed(db,event)
         if event['entity']=='account':
             # Comanda incluída ou cancelada num turno encerrado: a conta do trabalho e a comanda voltam como estavam.
@@ -1412,6 +1424,10 @@ class Operations:
             # recusado quando o trabalho mudou depois, como o de qualquer ação do trabalho (_refuse_if_job_changed).
             moved=self._related_events(db,event['request_key']) or db.execute("SELECT * FROM action_events WHERE request_key=? AND entity='ledger' AND undone=0",('same-job:'+event['request_key'],)).fetchall()
             if moved: self._refuse_if_job_changed(db,{'request_key':event['request_key'],'entity':'ledger','entity_id':moved[0]['entity_id'],'id':event['id']})
+            elif json.loads(event['after_json']).get('_same_job') and (db.execute('SELECT 1 FROM meta WHERE key=?',('hours_measure:'+event['request_key'],)).fetchone()
+                                                                       or db.execute('SELECT 1 FROM entry_details WHERE request_key=?',(event['request_key'],)).fetchone()):
+                # Só serviço, duração ou horas gravados no lançamento escolhido (issue #29): a mesma regra do Desfazer antigo.
+                self._refuse_if_job_changed(db,{'request_key':event['request_key'],'entity':'ledger','entity_id':json.loads(event['after_json'])['entry_id'],'id':event['id']})
             after=json.loads(event['after_json'])
             linked=db.execute('SELECT * FROM action_events WHERE request_key=?',('agenda-ledger:'+event['request_key'],)).fetchone()
             if linked:

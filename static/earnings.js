@@ -194,6 +194,8 @@ function initializeEarnings(){
    state={...state,...result.state};render();$('agreement-dialog').close();
    toast(result.changed?'Acordo de '+client.name+' salvo. Os lançamentos já feitos continuam iguais.':'Nada mudou no acordo de '+client.name+'.');
    await loadEarnings();
+   // O foco volta ao "Editar acordo" do mesmo cliente, redesenhado pela consulta (e não fica no corpo da página).
+   [...document.querySelectorAll('#earnings-agreement-list .earnings-agreement')].find(row=>row.dataset.clientId===client.id)?.querySelector('button')?.focus();
   }catch(error){toast(error.message,true);}finally{button.disabled=false;}
  });
 }

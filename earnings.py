@@ -146,10 +146,8 @@ def read_extras(db):
 
 
 def enrich_entry(row, details, terms):
-    """Serviço, duração conhecida e cliente cadastrado de um lançamento do retrato.
-
-    Duração, nesta ordem: a informada (``entry_details``), as horas de cliente por hora ou do contador (``entry_terms``) e o
-    tempo do turno ligado. Turno com tempo zero ou inconsistente não conta como duração: o lançamento fica "Tempo não informado".
+    """Serviço, duração e cliente cadastrado de um lançamento do retrato, só da própria linha. O tempo e o serviço que valem são os
+    do TRABALHO, que enrich_jobs grava em seguida (turno; senão a medida de horas mais recente; senão a duração informada).
     """
     detail, term = details.get(row['id']) or {}, terms.get(row['id']) or {}
     shift = row.get('shift_detail') or {}
@@ -166,6 +164,18 @@ def enrich_entry(row, details, terms):
     row['client_id'] = term.get('workplace_id')
 
 
+def record_hours(db, entry_id, minutes, key):
+    """Medida de horas de um trabalho que já existia ("Sim" com horas, no formulário, no chat ou no "Registrar ganhos" por hora), mesmo
+    sem diferença a lançar (decisão 13: a medida mais recente é o tempo do trabalho). Chave própria ``hours_measure:<ação>``, que não
+    entra na conta do trabalho; o Desfazer da ação a tira (Operations._unmark_partial)."""
+    if not minutes:
+        return
+    seq = db.execute('SELECT COALESCE(MAX(rowid),0) FROM action_events').fetchone()[0]
+    # Duas medidas sem evento no meio têm a mesma posição: a ordem de gravação (n) desempata.
+    n = db.execute("SELECT COUNT(*) FROM meta WHERE key LIKE 'hours_measure:%'").fetchone()[0] + 1
+    db.execute('INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)', ('hours_measure:' + key, json.dumps({'entry': entry_id, 'minutes': minutes, 'seq': seq, 'n': n})))
+
+
 def hours_marks(db):
     """Medidas de horas registradas com "Sim" num trabalho que já existia (marca ``partial_value:`` sem parcial, decisão 13):
     {lançamento: (posição, minutos)}."""
@@ -176,11 +186,20 @@ def hours_marks(db):
         except (TypeError, ValueError):
             continue
         if isinstance(info, dict) and info.get('partial') is False and info.get('minutes'):
-            found[r['key'][len('partial_value:'):]] = (info.get('seq') or 0, info['minutes'])
-    return found
+            found.setdefault(r['key'][len('partial_value:'):], []).append((info.get('seq') or 0, 0, info['minutes']))
+    for r in db.execute("SELECT value FROM meta WHERE key LIKE 'hours_measure:%'"):
+        try:
+            info = json.loads(r['value'])
+        except (TypeError, ValueError):
+            continue
+        if isinstance(info, dict) and info.get('entry') and info.get('minutes'):
+            found.setdefault(info['entry'], []).append((info.get('seq') or 0, info.get('n') or 0, info['minutes']))
+    # As horas de um lançamento lançado por horas (entry_terms) valem a partir da criação dele (a posição do evento que o criou).
+    created = {r[0]: r[1] for r in db.execute("SELECT entity_id,MIN(rowid) FROM action_events WHERE entity='ledger' AND before_json IS NULL GROUP BY entity_id")}
+    return found, created
 
 
-def enrich_jobs(ledger, details, terms, hours):
+def enrich_jobs(ledger, details, terms, measures):
     """Tempo e serviço do TRABALHO (o ``job`` do retrato: a base, os restantes, a diferença do turno ou das horas), uma vez só.
 
     Tempo, nesta ordem (decisão do responsável técnico, 26/12): o do turno ligado ao trabalho; a medida de horas mais recente
@@ -193,15 +212,16 @@ def enrich_jobs(ledger, details, terms, hours):
     for rows in jobs.values():
         minutes, source = None, None
         shift = next((r['shift_detail'] for r in rows if (r.get('shift_detail') or {}).get('ended_at') and (r['shift_detail'].get('minutes') or 0) > 0), None)
-        measured = sorted((hours[r['id']] for r in rows if r['id'] in hours), reverse=True)
-        term = next((terms[r['id']]['minutes'] for r in sorted(rows, key=lambda r: r.get('created_at') or '') if (terms.get(r['id']) or {}).get('minutes')), None)
+        hours, created = measures
+        # Medidas de horas do trabalho, cada uma com a posição: as marcas ("Sim" com horas) e as horas dos lançamentos lançados por horas.
+        # Na mesma posição, a marca (gravada depois do evento) vale mais que as horas do lançamento.
+        measured = [(seq, 1, n, minutes) for r in rows for seq, n, minutes in hours.get(r['id'], [])]
+        measured += [(created.get(r['id'], 0), 0, 0, terms[r['id']]['minutes']) for r in rows if (terms.get(r['id']) or {}).get('minutes')]
         told = sorted(((details[r['id']].get('created_at') or '', details[r['id']]['minutes']) for r in rows if (details.get(r['id']) or {}).get('minutes')), reverse=True)
         if shift:
             minutes, source = shift['minutes'], 'shift'
         elif measured:
-            minutes, source = measured[0][1], 'hours'
-        elif term:
-            minutes, source = term, 'hours'
+            minutes, source = max(measured)[3], 'hours'
         elif told:
             minutes, source = told[0][1], 'informed'
         services = sorted(((details[r['id']].get('created_at') or '', details[r['id']]['service']) for r in rows if (details.get(r['id']) or {}).get('service')), reverse=True)

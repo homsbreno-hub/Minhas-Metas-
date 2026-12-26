@@ -143,5 +143,97 @@ class ReportByJobTest(LineHelpers):
         self.assertEqual((t['count'], t['timed_count'], t['untimed_count'], t['hourly_cents']), (1, 0, 1, None))
 
 
+class HoursMeasureTest(LineHelpers):
+    """Revisão enxuta de de9dd5a: horas com "Sim" são sempre a medida mais recente do tempo do trabalho (decisão 13), também quando
+    valem até o já lançado (sem diferença), no formulário, no chat e no "Registrar ganhos"; o valor do trabalho não muda."""
+
+    def report(self):
+        t = self.store.earnings_report({'period': 'all'}, PAID)['totals']
+        return t['count'], t['minutes'], t['projected_hourly_cents']
+
+    def hours_card(self, hours, amount):
+        return self.store.proposal({'kind': 'pending', 'source': 'Bar Hora', 'workplace_id': self.hourly, 'hours': hours, 'amounts': [amount],
+                                    'date': DUE, 'work_date': WORK, 'label': 'Horas', 'income_category': 'freelance'})
+
+    def agenda_hours(self, end, entry):
+        self.clock.return_value = PAID
+        known = {j['id'] for j in self.store.snapshot(PAID)['schedule']}
+        self.store.command({'entity': 'agenda', 'action': 'create', 'request_key': self.key('agendar'), 'state': 'confirmed', 'workplace_id': self.hourly,
+                            'date': WORK, 'start_time': '10:00'})
+        job = next(j for j in self.store.snapshot(PAID)['schedule'] if j['id'] not in known)
+        payload = {'entity': 'agenda', 'action': 'complete', 'request_key': self.key('ganhos'), 'id': job['id'], 'revision': job['revision'],
+                   'workplace_id': self.hourly, 'start_time': '10:00', 'end_time': end, 'date': DUE}
+        try:
+            self.store.command(payload)
+        except SameJobQuestion as asked:
+            return self.store.command({**payload, 'same_job': True, 'same_job_entry': entry, 'same_job_token': asked.question['token']})
+        raise AssertionError('sem pergunta')
+
+    def test_hours_below_the_launched_value_by_the_form(self):
+        # Bar Hora (R$ 30/h): R$ 200 lançados em valor; formulário com 5h (= R$ 150), "Sim": nada novo (200 > 150), e as 5h são o tempo:
+        # 1 trabalho, 300 min, 200 ÷ 5h = R$ 40,00/h (de9dd5a: 0 min). O aviso diz o que foi gravado, e o Desfazer tira.
+        self.store.apply(self.card('pending', '200', source='Bar Hora'))
+        card = self.hours_card('5', '150')
+        message = answer(self.store, card, same_job=True)
+        self.assertEqual(self.totals(), (0, 20000))
+        self.assertEqual(self.report(), (1, 300, 4000))
+        self.assertIn('Duração gravada no lançamento de R$ 200,00.', message)
+        self.undo(card)
+        self.assertEqual(self.report(), (1, 0, None))
+        self.assertEqual(self.totals(), (0, 20000))
+
+    def test_hours_below_the_launched_value_by_the_agenda(self):
+        # O mesmo pelo "Registrar ganhos" da agenda das 10h às 15h, "Sim": 300 min, R$ 40,00/h, como pelo formulário.
+        self.store.apply(self.card('pending', '200', source='Bar Hora'))
+        self.agenda_hours('15:00', self.pending()[0]['id'])
+        self.assertEqual(self.totals(), (0, 20000))
+        self.assertEqual(self.report(), (1, 300, 4000))
+
+    def test_a_smaller_later_measure_wins_by_the_form(self):
+        # 5h lançadas por horas (R$ 150) e depois 4h com "Sim": a medida mais recente é 4h → 240 min, 150 ÷ 4h = R$ 37,50/h (de9dd5a: 300).
+        answer(self.store, self.hours_card('5', '150'), same_job=False)
+        answer(self.store, self.hours_card('4', '120'), same_job=True)
+        self.assertEqual(self.totals(), (0, 15000))
+        self.assertEqual(self.report(), (1, 240, 3750))
+
+    def test_a_smaller_later_measure_wins_by_the_agenda(self):
+        # 5h lançadas por horas e depois "Registrar ganhos" das 10h às 14h (4h), "Sim": 240 min, R$ 37,50/h.
+        answer(self.store, self.hours_card('5', '150'), same_job=False)
+        self.agenda_hours('14:00', self.pending()[0]['id'])
+        self.assertEqual(self.report(), (1, 240, 3750))
+
+
+class SimDetailsUndoTest(LineHelpers):
+    def test_sim_without_change_records_details_with_undo_and_says_so(self):
+        # Central Fixa: R$ 200 a receber. Formulário a receber de R$ 200 com serviço "Copa" e duração 14h (engano), "Sim": nada novo; o
+        # aviso diz "Serviço e duração gravados no lançamento de R$ 200,00", e o Desfazer volta a (sem serviço, sem tempo) (de9dd5a: sem Desfazer).
+        self.store.apply(self.card('pending', '200', source='Central Fixa'))
+        line = self.pending()[0]
+        card = self.card('pending', '200', source='Central Fixa', service='Copa', duration='14')
+        message = answer(self.store, card, same_job=True)
+        self.assertIn('Serviço e duração gravados no lançamento de R$ 200,00.', message)
+        self.assertEqual((self.row(line['id'])['service'], self.row(line['id'])['duration_minutes']), ('Copa', 840))
+        self.undo(card)
+        self.assertEqual((self.row(line['id'])['service'], self.row(line['id'])['duration_minutes']), (None, None))
+        self.assertEqual(self.totals(), (0, 20000))
+
+
+class AreaTextsTest(LineHelpers):
+    def test_fixed_client_is_paid_by_job_not_by_shift(self):
+        # Valor fixo não tem turno (#45): a área nova diz "Valor fixo por trabalho" (de9dd5a: "por turno").
+        clients = self.store.earnings_report({'period': 'all'}, PAID)['clients']
+        self.assertEqual(next(c['pay_label'] for c in clients if c['name'] == 'Central Fixa'), 'Valor fixo por trabalho: R$ 200,00')
+
+    def test_agreement_text_promises_only_the_due_date_in_the_agenda(self):
+        # O acordo sugere valor e previsão no lançamento manual; no "Registrar ganhos" da agenda, só a previsão (de9dd5a: prometia o valor).
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        page, readme = (root / 'static' / 'index.html').read_text(), (root / 'README.md').read_text()
+        self.assertNotIn('ao registrar os ganhos de um trabalho da agenda, o valor e a data prevista vêm sugeridos', page)
+        self.assertIn('ao registrar os ganhos de um trabalho da agenda, o acordo sugere só a data prevista', page)
+        self.assertIn('o acordo sugere só a data prevista (o valor vem do trabalho)', readme)
+        self.assertIn('O encerramento do turno não grava duração na base', readme)
+
+
 if __name__ == '__main__':
     unittest.main()

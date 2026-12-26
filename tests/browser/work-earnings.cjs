@@ -95,13 +95,16 @@ async function run(engine,width){
   const agreement=page.locator('button[aria-label="Editar acordo de Buffet Teste"]');
   await agreement.scrollIntoViewIfNeeded();await agreement.click();
   assert.equal(plain(await page.locator('#agreement-heading').innerText()),'Buffet Teste · acordo');
-  assert.equal(plain(await page.locator('#agreement-pay').innerText()),'Freelance · Valor fixo por turno: R$ 250,00');
+  assert.equal(plain(await page.locator('#agreement-pay').innerText()),'Freelance · Valor fixo por trabalho: R$ 250,00');
   await page.locator('#agreement-days').fill('15');await page.locator('#agreement-notes').fill('Paga por Pix; pede nota até o dia 5.');
   assert.deepEqual(await visibleWidths(page),[],'o acordo cabe na tela');
   await page.screenshot({path:path.join(output,`${engine}-${width}-acordo.png`)});
   await page.locator('#agreement-submit').click();
   await until(page,()=>!document.querySelector('#agreement-dialog').open&&[...document.querySelectorAll('#earnings-agreement-list .earnings-agreement')].some(row=>row.textContent.includes('Paga 15 dias depois do trabalho')));
   assert.equal(JSON.stringify((await api(page)).ledger),ledgerBefore,'o acordo não mexe em nenhum lançamento');
+  // Depois de salvar, o foco volta ao "Editar acordo" do mesmo cliente (não fica no corpo da página).
+  await until(page,()=>document.activeElement?.closest?.('.earnings-agreement')?.dataset.clientId===earningsReport.clients.find(c=>c.name==='Buffet Teste').id);
+  assert.equal(await page.evaluate(()=>document.activeElement.getAttribute('aria-label')),'Editar acordo de Buffet Teste','foco depois de salvar o acordo');
   // Revisão: reabrir o acordo logo depois de salvar (consulta ainda com o acordo antigo) parte do acordo salvo, sem conflito falso.
   const reopened=await page.evaluate(()=>{const stale={...earningsReport.clients.find(c=>c.name==='Buffet Teste'),payment_days:null,agreement_notes:''};openAgreement(stale);
    const shown={days:document.querySelector('#agreement-days').value,notes:document.querySelector('#agreement-notes').value,expected:agreementEditing.payment_days};document.querySelector('#agreement-dialog').close();return shown;});

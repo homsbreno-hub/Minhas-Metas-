@@ -999,8 +999,11 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
                 service, duration = earnings.clean_service(a.get('service')), earnings.clean_duration(a.get('duration'))
                 if same:
                     result = self._same_registration(db, same, status, value, day, proposal_id, now, minutes is not None, minutes)
-                    # "Sim": o serviço e a duração informados ficam no lançamento escolhido (o desfazer da confirmação volta aos de antes).
+                    # "Sim": o serviço e a duração informados ficam no lançamento escolhido, e as horas são a medida mais recente do tempo
+                    # do trabalho, também sem diferença a lançar (decisão 13). O Desfazer da confirmação volta aos de antes.
                     earnings.record_details(db, same['id'], service, duration, proposal_id)
+                    if minutes and not same.get('_account_shift'): earnings.record_hours(db, same['id'], minutes, proposal_id)
+                    result += self._details_kept(db, same, service, duration or (minutes if not same.get('_account_shift') else None), proposal_id)
                 else:
                     entry_id = uuid.uuid4().hex
                     db.execute("INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)", (entry_id, source, str(a.get("label") or "Informado no chat")[:250], value, status, day if status == "received" else None, day if status != "received" else None, None, now, proposal_id))
@@ -1036,6 +1039,22 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
                 db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", ("same_job_answer:" + proposal_id, json.dumps({"same_job": same_job, "entry": same_job_entry, "result": result})))
         self.message("assistant", result)
         return result
+
+    @staticmethod
+    def _details_kept(db, same, service, minutes, proposal_id):
+        """"Sim" que não mudou nenhum valor mas gravou serviço, duração ou horas no lançamento escolhido (issue #29): o aviso diz o que
+        foi gravado, e a ação ganha um evento ``details`` com a chave da proposta, para o "Desfazer" (Operations._undo). Quando o "Sim" já
+        mudou algum lançamento, o "Desfazer" dele já volta os detalhes. Devolve o trecho do aviso (vazio sem nada gravado)."""
+        if not service and not minutes:
+            return ''
+        if db.execute("SELECT 1 FROM action_events WHERE request_key=?", (proposal_id,)).fetchone():
+            return ''
+        moment = datetime.now(TZ)
+        db.execute("INSERT INTO action_events VALUES(?,?,?,?,?,?,?,?,?,0)", (uuid.uuid4().hex, proposal_id, "details", same["id"], json.dumps({}),
+                                                                           json.dumps({"service": service, "minutes": minutes}), 0, moment.isoformat(),
+                                                                           (moment + timedelta(seconds=10)).isoformat()))
+        what = "Serviço e duração gravados" if service and minutes else "Serviço gravado" if service else "Duração gravada"
+        return f" {what} no lançamento de {brl(same['amount_cents'])}."
 
     @staticmethod
     def _check_details(payload):

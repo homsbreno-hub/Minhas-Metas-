@@ -131,7 +131,7 @@ def pay_label(place):
     from domain import brl
     if place['mode'] == 'hourly':
         return f"Por hora: {brl(place['amount_cents'])}/h"
-    unit = 'entrega' if place_category(place) == 'project' else 'turno'
+    unit = 'entrega' if place_category(place) == 'project' else 'trabalho'  # valor fixo não tem turno (#45)
     return f"Valor fixo por {unit}: " + (brl(place['amount_cents']) if place['amount_cents'] > 0 else 'varia a cada trabalho')
 
 
