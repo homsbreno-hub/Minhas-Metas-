@@ -1222,14 +1222,14 @@ def _cancel_proposal(row, state):
     job = next((j for j in state.get("schedule") or [] if shift.get("agenda_id") and j.get("id") == shift["agenda_id"]), None)
     if job and job.get("entry_id") == row["id"]:
         # Programado da agenda com o turno dela aberto: o painel recusaria (mesma regra de "Não trabalhei"); nenhum cartão é oferecido.
-        return _result("O turno deste trabalho está aberto: encerre-o antes. Se o trabalho não aconteceu, encerre e desfaça o encerramento "
+        return _result("O turno deste trabalho está aberto. Encerre o turno antes; se o trabalho não aconteceu, encerre e desfaça o encerramento "
                        "ou cancele o lançamento. Nada foi alterado.", intent="cancel")
     cards = [p for p in state.get("pending_proposals") or [] if p.get("kind") == "cancel_entry" and p.get("entry_id") == row["id"]]
     if any(p.get("entry_revision") == row.get("revision", 0) for p in cards):
-        return _result("Já há um cartão de cancelamento para esse lançamento. Confirme ou toque em Manter.", intent="cancel")
+        return _result("Já existe um cartão de cancelamento aberto para esse lançamento. Confirme ou toque em Manter.", intent="cancel")
     when = row.get("received_on") or row.get("due_on")
     moment = f"{'recebido em' if row.get('status') == 'received' else 'previsto para'} {_dm(when)}" if when else "sem data"
-    reply = f"{row['source']} · {_brl(row['amount_cents'])} · {moment}. Para cancelar, confirme no cartão; o registro fica no histórico."
+    reply = f"Encontrei: {row['source']} · {_brl(row['amount_cents'])} · {moment}. Para cancelar, confirme no cartão. O registro continua no histórico."
     # Recebido de um trabalho de turno encerrado: pelas decisões 10 e 11, o valor volta a receber (o dinheiro não entrou), não sai das metas.
     shift_job = row.get("job") and any(r.get("job") == row["job"] and (r.get("shift_detail") or {}).get("ended_at") for r in state.get("ledger") or [])
     # Decisão 12 (trabalho sem turno com parcial), pelo mesmo critério de Operations._restore_partial: o trabalho tem a marca do parcial
@@ -1243,7 +1243,7 @@ def _cancel_proposal(row, state):
         extras.append("O cartão antigo desse lançamento ficou desatualizado: descarte-o.")
     if row.get("revision"):
         # Ex.: um a-receber antigo que acabou de ser marcado como recebido. O cancelamento não desfaz só essa última ação.
-        extras.append("Foi alterado depois de criado: cancelar tira o lançamento inteiro, não só a última alteração.")
+        extras.append("Ele foi alterado depois de criado: cancelar tira o lançamento inteiro, não só a última alteração.")
     for extra in extras:
         if len(reply) + len(extra) + 1 <= REPLY_LIMIT:
             reply += " " + extra

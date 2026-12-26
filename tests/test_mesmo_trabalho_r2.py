@@ -456,7 +456,7 @@ class NotWorkedWithTheShiftOpenTest(Base):
         self.store.apply(self.store.proposal({'kind': 'start', 'date': WORK, 'start_time': '10:00', 'workplace_id': self.hourly, 'agenda_id': job}))
         before = self.financial()
         current = self.job(job)
-        with self.assertRaisesRegex(ActionValidationError, r'^O turno deste trabalho está aberto:'):
+        with self.assertRaisesRegex(ActionValidationError, r'^O turno deste trabalho está aberto\.'):
             self.store.command({'entity': 'agenda', 'action': 'cancel', 'id': job, 'revision': current['revision'], 'request_key': 'nao-trabalhei'})
         self.assertEqual(self.financial(), before)
         # Encerrado o turno (5h × R$ 30 = R$ 150), o trabalho está registrado uma vez e a agenda concluída.

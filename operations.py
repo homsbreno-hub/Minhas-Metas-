@@ -680,7 +680,7 @@ class Operations:
         for job in db.execute('SELECT id,payload FROM agenda').fetchall():
             payload=json.loads(job['payload'])
             if payload.get('entry_id')==entry_id and db.execute("SELECT 1 FROM shift_agenda sa JOIN shifts s ON s.id=sa.shift_id WHERE sa.agenda_id=? AND s.status='open'",(job['id'],)).fetchone():
-                raise ActionValidationError('O turno deste trabalho está aberto: encerre-o antes. Se o trabalho não aconteceu, encerre e desfaça o encerramento ou cancele o lançamento. Nada foi alterado.')
+                raise ActionValidationError('O turno deste trabalho está aberto. Encerre o turno antes; se o trabalho não aconteceu, encerre e desfaça o encerramento ou cancele o lançamento. Nada foi alterado.')
 
     def owner_cancel(self, db, raw, row, key, prepaid=()):
         """Cancelamento pelo dono, na central e no chat (o mesmo efeito): o lançamento fica cancelado, no histórico; a conta do trabalho
@@ -1260,7 +1260,7 @@ class Operations:
             if kind=='cancel':
                 # "Não trabalhei" com o turno deste trabalho aberto: o turno diz que o trabalho está acontecendo.
                 if db.execute("SELECT 1 FROM shift_agenda sa JOIN shifts s ON s.id=sa.shift_id WHERE sa.agenda_id=? AND s.status='open'",(row['id'],)).fetchone():
-                    raise ActionValidationError('O turno deste trabalho está aberto: encerre-o antes. Se o trabalho não aconteceu, encerre e desfaça o encerramento ou cancele o lançamento. Nada foi alterado.')
+                    raise ActionValidationError('O turno deste trabalho está aberto. Encerre o turno antes; se o trabalho não aconteceu, encerre e desfaça o encerramento ou cancele o lançamento. Nada foi alterado.')
                 after['state']='cancelled'
                 if before.get('entry_id'):
                     entry=db.execute('SELECT * FROM ledger WHERE id=?',(before['entry_id'],)).fetchone()

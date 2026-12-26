@@ -648,7 +648,7 @@ class CancelTest(unittest.TestCase):
                 picked = interpret(option['value'], make_state(), listed['draft'])
                 self.assertEqual((picked['intent'], picked['proposal']['kind'], picked['proposal']['entry_id'], picked['draft']), ('cancel', 'cancel_entry', entry, None))
                 self.assertIn(moment, picked['reply'])
-                self.assertIn('Para cancelar, confirme no cartão;', picked['reply'])
+                self.assertIn('Para cancelar, confirme no cartão.', picked['reply'])
                 self.assertEqual(picked['options'], [])
         self.assertIsNone(interpret('4', make_state(), listed['draft'])['proposal'])
 
@@ -740,7 +740,7 @@ class CancelTest(unittest.TestCase):
         state['pending_proposals'] = [{'id': 'p1', 'kind': 'cancel_entry', 'entry_id': 'e-bar-180', 'entry_revision': 0, 'status': 'pending'}]
         result = talk('cancela o ultimo lancamento', '1', state=state)
         self.assertIsNone(result['proposal'])
-        self.assertIn('Já há um cartão de cancelamento', result['reply'])
+        self.assertIn('Já existe um cartão de cancelamento aberto', result['reply'])
 
     def test_help_about_cancelling_never_opens_a_card(self):
         for text in ('como cancelo um lançamento?', 'apaga todos os lançamentos', 'por exemplo: cancela o ultimo lancamento'):
@@ -2324,7 +2324,7 @@ class ReviewCancelTest(unittest.TestCase):
         self.assertEqual((result['proposal']['entry_id'], result['proposal']['entry_revision']), ('e-bar-180', 1))
         self.assertIn('O cartão antigo desse lançamento ficou desatualizado: descarte-o.', result['reply'])
         state['pending_proposals'][0]['entry_revision'] = 1
-        self.assertIn('Já há um cartão de cancelamento', talk('cancela o ultimo lançamento do bar exemplo', '1', state=state)['reply'])
+        self.assertIn('Já existe um cartão de cancelamento aberto', talk('cancela o ultimo lançamento do bar exemplo', '1', state=state)['reply'])
 
 
 class ReviewQueryTest(unittest.TestCase):
@@ -2438,16 +2438,34 @@ class ShortTextsIssue46Test(unittest.TestCase):
         self.assertEqual(reply, 'Obrigado por conferir! Para registrar algo, é só abrir o chat.')
         self.assertNotIn(', !', reply)
 
-    def test_cancel_reply_keeps_value_place_and_date_and_says_when_there_is_no_date(self):
+    def test_cancel_texts_stay_as_in_main(self):
+        """Decisão do dono (#46): os textos do fluxo de cancelamento ficam iguais aos da 3.7.0, inclusive a variante "sem data"."""
         listed = run('cancela o último a receber')
-        self.assertIn('Bar Exemplo · R$ 250,00 · previsto para 05/01. Para cancelar, confirme no cartão; o registro fica no histórico.', listed['reply'])
+        self.assertTrue(listed['reply'].startswith('Encontrei: Bar Exemplo · R$ 250,00 · previsto para 05/01. Para cancelar, confirme no cartão. '
+                                                   'O registro continua no histórico.'), listed['reply'])
         state = make_state()
         for r in state['ledger']:
             if r['id'] == 'e-bar-250':
                 r['due_on'] = None
         undated = run('cancela o último a receber', state)
         self.assertEqual(undated['proposal']['entry_id'], 'e-bar-250')
-        self.assertIn('Bar Exemplo · R$ 250,00 · sem data. Para cancelar, confirme no cartão; o registro fica no histórico.', undated['reply'])
+        self.assertTrue(undated['reply'].startswith('Encontrei: Bar Exemplo · R$ 250,00 · sem data. Para cancelar, confirme no cartão. '
+                                                    'O registro continua no histórico.'), undated['reply'])
+        source = open(chat_rules.__file__, encoding='utf-8').read()
+        for text in ('"O turno deste trabalho está aberto. Encerre o turno antes; se o trabalho não aconteceu, encerre e desfaça o encerramento "\n'
+                     '                       "ou cancele o lançamento. Nada foi alterado."',
+                     '"Já existe um cartão de cancelamento aberto para esse lançamento. Confirme ou toque em Manter."',
+                     '"Esse valor consta como recebido. Ao cancelar (o dinheiro não entrou), ele volta a receber deste trabalho, com a mesma previsão."',
+                     '"Esse valor consta como recebido; ao cancelar, ele sai das metas."',
+                     '"O cartão antigo desse lançamento ficou desatualizado: descarte-o."',
+                     '"Ele foi alterado depois de criado: cancelar tira o lançamento inteiro, não só a última alteração."'):
+            self.assertIn(text, source)
+        root = chat_rules.__file__.rsplit('/', 1)[0]
+        operations = open(root + '/operations.py', encoding='utf-8').read()
+        self.assertEqual(operations.count("'O turno deste trabalho está aberto. Encerre o turno antes; se o trabalho não aconteceu, encerre e desfaça "
+                                          "o encerramento ou cancele o lançamento. Nada foi alterado.'"), 2)
+        assistant = open(root + '/static/assistant.js', encoding='utf-8').read()
+        self.assertIn("'Nada muda até você confirmar. O histórico é preservado.'", assistant)
 
     def test_day_opening_keeps_the_greeting_the_numbers_and_the_question(self):
         opening = chat_rules.day_opening(make_state(), 15)

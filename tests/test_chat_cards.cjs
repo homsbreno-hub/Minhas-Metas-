@@ -53,7 +53,7 @@ const buttons=root=>flat(root).filter(n=>n.tag==='button');
 test('cartao pendente mostra o lancamento atual, pede confirmacao e nao oferece edicao',async()=>{
  const sandbox=page({date:'2026-12-23',ledger:[entry()]}),proposal=card(),root=sandbox.renderStructuredProposal(proposal);
  const shown=texts(root);
- for(const piece of ['Cancelar lançamento','Nada muda até você confirmar; o histórico fica.','Bar Exemplo','R$ 180,00','Registro fictício','Recebido em 18/12','Trabalho 18/12'])assert(shown.includes(piece),piece);
+ for(const piece of ['Cancelar lançamento','Nada muda até você confirmar. O histórico é preservado.','Bar Exemplo','R$ 180,00','Registro fictício','Recebido em 18/12','Trabalho 18/12'])assert(shown.includes(piece),piece);
  assert.deepEqual(buttons(root).map(b=>b.textContent),['Cancelar lançamento','Manter']);
  assert(buttons(root)[0].className.includes('danger'));
  assert.equal(sandbox.calls.applied.length+sandbox.calls.posted.length,0,'montar o cartão não envia nada');

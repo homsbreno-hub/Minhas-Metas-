@@ -566,7 +566,7 @@ class ChatRouteTest(RouteCase):
         again = self.say('cancela o último lançamento')
         self.assertEqual(again['status'], 200)
         self.assertIsNone(self.last_card())
-        self.assertIn('Já há um cartão de cancelamento', self.state()['messages'][-1]['text'])
+        self.assertIn('Já existe um cartão de cancelamento aberto', self.state()['messages'][-1]['text'])
 
         cancelled = self.request('/api/apply', {'id': cancel_card['id'], 'revision': 0})
         self.assertEqual(cancelled['status'], 200)

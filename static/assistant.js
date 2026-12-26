@@ -111,7 +111,7 @@ function renderCancelProposal(root,p){
  const discard=label=>centralButton(label,async()=>{try{await api('/api/discard',{id:p.id});await refresh();}catch(error){toast(error.message,true);}});
  const values=node('div','proposal-values'),actions=node('div','proposal-actions');
  if(view.mode==='stale'){root.append(node('strong','',view.label));values.append(miniNumber(row?.source||p.source||'Lançamento',cash(row?.amount_cents??p.amount_cents??0)));actions.append(discard('Descartar'));root.append(values,actions);return root;}
- root.append(node('strong','','Cancelar lançamento'),node('small','muted-note','Nada muda até você confirmar; o histórico fica.'));
+ root.append(node('strong','','Cancelar lançamento'),node('small','muted-note','Nada muda até você confirmar. O histórico é preservado.'));
  values.append(miniNumber(row.source,cash(row.amount_cents)));root.append(values);if(row.label)root.append(node('small','',row.label));
  const detail=node('div','proposal-dates');
  if(row.status==='received')detail.append(node('span','','Recebido em '+(row.received_date_exact===false?new Date(row.received_on+'T12:00:00').toLocaleDateString('pt-BR',{month:'2-digit',year:'numeric'}):cardDate(row.received_on))));
