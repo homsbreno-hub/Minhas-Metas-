@@ -331,7 +331,8 @@ class NothingChangesTest(Base):
     def test_base_is_created_by_the_350_code_even_when_the_published_one_is_newer(self):
         # Achado 8: a base nasce do commit fixo da 3.5.0 e uma publicada mais nova (aqui, esta árvore) a abre depois.
         self.assertEqual(versao_publicada.BASE_COMMIT, '4caafd940b07ee0b96f754e54bd2f3cc91a7376e')
-        _, report, _ = self.run_check(self.current, published=self.current)
+        # A publicada aqui é esta árvore: as mudanças de tela da próxima versão não se aplicam (sem diferença), só as herdadas.
+        _, report, _ = self.run_check(self.current, published=self.current, mudancas=[self.herdadas])
         self.assert_only(report)
 
     def test_main_without_pr_47_offers_shift_for_fixed_jobs(self):
@@ -474,9 +475,10 @@ class MutationTest(Base):
 
     # ---- 2ª rodada, achado 1: migração que só acrescenta é aceita; mudança em dado que existia, não -----------------
     def declared(self, *entries):
-        """Arquivo de mudanças da 3.7.0 com as herdadas e as entradas de esquema dadas (tipo, objeto)."""
+        """Arquivo de mudanças da 3.7.0 com as herdadas e as entradas de esquema dadas (tipo, objeto). Com o código da 3.7.0 nesta
+        árvore, entram também as declarações da migração dela (a candidata a faz de verdade)."""
         data = json.loads(CHANGES_37.read_text())
-        data['mudancas'] = [m for m in data['mudancas'] if m.get('herdada')] + [
+        data['mudancas'] = [m for m in data['mudancas'] if m.get('herdada') or HAS_37 and m['tipo'].startswith('esquema.')] + [
             {'id': f'teste-{i}', 'tipo': kind, 'regra': 'outros_dados', 'objeto': obj, 'decisao': '#29 (teste)', 'o_que_muda': 'Teste.'}
             for i, (kind, obj) in enumerate(entries)]
         path = self.tmp / ('mudancas-' + hashlib.sha256(json.dumps(entries).encode()).hexdigest()[:10] + '.json')
@@ -608,9 +610,7 @@ class MutationTest(Base):
         self.assertFalse(approved)
         self.assertIn('1 objeto(s) novo(s) não declarado(s)', self.lines(report, 'outros_dados'))
         # Declarado, o gatilho deixa de reprovar o esquema, mas o que ele grava continua errado: lançamento e reversão reprovam.
-        declared = self.tmp / 'gatilho-declarado.json'
-        declared.write_text(json.dumps({'versao': '3.6.0', 'mudancas': [{'id': 'gatilho-teste', 'tipo': 'esquema.gatilho', 'regra': 'outros_dados', 'objeto': 'homolog_t',
-                                                      'decisao': 'teste #55', 'o_que_muda': 'Gatilho de teste.'}]}))
+        declared = self.declared(('esquema.gatilho', 'homolog_t'))
         approved, report, _ = self.run_check(mutated, turno='hora', mudancas=[declared])
         self.assertTrue(self.rule(report, 'outros_dados')['aprovada'], self.lines(report, 'outros_dados'))
         self.assertFalse(self.rule(report, 'gravacao')['aprovada'])
@@ -817,7 +817,7 @@ class FormAndGoalProbeTest(Base):
         # encerrado, sem perguntar; o verificador reprova a gravação. Com a #58, aprova.
         for turno in ('fixo', 'hora-pago-parcial'):
             with self.subTest(turno=turno):
-                _, report, text = self.run_check(self.current, turno=turno, mudancas=[CHANGES_36])
+                _, report, text = self.run_check(self.current, turno=turno, mudancas=[self.changes])
                 lines = self.lines(report, 'gravacao')
                 self.assertIn('formulário e cartão do chat (mesmo cliente e dia; 1 turno(s) aberto(s) encerrado(s) antes, 1 já encerrado(s) e '
                               '2 trabalho(s) feito(s) sobre programado', lines)
@@ -840,14 +840,14 @@ class FormAndGoalProbeTest(Base):
                                                f"[r for r in {self.FORM_ANCHOR} if not r['shift_id']]")])
         for turno in ('fixo', 'hora', 'hora-pago-parcial'):
             with self.subTest(turno=turno):
-                approved, report, _ = self.run_check(mutated, turno=turno, mudancas=[CHANGES_36])
+                approved, report, _ = self.run_check(mutated, turno=turno, mudancas=[self.changes])
                 self.assertFalse(approved)
                 self.assertIn('gravacao', self.failed(report))
                 self.assertEqual([r for r in self.failed(report) if r not in ('gravacao', 'regra_45')], [])
                 lines = self.lines(report, 'gravacao')
                 self.assertRegex(lines, r'[1-9] sem a pergunta "É o mesmo trabalho\?"|[1-9] sem o lançamento do turno entre os candidatos')
                 # Sem a mutação, a mesma árvore erra menos (com o #47 pronto, nada: o teste da ponta do #47 confere a aprovação).
-                _, reference, _ = self.run_check(source if source != REPO else self.current, turno=turno, mudancas=[CHANGES_36])
+                _, reference, _ = self.run_check(source if source != REPO else self.current, turno=turno, mudancas=[self.changes])
                 wrong = lambda found: int(re.search(r'(\d+) com resultado da candidata diferente do esperado', self.lines(found, 'gravacao')).group(1))
                 self.assertGreater(wrong(report), wrong(reference))
 
