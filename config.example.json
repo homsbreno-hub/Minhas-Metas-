@@ -10,8 +10,6 @@
     "2026-10": 300000,
     "2026-11": 400000
   },
-  "hourly_cents": 2200,
-  "closed_ticket_commission_divisor": 11,
   "baseline_date": "2026-10-28",
   "schedule": [],
   "seed": []
