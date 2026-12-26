@@ -1769,7 +1769,7 @@ class WorkflowTest(unittest.TestCase):
 
     def test_label_events_and_bases(self):
         # A homologação em si não roda em evento de rótulo; o workflow de rótulos a dispara só para muda-computador e deploy.
-        self.assertRegex(self.workflow, r'types:\s*\[opened, synchronize, reopened\]')
+        self.assertRegex(self.workflow, r'types:\s*\[opened, synchronize, reopened, ready_for_review\]')
         self.assertIn('workflow_dispatch:', self.workflow)
         labels = (REPO / '.github' / 'workflows' / 'homologacao-rotulos.yml').read_text()
         self.assertRegex(labels, r'types:\s*\[labeled, unlabeled\]')
@@ -1787,6 +1787,19 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("if: needs.contexto.outputs.macos == 'true'", self.workflow)
         self.assertIn('*,deploy,*) deploy=true', self.workflow)
         self.assertRegex(self.workflow, r'navegador-macos:[\s\S]*?timeout-minutes: 10')
+
+    def test_heavy_jobs_skip_drafts_and_markdown_only(self):
+        # Custo (26/12/2026): navegador e ensaio só em PR pronto que muda algo além de .md; com o rótulo deploy, sempre.
+        # O job final aprova a rodada leve com o motivo no resumo; o macOS deixou de rodar no push para a main.
+        self.assertEqual(self.workflow.count("if: needs.contexto.outputs.pesado == 'true'"), 2)
+        self.assertRegex(self.workflow, r"navegador:\n    name: Navegador[^\n]*\n    needs: contexto\n    if: needs\.contexto\.outputs\.pesado == 'true'")
+        self.assertRegex(self.workflow, r"ensaio:\n    name: Regras[^\n]*\n    needs: contexto\n    if: needs\.contexto\.outputs\.pesado == 'true'")
+        self.assertIn('--json isDraft', self.workflow)
+        self.assertIn("grep -qv '\\.md$'", self.workflow)
+        self.assertRegex(self.workflow, r'if \[ "\$deploy" = true \]; then\n\s*pesado=true\n\s*elif \[ "\$rascunho" = true \]')
+        self.assertIn('[ "$CONTEXTO" = success ] || {', self.workflow)
+        self.assertNotRegex(self.workflow, r'= push \][^\n]*then macos=true')
+        self.assertIn('then macos=true', self.workflow)
 
     def test_mobile_layout_baseline_variable_and_zero_checks(self):
         source = (REPO / 'tests' / 'browser' / 'mobile-layout.cjs').read_text()
