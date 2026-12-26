@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 from calculations import calendar_progress, goal_totals, shift_amounts, commission_divisor, income_category, hours_minutes, INCOME_CATEGORIES, undated_month, month_overlaps
 import chat_rules
 import clients
+import earnings
 
 TZ = ZoneInfo("America/Sao_Paulo")
 OPENING_VISIBLE = timedelta(hours=10)  # por quanto tempo a conversa de abertura do dia aparece no chat
@@ -103,7 +104,7 @@ from monthly_goals import MonthlyGoals, monthly_state
 from general_goals import GeneralGoals, GeneralGoalError, general_state, goal_list, current_goal
 
 
-class Store(Operations, MonthlyGoals, GeneralGoals):
+class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
     def __init__(self, folder, config):
         self.folder = Path(folder)
         self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -162,6 +163,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             """)
         # Antes de qualquer outra gravação: backup, coluna de tipo do cliente e tabela de condições (ver clients.migrate).
         clients.migrate(self, existed)
+        # Issue #29: serviço e duração dos lançamentos novos e acordo por cliente, também com backup antes (ver earnings.migrate).
+        earnings.migrate(self, existed)
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             # Colunas sempre nomeadas: a tabela pode ter colunas a mais conforme a idade da base.
@@ -243,6 +246,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             pending_proposals = [{**json.loads(r["payload"]),"id":r["id"],"status":r["status"],"revision":proposal_versions.get(r['id'],0)} for r in db.execute("SELECT * FROM proposals WHERE status='pending'")]
             seed_rows = {f"seed:{i}": row for i, row in enumerate(self.config["seed"])}
             shift_rows = {r["id"]: dict(r) for r in db.execute("SELECT * FROM shifts")}
+            # Issue #29: serviço ou projeto, duração conhecida e cliente de cada lançamento; acordo de cada cliente.
+            details, terms, agreements = earnings.read_extras(db)
             for row in ledger:
                 row['income_category'] = income_category({**row,**({'income_category':categories[row['id']]} if row['id'] in categories else {})})
                 seed = seed_rows.get(row["request_key"], {})
@@ -256,6 +261,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 row['notes'] = notes.get(row['id'],'')
                 row["status"] = version.get("status_override") or row["status"]
                 row["received_date_exact"] = bool(version["exact_date"]) if version.get("exact_date") is not None else not (seed.get("status") == "received")
+                earnings.enrich_entry(row, details, terms)
             # Trabalho de cada lançamento (``job``): os ligados pelo restante (partial_of) e pela conta de um turno (shift_id, shift_extra,
             # shift_base) são um trabalho só. O chat conta trabalhos (não lançamentos) e mostra o total do trabalho.
             parent = {row["id"]: row["id"] for row in ledger}
@@ -277,6 +283,18 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 for other in members[1:]: join(other, members[0])
             for row in ledger:
                 row["job"] = root(row["id"])
+            # Trabalho sem turno com recebimento parcial ou horas registradas (marca partial_value:): o recebido cancelado volta a receber
+            # (decisão 12, ver Operations._restore_partial). O cartão de cancelamento do chat usa isto para não dizer "sai das metas".
+            marked = {root(r["key"][len("partial_value:"):]) for r in db.execute("SELECT key FROM meta WHERE key LIKE 'partial_value:%'") if r["key"][len("partial_value:"):] in parent}
+            # Horas registradas com "Sim", com ou sem diferença (hours_measure com valor): o mesmo critério do servidor (_hours_mark).
+            for r in db.execute("SELECT value FROM meta WHERE key LIKE 'hours_measure:%'"):
+                try: info = json.loads(r["value"])
+                except (TypeError, ValueError): continue
+                if isinstance(info, dict) and isinstance(info.get("worth"), int) and info.get("entry") in parent: marked.add(root(info["entry"]))
+            for row in ledger:
+                row["partial_job"] = row["job"] in marked
+            # Issue #29: o tempo e o serviço são do trabalho (o turno, a medida de horas mais recente ou a duração informada), uma vez só.
+            earnings.enrich_jobs(ledger, details, terms, earnings.hours_marks(db))
             # Agenda que ainda espera o trabalho mostra o valor e a previsão do lançamento agendado dela: editados ou
             # remarcados pela lista, são esses que valem, e é deles que a edição da agenda parte.
             booked = {row["id"]: row for row in ledger if row["status"] == "scheduled"}
@@ -302,7 +320,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             opened = db.execute("SELECT * FROM shifts WHERE status='open'").fetchone()
             active = self.shift_summary(db, opened) if opened else None
             # Base ainda não migrada (só a leitura pública abre assim): todo local é freelance, como sempre foi.
-            workplaces = [{**dict(r), "category": clients.place_category(r)} for r in db.execute("SELECT * FROM workplaces ORDER BY name")]
+            workplaces = [{**dict(r), "category": clients.place_category(r), **earnings.agreement_fields(r, agreements)} for r in db.execute("SELECT * FROM workplaces ORDER BY name")]
             if active:
                 # Trabalho da agenda ligado ao turno aberto: a tela usa a previsão do lançamento dele ao encerrar.
                 link = db.execute("SELECT agenda_id FROM shift_agenda WHERE shift_id=?", (opened["id"],)).fetchone()
@@ -599,6 +617,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             # Horas trabalhadas (cliente por hora): conferidas aqui; o valor é calculado na confirmação.
             if payload['kind'] not in ('payment', 'pending', 'scheduled'): raise ValueError('Horas só valem em um lançamento de freelance ou projeto.')
             hours_minutes(payload['hours'])
+        self._check_details(payload)
         if 'workplace_change' in payload:
             # Troca da forma de pagamento de um cliente cadastrado, gravada na confirmação junto com o lançamento (issue #45).
             if payload['kind'] not in ('payment','pending','scheduled'): raise ValueError('A forma de pagamento só muda junto com um lançamento de freelance ou projeto.')
@@ -980,8 +999,18 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 if same and a.get('workplace_change'):
                     raise ValueError("Este lançamento muda a forma de pagamento do cliente, mas é o mesmo trabalho de um lançamento que já existe: nada foi alterado. "
                                      "Para mudar só a forma, use Ajustes; para lançar um trabalho novo, responda “Não”.")
+                # Issue #29: serviço ou projeto e duração informados (opcionais). As horas de cliente por hora já são a duração.
+                self._check_details(a)
+                service, duration = earnings.clean_service(a.get('service')), earnings.clean_duration(a.get('duration'))
                 if same:
-                    result = self._same_registration(db, same, status, value, day, proposal_id, now, minutes is not None)
+                    launched = self._family_worth(db, same['id'])  # o que o trabalho tinha lançado antes deste "Sim" (base da medida de horas)
+                    result = self._same_registration(db, same, status, value, day, proposal_id, now, minutes is not None, minutes)
+                    # "Sim": o serviço e a duração informados ficam no lançamento escolhido, e as horas são a medida mais recente do tempo
+                    # do trabalho, também sem diferença a lançar (decisão 13). O Desfazer da confirmação volta aos de antes.
+                    earnings.record_details(db, same['id'], service, duration, proposal_id)
+                    if minutes and not same.get('_account_shift'):
+                        earnings.record_hours(db, same['id'], minutes, proposal_id, value, launched)
+                    result += self._details_kept(db, same, service, duration or (minutes if not same.get('_account_shift') else None), proposal_id)
                 else:
                     entry_id = uuid.uuid4().hex
                     db.execute("INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)", (entry_id, source, str(a.get("label") or "Informado no chat")[:250], value, status, day if status == "received" else None, day if status != "received" else None, None, now, proposal_id))
@@ -1010,12 +1039,44 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                     if terms_place:
                         # Condições deste lançamento novo: cliente, forma de pagamento e valor da época e, quando houver, as horas.
                         clients.record_terms(db, entry_id, terms_place, minutes)
+                    earnings.record_details(db, entry_id, service, duration, proposal_id)
             db.execute("UPDATE proposals SET status='applied' WHERE id=?", (proposal_id,))
             if same_job is not None:
                 # Resposta que valeu: outra aba ou aparelho que responder depois é avisado do que foi gravado.
                 db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", ("same_job_answer:" + proposal_id, json.dumps({"same_job": same_job, "entry": same_job_entry, "result": result})))
         self.message("assistant", result)
         return result
+
+    @staticmethod
+    def _details_kept(db, same, service, minutes, proposal_id):
+        """"Sim" que não mudou nenhum valor mas gravou serviço, duração ou horas no lançamento escolhido (issue #29): o aviso diz o que
+        foi gravado, e a ação ganha um evento ``details`` com a chave da proposta, para o "Desfazer" (Operations._undo). Quando o "Sim" já
+        mudou algum lançamento, o "Desfazer" dele já volta os detalhes. Devolve o trecho do aviso (vazio sem nada gravado)."""
+        if not service and not minutes:
+            return ''
+        if db.execute("SELECT 1 FROM action_events WHERE request_key=?", (proposal_id,)).fetchone():
+            return ''
+        moment = datetime.now(TZ)
+        db.execute("INSERT INTO action_events VALUES(?,?,?,?,?,?,?,?,?,0)", (uuid.uuid4().hex, proposal_id, "details", same["id"], json.dumps({}),
+                                                                           json.dumps({"service": service, "minutes": minutes}), 0, moment.isoformat(),
+                                                                           (moment + timedelta(seconds=10)).isoformat()))
+        what = "Serviço e duração gravados" if service and minutes else "Serviço gravado" if service else "Duração gravada"
+        return f" {what} no lançamento de {brl(same['amount_cents'])}."
+
+    @staticmethod
+    def _check_details(payload):
+        """Serviço ou projeto e duração (issue #29): opcionais, só em lançamento de valor, e a duração uma vez só."""
+        service, duration = payload.get('service'), payload.get('duration')
+        filled = lambda value: value is not None and not (isinstance(value, str) and not value.strip())
+        if not filled(service) and not filled(duration):
+            return
+        if payload.get('kind') not in ('payment', 'pending', 'scheduled'):
+            raise ValueError('Serviço e duração só valem em um lançamento de valor.')
+        earnings.clean_service(service)
+        if filled(duration):
+            earnings.clean_duration(duration)
+            if payload.get('hours') not in (None, ''):
+                raise ValueError('Informe o tempo uma vez só: as horas trabalhadas já são a duração deste lançamento.')
 
     @staticmethod
     def _payment_plan(open_rows, value):
@@ -1086,7 +1147,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             return "Sim: nada novo é lançado; esse lançamento continua como está."
         return effect
 
-    def _same_registration(self, db, same, status, value, day, proposal_id, now, hours=False):
+    def _same_registration(self, db, same, status, value, day, proposal_id, now, hours=False, minutes=None):
         """Registro com "Sim" (issue #58): usa o trabalho que já existe (o lançamento e os restantes dele).
 
         Recebimento: vale sobre o que ainda está a receber do trabalho, do mais antigo ao mais novo (_payment_plan); menor que isso é
@@ -1118,7 +1179,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             open_cents = sum(m['amount_cents'] for m in open_rows)
             extra = self._account_note(settled)
             if value < open_cents:
-                labels = [f"“Restante de {row['label']}”" if any(row is p for p, _ in paid) else f"“{row['label']}”" for row, _ in remain]
+                labels = [f"“{self.rest_label(row['label'])}”" if any(row is p for p, _ in paid) else f"“{row['label']}”" for row, _ in remain]
                 return (f"É o mesmo trabalho: recebimento parcial. {brl(value)} da {name} ficaram recebidos em {dm} e {self._remaining_text(remain)} "
                         f"({' e '.join(labels)}). Se o cliente pagou menos de propósito, cancele o restante em Registros." + extra)
             if value > open_cents:
@@ -1140,7 +1201,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
                 # do trabalho; a previsão é a do lançamento existente (data combinada mantida, #29).
                 work = members[0].get('_work_on') or same.get('_work_on') or day
                 made = self._create_rest(db, members[0], diff, next(keys), f"Diferença das horas de {work[8:10]}/{work[5:7]}")
-                self._mark_partial(db, made, value, proposal_id, partial=False)  # o trabalho passou a valer as horas (ver _job_worth)
+                db.execute('INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)', ('hours_diff:' + made, '1'))  # diferença das horas (ver Operations._hours_subtree)
+                self._mark_partial(db, made, value, proposal_id, partial=False, minutes=minutes)  # o trabalho passou a valer as horas (ver _job_worth)
                 first_due = members[0]['due_on']
                 due_text = f", prevista para {first_due[8:10]}/{first_due[5:7]}, como o lançamento existente" if first_due else ""
             if len(moved) == 1 and diff <= 0:
@@ -1285,6 +1347,11 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
         change, open_total = settled["changed"], settled["open_total"]
         if not change:
             fixed = sum(r["amount_cents"] for r in settled["active"])
+            if shift["fixed_cents"] and not shift["rate_cents"] and db.execute("SELECT 1 FROM meta WHERE key=?", ("shift_base:" + shift["id"],)).fetchone():
+                # Turno de valor fixo de versão anterior ligado a um lançamento ("Sim"): o trabalho fica com o valor combinado (o da base),
+                # e a comissão não muda o a receber (issue #63).
+                return (f"{head}: este trabalho fica com o valor combinado ({brl(fixed)}); a comissão não muda o a receber. "
+                        "O que já foi recebido não muda.")
             return (f"{head}: o valor já lançado deste trabalho ({brl(fixed)}) cobre o turno; nada muda no a receber. "
                     "O que já foi recebido não muda.")
         detail = f"o a receber deste trabalho passa a {brl(open_total)} ({sign(change)})" if open_total else "não fica nada a receber deste trabalho"
@@ -1390,7 +1457,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             return bool(row)
 
     def edit_proposal(self,ident,changes,expected_revision=None):
-        allowed={'amounts','source','label','date','work_date','workplace_id','start_time','end_time','fixed_amount','expected_end','income_category','hours'}
+        allowed={'amounts','source','label','date','work_date','workplace_id','start_time','end_time','fixed_amount','expected_end','income_category','hours','service','duration'}
         if not isinstance(changes,dict) or not set(changes)<=allowed: raise ValueError('Campos de revisão inválidos.')
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -1425,6 +1492,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
             for field in ('start_time','end_time','expected_end'):
                 if changes.get(field): local_time(draft.get('date') or today(),changes[field])
             if changes.get('fixed_amount'): money(changes['fixed_amount'])
+            if {'service','duration','hours'}&set(changes): self._check_details(draft)
             if changes.get('hours') not in (None,''):
                 # Horas novas: o valor mostrado no cartão acompanha, pela forma de pagamento do cliente (a conta final é na confirmação).
                 minutes=hours_minutes(changes['hours'])
@@ -1540,7 +1608,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals):
     def export(self):
         with self.connection() as db:
             result = {"version": 2, "exported_at": datetime.now(TZ).isoformat(), "config": {**self.config, **self.goal_period()},
-                    "tables": {name: [dict(r) for r in db.execute(f"SELECT * FROM {name}")] for name in ("meta", "ledger", "shifts", "tickets", "photos", "messages", "proposals", "payment_checks", "workplaces", "job_dates", "entry_versions", "entry_notes", "action_events", "agenda", "shift_settlements", "shift_agenda", "proposal_versions", "ticket_cancellations", "entry_terms")}}
+                    "tables": {name: [dict(r) for r in db.execute(f"SELECT * FROM {name}")] for name in ("meta", "ledger", "shifts", "tickets", "photos", "messages", "proposals", "payment_checks", "workplaces", "job_dates", "entry_versions", "entry_notes", "action_events", "agenda", "shift_settlements", "shift_agenda", "proposal_versions", "ticket_cancellations", "entry_terms", "entry_details", "client_agreements")}}
             result["config"]["monthly_goals"] = {**self.config["monthly_goals"],**{r["key"].split(":",1)[1]:int(r["value"]) for r in result["tables"]["meta"] if r["key"].startswith("monthly_goal:")}}
             overrides = {r["entry_id"]:r["status_override"] for r in result["tables"]["entry_versions"] if r["status_override"]}
             for row in result["tables"]["ledger"]:

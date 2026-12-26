@@ -1,0 +1,90 @@
+/* Meus trabalhos e ganhos (issue #29). Só elementos da área nova, do atalho em Registros e do botão próprio na navegação;
+ * nada das outras telas muda. Celular: regras sob html[data-display-mode="mobile"], como em display-mode.css.
+ * Impressão (PDF pelo "Salvar como PDF" do navegador): só a consulta, com os filtros e a data, em preto no branco. */
+.view-nav .earnings-tab{margin-left:auto;border:1px solid var(--color-line);color:var(--color-text);background:var(--color-surface);font-weight:600}
+.view-nav .earnings-tab:hover{border-color:var(--color-control-border)}
+.view-nav .earnings-tab.active{border-color:var(--color-received);color:var(--color-received-text);background:var(--color-received-soft)}
+#income-report>.section-title .earnings-entry{white-space:normal;text-align:left;min-height:44px}
+.earnings-print-head{display:none}
+#earnings-title:focus{outline:none}
+.earnings-intro{margin-top:var(--space-2,8px);line-height:1.6}
+.earnings-periods .choice{flex:1 1 140px}
+.earnings-range{grid-template-columns:repeat(2,minmax(0,1fr));max-width:520px;margin-top:var(--space-3,12px)}
+.earnings-range[hidden]{display:none}
+.earnings-selects{margin-top:var(--space-3,12px)}
+.earnings-filters .filter-actions{margin-top:var(--space-3,12px)}
+.earnings-caption{margin-top:var(--space-4,16px);line-height:1.6}
+.earnings-notes{margin-top:var(--space-3,12px);line-height:1.6}
+.earnings-export{display:flex;flex-wrap:wrap;align-items:center;gap:10px 12px;margin-top:var(--space-4,16px)}
+.earnings-export .button{min-height:44px}
+.earnings-export small{flex-basis:100%}
+.earnings-panel h3{margin:0}
+.earnings-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:var(--space-4,16px)}
+.earnings-stat{border:1px solid var(--color-line);border-radius:var(--radius-control);background:var(--color-surface-soft);padding:14px 14px 12px;min-width:0}
+.earnings-stat span{display:block;font-size:var(--text-micro);color:var(--color-muted);line-height:1.4}
+.earnings-stat strong{display:block;font-size:var(--text-value-small);margin:6px 0 4px;font-variant-numeric:tabular-nums;letter-spacing:-.5px;overflow-wrap:anywhere}
+.earnings-stat small{display:block;font-size:var(--text-micro);color:var(--color-muted);line-height:1.45}
+.earnings-list .company-result small{line-height:1.45}
+/* Descrição, serviço ou nome longo sem espaço quebra a linha em vez de criar rolagem lateral (revisão do PR #53). */
+.earnings-list .company-result>div:first-child{min-width:0}
+.earnings-list .company-result strong,.earnings-list .company-result small{overflow-wrap:anywhere;word-break:break-word}
+.earnings-row .company-values>b{color:var(--color-text)}
+.earnings-row[data-status="received"] .company-values>b{color:var(--color-received-text)}
+.earnings-row[data-status="confirmed"] .company-values>b{color:var(--color-confirmed-text)}
+.earnings-row[data-status="attention"] .company-values>b{color:var(--color-attention-text)}
+.earnings-row[data-status="estimated"] .company-values>b{color:var(--color-muted);text-decoration:line-through}
+.earnings-row .company-values .status-chip{display:inline-flex;margin-top:6px}
+.earnings-agreement{flex-wrap:wrap}
+.earnings-agreement>div:first-child{flex:1 1 0}
+.earnings-actions{flex-basis:100%}
+.earnings-actions .button{min-height:44px}
+#earnings-agreements .client-group-title:first-of-type{margin-top:var(--space-3,12px)}
+/* Lançamento: a sugestão do acordo aparece logo abaixo da forma de pagamento. */
+.job-agreement{line-height:1.5}
+@media(max-width:1150px){html[data-display-mode="desktop"] .earnings-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Celular: a barra já tem as cinco abas e o "+"; a entrada da área nova fica em Registros. */
+html[data-display-mode="mobile"] .view-nav .earnings-tab{display:none}
+html[data-display-mode="mobile"] #income-report>.section-title .earnings-entry{width:100%;justify-content:flex-start;font-size:16px;min-height:48px}
+html[data-display-mode="mobile"] .earnings-periods .choice{flex:1 1 calc(50% - 8px)}
+html[data-display-mode="mobile"] .earnings-range{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
+html[data-display-mode="mobile"] .earnings-stats{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+html[data-display-mode="mobile"] .earnings-stat strong{font-size:20px}
+html[data-display-mode="mobile"] .earnings-export .button{flex:1 1 100%;min-height:48px;font-size:16px}
+html[data-display-mode="mobile"] .earnings-filters .filter-actions .button{min-height:48px}
+html[data-display-mode="mobile"] .earnings-list .company-result{flex-wrap:wrap;gap:6px 16px}
+html[data-display-mode="mobile"] .earnings-list .company-result>div:first-child{flex:1 1 180px;min-width:0}
+html[data-display-mode="mobile"] .earnings-list .company-values{max-width:none;margin-left:auto}
+html[data-display-mode="mobile"] .earnings-actions .button{width:100%;min-height:48px}
+@media(max-width:359px){html[data-display-mode="mobile"] .earnings-stats{grid-template-columns:minmax(0,1fr)}}
+
+@media print{
+ @page{size:A4;margin:12mm}
+ html,body{background:#fff!important;color:#000!important}
+ html[data-display-mode] body{width:auto!important;max-width:none!important;min-width:0!important;margin:0!important;padding:0!important}
+ body[data-view="earnings"]>*:not(main){display:none!important}
+ body[data-view="earnings"] main{display:block!important;padding:0!important;margin:0!important;max-width:none!important}
+ body[data-view="earnings"] main>*:not(.page-grid){display:none!important}
+ body[data-view="earnings"] .page-grid{display:block!important;max-width:none!important;margin:0!important;padding:0!important}
+ body[data-view="earnings"] .page-grid>*:not(.dashboard){display:none!important}
+ body[data-view="earnings"] .dashboard{display:block!important;margin:0!important;padding:0!important}
+ body[data-view="earnings"] .dashboard>*:not(.earnings-panel),body[data-view="earnings"] .earnings-noprint,body[data-view="earnings"] .earnings-filters,
+ body[data-view="earnings"] .earnings-export,body[data-view="earnings"] .earnings-intro,body[data-view="earnings"] #earnings-view>.section-title,
+ body[data-view="earnings"] .earnings-caption{display:none!important}
+ body[data-view="earnings"] .earnings-print-head{display:flex!important;flex-direction:column;gap:3px;padding-bottom:8px;margin-bottom:10px;border-bottom:1.5pt solid #000;font-size:10pt}
+ body[data-view="earnings"] .earnings-print-head strong{font-size:18pt;letter-spacing:-.3px}
+ body[data-view="earnings"] .earnings-panel:not(.earnings-noprint){display:block!important;border:0!important;box-shadow:none!important;background:none!important;padding:0!important;margin:0 0 12px!important;color:#000!important}
+ body[data-view="earnings"] .earnings-panel h3{font-size:13pt;margin:6px 0 4px!important;break-after:avoid}
+ body[data-view="earnings"] .earnings-panel .section-title{margin:0;display:flex;justify-content:space-between;align-items:baseline}
+ body[data-view="earnings"] .earnings-panel .muted-note,body[data-view="earnings"] .earnings-panel small,body[data-view="earnings"] .earnings-panel span{color:#333!important}
+ body[data-view="earnings"] .report-summary{display:grid!important;grid-template-columns:repeat(3,1fr)!important;gap:6px!important;margin-top:4px!important}
+ body[data-view="earnings"] .report-summary>div,body[data-view="earnings"] .earnings-stat{background:none!important;border:1pt solid #999!important;padding:6px 8px!important}
+ body[data-view="earnings"] .report-summary strong,body[data-view="earnings"] .earnings-stat strong{font-size:13pt!important;color:#000!important}
+ body[data-view="earnings"] .earnings-stats{grid-template-columns:repeat(4,1fr)!important;gap:6px!important;margin-top:4px!important}
+ body[data-view="earnings"] .company-result{display:flex!important;flex-wrap:nowrap!important;justify-content:space-between;gap:12px!important;padding:5px 0!important;border-bottom:.5pt solid #bbb!important;break-inside:avoid;font-size:9.5pt}
+ body[data-view="earnings"] .company-result strong{font-size:10pt!important}
+ body[data-view="earnings"] .company-values{text-align:right;max-width:45%!important;margin-left:auto}
+ body[data-view="earnings"] .company-values>b{font-size:11pt!important;color:#000!important}
+ body[data-view="earnings"] .status-chip{border:.5pt solid #777!important;background:none!important;color:#000!important;font-size:8pt!important;padding:1px 6px!important}
+ body[data-view="earnings"] .pill{background:none!important;border:.5pt solid #777!important;color:#000!important}
+}

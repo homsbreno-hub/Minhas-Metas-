@@ -85,6 +85,8 @@ class PublicHandler(Handler):
             html = (ROOT/'static'/'index.html').read_text()
             html = html.replace('<body>', '<body class="public-access">')
             html = html.replace('</head>', '<link rel="stylesheet" href="/public.css"><script src="/public.js" defer></script></head>')
+            # "Meus trabalhos e ganhos" (issue #29) é só do dono: a consulta pública não pede esses arquivos.
+            html = html.replace('<link rel="stylesheet" href="/earnings.css">', '').replace('<script src="/earnings.js" defer></script>', '')
             return self.respond(html.encode(),content_type='text/html; charset=utf-8')
         if path in FILES:
             file = ROOT/'static'/FILES[path]

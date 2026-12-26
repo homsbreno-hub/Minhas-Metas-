@@ -148,7 +148,8 @@
     // Pago em parte antes (recebimento parcial): mostra o que ainda falta, em vez de "Recebido antes do trabalho".
     // No trabalho por hora, o turno ainda falta: o aviso continua ("falta o turno").
     if(entry.awaiting_shift&&entry.rest_cents)return {key:'confirmed',label:'Recebido em parte'+(state&&agendaUsesShift(entry,state.workplaces)?' · falta o turno':'')+' · '+brlText(entry.rest_cents)+' a receber'+(entry.rest_due_on?' previsto para '+dayMonth(entry.rest_due_on):''),icon:'◷'};
-    if(entry.awaiting_shift&&state&&!agendaUsesShift(entry,state.workplaces))return {key:'received',label:'Recebido antes do trabalho',icon:'✓'};
+    // "Antes do trabalho" só quando o recebimento é de um dia anterior ao do trabalho; no mesmo dia ou depois, só "Recebido" (issue #63).
+    if(entry.awaiting_shift&&state&&!agendaUsesShift(entry,state.workplaces)){const paid=(state.ledger||[]).find(r=>r.id===entry.entry_id);return {key:'received',label:paid&&paid.received_on&&paid.received_on<entry.date?'Recebido antes do trabalho':'Recebido',icon:'✓'};}
     return scheduleStatusOf(entry);
   };
   const scheduleStatusOf=entry=>entry.awaiting_shift?{key:'received',label:'Pago antes · falta o turno',icon:'✓'}:entry.status==='Possibilidade'?{key:'estimated',label:'Possibilidade',icon:'◇'}:{key:'confirmed',label:'Trabalho confirmado',icon:'✓'};
@@ -191,6 +192,19 @@
   const hoursLabel=minutes=>Math.floor(minutes/60)+'h'+String(minutes%60).padStart(2,'0');
   // Mesmo arredondamento do servidor (meio centavo para cima).
   const hourlyCents=(minutes,rate)=>Math.floor((2*minutes*rate+60)/120);  // inteiro, sem erro de ponto flutuante
+
+  // Meus trabalhos e ganhos (issue #29). Data ISO somada de dias no calendário (sem fuso: meio-dia UTC).
+  const isoAddDays=(iso,days)=>{
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(String(iso||''))||!Number.isInteger(days))return null;
+    const [year,month,day]=iso.split('-').map(Number),moment=new Date(Date.UTC(year,month-1,day,12)+days*86400000);
+    return Number.isNaN(moment.getTime())?null:moment.toISOString().slice(0,10);
+  };
+  // Prazo habitual do acordo: a data prevista sugerida é o dia do trabalho mais o prazo (0 = no próprio dia).
+  const agreementDueDate=(workDate,days)=>Number.isInteger(days)&&days>=0&&days<=365?isoAddDays(workDate,days):null;
+  const agreementLabel=days=>!Number.isInteger(days)?'Prazo habitual não informado':days===0?'Paga no dia do trabalho':'Paga '+days+(days===1?' dia':' dias')+' depois do trabalho';
+  const durationLabel=minutes=>Number.isInteger(minutes)&&minutes>0?hoursLabel(minutes):'Tempo não informado';
+  const hourlyRateLabel=cents=>Number.isInteger(cents)?brlText(cents)+'/h':'Sem base';
+  const earningsCaption=report=>{const l=report&&report.labels;return l?[l.period,l.source,l.service,l.status,l.income_category,l.basis,l.undated].filter(Boolean).join(' · '):'';};
 
   const recalculate=state=>{
     const rows=state.ledger,active=rows.filter(r=>['pending','scheduled'].includes(r.status));
@@ -238,7 +252,7 @@
     if(noMonth.active_count>0)parts.push(cash(noMonth.mapped_cents)+' em '+noMonth.active_count+' lançamento(s) sem data nenhuma ficam fora de qualquer período.');
     return parts;
   };
-  const api={undatedMonth,reportNotes,clientCategory,clientPayLabel,usesCounter,hoursMinutes,hoursLabel,hourlyCents,moneyCents,placeKey,sourceCategory,isFixedIncome,incomeCategory,isFreelance,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,agendaAwaitsShift,agendaPlace,jobPayMode,shiftConflict,agendaHourly,agendaUsesShift,agendaAwaitsPayment,agendaShiftLabel,agendaListed,shiftJob,shiftJobCents,cancelProposalView,quickReplies,dayOpeningPlan,dayOpeningDue,chatSignature,guidedSummary,recalculate,report};
+  const api={undatedMonth,reportNotes,isoAddDays,agreementDueDate,agreementLabel,durationLabel,hourlyRateLabel,earningsCaption,clientCategory,clientPayLabel,usesCounter,hoursMinutes,hoursLabel,hourlyCents,moneyCents,placeKey,sourceCategory,isFixedIncome,incomeCategory,isFreelance,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,agendaAwaitsShift,agendaPlace,jobPayMode,shiftConflict,agendaHourly,agendaUsesShift,agendaAwaitsPayment,agendaShiftLabel,agendaListed,shiftJob,shiftJobCents,cancelProposalView,quickReplies,dayOpeningPlan,dayOpeningDue,chatSignature,guidedSummary,recalculate,report};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   else root.MetaPresentation=Object.freeze(api);
 })(typeof window!=='undefined'?window:this);

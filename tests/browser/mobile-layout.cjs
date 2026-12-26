@@ -197,7 +197,7 @@ const openedChecks=async(page,check,label)=>{
  });
  check(opened&&opened.submit&&opened.close&&opened.sheet,`${label}: main button and "×" must be in view when the dialog opens (${JSON.stringify(opened)})`);
 };
-/* Issue #25, Registros (M25-13, M25-14): filters folded into one line with the totals on the first screen; value and
+/* Issue #25, Registros (M25-13, M25-14): filters folded into one line with the shortcut to the totals on the first screen; value and
  * status side by side in each entry. Filters are applied and cleared here: that only reads (writes stays 0). */
 const recordChecks=async(page,check,label,width,comfort)=>{
  const phone=[360,390,430].includes(width),caption=()=>page.locator('#filter-caption').innerText();
@@ -205,12 +205,12 @@ const recordChecks=async(page,check,label,width,comfort)=>{
  const fold=await page.evaluate(()=>{
   const {box,visible}=__qa;scrollTo(0,0);
   const details=document.querySelector('.mobile-filter-details'),form=document.querySelector('#income-filter-form');
-  return {details:!!details,open:!!details?.open,inside:!!details&&form.parentElement===details,summary:details?box(details.querySelector('summary')).height:0,caption:visible(document.querySelector('#filter-caption')),totals:box(document.querySelector('.report-summary>div')).bottom,bar:box(document.querySelector('.view-nav')).top};
+  return {details:!!details,open:!!details?.open,inside:!!details&&form.parentElement===details,summary:details?box(details.querySelector('summary')).height:0,caption:visible(document.querySelector('#filter-caption')),totals:box(document.querySelector('#records-earnings-entry')).bottom,bar:box(document.querySelector('.view-nav')).top};
  });
  check(fold.details&&fold.inside&&!fold.open,`${label}: the filters must start folded inside "Filtrar período e empresa" (${JSON.stringify(fold)})`);
  check(fold.summary>=44,`${label}: the filter line is ${fold.summary} px tall`);
  check(fold.caption,`${label}: the caption with the current filter must stay visible`);
- if(phone)check(fold.totals<=fold.bar+.5,`${label}: the first total must show on the first screen (ends at ${Math.round(fold.totals)}, bar at ${Math.round(fold.bar)})`);
+ if(phone)check(fold.totals<=fold.bar+.5,`${label}: the shortcut to the totals (issue #29: they live in "Meus trabalhos e ganhos") must show on the first screen (ends at ${Math.round(fold.totals)}, bar at ${Math.round(fold.bar)})`);
  if(phone)await page.setViewportSize({width,height:844});
  if(!fold.details)return;
  const initial=await caption();
@@ -712,12 +712,41 @@ const menuBehaviourChecks=async(page,check,label,mobile,width)=>{
  check(await open()===1&&await page.evaluate(()=>__qa.visible(document.querySelector('.record-menu[open] .record-popover'))),`${label}: leaving the inline form must go back to the open menu`);
  await page.locator('#ledger-count').click();await settle();
  check(await open()===0,`${label}: a tap outside must close the record menu (${await open()} open)`);
- const companies=await page.evaluate(()=>{const {box}=__qa;return [...document.querySelectorAll('.company-result')].filter(__qa.visible).map(row=>{const name=row.querySelector('strong'),values=row.querySelector('.company-values'),own=box(row);return {name:name.textContent,lines:__qa.lines(name),right:Math.abs(box(values).right-own.right),inside:box(values).left>=own.left-.5};});});
- check(companies.length>=3,`${label}: fixture must list earnings by company`);
- for(const company of companies){
-  check(company.right<=1&&company.inside,`${label}: values of company "${company.name}" must sit on the right, inside the card`);
-  if(width>=360&&width<=380)check(company.lines<=2,`${label}: company "${company.name}" takes ${company.lines} lines`);
+};
+/* Meus trabalhos e ganhos (issue #29): own button beside the five tabs on the computer, entry in Registros on the phone (the bar is
+ * full); earnings by company moved here from Registros. Read only: the query is answered by the fixture server, never a write. */
+const earningsChecks=async(page,check,label,mobile,width,comfort)=>{
+ const tab=page.locator('#open-earnings');
+ check(await tab.isVisible()===!mobile,`${label}: the button of "Meus trabalhos e ganhos" must be ${mobile?'off the phone bar':'in the computer navigation'}`);
+ if(mobile){await page.locator('.view-nav [data-open-view="records"]').click();await page.locator('#records-earnings-entry').click();}
+ else await tab.click();
+ await page.waitForFunction(()=>!document.querySelector('#earnings-xlsx').disabled,null,{timeout:5000}).catch(()=>{});
+ const screen=await page.evaluate(()=>{
+  const {box,visible}=__qa;
+  return {view:document.body.dataset.view,ready:!document.querySelector('#earnings-xlsx').disabled,active:document.querySelector('#open-earnings').classList.contains('active'),
+   received:document.querySelector('#earnings-received').textContent,expected:new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(earningsReport.totals.received_cents/100),
+   rows:document.querySelectorAll('#earnings-rows .company-result').length,page:document.documentElement.scrollWidth,screen:innerWidth,
+   buttons:[...document.querySelectorAll('#earnings-view .earnings-export .button,#earnings-agreement-list .button')].filter(visible).map(button=>Math.round(box(button).height)),
+   companies:[...document.querySelectorAll('#earnings-by-client .company-result,#earnings-rows .company-result')].filter(visible).map(row=>{const name=row.querySelector('strong'),values=row.querySelector('.company-values'),own=box(row);return {name:name.textContent,lines:__qa.lines(name),right:Math.abs(box(values).right-own.right),inside:box(values).left>=own.left-.5&&box(values).right<=own.right+.5};})};
+ });
+ check(screen.view==='earnings'&&screen.ready&&screen.active,`${label}: "Meus trabalhos e ganhos" must open with its query loaded (${JSON.stringify({view:screen.view,ready:screen.ready,active:screen.active})})`);
+ check(screen.received===screen.expected&&screen.rows>=5,`${label}: the totals and entries of the query must be on the screen (${screen.received} vs ${screen.expected}, ${screen.rows} entries)`);
+ check(screen.page<=screen.screen+1&&(await visibleWidths(page)).length===0,`${label}: "Meus trabalhos e ganhos" scrolls sideways (page ${screen.page} px)`);
+ check(screen.buttons.length>=3&&screen.buttons.every(height=>height>=(mobile?48:44)),`${label}: export and agreement buttons under ${mobile?48:44} px (${screen.buttons.join(', ')})`);
+ check(screen.companies.length>=3,`${label}: fixture must list earnings by company`);
+ for(const company of screen.companies){
+  check(company.right<=1&&company.inside,`${label}: values of "${company.name}" must sit on the right, inside the card`);
+  if(width>=360&&width<=380)check(company.lines<=2,`${label}: "${company.name}" takes ${company.lines} lines`);
  }
+ if(mobile){await comfort('earnings');await frameChecks(page,check,`${label} earnings`,width);}
+ // Print (PDF): only the query, with its filters and date; no header, bar, filters or buttons.
+ await page.emulateMedia({media:'print'});
+ const print=await page.evaluate(()=>{const {visible}=__qa;return {head:visible(document.querySelector('.earnings-print-head')),caption:document.querySelector('#earnings-print-caption').textContent,
+  hidden:['.topbar','.view-nav','#earnings-filters','.earnings-export','#earnings-agreements','footer'].filter(selector=>{const element=document.querySelector(selector);return element&&visible(element);}),
+  shown:['#earnings-time','#earnings-clients','#earnings-services','#earnings-entries'].every(selector=>visible(document.querySelector(selector))),page:document.documentElement.scrollWidth,screen:innerWidth};});
+ await page.emulateMedia({media:'screen'});
+ check(print.head&&print.caption==='Filtros: '+await page.locator('#earnings-caption').innerText()&&print.shown&&print.hidden.length===0,`${label}: the print of "Meus trabalhos e ganhos" must show only the query with its filters (${JSON.stringify(print)})`);
+ await page.locator('.view-nav [data-open-view="home"]').click();
 };
 /* Análises (M25-19): the pace is the main number, "Felhen a receber" is one line, chart legend in a row, value table that shows it opens. */
 const analysisPolishChecks=async(page,check,label,width)=>{
@@ -940,6 +969,7 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
    if(view==='records')await menuBehaviourChecks(page,check,`${label} records`,mobile,width);
    if(!mobile&&view==='home')await desktopHomeChecks(page,check,`${label} home`,width);
   }
+  await earningsChecks(page,check,label,mobile,width,comfort);
   if(mobile){
    // "Esperando você" (confirmations) is not a tab: it opens from the pending count in the header.
    await page.locator('#pending-badge').click();
@@ -1094,6 +1124,10 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
   if(!mobile){
    // M25-11 is phone only: on the computer focusing a field never moves the dialog afterwards.
    await page.locator('#quick-add').click();await page.locator('#quick-receive').click();
+   // The whole form, notes included, fits the dialog on a 844 px tall computer window: no field waits below the fold for the
+   // browser to scroll it into view (WebKit on Linux does that a moment after the focus, and the dialog jumps).
+   const fold=await page.evaluate(()=>({notes:document.querySelector('#job-notes').getBoundingClientRect().bottom,dialog:document.querySelector('#job-dialog').getBoundingClientRect().bottom}));
+   check(fold.notes<=fold.dialog,`${label}: the notes field of the job dialog must be visible without scrolling on the computer (${Math.round(fold.notes)} > ${Math.round(fold.dialog)})`);
    const before=await page.evaluate(()=>{document.querySelector('#job-notes').focus();return document.querySelector('#job-dialog').scrollTop;});
    await page.waitForTimeout(400);
    check(await page.evaluate(()=>document.querySelector('#job-dialog').scrollTop)===before,`${label}: focusing a field must not move the dialog on the computer`);
@@ -1215,6 +1249,7 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
  assert.equal(writes,0,'visual tests never submit financial data');
  assert.deepEqual(failures,[],`${failures.length} layout check(s) failed`);
  if(!baselineRef)assert(served.dayOpenings()>=cases.length,'every load asks for the day opening');
+ if(!baselineRef)assert(served.earningsQueries()>=cases.length,'every case opens "Meus trabalhos e ganhos" and reads its query');
  // A run that checked nothing is not a pass (0 conferências).
  if(!baselineRef&&!results.some(r=>r.views>0))throw Error('no checks ran (0 conferências)');
  if(baselineRef)console.log(`MODO DE BASE (${baselineRef}): só capturas, 0 conferências.`);

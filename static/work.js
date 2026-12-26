@@ -128,7 +128,10 @@ function previewProductShift(){
  if(s.workplace_id==='rt166')box.append(node('p','',cash(totalSales)+' de comandas '+MetaPresentation.commissionFormula(s.commission_divisor)+' = '+cash(commission)+' de comissão'),node('small','','O campo é o total final do turno, incluindo as comandas já registradas. Ele não soma as mesmas comandas duas vezes.'));
  // Trabalho da agenda já pago antes: entra a receber só o que falta para o total (o recebido fica como está).
  const agendaJob=s.agenda_id&&(state.schedule||[]).find(j=>j.id===s.agenda_id),paid=agendaJob?(state.ledger||[]).find(r=>r.id===agendaJob.entry_id&&r.status==='received'):null;
- if(paid)box.append(node('strong','closing-value',cash(wage+commission)+' no total; '+cash(Math.max(0,wage+commission-paid.amount_cents))+' a receber'),node('small','','Os '+cash(paid.amount_cents)+' já recebidos ficam como estão.'));
+ // O total é o que o encerramento grava (decisões 3 e 5): o maior entre o turno e o já lançado do trabalho (o pago e os restantes dele).
+ const family=paid?(state.ledger||[]).filter(r=>r.status!=='cancelled'&&(r.id===paid.id||paid.job&&r.job===paid.job)):[],launched=family.reduce((t,r)=>t+r.amount_cents,0);
+ const received=family.filter(r=>r.status==='received').reduce((t,r)=>t+r.amount_cents,0),total=Math.max(wage+commission,launched),left=Math.max(0,total-received);
+ if(paid)box.append(node('strong','closing-value',cash(total)+' no total; '+(left?cash(left)+' a receber':'nada a receber')),node('small','','Os '+cash(received)+' já recebidos ficam como estão.'));
  else box.append(node('strong','closing-value',cash(wage+commission)+' a receber'),node('small','','A entrada só vira recebida quando você confirmar o pagamento.'));
 }
 function renderLiveShift(){
