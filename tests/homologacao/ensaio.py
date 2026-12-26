@@ -106,16 +106,36 @@ def reversao_certa(saida):
     return resposta.get('esquema_anterior_igual') is True and set(resposta.get('tabelas_da_versao_que_ficam') or []) <= tabelas_declaradas()
 
 
-def mudancas_da_versao():
-    """mudancas_aprovadas.json da próxima versão (deploy/versao-y sem publicação), quando houver."""
+def mudancas_da_versao(trabalho=None):
+    """mudancas_aprovadas.json da próxima versão (deploy/versao-y sem publicação), quando houver.
+
+    Entre versões (sem pacote da próxima, com ``trabalho``): as mudanças da última publicada, como comportamento herdado dela
+    ("herdada"), para a regra exata de cada uma continuar valendo sobre esta árvore sem contar como mudança."""
     pasta = versao_publicada.candidate()
-    arquivo = pasta / 'mudancas_aprovadas.json' if pasta else None
-    return [arquivo] if arquivo and arquivo.is_file() else []
+    if pasta:
+        arquivo = pasta / 'mudancas_aprovadas.json'
+        return [arquivo] if arquivo.is_file() else []
+    publicada = ultima_publicada()
+    arquivo = publicada / 'mudancas_aprovadas.json' if publicada and trabalho else None
+    if not arquivo or not arquivo.is_file():
+        return []
+    dados = json.loads(arquivo.read_text())
+    versao = publicada.name.removeprefix('versao-')
+    dados['mudancas'] = [dict(m, herdada=m.get('herdada') or versao) for m in dados.get('mudancas', [])]
+    herdadas = Path(trabalho) / 'mudancas-herdadas.json'
+    herdadas.write_text(json.dumps(dados, ensure_ascii=False))
+    return [herdadas]
+
+
+def ultima_publicada():
+    pastas = [f for f in versao_publicada.versions(REPO) if (f / 'publicacao.json').is_file()]
+    return pastas[-1] if pastas else None
 
 
 def versao_da_candidata():
-    """Versão da próxima versão (deploy/versao-y sem publicação): a candidata, que é o código desta árvore."""
-    pasta = versao_publicada.candidate()
+    """Versão da próxima versão (deploy/versao-y sem publicação): a candidata, que é o código desta árvore. Entre versões, a da
+    última publicada (as mudanças dela valem como herdadas)."""
+    pasta = versao_publicada.candidate() or ultima_publicada()
     return pasta.name.removeprefix('versao-') if pasta else None
 
 
@@ -127,7 +147,7 @@ def regras(pasta, publicada, dados, variacoes):
     aprovado = True
     for nome, base, dia in rodadas:
         print(f'\n-- {nome}: {dia}', flush=True)
-        ok, _ = homologar.homologar(base, publicada, REPO, dia=dia, hora='12:00', trabalho=pasta, mudancas=mudancas_da_versao(), versao=versao_da_candidata(),
+        ok, _ = homologar.homologar(base, publicada, REPO, dia=dia, hora='12:00', trabalho=pasta, mudancas=mudancas_da_versao(pasta), versao=versao_da_candidata(),
                                     out=lambda line: print('    ' + line, flush=True))
         aprovado = aprovado and ok
     return aprovado

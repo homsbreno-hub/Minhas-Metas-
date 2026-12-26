@@ -169,6 +169,7 @@ Uma mudança de comportamento que o dono aprovou não pode reprovar a versão, e
   - a planilha (`/api/earnings/xlsx`) e a impressão da área nova.
 - **Validação:** arquivo que não é um objeto com a lista `mudancas`, sem `versao`, de outra versão que a candidata, chave repetida, tipo desconhecido, regra errada para o tipo, decisão sem issue (`#número`), id repetido ou o mesmo tipo em duas entradas interrompem a homologação, com a mensagem apontando o arquivo. No CI, um teste confere que cada issue citada existe.
 - **Saída:** cada mudança declarada aparece no começo, com a decisão e quantas vezes ocorreu nesta base. Qualquer diferença que não bate com uma entrada reprova.
+- **Entre versões:** sem `deploy/versao-y` com `instalar.py`, o ensaio do CI usa as mudanças da última publicada como herdadas. O código igual ao publicado é conferido pelas mesmas regras exatas.
 - **Ciclo de vida:** o arquivo vale só para aquela versão. Quem traz a mudança declara a entrada no mesmo PR. Depois da publicação, o comportamento novo já é o da publicada e não conta como mudança. Quando a regra dele tem conferência exata (por exemplo, a conta do relatório da #59 ou a pergunta "É o mesmo trabalho?" da #58), a versão seguinte pode manter a entrada com `"herdada": "x.y.z"` (a versão publicada que trouxe o comportamento): a regra exata continua valendo e a saída mostra `[COMPORTAMENTO DA PUBLICADA x.y.z, conferido pela regra exata ...]`.
 
 - **`RESULTADO: APROVADO`** (saída 0): siga para o instalador.
