@@ -107,29 +107,22 @@ def reversao_certa(saida):
 
 
 def mudancas_da_versao(trabalho=None):
-    """mudancas_aprovadas.json da próxima versão (deploy/versao-y sem publicação), quando houver.
-
-    Entre versões (sem pacote da próxima, com ``trabalho``): as mudanças da última publicada, como comportamento herdado dela
-    ("herdada"), para a regra exata de cada uma continuar valendo sobre esta árvore sem contar como mudança."""
+    """Arquivo(s) de mudanças. Com ``trabalho`` (regras no CI): as da próxima versão somadas às da última publicada, estas como
+    herdadas; entre versões, só as da publicada, herdadas. Sem ``trabalho`` (verificador como na hospedagem e reversão): o
+    mudancas_aprovadas.json da próxima versão, como vai no pacote."""
+    if trabalho:
+        # Regras no CI: a mesma escolha dos testes do verificador (versao_publicada.changes_for_tests). As entradas da última
+        # publicada entram sempre como herdadas; com a próxima versão, somadas às dela (a dela prevalece no mesmo tipo e objeto).
+        arquivo, _ = versao_publicada.changes_for_tests(Path(trabalho) / 'mudancas-do-ensaio.json', REPO)
+        return [arquivo]
+    # Como na hospedagem (pacote da próxima versão): só o arquivo dela.
     pasta = versao_publicada.candidate()
-    if pasta:
-        arquivo = pasta / 'mudancas_aprovadas.json'
-        return [arquivo] if arquivo.is_file() else []
-    publicada = ultima_publicada()
-    arquivo = publicada / 'mudancas_aprovadas.json' if publicada and trabalho else None
-    if not arquivo or not arquivo.is_file():
-        return []
-    dados = json.loads(arquivo.read_text())
-    versao = publicada.name.removeprefix('versao-')
-    dados['mudancas'] = [dict(m, herdada=m.get('herdada') or versao) for m in dados.get('mudancas', [])]
-    herdadas = Path(trabalho) / 'mudancas-herdadas.json'
-    herdadas.write_text(json.dumps(dados, ensure_ascii=False))
-    return [herdadas]
+    arquivo = pasta / 'mudancas_aprovadas.json' if pasta else None
+    return [arquivo] if arquivo and arquivo.is_file() else []
 
 
 def ultima_publicada():
-    pastas = [f for f in versao_publicada.versions(REPO) if (f / 'publicacao.json').is_file()]
-    return pastas[-1] if pastas else None
+    return versao_publicada.last_published(REPO)
 
 
 def versao_da_candidata():

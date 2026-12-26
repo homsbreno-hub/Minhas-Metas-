@@ -45,6 +45,42 @@ def candidate(repo=REPO):
     return pending[-1] if pending else None
 
 
+def last_published(repo=REPO):
+    """Pasta da última versão publicada (com publicacao.json), ou None."""
+    records = [folder for folder in versions(repo) if (folder / 'publicacao.json').is_file()]
+    return records[-1] if records else None
+
+
+def changes_for_tests(target, repo=REPO):
+    """(arquivo de mudanças para conferir esta árvore, só as herdadas dele), para o ensaio e os testes do verificador.
+
+    As entradas da última publicada entram SEMPRE, todas marcadas "herdada" (com a versão que trouxe cada uma): o comportamento
+    dela continua conferido pela regra exata, sem contar como mudança (migração, backup e telas incluídos).
+    - Com a próxima versão (``candidate``): as entradas do mudancas_aprovadas.json dela (se houver) mais as da publicada que ela
+      não declara; o mesmo tipo e objeto (ou o mesmo id) declarado pela próxima prevalece. O arquivo leva a versão da próxima.
+    - Entre versões (sem a próxima): só as da publicada, com a versão dela.
+    Grava o arquivo em ``target`` e o das herdadas ao lado (``*-so-herdadas.json``)."""
+    target = Path(target)
+    published = last_published(repo)
+    inherited = []
+    if published is not None and (published / 'mudancas_aprovadas.json').is_file():
+        version = published.name.split('-', 1)[1]
+        inherited = [dict(m, herdada=m.get('herdada') or version)
+                     for m in json.loads((published / 'mudancas_aprovadas.json').read_text()).get('mudancas', [])]
+    folder = candidate(repo)
+    own, version = [], (folder or published).name.split('-', 1)[1]
+    if folder is not None and (folder / 'mudancas_aprovadas.json').is_file():
+        data = json.loads((folder / 'mudancas_aprovadas.json').read_text())
+        own, version = data.get('mudancas', []), data.get('versao', version)
+    taken = {(m.get('tipo'), m.get('objeto')) for m in own}
+    ids = {m.get('id') for m in own}
+    entries = own + [m for m in inherited if (m.get('tipo'), m.get('objeto')) not in taken and m.get('id') not in ids]
+    target.write_text(json.dumps({'versao': version, 'mudancas': entries}, ensure_ascii=False))
+    only = target.with_name(target.stem + '-so-herdadas.json')
+    only.write_text(json.dumps({'versao': version, 'mudancas': [m for m in entries if m.get('herdada')]}, ensure_ascii=False))
+    return target, only
+
+
 def extract(commit, target, repo=REPO):
     """Grava em ``target`` o código da aplicação do commit: arquivos .py da raiz e a pasta static/. Devolve a quantidade."""
     names = subprocess.run(['git', '-C', str(repo), 'ls-tree', '--name-only', commit], capture_output=True, text=True, check=True).stdout.split()

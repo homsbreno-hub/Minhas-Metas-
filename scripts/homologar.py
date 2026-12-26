@@ -148,9 +148,11 @@ class Approved:
     def __init__(self, entries=()):
         self.entries, self.count = list(entries), {}
 
-    def allows(self, kind, obj=None):
+    def allows(self, kind, obj=None, novas=False):
+        """``novas``: só as entradas que a candidata traz (sem "herdada"). Um objeto herdado já foi criado pela publicada, na
+        abertura dela; na troca para a candidata ou na reversão, ele não pode aparecer como novo."""
         for entry in self.entries:
-            if entry['tipo'] == kind and (obj is None or entry.get('objeto') == obj):
+            if entry['tipo'] == kind and (obj is None or entry.get('objeto') == obj) and not (novas and entry.get('herdada')):
                 self.count[entry['id']] = self.count.get(entry['id'], 0) + 1
                 return True
         return False
@@ -158,13 +160,19 @@ class Approved:
     def has(self, kind):
         return any(entry['tipo'] == kind for entry in self.entries)
 
+    def inherited(self, kind):
+        """A entrada deste tipo é comportamento da publicada ("herdada"): a regra exata confere o estado novo nos dois lados."""
+        return any(entry['tipo'] == kind and entry.get('herdada') for entry in self.entries)
+
     def lines(self):
         return [(f'[COMPORTAMENTO DA PUBLICADA {entry["herdada"]}, conferido pela regra exata {entry["decisao"]}] ' if entry.get('herdada') else
                  f'[MUDANÇA APROVADA {entry["decisao"]}] ') + f'{entry["id"]} ({entry["regra"]}): {entry["o_que_muda"]} '
                 f'Ocorreu {self.count.get(entry["id"], 0)} vez(es) nesta base.' for entry in self.entries]
 
-    def objects(self, kind):
-        return [entry.get('objeto') for entry in self.entries if entry['tipo'] == kind]
+    def objects(self, kind, herdadas=None):
+        """Objetos declarados deste tipo; ``herdadas`` True ou False separa os da publicada dos que a candidata traz."""
+        return [entry.get('objeto') for entry in self.entries
+                if entry['tipo'] == kind and (herdadas is None or bool(entry.get('herdada')) == herdadas)]
 
 
 def _no_repeated_keys(pairs):
@@ -1568,7 +1576,7 @@ def schema_changes(before, after, approved=None, financial=(), strict=False):
         for column in set(later['colunas']) - set(table['colunas']):
             if not strict:
                 out['acrescimos'] += 1
-            elif approved is not None and approved.allows('esquema.coluna_nova', f'{name}.{column}'):
+            elif approved is not None and approved.allows('esquema.coluna_nova', f'{name}.{column}', novas=True):
                 out['declarados'] += 1
             else:
                 out['nao_declarados'] += 1
@@ -1579,7 +1587,7 @@ def schema_changes(before, after, approved=None, financial=(), strict=False):
                 out['alterados'] += 1
         for index in set(later['indices']) - set(table['indices']):
             if (name in financial or strict) and not index.startswith('sqlite_autoindex'):
-                if approved is not None and approved.allows('esquema.indice_financeiro', index):
+                if approved is not None and approved.allows('esquema.indice_financeiro', index, novas=strict):
                     out['declarados'] += 1
                 else:
                     out['nao_declarados'] += 1
@@ -1592,7 +1600,7 @@ def schema_changes(before, after, approved=None, financial=(), strict=False):
         # Tabela nova: na troca para a candidata, só a declarada (com os índices e chaves dela).
         if not strict:
             out['acrescimos'] += 1
-        elif approved is not None and approved.allows('esquema.tabela_nova', name):
+        elif approved is not None and approved.allows('esquema.tabela_nova', name, novas=True):
             out['declarados'] += 1
         else:
             out['nao_declarados'] += 1
@@ -1603,7 +1611,7 @@ def schema_changes(before, after, approved=None, financial=(), strict=False):
             out['alterados'] += 1
     for key in set(after['objetos']) - set(before['objetos']):
         kind, name = key.split(':', 1)
-        if approved is not None and approved.allows('esquema.gatilho' if kind == 'trigger' else 'esquema.visao', name):
+        if approved is not None and approved.allows('esquema.gatilho' if kind == 'trigger' else 'esquema.visao', name, novas=strict):
             out['declarados'] += 1
         else:
             out['nao_declarados'] += 1
@@ -1630,6 +1638,10 @@ def read_facts(database):
 
         financial = {table: table_rows(table) for table in FINANCIAL_TABLES if table in names}
         others = {table: table_rows(table) for table in OTHER_TABLES if table in names}
+        # As demais tabelas (por exemplo, as criadas por uma migração já publicada): o conteúdo, para a migração herdada ser
+        # conferida linha a linha na troca e na reversão.
+        extras = {table: table_rows(table) for table in sorted(names)
+                  if not table.startswith('sqlite_') and table not in FINANCIAL_TABLES and table not in OTHER_TABLES}
         definition = schema_definition(db)
         terms = {r['entry_id']: [r['mode'], r['rate_cents'], r['minutes'], r['workplace_id']] for r in db.execute('SELECT * FROM entry_terms')} if 'entry_terms' in names else {}
         kinds = {r['key'].split(':', 1)[1]: r['value'] for r in db.execute("SELECT key,value FROM meta WHERE key LIKE 'income_category:%'")}
@@ -1658,7 +1670,7 @@ def read_facts(database):
         counts = {name: db.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0] for name in sorted(names) if not name.startswith('sqlite_')}
     return {'integridade': integrity, 'chaves_estrangeiras': foreign, 'financeiro': financial, 'outros': others, 'definicao': definition,
             'lancamentos': ledger, 'agenda': agenda, 'clientes': workplaces, 'turnos_abertos': open_shifts,
-            'mudancas_de_forma': edits, 'contagens': counts}
+            'mudancas_de_forma': edits, 'contagens': counts, 'outras_tabelas': extras}
 
 
 def expected_mode(facts, job):
@@ -1877,17 +1889,28 @@ def rule_totals(published, candidate, reverted, approved=None, answers=None):
             approved.allows('relatorio.ganhos_por_trabalho')
     if approved is not None and approved.has('tela.registros_sem_totais_por_empresa'):
         screens = [((x or {}).get('tela') or {}) for x in (published, candidate, reverted)]
-        right = screens[0].get('registros_totais') is True and screens[1].get('registros_totais') is False \
-            and screens[1].get('ganhos_por_cliente') is True and screens[2].get('registros_totais') is True \
+        # Herdada (entre versões): a publicada já tirou os totais; as três telas ficam sem eles e com a lista por cliente.
+        inherited = approved.inherited('tela.registros_sem_totais_por_empresa')
+        right = all(s.get('registros_totais') is (not inherited and i != 1) for i, s in enumerate(screens)) \
+            and all(s.get('ganhos_por_cliente') is True for s in (screens if inherited else screens[1:2])) \
             and ((candidate or {}).get('ganhos') or {}).get('existe') is True
         ok = ok and right
         if right:
             approved.allows('tela.registros_sem_totais_por_empresa')
-        lines.append('Registros (página do painel servida ao dono): totais por empresa na publicada '
-                     + ('sim' if screens[0].get('registros_totais') else 'NÃO') + ', na candidata '
-                     + ('SIM' if screens[1].get('registros_totais') else 'não') + ', na reversão '
-                     + ('sim' if screens[2].get('registros_totais') else 'NÃO') + '; lista por cliente em Meus trabalhos e ganhos na candidata: '
-                     + ('sim' if screens[1].get('ganhos_por_cliente') else 'NÃO'))
+        # Em maiúsculas, o que está fora do esperado.
+        shown = lambda found, expected: ('sim' if found else 'não') if bool(found) == expected else ('SIM' if found else 'NÃO')
+        if inherited:
+            lines.append('Registros (página do painel servida ao dono), comportamento da publicada: totais por empresa na publicada '
+                         + shown(screens[0].get('registros_totais'), False) + ', na candidata ' + shown(screens[1].get('registros_totais'), False)
+                         + ', na reversão ' + shown(screens[2].get('registros_totais'), False) + '; lista por cliente em Meus trabalhos e ganhos '
+                         'na publicada ' + shown(screens[0].get('ganhos_por_cliente'), True) + ', na candidata '
+                         + shown(screens[1].get('ganhos_por_cliente'), True) + ', na reversão ' + shown(screens[2].get('ganhos_por_cliente'), True))
+        else:
+            lines.append('Registros (página do painel servida ao dono): totais por empresa na publicada '
+                         + shown(screens[0].get('registros_totais'), True) + ', na candidata '
+                         + shown(screens[1].get('registros_totais'), False) + ', na reversão '
+                         + shown(screens[2].get('registros_totais'), True) + '; lista por cliente em Meus trabalhos e ganhos na candidata: '
+                         + shown(screens[1].get('ganhos_por_cliente'), True))
     return ok, lines
 
 
@@ -1963,9 +1986,15 @@ def rule_other_data(facts, labels, approved, backups=None):
     """Notas, mensagens, propostas, metas, histórico e o esquema iguais entre as aberturas. A primeira abertura (a publicada sobre a
     cópia) pode fazer a migração dela, já publicada. Na troca para a candidata e na reversão, só o que a migração declarou: tabela
     nova VAZIA (e ela tem de aparecer), coluna nova, a marca com o valor exato e um backup de antes; qualquer outro objeto, coluna,
-    índice, linha nas tabelas novas ou valor que já existia reprova."""
+    índice, linha nas tabelas novas ou valor que já existia reprova.
+
+    Migração herdada (entradas com "herdada", entre versões): ela é da publicada e já aconteceu na abertura dela. Na troca e na
+    reversão, nada dela pode aparecer de novo (nem tabela, nem marca, nem backup); as tabelas dela têm de existir e ficar com o
+    mesmo número de linhas, e a marca, com o valor declarado."""
     lines, ok = [], True
-    declared_tables = set(approved.objects('esquema.tabela_nova')) if approved is not None else set()
+    declared_tables = set(approved.objects('esquema.tabela_nova', herdadas=False)) if approved is not None else set()
+    inherited_tables = set(approved.objects('esquema.tabela_nova', herdadas=True)) if approved is not None else set()
+    inherited_bad = set()
     for index, (label, before, after) in enumerate(transitions(labels, facts)):
         strict = index > 0
         allowed = {'action_events'} if index == 0 else set()  # a primeira abertura pode registrar a reconciliação da agenda
@@ -1977,20 +2006,37 @@ def rule_other_data(facts, labels, approved, backups=None):
         schema = schema_changes(before['definicao'], after['definicao'], approved, FINANCIAL_TABLES, strict)
         filled = sorted(t for t in declared_tables if (after.get('contagens') or {}).get(t))
         missing = sorted(t for t in declared_tables if t not in (after.get('contagens') or {})) if index == 1 else []
+        # Tabelas da migração herdada: existem e ficam com o mesmo conteúdo (linha a linha, nas colunas que já existiam).
+        extras_before, extras_after = before.get('outras_tabelas') or {}, after.get('outras_tabelas') or {}
+        inherited_missing = sorted(t for t in inherited_tables if t not in extras_after) if strict else []
+        inherited_rows = sorted(t for t in inherited_tables if t in extras_after
+                                and table_changed(extras_before.get(t), extras_after[t])) if strict else []
+        inherited_bad.update(inherited_missing + inherited_rows)
         marks_missing = []
         if index == 1 and approved is not None:
             meta_after = {row['key']: row['value'] for row in (after['outros'].get('meta') or {'linhas': []})['linhas']}
             marks_missing = [m for m in approved.objects('esquema.marca') if f'{m.split("=", 1)[0]}={meta_after.get(m.split("=", 1)[0])}' != m]
+            inherited_bad.update(marks_missing)
         ok = ok and not changed and not schema['removidos'] and not schema['alterados'] and not schema['nao_declarados'] \
-            and not filled and not missing and not marks_missing
+            and not filled and not missing and not marks_missing and not inherited_missing and not inherited_rows
         lines.append(f'{label}: dados mudados em {", ".join(changed) or "nenhuma tabela"} (em meta: {altered} chave(s) alterada(s), '
                      f'{removed_keys} removida(s), {new_keys} nova(s) fora das marcas de migração, {schema_keys} marca(s) de migração nova(s)); '
                      + schema_text(schema)
                      + (f'; tabelas novas declaradas: {len(declared_tables) - len(missing)} de {len(declared_tables)}, {len(filled)} com linhas'
                         f'{" (" + ", ".join(filled) + ")" if filled else ""}' if declared_tables and strict else '')
+                     + (f'; tabelas da migração da publicada (herdadas): {len(inherited_tables) - len(inherited_missing)} de {len(inherited_tables)}, '
+                        f'{len(inherited_rows)} com linhas mudadas, a mais ou a menos{" (" + ", ".join(inherited_rows) + ")" if inherited_rows else ""}'
+                        if inherited_tables and strict else '')
                      + (f'; marca declarada ausente ou com outro valor: {", ".join(marks_missing)}' if marks_missing else ''))
+    # "Ocorreu" da migração herdada: só a tabela e a marca conferidas sem problema na troca e na reversão.
+    if approved is not None and len(facts) > 2:
+        for table in inherited_tables - inherited_bad:
+            approved.allows('esquema.tabela_nova', table)
+        for mark in set(approved.objects('esquema.marca', herdadas=True)) - inherited_bad:
+            approved.allows('esquema.marca', mark)
     if backups is not None:
-        expected = approved.objects('esquema.backup') if approved is not None else []
+        # Backup herdado: feito pela publicada na abertura dela; na troca para a candidata não pode aparecer outro.
+        expected = approved.objects('esquema.backup', herdadas=False) if approved is not None else []
         good = [b for b in backups if any(b['nome'].startswith(prefix) for prefix in expected) and b['integro'] and b['de_antes']]
         wrong = len(backups) != len(expected) or len(good) != len(expected)
         for prefix in expected:
@@ -2024,13 +2070,14 @@ def meta_changes(before, after, approved=None, strict=False):
     new = {row['key']: row['value'] for row in (after or {'linhas': []})['linhas']}
     added = [key for key in new if key not in old]
     if strict:
-        marks = set(approved.objects('esquema.marca')) if approved is not None else set()
-        backups = approved.objects('esquema.backup') if approved is not None else []
+        # Só a migração que a candidata traz: a marca e o backup herdados já foram gravados pela publicada.
+        marks = set(approved.objects('esquema.marca', herdadas=False)) if approved is not None else set()
+        backups = approved.objects('esquema.backup', herdadas=False) if approved is not None else []
         allowed = [key for key in added if (key.startswith('schema_') and f'{key}={new[key]}' in marks)
                    or (key.startswith('auto_backup:') and backups)]
         for key in allowed:
             if key.startswith('schema_'):
-                approved.allows('esquema.marca', f'{key}={new[key]}')
+                approved.allows('esquema.marca', f'{key}={new[key]}', novas=True)
     else:
         allowed = [key for key in added if key.startswith(NEW_META_ALLOWED)]
     return (sum(1 for key in old if key in new and new[key] != old[key]), sum(1 for key in old if key not in new),
