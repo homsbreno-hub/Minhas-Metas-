@@ -559,7 +559,7 @@ class MutationTest(Base):
                 self.assertRegex(totals, r'[1-9]\d* planilha\(s\) conferida\(s\); ')
                 self.assertRegex(totals, r'(?<!\d)0 planilha\(s\) com a duração somada')
                 self.assertRegex(writes, r'(?<!\d)1 sonda\(s\) \(trabalho de 10 h lançado em valor, depois 3 h e 2 h com "Sim"\); 0 com o tempo')
-                self.assertRegex(writes, r'(?<!\d)3 sonda\(s\) \(base de 10 h ou 2 h em valor, 3 h com "Sim", e a base corrigida para 1 h ou cancelada\); 0 com o trabalho')
+                self.assertRegex(writes, r'horas com "Sim" na conta do trabalho \(decisão 13\): [4-9] sonda\(s\)[^|]*\); 0 com o trabalho diferente')
                 for change in ('29-ganhos-por-trabalho', '29-registros-sem-totais-por-empresa', '29-acordo-so-sugere', '63-restante-sem-encadear',
                                '29-horas-medida-mais-recente', '29-horas-abaixo-da-base'):
                     self.assertGreaterEqual(report['mudancas_aprovadas'].get(change, 0), 1, change)
@@ -582,6 +582,7 @@ class MutationTest(Base):
         _db.execute("UPDATE ledger SET due_on=date(?, '+' || ? || ' days') WHERE id=?", (_hoje, _a[0], _n))''')
         chained = "\nStore.rest_label = staticmethod(lambda label: 'Restante de ' + label)\n"
         ignored = "\nimport earnings as _e371\n_e371.record_hours = lambda *a, **k: None\n"
+        paid_changes = after_write('_p.get("kind") == "acao:receive"', 'if _p.get("id"):\n    _src = _db.execute("SELECT source FROM ledger WHERE id=?", (_p["id"],)).fetchone()\n    if _src:\n        _o = _db.execute("SELECT id FROM ledger WHERE source=? AND id<>? AND status=\'pending\' AND amount_cents>200 ORDER BY amount_cents DESC LIMIT 1",\n                         (_src[0], _p["id"])).fetchone()\n        if _o:\n            _db.execute("UPDATE ledger SET amount_cents=amount_cents-100 WHERE id=?", (_o[0],))')
         below = after_write('_p.get("kind") == "acao:edit"', 'for _n in _novos:\n    _db.execute("UPDATE ledger SET amount_cents=1 WHERE id=?", (_n,))\nfor _i, (_v, _s) in _antes.items():\n    if _i != _p.get("id"):\n        _db.execute("UPDATE ledger SET amount_cents=? WHERE id=? AND amount_cents<>?", (_v, _i, _v))')
         repeated = ("\nimport earnings as _e372\n_e372_sheet = _e372.spreadsheet\n"
                     "_e372.spreadsheet = lambda report, owner='': _e372_sheet(dict(report, rows=[dict(r, job=r['id']) for r in report['rows']]), owner)\n")
@@ -592,7 +593,8 @@ class MutationTest(Base):
             ('acordo-sobrescreve', 'fixo', dict(domain=overwrite), 'gravacao', '1 com a data combinada trocada pela do acordo'),
             ('restante-encadeado', 'fixo', dict(domain=chained), 'gravacao', '1 com "Restante de Restante"'),
             ('horas-ignoradas', 'hora', dict(domain=ignored), 'gravacao', '1 com o tempo do relatório diferente da medida mais recente'),
-            ('horas-abaixo-da-base-ignoradas', 'hora', dict(domain=below), 'gravacao', 'com o trabalho diferente de max(horas, base)'),
+            ('horas-abaixo-da-base-ignoradas', 'hora', dict(domain=below), 'gravacao', 'com o trabalho diferente de max(max(W, base)'),
+            ('recebi-muda-o-trabalho', 'hora', dict(domain=paid_changes), 'gravacao', 'com o trabalho diferente de max(max(W, base)'),
             ('planilha-repete-a-duracao', 'hora-pago-parcial', dict(domain=repeated), 'totais', 'planilha(s) com a duração somada'),
             ('registros-com-totais', 'fixo', dict(replace=[('static/index.html', 'id="income-report">', 'id="income-report"><div id="company-results"></div>')]),
              'totais', 'na candidata SIM'),
