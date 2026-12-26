@@ -1852,6 +1852,41 @@ class RuleTest(unittest.TestCase):
             with self.subTest(tela=case):
                 self.assertFalse(homologar.rule_totals(*screens(*case), approved(True))[0])
 
+    def test_next_version_keeps_every_change_of_the_published(self):
+        # Proposta aprovada pelo responsável técnico (26/12/2026): na hospedagem vai só o arquivo da próxima versão, então cada
+        # (tipo, objeto) da última publicada tem de estar nele, herdado (com a versão que o trouxe) ou redeclarado.
+        self.assertEqual(versao_publicada.next_keeps_published(REPO), [])
+        folder = Path(tempfile.mkdtemp(prefix='teste-proxima-'))
+        self.addCleanup(shutil.rmtree, folder, True)
+        entry = lambda i, tipo, **extra: {'id': i, 'tipo': tipo, 'regra': 'outros_dados', 'decisao': '#29', 'o_que_muda': 'x', **extra}
+        old = [entry('a', 'esquema.tabela_nova', objeto='t1'), entry('b', 'esquema.tabela_nova', objeto='t2'),
+               entry('c', 'turno.conta_unica', herdada='3.6.0')]
+
+        def layout(new, with_installer=True):
+            shutil.rmtree(folder / 'deploy', ignore_errors=True)
+            (folder / 'deploy' / 'versao-3.7.0').mkdir(parents=True)
+            (folder / 'deploy' / 'versao-3.7.0' / 'publicacao.json').write_text('{}')
+            (folder / 'deploy' / 'versao-3.7.0' / 'mudancas_aprovadas.json').write_text(json.dumps({'versao': '3.7.0', 'mudancas': old}))
+            (folder / 'deploy' / 'versao-3.8.0').mkdir()
+            if with_installer:
+                (folder / 'deploy' / 'versao-3.8.0' / 'instalar.py').write_text('')
+            if new is not None:
+                (folder / 'deploy' / 'versao-3.8.0' / 'mudancas_aprovadas.json').write_text(json.dumps({'versao': '3.8.0', 'mudancas': new}))
+            return versao_publicada.next_keeps_published(folder)
+
+        complete = [dict(e, herdada=e.get('herdada') or '3.7.0') for e in old]
+        self.assertEqual(layout(complete), [])
+        self.assertEqual(layout([entry('a2', 'esquema.tabela_nova', objeto='t1')] + complete[1:]), [])  # redeclarada
+        self.assertEqual(layout(None), [])                          # próxima sem arquivo: o CI soma as herdadas
+        self.assertEqual(layout(complete[:2], with_installer=False), [])  # sem instalar.py não é a próxima versão
+        missing = layout(complete[:1] + complete[2:])               # falta a tabela t2 (mesmo tipo, outro objeto)
+        self.assertEqual(len(missing), 1)
+        self.assertIn('esquema.tabela_nova (t2)', missing[0])
+        self.assertIn('turno.conta_unica', ' '.join(layout(complete[:2])))
+        wrong = layout(complete[:2] + [dict(complete[2], herdada='3.7.0')])  # quem trouxe foi a 3.6.0
+        self.assertEqual(len(wrong), 1)
+        self.assertIn('herdada como 3.7.0', wrong[0])
+
     def test_ledger_changes_count_each_field(self):
         before = {'a': {'valor': 1, 'prevista': '2026-12-01', 'forma': None, 'tipo': 'freelance', 'situacao': 'pending', 'recebido_em': None, 'trabalho': None}}
         after = {'a': {**before['a'], 'valor': 2, 'tipo': 'salary'}, 'b': dict(before['a'])}

@@ -81,6 +81,35 @@ def changes_for_tests(target, repo=REPO):
     return target, only
 
 
+def next_keeps_published(repo=REPO):
+    """Problemas do mudancas_aprovadas.json da próxima versão em relação ao da última publicada; lista vazia quando está certo.
+
+    Na hospedagem só vai o arquivo da próxima versão: uma entrada da publicada que ele não repita deixa de ser conferida pela
+    regra exata (o CI soma as herdadas, a hospedagem não). Por isso, havendo próxima versão com arquivo, cada (tipo, objeto)
+    da última publicada tem de estar nele, herdado ou redeclarado. Herdada, a entrada precisa da versão que trouxe o
+    comportamento: a "herdada" que ela já tinha na publicada ou, sem ela, a versão da publicada. Sem próxima versão, sem
+    arquivo nela ou sem arquivo na publicada, não há o que conferir."""
+    published, folder = last_published(repo), candidate(repo)
+    if published is None or folder is None:
+        return []
+    old_file, new_file = published / 'mudancas_aprovadas.json', folder / 'mudancas_aprovadas.json'
+    if not old_file.is_file() or not new_file.is_file():
+        return []
+    version = published.name.split('-', 1)[1]
+    old = json.loads(old_file.read_text()).get('mudancas', [])
+    new = {(m.get('tipo'), m.get('objeto')): m for m in json.loads(new_file.read_text()).get('mudancas', [])}
+    problems = []
+    for entry in old:
+        key = (entry.get('tipo'), entry.get('objeto'))
+        label = entry.get('tipo') + (f' ({entry["objeto"]})' if entry.get('objeto') else '')
+        found = new.get(key)
+        if found is None:
+            problems.append(f'{folder.name}/mudancas_aprovadas.json não traz {label} da {version} publicada ({entry.get("id")})')
+        elif found.get('herdada') and found['herdada'] != (entry.get('herdada') or version):
+            problems.append(f'{label} herdada como {found["herdada"]}, e quem trouxe foi a {entry.get("herdada") or version}')
+    return problems
+
+
 def extract(commit, target, repo=REPO):
     """Grava em ``target`` o código da aplicação do commit: arquivos .py da raiz e a pasta static/. Devolve a quantidade."""
     names = subprocess.run(['git', '-C', str(repo), 'ls-tree', '--name-only', commit], capture_output=True, text=True, check=True).stdout.split()

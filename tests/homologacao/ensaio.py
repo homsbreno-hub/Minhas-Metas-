@@ -11,7 +11,8 @@ Uso, na raiz do repositório (com o histórico inteiro do Git, para ler o commit
 3. Regras (``scripts/homologar.py``): publicada x candidata (a árvore atual) sobre a mesma cópia, com o painel em ontem, hoje
    e amanhã em relação à base, e as variações no dia.
 4. Instalação (se houver ``deploy/versao-y/`` sem publicação): o gerador monta o pacote do HEAD; uma hospedagem fictícia
-   recebe o código da publicada e a base; o verificador roda como na hospedagem (pacote extraído); o instalador instala; a
+   recebe o código da publicada e a base, aberta pela publicada (com a migração dela, como no ar); o verificador roda como
+   na hospedagem (pacote extraído); o instalador instala; a
    versão nova responde /health; o reverter devolve o código; a publicada volta a responder; as tabelas financeiras e o
    esquema ficam iguais aos de antes da instalação.
 Sai com 0 só se tudo passar. A saída não tem valores (a base é fictícia, mas o formato é o da hospedagem).
@@ -179,6 +180,12 @@ def instalacao(pasta, publicada, commit_publicado, dados, verificador):
     shutil.copytree(publicada, raiz)
     shutil.copytree(dados, raiz / 'data')
     shutil.copy2(raiz / 'data' / 'config.json', raiz / 'config.json')
+    # Como no ar: a publicada já abriu a base (Reload) e fez a migração dela, se tiver uma (a 3.7.0 criou entry_details e
+    # client_agreements). Sem isso, a base criada pela 3.5.0 não estaria no esquema da publicada, e o instalador de uma versão
+    # sem migração (3.8.0) recusaria a base, com razão.
+    if not health(raiz):
+        print('a publicada não abriu a base da hospedagem fictícia')
+        return False
     backups = pasta / 'home' / 'Behoms' / 'backups'
     extraido = pasta / 'deploy'
     with zipfile.ZipFile(pacote) as zipado:
