@@ -494,7 +494,8 @@ class MutationTest(Base):
         declared = self.declared(*self.DECLARED)
         _, report, _ = self.run_check(self.candidate('migracao-declarada', wsgi=on_open(self.MIGRATION)), mudancas=[declared])
         self.assertTrue(self.rule(report, 'outros_dados')['aprovada'], self.lines(report, 'outros_dados'))
-        self.assertIn('tabelas novas declaradas: 1 de 1, 0 com linhas', self.lines(report, 'outros_dados'))
+        tables = 3 if HAS_37 else 1  # com a 3.7.0 nesta árvore, entry_details e client_agreements também são declaradas
+        self.assertIn(f'tabelas novas declaradas: {tables} de {tables}, 0 com linhas', self.lines(report, 'outros_dados'))
         # Sem a declaração, a mesma migração reprova.
         _, report, _ = self.run_check(self.candidate('migracao-declarada', wsgi=on_open(self.MIGRATION)))
         self.assertFalse(self.rule(report, 'outros_dados')['aprovada'])
@@ -504,7 +505,7 @@ class MutationTest(Base):
                 ('linha-copiada', self.MIGRATION + "INSERT INTO extra_teste SELECT id, amount_cents FROM ledger LIMIT 1;", r'1 com linhas \(extra_teste\)'),
                 ('marca-com-outro-valor', self.MIGRATION.replace("'schema_teste','1'", "'schema_teste','2'"), r'marca declarada ausente ou com outro valor'),
                 ('tabela-declarada-ausente', self.MIGRATION.replace("CREATE TABLE extra_teste(id TEXT PRIMARY KEY, valor INTEGER NOT NULL); CREATE INDEX extra_teste_valor ON extra_teste(valor);", ''),
-                 r'tabelas novas declaradas: 0 de 1'),
+                 rf'tabelas novas declaradas: {tables - 1} de {tables}'),
                 ('indice-a-mais', self.MIGRATION + "CREATE INDEX ledger_teste ON ledger(source);", r'[1-9]\d* objeto\(s\) novo\(s\) não declarado')):
             with self.subTest(migracao=name):
                 approved, report, _ = self.run_check(self.candidate('migracao-' + name, wsgi=on_open(sql)), mudancas=[declared])
