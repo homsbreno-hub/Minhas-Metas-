@@ -29,6 +29,7 @@ No CI roda com sementes fixas (FUZZ_SEQUENCES, padrão 60). Localmente: FUZZ_SEQ
 Dados fictícios. Uma divergência mostra a semente, o ponto de partida e os passos, para reproduzir com FUZZ_SEED=<semente>.
 """
 import copy
+import json
 import os
 import re
 import random
@@ -49,7 +50,7 @@ FIRST_SEED = int(os.environ.get('FUZZ_SEED', '4700'))
 STARTS = ('hora_sem_base', 'hora_base_nao', 'hora_base_a_receber', 'hora_base_recebida', 'base_paga_em_parte', 'valor_fixo_antigo', 'projeto', 'projeto_com_base',
           'parcial_sem_turno', 'legado_350', 'legado_350_desconto', 'legado_350_recebido_a_menos', 'meia_noite',
           'parcial_corrigido_antes', 'horas_sem_turno', 'horas_parcial_na_base', 'parcial_desfeito', 'agenda_fixa', 'agenda_parcial', 'horas_com_turno',
-          'bar_hora_linha', 'bar_hora_parcial')
+          'bar_hora_linha', 'bar_hora_parcial', 'duas_medidas_turno', 'marca_360')
 AGENDA_DAY, AGENDA_DUE = '2026-12-26', '2026-12-30'
 NEW_DUES = ('2026-12-28', '2027-01-05')
 # Recebidos importados só com o mês (sem dia exato), fora do trabalho do modelo: o relatório "Meus trabalhos e ganhos" (#29) e
@@ -273,6 +274,36 @@ class Fuzz(Base):
                 self.store.command({'action': 'receive', 'id': base['id'], 'revision': base['revision'], 'amount': '60', 'date': PAID, 'request_key': self.key('inicio')})
                 m['rec'] = 6000
                 m['partial'].add(base['id'])
+            return m
+        if name == 'duas_medidas_turno':
+            # Bar Hora 80 + 5h "Sim" (80 + 70) + 4h "Sim" (continua 150), com os 80 recebidos ou não; turno de 1h (30), "Sim": a base da
+            # medida mais recente é o lançado nela (150), igual com e sem turno (decisão 13); o turno não muda nada.
+            base = self.hours_job()
+            answer(self.store, self.store.proposal({'kind': 'pending', 'source': 'Bar Hora', 'workplace_id': self.hourly, 'hours': '4', 'amounts': ['120'],
+                                                    'date': DUE, 'work_date': WORK, 'label': 'Horas', 'income_category': 'freelance'}), same_job=True)
+            rec = 0
+            if rng.random() < 0.5:
+                self.clock.return_value = PAID
+                row = next(r for r in self.own_rows() if r['id'] == base['id'])
+                self.store.command({'action': 'receive', 'id': row['id'], 'revision': row['revision'], 'date': PAID, 'request_key': self.key('inicio')})
+                rec = 8000
+            shift = self.start(self.hourly)
+            self.close(end='11:00', entry=base['id'])
+            m = self.shift_model(shift, rate=3000, divisor=None, minutes=60)
+            m.update(bv=15000, base=base['id'], rec=rec, hours=12000, source='Bar Hora', ids={r['id'] for r in self.own_rows()})
+            return m
+        if name == 'marca_360':
+            # Trabalho gravado pela 3.6.0: 80 + 70 (5h "Sim"), só com a marca da diferença (sem hours_measure, sem minutos): a mesma conta
+            # das horas (W = 150, base = 80), sem tempo no relatório.
+            base = self.hours_job()
+            with self.store.connection() as db:
+                db.execute("DELETE FROM meta WHERE key LIKE 'hours_measure:%' OR key LIKE 'hours_diff:%'")
+                for r in db.execute("SELECT key,value FROM meta WHERE key LIKE 'partial_value:%'").fetchall():
+                    info = json.loads(r['value'])
+                    info.pop('minutes', None)
+                    db.execute('UPDATE meta SET value=? WHERE key=?', (json.dumps(info), r['key']))
+            m = self.line_model('parcial', 15000, base['id'], 'Bar Hora')
+            m.update(base=base['id'], bv=8000)
             return m
         if name in ('bar_hora_linha', 'bar_hora_parcial'):
             # Bar Hora: R$ 80 a receber (com "Outro valor" 50 no parcial); as horas entram no meio da sequência (passo horas_sim).

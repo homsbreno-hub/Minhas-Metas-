@@ -286,6 +286,11 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
             # Trabalho sem turno com recebimento parcial ou horas registradas (marca partial_value:): o recebido cancelado volta a receber
             # (decisão 12, ver Operations._restore_partial). O cartão de cancelamento do chat usa isto para não dizer "sai das metas".
             marked = {root(r["key"][len("partial_value:"):]) for r in db.execute("SELECT key FROM meta WHERE key LIKE 'partial_value:%'") if r["key"][len("partial_value:"):] in parent}
+            # Horas registradas com "Sim", com ou sem diferença (hours_measure com valor): o mesmo critério do servidor (_hours_mark).
+            for r in db.execute("SELECT value FROM meta WHERE key LIKE 'hours_measure:%'"):
+                try: info = json.loads(r["value"])
+                except (TypeError, ValueError): continue
+                if isinstance(info, dict) and isinstance(info.get("worth"), int) and info.get("entry") in parent: marked.add(root(info["entry"]))
             for row in ledger:
                 row["partial_job"] = row["job"] in marked
             # Issue #29: o tempo e o serviço são do trabalho (o turno, a medida de horas mais recente ou a duração informada), uma vez só.

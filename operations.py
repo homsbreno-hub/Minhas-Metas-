@@ -336,9 +336,11 @@ class Operations:
         seq=db.execute('SELECT COALESCE(MAX(rowid),0) FROM action_events').fetchone()[0]
         info={'base_value':value,'at':datetime.now(TZ).isoformat(),'seq':seq}
         if hours:
-            # Decisão 13: as horas registradas valem como o turno (o valor delas, menos o que o dono tirou depois que foram registradas).
-            owner,_=self._owner_adjustments(db,list(family),hours['seq'],family,hours['root'])
+            # Decisão 13: as horas registradas valem como o turno (o valor delas, menos o que o dono tirou depois que foram registradas), e
+            # a base é a da medida (o lançado no momento dela), corrigida pelo que o dono corrigiu na raiz depois: a mesma conta sem turno.
+            owner,corrected=self._owner_adjustments(db,list(family),hours['seq'],family,hours['root'])
             info['hours']=hours['worth']-owner
+            info['base_value']=hours['base']-corrected.get(hours['root'],0)-owner
         db.execute('INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)',('shift_account:'+shift_id,json.dumps(info)))
 
     def _hours_subtree(self, db, family):
@@ -373,6 +375,15 @@ class Operations:
             except (TypeError,ValueError): continue
             if isinstance(info,dict) and info.get('entry') in family and isinstance(info.get('worth'),int) and isinstance(info.get('base'),int):
                 marks.append(((info.get('seq') or 0,info.get('n') or 0),info))
+        # Gravado pela 3.6.0 (sem hours_measure): a marca da diferença das horas (partial_value sem parcial) é a medida; a base é o
+        # valor das horas menos o valor com que a diferença nasceu (o lançado antes dela).
+        for r in db.execute('SELECT key,value FROM meta WHERE key IN (%s)'%','.join('?'*len(family)),tuple('partial_value:'+i for i in family)).fetchall() if family else ():
+            try: info=json.loads(r['value'])
+            except (TypeError,ValueError): continue
+            if not isinstance(info,dict) or info.get('partial') is not False or not isinstance(info.get('worth'),int): continue
+            born=db.execute("SELECT after_json FROM action_events WHERE entity='ledger' AND entity_id=? AND before_json IS NULL ORDER BY rowid LIMIT 1",(r['key'][len('partial_value:'):],)).fetchone()
+            if not born: continue
+            marks.append(((info.get('seq') or 0,0),{'worth':info['worth'],'base':info['worth']-(json.loads(born['after_json']).get('amount_cents') or 0),'seq':info.get('seq') or 0}))
         if not marks: return None
         info=max(marks,key=lambda m:m[0])[1]
         return {'worth':info['worth'],'base':info['base'],'seq':info.get('seq') or 0,'root':self._family_root(db,family)}
@@ -434,20 +445,11 @@ class Operations:
     def _hours_part(self, db, family):
         """A diferença das horas ligada ao trabalho (marca ``partial=False``): o valor das horas, a posição, a diferença e os restantes
         dela (``ids``) e o lançamento de que ela é diferença (``root``). None sem horas registradas."""
-        family=list(family)
-        marks=[]
-        for r in db.execute('SELECT key,value FROM meta WHERE key IN (%s)'%','.join('?'*len(family)),tuple('partial_value:'+i for i in family)).fetchall():
-            try: info=json.loads(r['value'])
-            except (TypeError,ValueError): continue
-            if not isinstance(info,dict) or info.get('partial',True) or not isinstance(info.get('worth'),int): continue
-            marks.append((info.get('seq') or 0,r['key'][len('partial_value:'):],info['worth']))
-        # Medidas de horas com "Sim" sem diferença (hours_measure com valor) também entram (decisão 13: max(turno, horas, base)).
+        # A mesma medida do trabalho sem turno (_hours_mark: a mais recente, com a base do lançado naquele momento; decisão 13 igual com
+        # e sem turno). As diferenças de todas as medidas ficam fora da soma da base no encerramento.
         measured=self._hours_mark(db,family)
-        if not marks and not measured: return None
-        # Ordem fixa: vale a medida de horas mais recente (maior seq); as diferenças de todas as medidas ficam fora da base.
-        best=max([(seq,0,worth) for seq,_,worth in marks]+([(measured['seq'],1,measured['worth'])] if measured else []))
-        ids=self._hours_subtree(db,family)
-        return {'worth':best[2],'seq':best[0],'ids':ids,'root':self._family_root(db,family)}
+        if not measured: return None
+        return {**measured,'ids':self._hours_subtree(db,family)}
 
     def _settle(self, db, shift, total, key, base_id=None, label=None, due=None, category=None, prefer_due=None, returning=False):
         """Aplica a conta: ajusta o "a receber que equilibra" (o mais novo dos a receber do trabalho), cria um só quando não há nenhum

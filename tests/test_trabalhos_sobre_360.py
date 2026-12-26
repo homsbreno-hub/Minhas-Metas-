@@ -295,10 +295,7 @@ class SpreadsheetByJobTest(LineHelpers):
         self.assertEqual(len(rows), 3)
 
 
-class HoursValueTest(LineHelpers):
-    """Decisão 13 (defeito da 3.6.0, corrigido na 3.7.0): horas registradas com "Sim" sempre definem o valor do trabalho, como o turno,
-    também sem diferença: o trabalho vale max(horas, base) + ajustes − cancelados; a base é só a raiz (a primeira linha lançada)."""
-
+class HoursHelpers(LineHelpers):
     def hours(self, hours, amount):
         return answer(self.store, self.store.proposal({'kind': 'pending', 'source': 'Bar Hora', 'workplace_id': self.hourly, 'hours': hours,
                                                        'amounts': [amount], 'date': DUE, 'work_date': WORK, 'label': 'Horas', 'income_category': 'freelance'}),
@@ -307,6 +304,12 @@ class HoursValueTest(LineHelpers):
     def job(self, base='200'):
         self.store.apply(self.card('pending', base, source='Bar Hora'))
         return self.pending()[0]
+
+
+class HoursValueTest(HoursHelpers):
+    """Decisão 13 (defeito da 3.6.0, corrigido na 3.7.0): horas registradas com "Sim" sempre definem o valor do trabalho, como o turno,
+    também sem diferença: o trabalho vale max(horas, base) + ajustes − cancelados; a base é o lançado no momento das horas, corrigido
+    pela raiz (a primeira linha lançada)."""
 
     def test_corrected_base_below_the_hours(self):
         # Bar Hora: R$ 200 lançados em valor; 5h "Sim" (150): continua 200. Base corrigida para 100: 100 + 50 = 150 (3.6.0: 100).
@@ -380,6 +383,84 @@ class HoursValueTest(LineHelpers):
         self.assertEqual(self.totals(), (0, 20000))
         self.edit(self.row(base['id']), '100')
         self.assertEqual(self.totals(), (0, 15000))
+
+
+class TwoMeasuresTest(HoursHelpers):
+    """Segunda confirmação de 59eb0cf: a base de uma medida de horas é o lançado no momento dela, igual com e sem turno (decisão 13),
+    e um "Recebi" nunca muda o valor do trabalho. Bar Hora 80, 5h "Sim" (80 + 70), 4h "Sim" (continua 150); turno de 1h (30)."""
+
+    def prepare(self, shift):
+        base = self.job('80')
+        self.hours('5', '150')
+        self.hours('4', '120')
+        self.assertEqual(self.totals(), (0, 15000))
+        if shift:
+            self.start(self.hourly)
+            self.close(end='11:00', entry=base['id'])
+            self.assertEqual(self.totals(), (0, 15000))
+        return base
+
+    def test_root_corrected(self):
+        # (a) raiz 80 → 60: max(120, 150 − 20) = 130, com e sem turno (59eb0cf: 120 com turno).
+        for shift in (False, True):
+            with self.subTest(shift=shift):
+                self.setUp()
+                base = self.prepare(shift)
+                self.edit(self.row(base['id']), '60')
+                self.assertEqual(sum(self.totals()), 13000)
+
+    def test_received_corrected(self):
+        # (b) "Recebi" nos 80 e o recebido corrigido para 70: max(120, 150 − 10) = 140 → 70 + 70, com e sem turno.
+        for shift in (False, True):
+            with self.subTest(shift=shift):
+                self.setUp()
+                base = self.prepare(shift)
+                self.receive(self.row(base['id']))
+                self.assertEqual(self.totals(), (8000, 7000))
+                self.edit(self.row(base['id']), '70')
+                self.assertEqual(self.totals(), (7000, 7000))
+
+    def test_recebi_never_changes_the_job(self):
+        # (c) Com turno: "Recebi" nos 80 → 80 recebidos + 70 (59eb0cf: a diferença caía para 40).
+        base = self.prepare(True)
+        self.receive(self.row(base['id']))
+        self.assertEqual(self.totals(), (8000, 7000))
+
+
+class Recorded360Test(HoursHelpers):
+    """Dados gravados pela 3.6.0 (marca da diferença das horas, sem hours_measure): a mesma conta. 80 + 70 (5h), raiz 80 → 60: 60 + 90."""
+
+    def recorded(self):
+        base = self.job('80')
+        self.hours('5', '150')
+        with self.store.connection() as db:
+            db.execute("DELETE FROM meta WHERE key LIKE 'hours_measure:%'")  # a 3.6.0 não grava a medida
+        return base
+
+    def test_without_shift(self):
+        base = self.recorded()
+        self.edit(self.row(base['id']), '60')
+        self.assertEqual(self.totals(), (0, 15000))
+
+    def test_with_shift(self):
+        base = self.recorded()
+        self.start(self.hourly)
+        self.close(end='11:00', entry=base['id'])
+        self.edit(self.row(base['id']), '60')
+        self.assertEqual(self.totals(), (0, 15000))
+
+
+class CancelCardHoursTest(HoursHelpers):
+    def test_card_says_it_comes_back(self):
+        # Bar Hora 200 + 5h "Sim" (sem diferença), "Recebi" nos 200: o cartão do chat diz que o valor volta a receber, como o servidor faz.
+        import chat_rules
+        base = self.job('200')
+        self.hours('5', '150')
+        self.receive(self.row(base['id']))
+        reply = chat_rules.interpret('cancela o lançamento de 200 do Bar Hora', self.store.snapshot(PAID))['reply']
+        self.assertIn('volta a receber deste trabalho', reply)
+        self.cancel(self.row(base['id']))
+        self.assertEqual(self.totals(), (0, 20000))
 
 
 if __name__ == '__main__':
