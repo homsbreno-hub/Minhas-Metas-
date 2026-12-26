@@ -248,5 +248,52 @@ class AreaTextsTest(LineHelpers):
         self.assertIn('O encerramento do turno não grava duração na base', readme)
 
 
+class SpreadsheetByJobTest(LineHelpers):
+    """Decisão do coordenador (26/12): na planilha, o tempo aparece só na primeira linha de cada trabalho e a coluna "Trabalho" (T1,
+    T2…) agrupa as linhas: a soma da coluna "Duração (horas)" é igual às horas do Resumo."""
+
+    def book(self):
+        from test_export_consistency import read_xlsx
+        _, data, report = self.store.earnings_spreadsheet({'period': 'all'}, PAID)
+        return read_xlsx(data), report
+
+    def check(self, hours, jobs):
+        book, report = self.book()
+        head, rows = book['Lançamentos'][0], book['Lançamentos'][1:]
+        column, job = head.index('Duração (horas)'), head.index('Trabalho')
+        summary = {row[0]: row[1:] for row in book['Resumo'] if row}
+        total = sum(row[column] or 0 for row in rows if len(row) > column)
+        self.assertAlmostEqual(total, summary['Horas informadas'][0])
+        self.assertAlmostEqual(total, hours)
+        self.assertEqual(report['totals']['minutes'], round(hours * 60))
+        self.assertEqual(sorted({row[job] for row in rows}), jobs)
+        return rows, column, job
+
+    def test_base_and_shift_difference(self):
+        # Bar Hora 80 + turno de 5h "Sim" (80 + 70): 2 linhas do trabalho T1, 5 horas na coluna (antes: 10), como no Resumo.
+        self.store.apply(self.card('pending', '80', source='Bar Hora'))
+        base = self.pending()[0]
+        self.start(self.hourly)
+        self.close(end='15:00', entry=base['id'])
+        rows, column, job = self.check(5, ['T1'])
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(sum(1 for row in rows if row[column]), 1)
+
+    def test_partial(self):
+        # A+ 200 com 3h informadas, "Outro valor" 150: 150 + 50, um trabalho, 3 horas (antes: 6).
+        self.store.apply(self.card('pending', '200', source='A+ Gastronomia', duration='3'))
+        self.receive(self.pending()[0], '150')
+        self.check(3, ['T1'])
+
+    def test_hours_twice(self):
+        # Bar Hora 80 + 5h "Sim" + 6h "Sim" (80 + 70 + 30): 3 linhas, um trabalho, 6 horas (a medida mais recente; antes: 18).
+        self.store.apply(self.card('pending', '80', source='Bar Hora'))
+        for hours, amount in (('5', '150'), ('6', '180')):
+            answer(self.store, self.store.proposal({'kind': 'pending', 'source': 'Bar Hora', 'workplace_id': self.hourly, 'hours': hours, 'amounts': [amount],
+                                                    'date': DUE, 'work_date': WORK, 'label': 'Horas', 'income_category': 'freelance'}), same_job=True)
+        rows, _, _ = self.check(6, ['T1'])
+        self.assertEqual(len(rows), 3)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -513,22 +513,30 @@ def spreadsheet(report, owner=''):
                          xlsx.Hours(item['minutes']), xlsx.Money(item['hourly_cents']) if item['hourly_cents'] is not None else 'Sem base',
                          item['untimed_count'], item['cancelled_count']]
     widths = (34, 12, 16, 20, 16, 16, 22, 18, 12)
+    # O tempo é do trabalho (enrich_jobs): aparece uma vez, na primeira linha ativa (fora salário) de cada trabalho, e a soma da coluna
+    # bate com as horas do Resumo. A coluna "Trabalho" (T1, T2…) agrupa as linhas do mesmo trabalho.
     entries = [[xlsx.Bold(name) for name in ('Data', 'Cliente ou local', 'Serviço ou projeto', 'Descrição', 'Tipo de renda', 'Situação', 'Valor',
-                                              'Duração (horas)', 'Tempo', 'Dia do trabalho', 'Recebido em', 'Previsão')]]
+                                              'Duração (horas)', 'Tempo', 'Dia do trabalho', 'Recebido em', 'Previsão', 'Trabalho')]]
+    names, timed = {}, set()
     for row in report['rows']:
+        job = row.get('job') or row['id']
+        names.setdefault(job, f'T{len(names) + 1}')
+        first = row['status'] != 'cancelled' and row['income_category'] != 'salary' and job not in timed
+        if first:
+            timed.add(job)
         known = undated_month(row, report['filters']['basis'], row['status'] == 'received' or row['status'] == 'cancelled' and bool(row['received_on']))
         month = not row['date'] and known and month_text(known + '-01')
         entries.append([date_cell(row['date']) or month or 'Sem data', row['source'], row['service'] or UNCLASSIFIED, row['label'],
                         CATEGORY_LABELS.get(row['income_category'], ''), STATUS_LABELS.get(row['status'], row['status']), xlsx.Money(row['amount_cents']),
-                        xlsx.Hours(row['duration_minutes']) if row['duration_minutes'] else None,
-                        hours_text(row['duration_minutes']) if row['duration_minutes'] else 'Tempo não informado',
+                        xlsx.Hours(row['duration_minutes']) if first and row['duration_minutes'] else None,
+                        (hours_text(row['duration_minutes']) if row['duration_minutes'] else 'Tempo não informado') if first else '',
                         date_cell(row['work_on']), (date_cell(row['received_on']) if row['received_date_exact'] else month_text(row['received_on'])) if row['status'] == 'received' else '',
-                        date_cell(row['due_on']) if row['status'] != 'received' else ''])
+                        date_cell(row['due_on']) if row['status'] != 'received' else '', names[job]])
     return xlsx.workbook([
         ('Resumo', summary, (44, 22, 14), 0),
         ('Por cliente', [head('Cliente ou local')] + [line(item) for item in report['by_client']], widths, 1),
         ('Por serviço ou projeto', [head('Serviço ou projeto')] + [line(item) for item in report['by_service']], widths, 1),
-        ('Lançamentos', entries, (12, 30, 26, 34, 14, 12, 14, 14, 18, 14, 14, 14), 1),
+        ('Lançamentos', entries, (12, 30, 26, 34, 14, 12, 14, 14, 18, 14, 14, 14, 10), 1),
     ], title='Meus trabalhos e ganhos · ' + caption(report))
 
 
