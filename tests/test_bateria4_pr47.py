@@ -281,7 +281,7 @@ class TwoTabsTest(LineHelpers):
         asked = question(lambda: self.store.apply(card))
         self.store.apply(card, same_job=False, same_job_entry=None, same_job_token=asked['token'])
         late = self.store.apply(card, same_job=True, same_job_entry=asked['entry_id'], same_job_token=asked['token'])
-        self.assertIn('já foi respondida em outra aba ou aparelho (“é outro trabalho”), e é essa resposta que vale', late)
+        self.assertIn('já foi respondida em outra aba ou aparelho (“é outro trabalho”); vale essa resposta', late)
         self.assertIn('R$ 150,00 da Bar Hora: recebido registrado.', late)
         self.assertEqual(self.active(), [('pending', 20000), ('received', 15000)])
 
@@ -293,7 +293,7 @@ class ChatTextsTest(LineHelpers):
         self.store.apply(self.card('pending', '80'))
         self.store.apply(self.store.proposal({'kind': 'start', 'date': WORK, 'start_time': '18:00', 'workplace_id': 'rt166'}))
         reply = chat_rules.interpret('saí 23h', self.store.snapshot(WORK))['reply']
-        self.assertIn('Já existe R$ 80,00 de RT166 (R$ 80,00 a receber) para 10/12', reply)
+        self.assertIn('Já existe R$ 80,00 de RT166 (R$ 80,00 a receber) em 10/12', reply)
         self.assertIn('com “Sim”, só a diferença entra a receber', reply)
         self.assertNotIn('deixar o total a receber', reply)
 

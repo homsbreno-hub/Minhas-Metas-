@@ -69,7 +69,7 @@ def offline(text, state, photo_ids):
     low = text.lower()
     day = (datetime.now(TZ).date() - timedelta(days=1)).isoformat() if re.search(r"\bontem\b", low) else today()
     if re.search(r"\b(exemplo|simula|suponha|hipot[eé]tico)\b", low):
-        return "Podemos conversar sobre esse exemplo sem registrar uma receita. Para lançar um valor real, use Novo freelance ou envie a descrição do recebimento.", None
+        return "É um exemplo: nada foi registrado. Para lançar um valor real, use Novo freelance ou descreva o recebimento.", None
     clock = re.search(r"\b(\d{1,2})\s*[:h]\s*(\d{2})?\b", low)
     if clock and re.search(r"\b(entrei|comecei|iniciar|início)\b", low):
         # Sem o trabalho dito, nenhum local é presumido. Projeto de valor fixo não usa contador.
@@ -77,19 +77,19 @@ def offline(text, state, photo_ids):
         place = next((p for p in state.get("workplaces") or [] if (p.get("category") or "freelance") == "freelance" or p.get("mode") == "hourly"
                       if re.search(r"(?<!\w)" + re.escape(place_key(p["name"])) + r"(?!\w)", said)), None)
         if not place:
-            return "Em qual trabalho? Escreva o horário e o cliente, por exemplo “entrei 18h10 no Bar Exemplo”.", None
-        return "Confira o horário de início remunerado do turno.", {"kind": "start", "date": today(), "start_time": f"{int(clock[1]):02}:{int(clock[2] or 0):02}", "workplace_id": place["id"]}
+            return "Em qual trabalho? Por exemplo: “entrei 18h10 no Bar Exemplo”.", None
+        return "Confira o início remunerado do turno.", {"kind": "start", "date": today(), "start_time": f"{int(clock[1]):02}:{int(clock[2] or 0):02}", "workplace_id": place["id"]}
     if clock and re.search(r"\b(sa[ií]|encerrar|encerrei|fechei o turno)\b", low):
-        return "Vou encerrar o turno com as comandas registradas e deixar o total a receber. Confira a saída.", {"kind": "close", "date": today(), "end_time": f"{int(clock[1]):02}:{int(clock[2] or 0):02}"}
+        return "Encerrar o turno: o total, com as comandas, fica a receber. Confira a saída.", {"kind": "close", "date": today(), "end_time": f"{int(clock[1]):02}:{int(clock[2] or 0):02}"}
     cleaned = re.sub(r"(?i)comandas?|reais|r\$|fechadas?|[:;]", " ", text).strip()
     if cleaned and re.fullmatch(r"[\d.,\s]+", cleaned):
         if state.get("active_shift") and state["active_shift"]["workplace_id"] != "rt166":
-            return "Neste local, usamos somente o valor por hora ou por turno que você combinou, sem comissão. As comandas com 10% são exclusivas da RT166.", None
+            return "Aqui vale só o valor combinado (por hora ou por turno), sem comissão. Comandas com 10% são só da RT166.", None
         values = re.findall(r"\d+(?:[.,]\d{1,2})?", cleaned)
         if values:
             for value in values:
                 money(value)
-            return "Separei os valores das comandas fechadas. Confira antes de somar ao turno; a comissão será extraída dos totais já com serviço.", {"kind": "tickets", "amounts": values, "photo_ids": photo_ids, "ticket_refs": []}
+            return "Separei os totais das comandas fechadas. Confira antes de somar ao turno; a comissão sai dos totais com serviço.", {"kind": "tickets", "amounts": values, "photo_ids": photo_ids, "ticket_refs": []}
     sources = [("A+ Gastronomia", r"a\+|gastronomia"), ("RT166", r"\brt\b|rt166|cervejaria"), ("Felhen", r"felhen"), ("NetEasy", r"net\s*easy")]
     source = next((name for name, pattern in sources if re.search(pattern, low)), None)
     value = re.search(r"\b(?:recebi|recebido|caiu)\s+(?:r\$\s*)?(\d+(?:[.,]\d{1,2})?)", low)
@@ -99,23 +99,23 @@ def offline(text, state, photo_ids):
         cents = money(value[1])
         matches = [r for r in state["ledger"] if r["source"] == source and r["status"] in ("pending", "scheduled") and r["amount_cents"] == cents]
         if len(matches) == 1:
-            return "Encontrei esse valor na lista de pagamentos a receber. Confira para confirmar a entrada sem duplicar a receita.", {"kind": "receive", "entry_id": matches[0]["id"], "date": day}
+            return "Achei esse valor nos pagamentos a receber. Confira para registrar a entrada sem duplicar.", {"kind": "receive", "entry_id": matches[0]["id"], "date": day}
         if not matches:
-            return "Confira esse novo recebimento antes de atualizar as metas.", {"kind": "payment", "income_category":income_category({"source":source}), "source": source, "amounts": [value[1]], "date": day, "label": "Recebimento informado no chat"}
-        return "Há mais de um pagamento com esse valor. Use a lista de recebimentos para escolher o correto.", None
+            return "Confira o recebimento; as metas só mudam ao confirmar.", {"kind": "payment", "income_category":income_category({"source":source}), "source": source, "amounts": [value[1]], "date": day, "label": "Recebimento informado no chat"}
+        return "Há mais de um pagamento com esse valor. Escolha o certo na lista de recebimentos.", None
     if photo_ids:
         if state.get("active_shift") and state["active_shift"]["workplace_id"] != "rt166":
-            return "Guardei a foto. Este local usa apenas o pagamento combinado, sem comissão da RT. A leitura automática ainda não está conectada nesta prévia; registre o valor fechado do trabalho no cadastro de freelance.", None
-        return "Guardei a foto. A leitura automática ainda não está conectada nesta prévia. Digite os totais das comandas, um por linha, para eu calcular a comissão e preparar o lançamento.", None
-    return (f"Hoje temos {brl(state['received_cents'])} recebidos e {brl(state['mapped_cents'])} entre recebidos e pagamentos programados. Faltam {brl(state['gap_cents'])} nesse cenário para a meta de {brl(state['goal_cents'])}. "
-            "Nesta prévia, posso registrar mensagens como “entrei 18h10”, valores de comandas em linhas separadas ou “recebi 180 da A+”. Para agendar um novo trabalho, use Novo freelance. A conversa livre e a leitura de fotos dependem de conectar a IA."), None
+            return "Guardei a foto. Aqui vale só o pagamento combinado, sem comissão da RT. Sem leitura automática nesta prévia: registre o valor fechado no cadastro de freelance.", None
+        return "Guardei a foto. Sem leitura automática nesta prévia: digite os totais das comandas, um por linha, para eu calcular a comissão.", None
+    return (f"Recebido: {brl(state['received_cents'])}; com o programado: {brl(state['mapped_cents'])}. Faltam {brl(state['gap_cents'])} para a meta de {brl(state['goal_cents'])}. "
+            "Posso registrar “entrei 18h10”, comandas (uma por linha) ou “recebi 180 da A+”. Para agendar um trabalho, use Novo freelance."), None
 
 
 AI_FAILED_NOTE = "A IA não respondeu agora; respondi só com as regras."
-STALE_DRAFT_NOTE = "Deixei de lado o registro incompleto que estava parado há mais de 30 minutos."
+STALE_DRAFT_NOTE = "Deixei de lado o registro incompleto parado há mais de 30 minutos."
 # Reenvio da mesma mensagem enquanto ela ainda é respondida (neste ou em outro processo): resposta imediata, sem esperar.
 # Uma reserva deixada por um processo que morreu deixa de valer em domain.CHAT_RESERVATION.
-CHAT_BUSY = "Essa mensagem ainda está sendo respondida. Aguarde alguns segundos; se a resposta não aparecer, envie de novo."
+CHAT_BUSY = "Essa mensagem ainda está sendo respondida. Aguarde uns segundos; se não aparecer, envie de novo."
 
 
 class ChatAnswer(tuple):

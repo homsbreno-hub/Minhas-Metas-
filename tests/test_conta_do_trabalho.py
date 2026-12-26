@@ -344,7 +344,7 @@ class ChatReceiptWithoutDayTest(Base):
         # Decisão 8: "Sim" é recebimento parcial, igual à tela. O cartão já diz o resultado: R$ 150 recebidos, R$ 50 continuam a receber.
         yes = chat_rules.interpret('sim', state, asked['draft'])
         self.assertEqual((yes['proposal']['kind'], yes['proposal']['amounts']), ('receive', ['150.00']))
-        self.assertIn('Recebimento parcial do trabalho de 09/12 de A+ Gastronomia: R$ 150,00 recebidos, R$ 50,00 continuam a receber, ligados ao mesmo trabalho.',
+        self.assertIn('Parcial do trabalho de 09/12 (A+ Gastronomia): R$ 150,00 recebidos, R$ 50,00 continuam a receber, no mesmo trabalho.',
                       yes['reply'])
         result = self.store.apply(self.store.proposal(yes['proposal']))
         self.assertIn('R$ 50,00 continuam a receber, ligados ao mesmo trabalho', result)
@@ -590,7 +590,7 @@ class CodeReviewOfTheFinalDiffTest(Base):
         card = self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '18:00', 'payment_date': DUE})
         asked = question(lambda: self.store.apply(card))
         self.assertIn('Sim não é possível: esse lançamento já é do trabalho do turno encerrado de 10/12', asked['candidates'][0]['effect'])
-        with self.assertRaisesRegex(ValueError, 'já é do trabalho do turno encerrado de 10/12'):
+        with self.assertRaisesRegex(ValueError, 'já é do turno encerrado de 10/12'):
             self.store.apply(card, same_job=True, same_job_entry=asked['candidates'][0]['entry_id'], same_job_token=asked['token'])
         self.assertEqual(self.store.snapshot()['active_shift']['id'], second)  # nada foi gravado: o turno continua aberto
         answer(self.store, card, same_job=False)
@@ -610,7 +610,7 @@ class CodeReviewOfTheFinalDiffTest(Base):
         asked = chat_rules.interpret('recebi 150 da Bar Hora', state)
         self.assertEqual(asked['reply'], 'Esse recebimento de R$ 150,00 é do trabalho de 10/12 (R$ 120,00 a receber de Bar Hora)?')
         other = chat_rules.interpret('não', state, asked['draft'])
-        self.assertNotIn('Se este recebimento for desse trabalho', other['reply'])
+        self.assertNotIn('Se for desse trabalho', other['reply'])
         self.assertNotIn('work_date', other['proposal'])
         # "Sim" (decisão 8): dois lançamentos em aberto no dia; o cartão leva o dia, e a confirmação pergunta "É o mesmo trabalho?" com o
         # resultado do trabalho: 150 recebidos sobre os R$ 120 em aberto (vale o que entrou), nada a receber.

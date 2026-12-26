@@ -659,7 +659,7 @@ class FourthReviewTest(Base):
         self.store.apply(self.store.proposal({'kind': 'start', 'date': WORK, 'start_time': '16:00', 'workplace_id': self.hourly}))
         card = self.store.proposal({'kind': 'close', 'date': WORK, 'end_time': '18:00'})
         # Bateria 2: o lançamento do turno A é da conta dele; "Sim" no turno B é recusado sem gravar nada, e "Não" lança as horas de B.
-        with self.assertRaisesRegex(ValueError, 'já é do trabalho do turno encerrado de 10/12'):
+        with self.assertRaisesRegex(ValueError, 'já é do turno encerrado de 10/12'):
             answer(self.store, card, same_job=True)
         self.assertEqual(next(r for r in self.store.snapshot()['ledger'] if r['id'] == first['id'])['shift_id'], first['shift_id'])
         answer(self.store, card, same_job=False)
