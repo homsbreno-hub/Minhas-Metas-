@@ -217,6 +217,19 @@ class SimDetailsUndoTest(LineHelpers):
         self.assertEqual((self.row(line['id'])['service'], self.row(line['id'])['duration_minutes']), (None, None))
         self.assertEqual(self.totals(), (0, 20000))
 
+    def test_old_undo_of_the_details_is_refused_after_a_receipt(self):
+        # Achado do fuzz: Bar Hora R$ 80 a receber; 2h com "Sim" (só o tempo muda); "Recebi" nos 80; o Desfazer das 2h, agora antigo,
+        # é recusado como o de qualquer ação do trabalho, mesmo com um lançamento só.
+        self.store.apply(self.card('pending', '80', source='Bar Hora'))
+        line = self.pending()[0]
+        card = self.store.proposal({'kind': 'pending', 'source': 'Bar Hora', 'workplace_id': self.hourly, 'hours': '2', 'amounts': ['60'], 'date': DUE,
+                                    'work_date': WORK, 'label': 'Horas', 'income_category': 'freelance'})
+        answer(self.store, card, same_job=True)
+        self.receive(self.row(line['id']))
+        with self.assertRaisesRegex(ValueError, 'mudou depois desta ação'):
+            self.undo(card)
+        self.assertEqual(self.row(line['id'])['duration_minutes'], 120)
+
 
 class AreaTextsTest(LineHelpers):
     def test_fixed_client_is_paid_by_job_not_by_shift(self):

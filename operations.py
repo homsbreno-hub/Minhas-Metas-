@@ -847,7 +847,7 @@ class Operations:
         total=self.shift_summary(db,shift)['total_cents']
         return self._settle(db,shift,total,key+':s',due=due,prefer_due=due,returning=due is not None)
 
-    def _refuse_if_job_changed(self, db, event):
+    def _refuse_if_job_changed(self, db, event, strict=False):
         """O "Desfazer" de uma ação é recusado quando o trabalho dela mudou depois (outro lançamento do mesmo trabalho, uma comanda do
         turno), em qualquer tela, aparelho ou pela API, mesmo dentro dos 10 segundos: desfazer só aquela ação deixaria a conta errada."""
         key=event['request_key']
@@ -855,7 +855,8 @@ class Operations:
             shift_id=event['entity_id'];members=self._shift_members(db,shift_id)
         else:
             members=self._job_members(db,event['entity_id']);shift=self._account_of(db,[event['entity_id']]);shift_id=shift['id'] if shift else None
-        if len(members)<2 and not shift_id: return
+        # Lançamento sozinho: a revisão dele já recusa o Desfazer antigo; ``strict`` (só detalhes do #29, sem revisão) confere sempre.
+        if len(members)<2 and not shift_id and not strict: return
         start=db.execute('SELECT rowid FROM action_events WHERE id=?',(event['id'],)).fetchone()[0]
         prefixes=('balance:','partial:','ledger-agenda:','agenda-ledger:','same-job:','close:','rest:','linked:')
         own=lambda k: k==key or any(k.startswith(p+key) for p in prefixes)
@@ -1388,7 +1389,7 @@ class Operations:
         if event['entity']=='details':
             # "Sim" sem mudança de valor que gravou serviço, duração ou horas (issue #29): o Desfazer volta os detalhes de antes. Recusado
             # quando o trabalho mudou depois, como o de qualquer ação do trabalho.
-            self._refuse_if_job_changed(db,{'request_key':event['request_key'],'entity':'ledger','entity_id':event['entity_id'],'id':event['id']})
+            self._refuse_if_job_changed(db,{'request_key':event['request_key'],'entity':'ledger','entity_id':event['entity_id'],'id':event['id']},strict=True)
             earnings.forget_details(db,event['request_key'])
             db.execute('DELETE FROM meta WHERE key=?',('hours_measure:'+event['request_key'],))
             db.execute('UPDATE action_events SET undone=1 WHERE id=?',(event['id'],))
@@ -1427,7 +1428,7 @@ class Operations:
             elif json.loads(event['after_json']).get('_same_job') and (db.execute('SELECT 1 FROM meta WHERE key=?',('hours_measure:'+event['request_key'],)).fetchone()
                                                                        or db.execute('SELECT 1 FROM entry_details WHERE request_key=?',(event['request_key'],)).fetchone()):
                 # Só serviço, duração ou horas gravados no lançamento escolhido (issue #29): a mesma regra do Desfazer antigo.
-                self._refuse_if_job_changed(db,{'request_key':event['request_key'],'entity':'ledger','entity_id':json.loads(event['after_json'])['entry_id'],'id':event['id']})
+                self._refuse_if_job_changed(db,{'request_key':event['request_key'],'entity':'ledger','entity_id':json.loads(event['after_json'])['entry_id'],'id':event['id']},strict=True)
             after=json.loads(event['after_json'])
             linked=db.execute('SELECT * FROM action_events WHERE request_key=?',('agenda-ledger:'+event['request_key'],)).fetchone()
             if linked:
