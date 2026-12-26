@@ -400,14 +400,22 @@ class Operations:
         open_rows=sorted((r for r in active if r['status'] in ('pending','scheduled') and r['id']!=mark['root']),key=lambda r:(r['created_at'],order[r['id']]))
         current=sum(r['amount_cents'] for r in open_rows)
         fixed=sum(r['amount_cents'] for r in active)-current
-        change=max(0,self._hours_target(db,family,mark)-fixed)-current
-        if not change: return ''
+        target=self._hours_target(db,family,mark)
+        change=max(0,target-fixed)-current
+        root=next(r for r in rows if r['id']==mark['root'])
+        # O que já está fixo passa da conta (como no turno, _settle): a base a receber baixa também, nunca a recebida.
+        excess=max(0,fixed-target) if root['status'] in ('pending','scheduled') else 0
+        if not change and not excess: return ''
         steps=iter(range(1,1000));k=lambda:f'balance:{key}:h{next(steps)}'
+        before=sum(r['amount_cents'] for r in active if r['status'] in ('pending','scheduled'))
+        if excess:
+            cut=min(excess,root['amount_cents']);raw=db.execute('SELECT * FROM ledger WHERE id=?',(root['id'],)).fetchone()
+            if cut<root['amount_cents']: self._ledger_change(db,raw,{'amount_cents':root['amount_cents']-cut},k())
+            else: self._ledger_change(db,raw,{'status':'cancelled'},k())
         if change>0 and open_rows:
             last=open_rows[-1]
             self._ledger_change(db,db.execute('SELECT * FROM ledger WHERE id=?',(last['id'],)).fetchone(),{'amount_cents':last['amount_cents']+change},k())
         elif change>0:
-            root=next(r for r in rows if r['id']==mark['root'])
             work=root.get('_work_on') or (root.get('created_at') or '')[:10]
             made=self._create_rest(db,root,change,k(),f"Diferença das horas de {work[8:10]}/{work[5:7]}")
             db.execute('INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)',('hours_diff:'+made,'1'))
@@ -419,7 +427,7 @@ class Operations:
                 if item['amount_cents']>left: self._ledger_change(db,raw,{'amount_cents':item['amount_cents']-left},k());left=0
                 else: self._ledger_change(db,raw,{'status':'cancelled'},k());left-=item['amount_cents']
         from domain import brl
-        total=current+change;sign=('+' if change>0 else '−')+brl(abs(change))
+        total=before+change-excess;moved=total-before;sign=('+' if moved>=0 else '−')+brl(abs(moved))
         rest=f"o a receber deste trabalho passa a {brl(total)}" if total else "não fica nada a receber deste trabalho"
         return f" A conta do trabalho foi refeita pelas horas registradas: {rest} ({sign})."
 
@@ -938,20 +946,23 @@ class Operations:
             shift_id=event['entity_id'];members=self._shift_members(db,shift_id)
         else:
             members=self._job_members(db,event['entity_id']);shift=self._account_of(db,[event['entity_id']]);shift_id=shift['id'] if shift else None
-        # Lançamento sozinho: a revisão dele já recusa o Desfazer antigo; ``strict`` (só detalhes do #29, sem revisão) confere sempre.
-        if len(members)<2 and not shift_id and not strict: return
         start=db.execute('SELECT rowid FROM action_events WHERE id=?',(event['id'],)).fetchone()[0]
         prefixes=('balance:','partial:','ledger-agenda:','agenda-ledger:','same-job:','close:','rest:','linked:')
         own=lambda k: k==key or any(k.startswith(p+key) for p in prefixes)
-        ids=list(members)
-        later=db.execute("SELECT request_key FROM action_events WHERE rowid>? AND undone=0 AND ((entity='ledger' AND entity_id IN (%s)) OR (entity='account' AND entity_id=?))"
-                         %','.join('?'*len(ids)),(start,*ids,shift_id)).fetchall()
-        # Horas registradas com "Sim" depois desta ação, sem lançamento novo (issue #29, decisão 13: elas definem o valor do trabalho).
+        # Horas registradas com "Sim" depois desta ação, sem lançamento novo (issue #29, decisão 13: elas definem o valor do trabalho):
+        # também num lançamento sozinho, cuja revisão não muda com elas.
+        later=[]
         for mark in db.execute("SELECT key,value FROM meta WHERE key LIKE 'hours_measure:%'").fetchall():
             try: info=json.loads(mark['value'])
             except (TypeError,ValueError): continue
-            if isinstance(info,dict) and info.get('entry') in members and (info.get('seq') or 0)>=start and not own(mark['key'][len('hours_measure:'):]):
-                later=list(later)+[{'request_key':mark['key']}]
+            if isinstance(info,dict) and isinstance(info.get('worth'),int) and info.get('entry') in members and (info.get('seq') or 0)>=start \
+                    and not own(mark['key'][len('hours_measure:'):]):
+                later.append({'request_key':mark['key']})
+        # Lançamento sozinho: a revisão dele já recusa o Desfazer antigo; ``strict`` (só detalhes do #29, sem revisão) confere sempre.
+        if len(members)<2 and not shift_id and not strict and not later: return
+        ids=list(members)
+        later+=db.execute("SELECT request_key FROM action_events WHERE rowid>? AND undone=0 AND ((entity='ledger' AND entity_id IN (%s)) OR (entity='account' AND entity_id=?))"
+                          %','.join('?'*len(ids)),(start,*ids,shift_id)).fetchall()
         if any(not own(r['request_key']) for r in later):
             raise ActionValidationError('Este trabalho mudou depois desta ação (em outra tela, outro aparelho ou por outra ação). Nada foi desfeito: '
                                         'desfazer só esta ação deixaria a conta do trabalho errada. Confira os registros e corrija pela ação certa.')

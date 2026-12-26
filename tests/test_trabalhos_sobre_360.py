@@ -352,6 +352,25 @@ class HoursValueTest(LineHelpers):
         self.edit(diff, '50')
         self.assertEqual(self.totals(), (0, 13000))
 
+    def test_base_raised_after_a_discount_follows_the_shift_rule(self):
+        # Como no turno (_settle): 80 + 70 (5h); o dono cancela a diferença (−70): 80. Base corrigida para 107: max(150, 107) − 70 = 80,
+        # e a base a receber baixa para 80 (o que já está fixo passa da conta).
+        base = self.job('80')
+        self.hours('5', '150')
+        self.cancel(next(r for r in self.pending() if r['amount_cents'] == 7000))
+        self.edit(self.row(base['id']), '107')
+        self.assertEqual(self.totals(), (0, 8000))
+
+    def test_old_undo_is_refused_after_the_hours(self):
+        # Achado do fuzz: um lançamento só, "Outro valor" maior (103,33) e depois 2h "Sim" (sem diferença, mas as horas entram na conta):
+        # o Desfazer do recebimento, agora antigo, é recusado.
+        base = self.job('80')
+        key = self.key('maior')
+        self.receive(base, '103.33', key=key)
+        self.hours('2', '60')
+        with self.assertRaisesRegex(ValueError, 'mudou depois desta ação'):
+            self.undo(key)
+
     def test_with_a_shift_the_hours_also_count(self):
         # 200 + 5h "Sim" (150); turno 10h–13h (90), "Sim": max(90, 150, 200) = 200. Base corrigida para 100: max(90, 150, 100) = 150.
         base = self.job()
