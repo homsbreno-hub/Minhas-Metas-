@@ -1,0 +1,2768 @@
+"""Homologação antes do deploy: a versão candidata contra a versão publicada, sobre a MESMA cópia do banco. Só biblioteca padrão.
+
+Uso (no console da hospedagem, antes do instalador, com o mesmo Python da aplicação web):
+    python3.13 scripts/homologar.py --dados /home/Behoms/metas/data --publicada /home/Behoms/metas --candidata ~/deploy-3.6.0
+
+No CI, sobre a base fictícia (tests/homologacao/base_dono.py):
+    python3 scripts/homologar.py --dados <pasta> --publicada <código da publicada> --candidata . --dia 2026-12-24
+
+``--candidata`` aceita a pasta do pacote extraído (com ``payload/`` e ``manifest.json``) ou uma pasta de código (com ``--versao``). ``--dados`` é a pasta de dados
+(com ``metas.sqlite3`` e ``config.json``) ou o próprio arquivo ``.sqlite3``. O banco de origem só é lido (modo somente
+leitura, pela API de backup do SQLite): tudo acontece numa cópia própria, numa pasta temporária (0700) que é apagada no
+fim, inclusive em erro, Ctrl+C ou console fechado (os sinais ficam suspensos enquanto ela é apagada, e a saída só diz
+"apagada" quando a pasta sumiu). Senha, chave da IA e fotos não são copiadas: a cópia usa um acesso fictício e a aplicação
+sobe sem IA e sem rede (a chamada é feita direto ao WSGI, sem servidor). Os processos filhos recebem os dados por um arquivo
+0600 (nada na linha de comando) e morrem junto com o verificador. Cópias deixadas por uma execução morta são apagadas na
+execução seguinte, que avisa.
+
+Ordem:
+ 1. espaço livre conferido; cópia do banco; leitura dos fatos (lançamentos, agenda, turnos abertos, metas, notas,
+    mensagens, propostas, esquema, integridade);
+ 2. a versão publicada sobe pela ``wsgi.py`` dela sobre a cópia (como no Reload): /health, acesso sem sessão e /api/state;
+ 3. a candidata sobe sobre a MESMA cópia (como depois da troca dos arquivos): o mesmo;
+ 4. sondas, cada uma numa cópia descartável: turno pela agenda de cada trabalho, no dia dele (regra da #45); encerramento de
+    cada turno aberto, sem data de pagamento, com o lançamento que a tela reaproveita e a resposta que ela daria a "É o mesmo
+    trabalho?"; as gravações mais comuns (lançar, lançar e desfazer, receber inteiro e em parte, exportar); a meta mensal pela
+    tela, com e sem escrita na pasta de backups; o formulário e o cartão do chat sobre um lançamento do mesmo cliente e dia
+    (mesmo valor, menor, maior, trabalho feito sobre o programado); e cenários do trabalho ligado ao turno (encerrar, receber
+    parte, comanda depois do encerramento, cancelar a comanda), com o Desfazer e o refazer de cada passo. As gravações
+    rodam pela candidata, pela publicada numa cópia de ANTES da candidata (a referência) e pela publicada no banco depois da
+    candidata (a reversão precisa continuar gravando igual);
+ 5. a publicada sobe de novo sobre a cópia (reversão): /api/state.
+Relógio: as versões veem o mesmo instante (``--dia`` e ``--hora``; padrão: agora, em São Paulo).
+
+Regras (cada uma aprovada ou reprovada):
+ - abertura: integridade, chaves estrangeiras, /health, tempo de abertura (a candidata não pode ser muito mais lenta);
+ - acesso: o dono entra pelo login com a senha (fictícia, gerada para a cópia) e a senha errada não entra; sem sessão,
+   /api/state responde 401 sem dados, um envio responde 401 e os arquivos do painel não saem; o banco de acesso não perde
+   tabela, coluna nem índice;
+ - totais: recebido, programado, a receber, quanto falta, metas do mês e gerais (valores, situação, encerramento, início e
+   prazo), "Esperando você" e o relatório do período (mês a mês e inteiro), iguais na publicada, na candidata e na reversão;
+ - lancamentos: nenhum lançamento muda de valor, data prevista, forma, tipo, situação, recebimento, dia do trabalho ou
+   detalhe do turno (horas, comissão, total), nem aparece ou some, em nenhuma abertura; nas tabelas financeiras, nenhum dado
+   que existia muda (uma migração pode acrescentar colunas com valor padrão e tabelas que nascem vazias);
+ - outros_dados: notas, mensagens, propostas, metas gravadas, vínculo turno-agenda, fotos e histórico como estavam (em meta,
+   só as marcas de migração ``schema_*`` e ``auto_backup:*`` podem aparecer); nenhuma tabela, coluna, índice (com UNIQUE,
+   também os automáticos), chave estrangeira, gatilho ou visão removido ou alterado; gatilho, visão ou índice numa tabela
+   financeira novos só declarados;
+ - agenda: cada trabalho com a mesma situação e o mesmo vínculo nas duas versões;
+ - regra_45: trabalho de valor fixo não tem turno (o servidor recusa o turno pela agenda, mesmo com valor informado) e a
+   tela recebe a forma de cada trabalho (``pay_mode``); trabalho por hora tem turno no dia dele (o servidor aceita). A forma
+   esperada é decidida aqui, pelos dados: as condições gravadas do lançamento (``entry_terms``) ou, sem elas, a forma do
+   cliente quando o lançamento nasceu;
+ - turnos_abertos: cada turno aberto continua igual (com vínculo e comandas). A candidata o encerra: com lançamento a
+   reaproveitar, nenhum lançamento novo, o reaproveitado vira "a receber" (ou continua recebido) sem mudar valor (no fixo),
+   data prevista, forma ou tipo; sem lançamento, exatamente um novo; nenhum outro lançamento muda; o trabalho da agenda
+   vira concluído com esse lançamento; valor, horas, comissão, fim do turno e dia do trabalho batem com o calculado da base; e
+   o resultado é o mesmo da publicada;
+ - gravacao: as gravações da candidata dão o esperado e o mesmo da publicada, e a publicada depois da candidata grava igual
+   ao que gravava antes dela. Meta mensal: backup novo e íntegro antes; sem escrita nos backups, recusada e sem mudar.
+   Formulário e cartão do chat (#58, declarado): pergunta "É o mesmo trabalho?" e cada valor conferido contra o esperado.
+   Trabalho ligado ao turno (#58, declarado): a soma do trabalho é o total do turno calculado aqui; Desfazer volta ao de antes.
+
+Mudanças aprovadas: uma diferença de propósito só passa declarada em ``deploy/versao-x/mudancas_aprovadas.json``
+(``--mudancas-aprovadas``), com o tipo que o verificador sabe conferir, a regra, a decisão do dono (issue) e o que muda. Cada
+uma aparece na saída, com quantas vezes ocorreu. Ver docs/homologacao.md.
+
+A saída mostra só regras e contagens: nunca valores, nomes de clientes, textos de lançamentos ou mensagens de erro da
+aplicação. Saída 0 = aprovado; 1 = reprovado (inclusive quando uma versão não sobe).
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import unicodedata
+from contextlib import closing
+from decimal import ROUND_HALF_UP, Decimal
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+try:
+    from zoneinfo import ZoneInfo
+    TZ = ZoneInfo('America/Sao_Paulo')
+except Exception:  # pragma: no cover - Python sem base de fusos: o padrão do --dia fica no horário local
+    TZ = None
+
+ORIGIN = 'https://homologacao.invalid'
+SESSION_COOKIE = '__Host-metas-session'
+FINANCIAL_TABLES = ('ledger', 'entry_versions', 'job_dates', 'payment_checks', 'shifts', 'tickets', 'shift_settlements',
+                    'ticket_cancellations', 'workplaces', 'entry_terms')
+# Dados fora das tabelas financeiras que uma abertura não pode mudar. A primeira abertura pela publicada pode reconciliar a
+# agenda (e registrar isso no histórico), como acontece no ar; as outras não mudam nada.
+OTHER_TABLES = ('meta', 'entry_notes', 'messages', 'proposals', 'proposal_versions', 'shift_agenda', 'photos', 'action_events')
+LEDGER_FIELDS = ('valor', 'prevista', 'forma', 'tipo', 'situacao', 'recebido_em', 'trabalho')
+FIELD_NAMES = {'valor': 'valor', 'prevista': 'data prevista', 'forma': 'forma', 'tipo': 'tipo', 'situacao': 'situação',
+               'recebido_em': 'data de recebimento', 'trabalho': 'dia do trabalho', 'turno': 'turno'}
+TIME_LIMIT = 300            # segundos para uma versão subir e responder; travada, reprova
+PROBE_TIME = 20             # segundos a mais por sonda
+SLOW_FACTOR, SLOW_MARGIN = 3, 5.0   # candidata reprovada quando leva mais que 3x a publicada + 5 s para abrir
+FICTITIOUS_AGREED = '150.00'        # valor fictício para a sonda do trabalho fixo sem valor: a recusa tem de ser pela forma
+PREFIX = 'homologar-'
+# Arquivos do painel: um visitante sem sessão não pode recebê-los.
+PANEL_FILES = ['/app.js', '/tokens.css', '/style.css', '/presentation.js', '/central.js', '/work.js', '/monthly.js', '/general.js',
+               '/cloud.js', '/cloud.css', '/experience.js', '/assistant.js', '/display-mode.js']
+# Chaves novas que uma migração pode gravar em meta: a marca do esquema e o registro do backup automático feito antes dela.
+NEW_META_ALLOWED = ('schema_', 'auto_backup:')
+_last = {'pasta': None, 'apagada': None}
+# Mudanças de propósito que o verificador sabe conferir, cada uma presa a uma regra. Só passam declaradas, uma a uma, num
+# deploy/versao-x/mudancas_aprovadas.json com a decisão do dono (issue). Ver docs/homologacao.md.
+CHANGE_KINDS = {
+    'relatorio.trabalho_valores_sem_dia': ('totais', 'no relatório por dia do trabalho, onde entram os valores sem dia exato'),
+    'relatorio.valores_sem_dia_pelo_mes': ('totais', 'relatório: valor sem dia exato entra pelo mês dele (conferido contra a conta feita à mão, chave a chave)'),
+    'encerramento.pergunta_mesmo_trabalho': ('turnos_abertos', 'ao encerrar o turno, a pergunta "É o mesmo trabalho?" (com prova e candidatos)'),
+    'encerramento.programado_vira_a_receber': ('turnos_abertos', 'o programado reaproveitado no encerramento passa a "a receber"'),
+    'encerramento.diferenca_a_receber': ('turnos_abertos', 'pago durante o turno por hora e menor que ele: a diferença entra a receber'),
+    'encerramento.publicada_sem_referencia': ('turnos_abertos', 'a publicada encerra este caso errado (recusa ou conta duas vezes): sem comparação com ela'),
+    'turno.conta_unica': ('gravacao', 'trabalho ligado ao turno (base, restante, diferença e comandas): conferido pela conta da base, sem a publicada'),
+    'formulario.pergunta_mesmo_trabalho': ('gravacao', 'no formulário, depois do turno: a pergunta "É o mesmo trabalho?" passa a ser EXIGIDA'),
+    'esquema.gatilho': ('outros_dados', 'gatilho novo no banco (nome em "objeto")'),
+    'esquema.visao': ('outros_dados', 'visão nova no banco (nome em "objeto")'),
+    'esquema.indice_financeiro': ('outros_dados', 'índice novo numa tabela financeira (nome em "objeto")'),
+}
+CHANGE_FIELDS = ('id', 'tipo', 'regra', 'decisao', 'o_que_muda')
+
+
+class Approved:
+    """Mudanças aprovadas declaradas para esta candidata. Só uma diferença que bate com uma entrada passa; cada entrada aparece
+    na saída, com quantas vezes ocorreu nesta base."""
+
+    def __init__(self, entries=()):
+        self.entries, self.count = list(entries), {}
+
+    def allows(self, kind, obj=None):
+        for entry in self.entries:
+            if entry['tipo'] == kind and (obj is None or entry.get('objeto') == obj):
+                self.count[entry['id']] = self.count.get(entry['id'], 0) + 1
+                return True
+        return False
+
+    def has(self, kind):
+        return any(entry['tipo'] == kind for entry in self.entries)
+
+    def lines(self):
+        return [f'[MUDANÇA APROVADA {entry["decisao"]}] {entry["id"]} ({entry["regra"]}): {entry["o_que_muda"]} '
+                f'Ocorreu {self.count.get(entry["id"], 0)} vez(es) nesta base.' for entry in self.entries]
+
+
+def _no_repeated_keys(pairs):
+    keys = [key for key, _ in pairs]
+    repeated = sorted({key for key in keys if keys.count(key) > 1})
+    if repeated:
+        raise ValueError('chave repetida: ' + ', '.join(repeated))
+    return dict(pairs)
+
+
+def candidate_version(candidate, versao=None):
+    """Versão da candidata: a do manifest.json do pacote extraído ou, para uma pasta de código, a informada (--versao)."""
+    manifest = Path(candidate).expanduser().resolve() / 'manifest.json'
+    if manifest.is_file():
+        try:
+            found = json.loads(manifest.read_text()).get('versao')
+        except (OSError, ValueError, AttributeError):
+            raise HomologacaoError('--candidata: o manifest.json do pacote não pôde ser lido.') from None
+        if not isinstance(found, str) or not found:
+            raise HomologacaoError('--candidata: o manifest.json do pacote não tem a versão.')
+        if versao and versao != found:
+            raise HomologacaoError(f'--versao {versao} diferente da versão do pacote ({found}).')
+        return found
+    return versao
+
+
+def load_changes(paths, versao=None):
+    """Lê e confere os arquivos de mudanças aprovadas. Arquivo malformado, de outra versão, entrada incompleta, de tipo
+    desconhecido, com a regra errada para o tipo, sem a issue da decisão ou repetida interrompe a homologação (nada é aceito por
+    engano). ``versao``: a da candidata; com arquivos e sem versão conhecida, também interrompe."""
+    entries, versions = [], set()
+    for path in paths or ():
+        path = Path(path).expanduser().resolve()
+        try:
+            data = json.loads(path.read_text(), object_pairs_hook=_no_repeated_keys)
+        except OSError:
+            raise HomologacaoError(f'--mudancas-aprovadas: não consegui ler {path}.') from None
+        except ValueError as error:
+            raise HomologacaoError(f'{path.name}: não é um JSON válido ({str(error)[:80]}).') from None
+        if not isinstance(data, dict) or not isinstance(data.get('mudancas'), list):
+            raise HomologacaoError(f'{path.name}: esperado um objeto com a lista "mudancas".')
+        if not isinstance(data.get('versao'), str) or not re.fullmatch(r'\d+\.\d+\.\d+', data['versao']):
+            raise HomologacaoError(f'{path.name}: sem a versão ("versao": "x.y.z") a que as mudanças se aplicam.')
+        versions.add(data['versao'])
+        for entry in data['mudancas']:
+            if not isinstance(entry, dict) or any(not isinstance(entry.get(f), str) or not entry.get(f).strip() for f in CHANGE_FIELDS):
+                raise HomologacaoError(f'{path.name}: cada mudança precisa de {", ".join(CHANGE_FIELDS)}.')
+            if entry['tipo'] not in CHANGE_KINDS or CHANGE_KINDS[entry['tipo']][0] != entry['regra']:
+                raise HomologacaoError(f'{path.name}: mudança {entry["id"]} com tipo desconhecido ou regra errada para o tipo.')
+            if entry['tipo'].startswith('esquema.') and not entry.get('objeto'):
+                raise HomologacaoError(f'{path.name}: mudança {entry["id"]} de esquema precisa do nome do objeto.')
+            if not re.search(r'(?<![\w#])#[1-9]\d*\b', entry['decisao']):
+                raise HomologacaoError(f'{path.name}: mudança {entry["id"]} sem a issue da decisão do dono (#número).')
+            if any(e['id'] == entry['id'] for e in entries):
+                raise HomologacaoError(f'{path.name}: mudança {entry["id"]} repetida.')
+            if any(e['tipo'] == entry['tipo'] and e.get('objeto') == entry.get('objeto') for e in entries):
+                raise HomologacaoError(f'{path.name}: mudança {entry["id"]} repete o tipo (e o objeto) de outra entrada.')
+            entries.append(dict(entry, versao=data['versao']))
+    if len(versions) > 1:
+        raise HomologacaoError('--mudancas-aprovadas: arquivos de versões diferentes (' + ', '.join(sorted(versions)) + ').')
+    if versions:
+        if not versao:
+            raise HomologacaoError('Informe a versão da candidata (--versao), ou use o pacote extraído, para conferir o arquivo de mudanças.')
+        if versions != {versao}:
+            raise HomologacaoError(f'--mudancas-aprovadas: o arquivo é da versão {next(iter(versions))}, e a candidata é a {versao}.')
+    return Approved(entries)
+
+
+# Pela linha de comando, depois de apagar a cópia os sinais continuam ignorados até o fim (só falta a última linha da saída).
+_IGNORE_AFTER_CLEANUP = False
+
+
+class HomologacaoError(RuntimeError):
+    """Parada antes da comparação (pasta errada, espaço em disco). A mensagem não traz dados do banco."""
+
+
+class Interrompida(BaseException):
+    """Sinal recebido (Ctrl+C, console fechado, SIGTERM)."""
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Processo filho: sobe uma versão sobre a cópia, sempre isolado (módulos de mesmo nome nas duas versões).
+# Lê os argumentos de um arquivo 0600 e grava o resultado em outro; nada vai para o console nem para a linha de comando.
+# --------------------------------------------------------------------------------------------------------------------
+CHILD = r'''
+import datetime as _dt, errno, hashlib, io, json, os, secrets, shutil, sqlite3, sys, threading, time
+from pathlib import Path
+from zoneinfo import ZoneInfo
+args = json.loads(Path(sys.argv[1]).read_text())
+tree = Path(args["arvore"]).resolve()
+result = {"ok": False}
+TZ = ZoneInfo("America/Sao_Paulo")
+PAI = int(args["pai"])  # o pid do verificador vem no arquivo de argumentos: lido aqui, o pai já podia ter morrido
+
+
+def vivo(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def vigia():
+    """Morre junto com o verificador: sem ele, ninguém apagaria a cópia."""
+    while True:
+        if os.getppid() != PAI or not vivo(PAI):
+            os._exit(3)
+        time.sleep(0.2)
+
+
+threading.Thread(target=vigia, daemon=True).start()
+
+
+class Relogio(_dt.datetime):
+    """Relógio da aplicação nesta homologação: o mesmo instante para as duas versões."""
+    agora = None
+
+    @classmethod
+    def now(cls, tz=None):
+        moment = cls.agora
+        return moment.astimezone(tz) if tz is not None else moment.replace(tzinfo=None)
+
+    @classmethod
+    def today(cls):
+        return cls.now()
+
+    @classmethod
+    def utcnow(cls):
+        return cls.agora.astimezone(_dt.timezone.utc).replace(tzinfo=None)
+
+
+def fixar(texto):
+    Relogio.agora = _dt.datetime.fromisoformat(texto).replace(tzinfo=TZ)
+
+
+def proprio(modulo):
+    arquivo = getattr(modulo, "__file__", None)
+    try:
+        return bool(arquivo) and Path(arquivo).resolve().parent == tree
+    except Exception:
+        return False
+
+
+def relogio_nos_modulos():
+    for modulo in list(sys.modules.values()):
+        if proprio(modulo) and getattr(modulo, "datetime", None) is _dt.datetime:
+            modulo.datetime = Relogio
+
+
+def carregar(*nomes):
+    import importlib
+    for nome in nomes:
+        importlib.import_module(nome)
+        relogio_nos_modulos()
+
+
+def pedir(app, metodo, caminho, corpo=None, token=None):
+    dados = json.dumps(corpo).encode() if corpo is not None else b""
+    environ = {"REQUEST_METHOD": metodo, "PATH_INFO": caminho, "QUERY_STRING": "", "HTTP_HOST": app.host,
+               "wsgi.url_scheme": "https", "wsgi.input": io.BytesIO(dados), "REMOTE_ADDR": "127.0.0.1"}
+    if corpo is not None:
+        environ.update(CONTENT_TYPE="application/json", CONTENT_LENGTH=str(len(dados)), HTTP_ORIGIN=app.origin, HTTP_X_META_REQUEST="1")
+    if token:
+        environ["HTTP_COOKIE"] = args["cookie"] + "=" + token
+    resposta = {}
+    corpo_resposta = b"".join(app(environ, lambda status, headers: resposta.update(status=status, headers=headers)))
+    pedir.cabecalhos = resposta.get("headers") or []
+    return int(resposta.get("status", "0").split()[0]), corpo_resposta
+
+
+def entrar(app, senha):
+    """Login do dono como a tela faz, com a senha fictícia desta cópia (gerada na hora; a senha real não é usada nem copiada).
+    Devolve (status, token ou None)."""
+    try:
+        status, _ = pedir(app, "POST", "/entrar", {"password": senha})
+    except Exception:
+        return 500, None
+    for nome, valor in pedir.cabecalhos:
+        if nome.lower() == "set-cookie" and valor.startswith(args["cookie"] + "="):
+            token = valor.split(";", 1)[0].split("=", 1)[1]
+            return status, token or None
+    return status, None
+
+
+def sessao(app):
+    """Sessão do dono pelo login com a senha fictícia da cópia."""
+    status, token = entrar(app, args["senha"])
+    if status != 200 or not token:
+        raise SystemExit("o login do dono falhou: " + str(status))
+    return token
+
+
+def relatorio_esperado(state, de, ate, base, sem_dia):
+    """O relatório pela regra do dono (#59, decidida para a 3.6.0), contado aqui, lançamento a lançamento, do mesmo estado que a
+    tela mostra: um valor sem a data do critério entra no período pelo mês dele (pela data do trabalho, o do recebimento ou, se
+    ainda não entrou, o da previsão; pela data de recebimento, o do recebimento); com a opção desmarcada, fica fora; sem mês
+    nenhum, fica fora de todo período e é avisado à parte (no_month). Os totais, a lista dos sem dia, a dos sem mês e a lista
+    por cliente (também pelo recebimento) saem com os mesmos campos da tela, inclusive active_count."""
+    def mes(texto):
+        texto = str(texto or "")[:7]
+        return texto if len(texto) == 7 and texto[4] == "-" and texto[:4].isdigit() and "01" <= texto[5:] <= "12" else None
+
+    def cobre(m, inicio, fim):
+        ano, numero = int(m[:4]), int(m[5:])
+        ultimo = (_dt.date(ano + (numero == 12), numero % 12 + 1, 1) - _dt.timedelta(days=1)).isoformat()
+        return not (fim < m + "-01" or inicio > ultimo)
+
+    escolhidos, sem_data, sem_mes = [], [], []
+    for linha in state.get("ledger", []):
+        recebido = linha["status"] == "received" or (linha["status"] == "cancelled" and bool(linha.get("received_on")))
+        if base == "work":
+            quando = linha.get("work_on")
+        else:
+            quando = linha.get("received_on") if recebido and linha.get("received_date_exact") else (linha.get("due_on") if not recebido else None)
+        item = dict(linha, _quando=quando)
+        if quando is None:
+            conhecido = mes(linha.get("received_on") if recebido else (linha.get("due_on") if base == "work" else None))
+            if not conhecido:
+                sem_mes.append(item)
+                continue
+            if not cobre(conhecido, de, ate):
+                continue
+            sem_data.append(item)
+            if sem_dia:
+                escolhidos.append(item)
+        elif de <= quando <= ate:
+            escolhidos.append(item)
+
+    def totais(linhas):
+        saida = {s + "_cents": sum(l["amount_cents"] for l in linhas if l["status"] == s) for s in ("received", "pending", "scheduled")}
+        saida.update(mapped_cents=sum(l["amount_cents"] for l in linhas if l["status"] != "cancelled"), count=len(linhas),
+                     active_count=sum(1 for l in linhas if l["status"] != "cancelled"),
+                     undated_cents=sum(l["amount_cents"] for l in linhas if l["_quando"] is None and l["status"] != "cancelled"))
+        return saida
+
+    nome = "relatorio[" + de + ".." + ate + "|" + base + "|" + ("com" if sem_dia else "sem") + " sem dia]"
+    saida = {}
+    for grupo, linhas in (("totals", escolhidos), ("undated", sem_data), ("no_month", sem_mes)):
+        for chave, valor in totais(linhas).items():
+            saida[nome + "." + grupo + "." + chave] = valor
+    fontes = sorted({l["source"] for l in escolhidos})
+    saida[nome + ".clientes"] = json.dumps([totais([l for l in escolhidos if l["source"] == f]) for f in fontes], sort_keys=True)
+    return saida
+
+
+def relatorios(app, token, state):
+    """Relatório do período (Meus trabalhos e ganhos), mês a mês e no período inteiro, por recebimento e por trabalho, com e
+    sem os valores sem dia exato. Só totais; a lista por cliente vai na ordem dos nomes, sem os nomes."""
+    inicio, fim = state.get("goal_start"), state.get("deadline")
+    if not inicio or not fim:
+        return {}
+    periodos = [(inicio, fim)]
+    mes = _dt.date.fromisoformat(inicio).replace(day=1)
+    while mes.isoformat() <= fim:
+        proximo = (mes + _dt.timedelta(days=32)).replace(day=1)
+        periodos.append((mes.isoformat(), (proximo - _dt.timedelta(days=1)).isoformat()))
+        mes = proximo
+    saida, esperado = {}, {}
+    # Por recebimento e por dia do trabalho, com e sem os valores sem dia exato. Uma mudança de propósito numa dessas visões
+    # (por exemplo, a da #29 na visão por dia do trabalho) só passa declarada em mudancas_aprovadas.json.
+    for de, ate in periodos:
+        for base, sem_dia, grupos in (("payment", True, ("totals", "undated", "no_month")), ("payment", False, ("totals", "undated", "no_month")),
+                                      ("work", True, ("totals", "undated", "no_month")), ("work", False, ("totals", "undated", "no_month"))):
+            nome = "relatorio[" + de + ".." + ate + "|" + base + "|" + ("com" if sem_dia else "sem") + " sem dia]"
+            status, corpo = pedir(app, "POST", "/api/report", {"from": de, "to": ate, "basis": base, "include_undated": sem_dia}, token)
+            if status != 200:
+                saida[nome] = "status " + str(status)
+                continue
+            dados = json.loads(corpo)
+            for grupo in grupos:
+                for chave, valor in (dados.get(grupo) or {}).items():
+                    saida[nome + "." + grupo + "." + chave] = valor
+            empresas = sorted(dados.get("companies") or [], key=lambda c: str(c.get("source")))
+            saida[nome + ".clientes"] = json.dumps([{k: v for k, v in c.items() if k != "source"} for c in empresas], sort_keys=True)
+            esperado.update(relatorio_esperado(state, de, ate, base, sem_dia))
+    relatorios.esperado = esperado
+    return saida
+
+
+def escalar(valor):
+    return valor if valor is None or isinstance(valor, (int, float, str, bool)) else json.dumps(valor, sort_keys=True, default=str)
+
+
+def resumo(state):
+    """Só o que as regras comparam. Fica entre os processos da homologação; nunca vai para o console."""
+    totais = {}
+    for chave, valor in state.items():
+        if chave.endswith("_cents") and (valor is None or isinstance(valor, int)):
+            totais[chave] = valor
+    for chave in ("goal_start", "deadline", "goal_id", "month", "goal_start_estimated", "general_can_create", "general_next_start"):
+        if chave in state:
+            totais[chave] = escalar(state[chave])
+    for mes, valor in (state.get("monthly_goals") or {}).items():
+        totais["monthly_goals." + str(mes)] = valor
+    # Metas do mês e gerais: valores, situação, encerramento, início e prazo de cada uma.
+    for nome in ("monthly_cycles", "general_goals", "general_cycles", "monthly_available_months"):
+        lista = state.get(nome)
+        if isinstance(lista, list):
+            totais[nome + ".quantidade"] = len(lista)
+            for i, item in enumerate(lista):
+                if isinstance(item, dict):
+                    for chave, valor in item.items():
+                        totais[nome + "[" + str(i) + "]." + chave] = escalar(valor)
+                else:
+                    totais[nome + "[" + str(i) + "]"] = escalar(item)
+    lancamentos = {}
+    for row in state.get("ledger", []):
+        lancamentos[row["id"]] = {"valor": row.get("amount_cents"), "prevista": row.get("due_on"), "situacao": row.get("status"),
+                                  "tipo": row.get("income_category"), "recebido_em": row.get("received_on"),
+                                  "trabalho": row.get("work_on"), "exata": row.get("received_date_exact"),
+                                  "detalhe": escalar({k: (row.get("shift_detail") or {}).get(k) for k in
+                                                      ("minutes", "hourly_cents", "commission_cents", "total_cents", "sales_cents")}
+                                                     if row.get("shift_detail") else None)}
+    agenda = {}
+    for job in state.get("schedule", []):
+        agenda[job["id"]] = {"situacao": job.get("state"), "lancamento": job.get("entry_id"), "data": job.get("date"),
+                             "cliente": job.get("workplace_id"), "pago_antes": bool(job.get("awaiting_shift")),
+                             "forma": job.get("pay_mode", "ausente")}
+    ativo = state.get("active_shift")
+    turno = None
+    if ativo:
+        turno = {k: ativo.get(k) for k in ("id", "workplace_id", "started_at", "fixed_cents", "rate_cents", "commission_divisor", "status", "expected_end_at")}
+    return {"totais": totais, "esperando": sorted(r["id"] for r in state.get("due", [])), "lancamentos": lancamentos,
+            "agenda": agenda, "turno_aberto": turno}
+
+
+def copiar_banco(origem, destino):
+    with sqlite3.connect("file:" + str(origem) + "?mode=ro", uri=True) as fonte, sqlite3.connect(str(destino)) as copia:
+        fonte.backup(copia)
+
+
+def fatos_sonda(banco):
+    db = sqlite3.connect("file:" + str(banco) + "?mode=ro", uri=True)
+    db.row_factory = sqlite3.Row
+    try:
+        nomes = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        termos = {r["entry_id"]: [r["mode"], r["rate_cents"], r["minutes"]] for r in db.execute("SELECT * FROM entry_terms")} if "entry_terms" in nomes else {}
+        tipos = {r["key"].split(":", 1)[1]: r["value"] for r in db.execute("SELECT key,value FROM meta WHERE key LIKE 'income_category:%'")}
+        versoes = {r["entry_id"]: dict(r) for r in db.execute("SELECT * FROM entry_versions")} if "entry_versions" in nomes else {}
+        dias = {r["entry_id"]: r["work_on"] for r in db.execute("SELECT * FROM job_dates")} if "job_dates" in nomes else {}
+        turnos = {r["id"]: {"inicio": r["started_at"], "fim": r["ended_at"], "situacao": r["status"], "fixo": r["fixed_cents"],
+                            "hora": r["rate_cents"]} for r in db.execute("SELECT * FROM shifts")}
+        canceladas = {r[0] for r in db.execute("SELECT ticket_id FROM ticket_cancellations")} if "ticket_cancellations" in nomes else set()
+        comandas = {r["id"]: [r["shift_id"], r["total_cents"], r["id"] in canceladas] for r in db.execute("SELECT * FROM tickets")} if "tickets" in nomes else {}
+        consolidados = {r["shift_id"]: r["total_cents"] for r in db.execute("SELECT * FROM shift_settlements")} if "shift_settlements" in nomes else {}
+        divisores = {r["id"]: r["commission_divisor"] for r in db.execute("SELECT * FROM shifts")}
+        lancamentos = {}
+        for r in db.execute("SELECT * FROM ledger"):
+            versao = versoes.get(r["id"]) or {}
+            trabalho = dias.get(r["id"]) or (str(turnos[r["shift_id"]]["inicio"])[:10] if r["shift_id"] in turnos else None)
+            lancamentos[r["id"]] = {"valor": r["amount_cents"], "prevista": r["due_on"], "forma": termos.get(r["id"]), "tipo": tipos.get(r["id"]),
+                                    "situacao": versao.get("status_override") or r["status"], "recebido_em": r["received_on"],
+                                    "turno": r["shift_id"], "trabalho": trabalho, "revisao": versao.get("revision") or 0,
+                                    "criado": r["created_at"], "rotulo": r["label"]}
+        agenda = {}
+        for r in db.execute("SELECT * FROM agenda"):
+            payload = json.loads(r["payload"])
+            agenda[r["id"]] = [payload.get("state"), payload.get("entry_id")]
+        # Fonte (cliente) de cada lançamento e dados das comandas: só para as contas dos cenários; o efeito comparado não os usa.
+        origens = {r["id"]: r["source"] for r in db.execute("SELECT id,source FROM ledger")}
+        return {"lancamentos": lancamentos, "agenda": agenda, "turnos": turnos, "comandas": comandas, "consolidados": consolidados,
+                "divisores": divisores, "origens": origens}
+    finally:
+        db.close()
+
+
+def abrir():
+    """Sobe a versão pela wsgi.py dela (como no Reload): /health, acesso sem sessão e /api/state com uma sessão do dono."""
+    if (tree / "wsgi.py").is_symlink() or (tree / "wsgi.py").resolve().parent != tree:
+        raise SystemExit("wsgi.py da árvore de homologação não é um arquivo próprio")
+    if (tree / "data").resolve() != Path(args["dados"]).resolve():
+        raise SystemExit("a pasta de dados da árvore não é a cópia da homologação")
+    fixar(args["relogio"])
+    inicio = time.monotonic()
+    carregar("domain", "cloud_app", "wsgi")
+    import wsgi
+    app = wsgi.application
+    if not hasattr(app, "auth") or Path(app.server.store.db_path).resolve().parent != Path(args["dados"]).resolve():
+        raise SystemExit("a aplicação não abriu a cópia da homologação")
+    status, corpo = pedir(app, "GET", "/health")
+    result["health"] = status == 200 and json.loads(corpo).get("status") == "ok"
+    result["tempo"] = round(time.monotonic() - inicio, 3)  # abertura: importar a wsgi.py (o Store abre a base) e /health
+    # Sem sessão: nada de dados, nada de gravação, nada dos arquivos do painel.
+    status, corpo = pedir(app, "GET", "/api/state")
+    try:
+        vazou = isinstance(json.loads(corpo), dict) and any(k in json.loads(corpo) for k in ("ledger", "schedule", "received_cents"))
+    except ValueError:
+        vazou = False
+    envio, _ = pedir(app, "POST", "/api/action", {"entity": "ledger", "action": "notes", "id": "x", "request_key": "homologar-sem-sessao"})
+    estaticos = sum(1 for caminho in args["estaticos_do_painel"] if pedir(app, "GET", caminho)[0] == 200)
+    # Login como a tela faz: a senha errada não entra; a certa entra e a sessão dela abre os dados.
+    errada, token_errado = entrar(app, args["senha"] + "-errada")
+    certa, token = entrar(app, args["senha"])
+    result["acesso"] = {"estado": status, "vazou": vazou, "envio": envio, "estaticos": estaticos,
+                        "senha_errada": errada, "entrou_com_errada": bool(token_errado), "senha_certa": certa, "entrou": bool(token)}
+    if not token:
+        raise SystemExit("o login do dono falhou")
+    status, corpo = pedir(app, "GET", "/api/state", token=token)
+    if status != 200:
+        raise SystemExit("/api/state respondeu " + str(status))
+    state = json.loads(corpo)
+    result["resumo"] = resumo(state)
+    result["resumo"]["totais"].update(relatorios(app, token, state))
+    result["resumo"]["relatorio_esperado"] = getattr(relatorios, "esperado", {})
+
+
+def responder_perguntas(app, token, proposta, status, corpo, reaproveitado, perguntas, revisao=0):
+    """Pergunta "É o mesmo trabalho?" (versões com a issue #58): responde como a tela, com a prova da pergunta (token). "Sim" só
+    para o lançamento que a tela reaproveita, escolhido entre os candidatos; para qualquer outro, "Não"."""
+    while status == 400 and len(perguntas) < 3:
+        try:
+            pergunta = json.loads(corpo).get("question")
+        except ValueError:
+            pergunta = None
+        if not isinstance(pergunta, dict):
+            break
+        linhas = pergunta.get("candidates") or [pergunta]
+        candidatos = [c.get("entry_id") for c in linhas]
+        if reaproveitado and reaproveitado != "*" and reaproveitado not in candidatos and len(candidatos) == 1:
+            # O trabalho inteiro aparece por um lançamento só (a base da conta única do turno): "Sim" para ele.
+            reaproveitado = candidatos[0]
+        if reaproveitado == "*":  # cenário: é o mesmo trabalho; "Sim" para o a receber ou programado, se houver, senão o primeiro
+            escolhido = next((c.get("entry_id") for c in linhas if c.get("status") in ("pending", "scheduled")), candidatos[0] if candidatos else None)
+        else:
+            escolhido = reaproveitado if reaproveitado in candidatos else None
+        perguntas.append({"candidatos": len(candidatos), "sim": bool(escolhido), "refeita": bool(pergunta.get("stale"))})
+        status, corpo = pedir(app, "POST", "/api/apply", {"id": proposta, "revision": revisao, "same_job": bool(escolhido),
+                                                           "same_job_entry": escolhido or candidatos[0], "same_job_token": pergunta.get("token")}, token)
+    return status, corpo
+
+
+def disco_cheio(pasta, banco):
+    folga = args.get("folga_disco") or 5 * 1024 * 1024
+    return shutil.disk_usage(str(pasta)).free < os.path.getsize(str(banco)) + folga
+
+
+def executar(app, token, sonda, dia):
+    """Executa uma sonda como a tela faria. Devolve (status, perguntas, extra)."""
+    tipo, perguntas, extra = sonda["tipo"], [], {}
+    chave = "homologar-" + secrets.token_hex(8)
+    if tipo in ("recusa", "aceite", "encerrar", "lancar", "receber_chat", "desfazer"):
+        pedido = dict(sonda["pedido"])
+        if tipo == "receber_chat":
+            pedido.setdefault("date", dia)
+        status, corpo = pedir(app, "POST", "/api/propose", dict(pedido, request_key=chave), token)
+        if status == 200:
+            proposta = json.loads(corpo)["id"]
+            status, corpo = pedir(app, "POST", "/api/apply", {"id": proposta, "revision": 0}, token)
+            status, corpo = responder_perguntas(app, token, proposta, status, corpo, sonda.get("reaproveitado"), perguntas)
+            if tipo == "desfazer" and status == 200:
+                evento = json.loads(corpo).get("event_id")
+                status, corpo = pedir(app, "POST", "/api/action", {"action": "undo", "event_id": evento, "request_key": chave + "-desfazer"}, token)
+        return status, perguntas, extra
+    if tipo in ("receber_lista", "receber_linha"):
+        estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
+        linha = next((r for r in estado.get("ledger", []) if r["id"] == sonda["lancamento"]), {})
+        status, _ = pedir(app, "POST", "/api/action", {"entity": "ledger", "action": "receive", "id": sonda["lancamento"],
+                                                         "revision": linha.get("revision", 0), "date": dia, "amount": sonda["valor"],
+                                                         "request_key": chave}, token)
+        return status, perguntas, extra
+    if tipo == "exportar":
+        status, corpo = pedir(app, "GET", "/api/export", token=token)
+        try:
+            tabelas = (json.loads(corpo) or {}).get("tables") or {}
+            extra["tabelas"] = {nome: len(linhas) for nome, linhas in tabelas.items() if isinstance(linhas, list)}
+        except ValueError:
+            extra["tabelas"] = {}
+        return status, perguntas, extra
+    if tipo == "formulario":
+        # Lançar pelo formulário (Lançar trabalho, como jobPayload da tela) ou pelo cartão do chat (proposta sem o cliente, com o
+        # valor corrigido em "Editar" no cartão): o mesmo trabalho do mesmo cliente e dia de um lançamento que já existe (o "alvo").
+        # "Sim" só para o alvo, entre os candidatos; "Não" para trabalho novo.
+        valor = sonda["valor"]
+        texto = lambda v: str(v // 100) + "." + "%02d" % (v % 100)
+        pedido = {"kind": sonda["kind"], "income_category": sonda.get("categoria", "freelance"), "label": "Sonda do formulário", "date": sonda["data"],
+                  "work_date": sonda["dia"], "notes": "", "source": sonda["origem"], "amounts": [texto(valor)]}
+        if sonda.get("cliente"):
+            pedido["workplace_id"] = sonda["cliente"]
+        revisao = 0
+        if sonda["canal"] == "chat":
+            pedido = {k: v for k, v in pedido.items() if k not in ("workplace_id", "notes")}
+            pedido.update(label="Informado no chat", amounts=[texto(sonda["valor_alvo"])])
+        status, corpo = pedir(app, "POST", "/api/propose", dict(pedido, request_key=chave), token)
+        if status == 200:
+            proposta = json.loads(corpo)["id"]
+            if sonda["canal"] == "chat":
+                status, corpo = pedir(app, "POST", "/api/proposal-edit", {"id": proposta, "revision": 0, "changes": {"amounts": [texto(valor)]}}, token)
+                revisao = 1
+            if status == 200:
+                status, corpo = pedir(app, "POST", "/api/apply", {"id": proposta, "revision": revisao}, token)
+                status, corpo = responder_perguntas(app, token, proposta, status, corpo,
+                                                    sonda["alvo"] if sonda["resposta"] == "sim" else None, perguntas, revisao)
+        return status, perguntas, extra
+    if tipo == "cenario":
+        passos = cenario(app, token, Path(sonda["pasta"]) / "metas.sqlite3", sonda)
+        completo = all(p["status"] == 200 or p.get("nao_aplicavel") for p in passos) and \
+            (len(passos) == len(sonda["passos"]) or passos[-1].get("nao_aplicavel"))
+        extra.update(passos=passos, cenario=[[p["acao"], p["status"], p.get("desfazer"), p.get("refazer")] for p in passos])
+        return (200 if completo else (passos[-1]["status"] if passos else 0)), perguntas, extra
+    if tipo == "meta":
+        # Meta mensal pelo caminho da tela (submitMonthly): o mês mais adiante que a tela oferece; ajusta se já tem meta, senão cria.
+        estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
+        meses = estado.get("monthly_available_months") or []
+        if not meses:
+            extra["meta"] = {"sem_mes": True}
+            return 0, perguntas, extra
+        mes = meses[-1]
+        metas = estado.get("monthly_goals") or {}
+        atual = metas.get(mes)
+        novo = (atual + 1000) if isinstance(atual, int) else 123456
+        corpo = {"action": "update" if mes in metas else "create", "month": mes, "amount": str(novo // 100) + "." + "%02d" % (novo % 100),
+                 "request_key": "homologar-meta-" + secrets.token_hex(8), "expected": atual if mes in metas else None}
+        pasta = Path(sonda["pasta"])
+        backups = pasta / "backups"
+        bloqueada = None
+        if sonda["variante"] == "bloqueada":
+            backups.mkdir(mode=0o700, exist_ok=True)
+            backups.chmod(0o500)
+            bloqueada = not os.access(str(backups), os.W_OK)
+        antes = sorted(p.name for p in backups.iterdir()) if backups.is_dir() else []
+        chave_meta = "monthly_goal:" + mes
+        with sqlite3.connect("file:" + str(pasta / "metas.sqlite3") + "?mode=ro", uri=True) as db:
+            lancamentos = db.execute("SELECT COUNT(*) FROM ledger").fetchone()[0]
+            gravada = db.execute("SELECT value FROM meta WHERE key=?", (chave_meta,)).fetchone()
+        try:
+            status, _ = pedir(app, "POST", "/api/monthly-goal", corpo, token)
+        finally:
+            if backups.is_dir():
+                backups.chmod(0o700)
+        depois = sorted(p.name for p in backups.iterdir()) if backups.is_dir() else []
+        novos = [nome for nome in depois if nome not in antes]
+        integros = antes_da_meta = 0
+        for nome in novos:
+            try:
+                with sqlite3.connect("file:" + str(backups / nome) + "?mode=ro", uri=True) as copia:
+                    ok = copia.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+                    ok = ok and copia.execute("SELECT COUNT(*) FROM ledger").fetchone()[0] == lancamentos
+                    # Backup ANTES da meta: tem a meta como estava e nada deste pedido.
+                    antes_da_meta += copia.execute("SELECT value FROM meta WHERE key=?", (chave_meta,)).fetchone() == gravada and \
+                        not copia.execute("SELECT 1 FROM meta WHERE key=?", ("monthly_request:" + corpo["request_key"],)).fetchone()
+            except sqlite3.Error:
+                ok = False
+            integros += ok
+        final = (json.loads(pedir(app, "GET", "/api/state", token=token)[1]).get("monthly_goals") or {}).get(mes)
+        extra["meta"] = {"acao": corpo["action"], "bloqueada": bloqueada, "novos_backups": len(novos), "integros": integros, "antes_da_meta": antes_da_meta,
+                         "mudou": final != atual, "valor_pedido": final == novo}
+        return status, perguntas, extra
+    raise SystemExit("sonda desconhecida")
+
+
+def aplicar_pedido(app, token, pedido, reaproveitado, perguntas):
+    """Proposta e confirmação, como a tela, com a resposta à pergunta. Devolve (status, evento do Desfazer ou None)."""
+    chave = "homologar-" + secrets.token_hex(8)
+    status, corpo = pedir(app, "POST", "/api/propose", dict(pedido, request_key=chave), token)
+    if status != 200:
+        return status, None
+    proposta = json.loads(corpo)["id"]
+    status, corpo = pedir(app, "POST", "/api/apply", {"id": proposta, "revision": 0}, token)
+    status, corpo = responder_perguntas(app, token, proposta, status, corpo, reaproveitado, perguntas)
+    try:
+        return status, (json.loads(corpo).get("event_id") if status == 200 else None)
+    except ValueError:
+        return status, None
+
+
+def mensal(app, token):
+    """Meta do mês na tela (só freelance conta): os valores em centavos dela."""
+    estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
+    return {k: v for k, v in estado.items() if k.startswith("monthly") and k.endswith("_cents")}
+
+
+def chave_local(texto):
+    return " ".join(str(texto or "").casefold().split())
+
+
+def do_trabalho(fatos, ctx, situacoes):
+    """Lançamentos do trabalho do cenário (mesmo cliente e dia) nas situações pedidas; os do turno primeiro."""
+    achados = [(r["turno"] != ctx["turno"], -(r["valor"] or 0), i) for i, r in fatos["lancamentos"].items()
+               if r["situacao"] in situacoes and r["trabalho"] == ctx["dia"] and chave_local(fatos["origens"].get(i)) == chave_local(ctx["origem"])]
+    return [i for _, _, i in sorted(achados)]
+
+
+def passo_cenario(app, token, banco, passo, ctx, dia):
+    """Um passo do cenário, como a tela faz. Devolve (status, evento do Desfazer ou None, perguntas)."""
+    acao, perguntas = passo["acao"], []
+    texto = lambda v: str(v // 100) + "." + "%02d" % (v % 100)
+    if acao == "encerrar":
+        status, evento = aplicar_pedido(app, token, passo["pedido"], "*", perguntas)
+        return status, evento, perguntas
+    if acao == "receber_tudo":  # "Recebi R$ X" numa linha de "Esperando você": vale sobre o trabalho (do mais antigo ao mais novo)
+        fatos = fatos_sonda(banco)
+        alvo = next(iter(do_trabalho(fatos, ctx, ("pending",))), None)
+        if not alvo:
+            return None, None, perguntas
+        ctx["alvo"] = alvo
+        estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
+        linha = next((r for r in estado.get("ledger", []) if r["id"] == alvo), {})
+        status, corpo = pedir(app, "POST", "/api/action", {"entity": "ledger", "action": "receive", "id": alvo, "revision": linha.get("revision", 0),
+                                                           "date": dia, "request_key": "homologar-" + secrets.token_hex(8)}, token)
+        try:
+            evento = json.loads(corpo).get("event_id") if status == 200 else None
+        except ValueError:
+            evento = None
+        return status, evento, perguntas
+    if acao == "receber_valor":  # "Recebi outro valor" em "Esperando você" (decisão 7: valor menor segue o parcial)
+        fatos = fatos_sonda(banco)
+        alvo = ctx.get("alvo") if fatos["lancamentos"].get(ctx.get("alvo") or "", {}).get("situacao") in ("pending", "scheduled") else None
+        alvo = alvo or next(iter(do_trabalho(fatos, ctx, ("pending", "scheduled") if passo.get("programado") else ("pending",))), None)
+        if not alvo:
+            return None, None, perguntas
+        estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
+        linha = next((r for r in estado.get("ledger", []) if r["id"] == alvo), {})
+        cheio = linha.get("amount_cents") or 0
+        valor = cheio + passo["mais"] if passo.get("mais") else (cheio - passo["menos"] if cheio > passo["menos"] + 100 else cheio // 2)
+        ctx.update(alvo=alvo, valor_recebido=valor)
+        status, corpo = pedir(app, "POST", "/api/action", {"entity": "ledger", "action": "receive", "id": alvo, "revision": linha.get("revision", 0),
+                                                           "date": dia, "amount": texto(valor), "request_key": "homologar-" + secrets.token_hex(8)}, token)
+        try:
+            evento = json.loads(corpo).get("event_id") if status == 200 else None
+        except ValueError:
+            evento = None
+        return status, evento, perguntas
+    if acao == "comanda":  # comanda incluída no turno já encerrado (decisão 6)
+        antes = set(fatos_sonda(banco)["comandas"])
+        status, evento = aplicar_pedido(app, token, {"kind": "tickets", "shift_id": ctx["turno"], "amounts": [passo["valor"]]}, None, perguntas)
+        novas = sorted(set(fatos_sonda(banco)["comandas"]) - antes)
+        ctx["comanda"] = novas[0] if novas else None
+        return status, evento, perguntas
+    if acao == "cancelar":  # o dono cancela a base (o lançamento de antes do turno) ou a diferença do turno (decisão 9)
+        fatos = fatos_sonda(banco)
+        if passo["qual"] == "base":
+            alvos = [i for i in do_trabalho(fatos, ctx, ("pending", "scheduled", "received")) if i in ctx["antes_do_turno"]]
+        elif passo["qual"] == "recebido":  # um recebido do trabalho que não é a base (decisão 10: volta a receber na hora)
+            alvos = [i for i in do_trabalho(fatos, ctx, ("received",)) if i not in ctx["antes_do_turno"]]
+        elif passo["qual"] == "restante":  # o que falta receber, criado no cenário (o restante de um recebimento parcial)
+            alvos = sorted((i for i in do_trabalho(fatos, ctx, ("pending",)) if i not in ctx["inicio"]), key=lambda i: fatos["lancamentos"][i]["criado"] or "")
+        else:
+            alvos = [i for i in do_trabalho(fatos, ctx, ("pending",)) if fatos["lancamentos"][i]["turno"] == ctx["turno"]]
+        if not alvos:
+            return None, None, perguntas
+        estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
+        linha = next((r for r in estado.get("ledger", []) if r["id"] == alvos[0]), {})
+        ctx["cancelado"] = alvos[0]
+        status, corpo = pedir(app, "POST", "/api/action", {"entity": "ledger", "action": "cancel", "id": alvos[0], "revision": linha.get("revision", 0),
+                                                           "request_key": "homologar-" + secrets.token_hex(8)}, token)
+        try:
+            evento = json.loads(corpo).get("event_id") if status == 200 else None
+        except ValueError:
+            evento = None
+        return status, evento, perguntas
+    if acao == "editar":  # o dono corrige o valor da base depois do encerramento: a conta do trabalho é refeita na hora
+        fatos = fatos_sonda(banco)
+        situacoes = ("received",) if passo.get("qual") == "recebido" else ("pending", "scheduled", "received")
+        if passo.get("qual") == "aberto":  # o a receber do trabalho (sem base), corrigido pelo dono
+            alvos = do_trabalho(fatos, ctx, ("pending", "scheduled"))
+        else:
+            alvos = [i for i in do_trabalho(fatos, ctx, situacoes) if i in ctx["antes_do_turno"]]
+        if not alvos:
+            return None, None, perguntas
+        estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
+        linha = next((r for r in estado.get("ledger", []) if r["id"] == alvos[0]), {})
+        ctx["editado"] = alvos[0]
+        ctx["valor_editado"] = (linha.get("amount_cents") or 0) + passo["mais"]
+        status, corpo = pedir(app, "POST", "/api/action", {"entity": "ledger", "action": "edit", "id": alvos[0], "revision": linha.get("revision", 0),
+                                                           "amount": texto(ctx["valor_editado"]),
+                                                           "request_key": "homologar-" + secrets.token_hex(8)}, token)
+        try:
+            evento = json.loads(corpo).get("event_id") if status == 200 else None
+        except ValueError:
+            evento = None
+        return status, evento, perguntas
+    if acao == "cancelar_comanda":
+        if not ctx.get("comanda"):
+            return 0, None, perguntas
+        status, evento = aplicar_pedido(app, token, {"kind": "ticket_delete", "ticket_id": ctx["comanda"]}, None, perguntas)
+        return status, evento, perguntas
+    raise SystemExit("passo desconhecido")
+
+
+def cenario(app, token, banco, sonda):
+    """Passos em sequência na mesma cópia descartável; cada um é desfeito (Desfazer) e refeito antes do seguinte."""
+    ctx = {"turno": sonda["turno"], "origem": sonda["origem"], "dia": sonda["dia"]}
+    inicio = fatos_sonda(banco)
+    ctx["antes_do_turno"] = [i for i in do_trabalho(inicio, ctx, ("pending", "scheduled", "received")) if inicio["lancamentos"][i]["turno"] != ctx["turno"]]
+    ctx["inicio"] = set(inicio["lancamentos"])
+    dia = sonda["relogio"][:10]
+    passos = []
+    for passo in sonda["passos"]:
+        antes = fatos_sonda(banco)
+        mensal_antes = mensal(app, token)
+        status, evento, perguntas = passo_cenario(app, token, banco, passo, ctx, dia)
+        if status is None:  # sem o a receber para receber (o trabalho já estava recebido): o resto do cenário não se aplica
+            passos.append({"acao": passo["acao"], "status": None, "nao_aplicavel": True, "antes": antes, "depois": antes})
+            break
+        registro = {"acao": passo["acao"], "status": status, "perguntas": len(perguntas), "evento": bool(evento), "antes": antes,
+                    "mensal_antes": mensal_antes, "mensal_depois": mensal(app, token),
+                    "depois": fatos_sonda(banco), "valor_recebido": ctx.get("valor_recebido") if passo["acao"] == "receber_valor" else None,
+                    "alvo": ctx.get("alvo") if passo["acao"] == "receber_valor" else None, "comanda": ctx.get("comanda"),
+                    "cancelado": ctx.get("cancelado") if passo["acao"] == "cancelar" else None, "qual": passo.get("qual"),
+                    "editado": ctx.get("editado") if passo["acao"] == "editar" else None,
+                    "valor_editado": ctx.get("valor_editado") if passo["acao"] == "editar" else None}
+        if passo["acao"] == "receber_tudo":
+            registro["alvo"] = ctx.get("alvo")
+        if status == 200 and evento:
+            desfazer, _ = pedir(app, "POST", "/api/action", {"action": "undo", "event_id": evento, "request_key": "homologar-" + secrets.token_hex(8)}, token)
+            registro.update(desfazer=desfazer, desfeito=fatos_sonda(banco))
+            if desfazer == 200:
+                refazer, _, _ = passo_cenario(app, token, banco, passo, ctx, dia)
+                registro.update(refazer=refazer, refeito=fatos_sonda(banco), comanda=ctx.get("comanda"), mensal_refeito=mensal(app, token))
+        passos.append(registro)
+        if status != 200:
+            break
+    return passos
+
+
+def sondar():
+    """Cada sonda numa cópia descartável de ``banco_sondas`` (a cópia antes ou depois da candidata). Nada volta para a cópia
+    principal."""
+    fixar(args["relogio"])
+    carregar("domain", "cloud_app")
+    import cloud_app
+    base = Path(args["pasta_sondas"])
+    dados = Path(args["dados"])
+    origem = Path(args["banco_sondas"])
+    respostas = []
+    acesso = None  # banco de acesso com a sessão do primeiro login: as outras cópias reaproveitam essa sessão (o login custa)
+    for i, sonda in enumerate(args["sondas"]):
+        pasta = base / ("sonda-" + secrets.token_hex(6))
+        pasta.mkdir(mode=0o700)
+        try:
+            copiar_banco(origem, pasta / "metas.sqlite3")
+            for nome in ("config.json", "owner-auth.json"):
+                shutil.copy2(str(dados / nome), str(pasta / nome))
+            if sonda["tipo"] in ("recusa", "aceite"):
+                # Sem turno aberto na cópia descartável: a recusa ou o aceite são do trabalho, não do turno que já está aberto.
+                with sqlite3.connect(str(pasta / "metas.sqlite3")) as db:
+                    db.execute("UPDATE shifts SET status='closed',ended_at=started_at WHERE status='open'")
+            fixar(sonda["relogio"])
+            antes = fatos_sonda(pasta / "metas.sqlite3")
+            if acesso:
+                shutil.copy2(str(acesso[0]), str(pasta / "access.sqlite3"))
+            app = cloud_app.create_app(pasta, args["origem"])
+            if acesso:
+                token = acesso[1]
+            else:
+                token = sessao(app)
+                acesso = (base / ("acesso-" + secrets.token_hex(4) + ".sqlite3"), token)
+                shutil.copy2(str(pasta / "access.sqlite3"), str(acesso[0]))
+            pre = {}
+            if sonda["tipo"] == "formulario":
+                # Primeiro o encerramento do turno (como a sonda de encerrar), depois o formulário: o "antes" é o banco já encerrado.
+                if sonda.get("encerrar"):
+                    status, pre_perguntas, _ = executar(app, token, sonda["encerrar"], sonda["relogio"][:10])
+                    pre = {"encerrou": status, "perguntas_encerrar": len(pre_perguntas)}
+                antes = fatos_sonda(pasta / "metas.sqlite3")
+                linhas = antes["lancamentos"]
+                if sonda.get("alvo"):  # alvo escolhido pela base (o programado do trabalho feito)
+                    alvos = [(0, sonda["alvo"])] if linhas.get(sonda["alvo"], {}).get("situacao") == sonda.get("situacao_alvo") else []
+                else:  # o lançamento do turno: o a receber, se houver
+                    alvos = sorted((r["situacao"] != "pending", i) for i, r in linhas.items() if r["turno"] == sonda["turno"] and r["situacao"] != "cancelled")
+                alvo = alvos[0][1] if alvos else None
+                do_alvo = linhas[alvo]["valor"] if alvo else 0
+                valor = {"igual": do_alvo, "menor": do_alvo - 1000 if do_alvo > 2000 else do_alvo // 2, "maior": do_alvo + 1000}.get(sonda["variante"], do_alvo)
+                sonda = dict(sonda, alvo=alvo, valor=valor, valor_alvo=do_alvo)
+                pre["titular"] = bool(alvo)
+                # Recebimento parcial ou maior só vale sobre um a receber (o recebido continua como está, sem pergunta nova a conferir).
+                pre["aplicavel"] = bool(alvo) and (sonda["variante"] in ("igual", "programado") or linhas[alvo]["situacao"] == "pending")
+                pre["alvo"] = alvo
+            elif sonda["tipo"] in ("meta", "cenario"):
+                sonda = dict(sonda, pasta=str(pasta))
+            if pre.get("encerrou", 200) != 200 or pre.get("titular") is False or pre.get("aplicavel") is False:
+                status, perguntas, extra = 0, [], {}
+            else:
+                status, perguntas, extra = executar(app, token, sonda, sonda["relogio"][:10])
+            if status >= 500 and disco_cheio(pasta, pasta / "metas.sqlite3"):
+                raise OSError(errno.ENOSPC, "sem espaço")
+            depois = fatos_sonda(pasta / "metas.sqlite3")
+            resposta = {"aceito": status == 200, "status": status, "perguntas": perguntas, "antes": antes, "depois": depois, **pre, **extra}
+            if sonda["tipo"] == "formulario":
+                resposta["valor"] = sonda["valor"]
+                resposta["data"] = sonda["data"]
+            if sonda["tipo"] == "encerrar" and status == 200:
+                estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
+                linha = next((r for r in estado.get("ledger", []) if r.get("shift_id") == sonda["turno"]), None)
+                detalhe = (linha or {}).get("shift_detail") or {}
+                resposta["detalhe"] = {k: detalhe.get(k) for k in ("total_cents", "hourly_cents", "commission_cents", "fixed_cents", "minutes", "sales_cents")}
+            respostas.append(resposta)
+        finally:
+            shutil.rmtree(str(pasta), ignore_errors=True)
+    if acesso:
+        Path(acesso[0]).unlink(missing_ok=True)
+    result["sondas"] = respostas
+
+
+def sem_espaco(error):
+    return (isinstance(error, OSError) and error.errno == errno.ENOSPC) or (isinstance(error, sqlite3.OperationalError) and "full" in str(error))
+
+
+try:
+    sys.path.insert(0, str(tree))
+    {"abrir": abrir, "sondar": sondar}[args["acao"]]()
+    result["ok"] = True
+except BaseException as error:  # o tipo basta: a mensagem pode trazer valores ou nomes
+    result["erro"] = "sem_espaco" if sem_espaco(error) else type(error).__name__
+    if os.environ.get("HOMOLOGAR_DEPURAR"):  # só para quem desenvolve o verificador, com a base fictícia: o rastro vai para um arquivo
+        import traceback
+        Path(os.environ["HOMOLOGAR_DEPURAR"]).write_text(traceback.format_exc())
+finally:
+    saida = Path(args["saida"])
+    saida.write_text(json.dumps(result))
+    saida.chmod(0o600)
+'''
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Preparação: pasta própria, cópia do banco e das versões.
+# --------------------------------------------------------------------------------------------------------------------
+def code_folder(path, role):
+    path = Path(path).expanduser().resolve()
+    for candidate in (path / 'payload', path):
+        if (candidate / 'wsgi.py').is_file() and (candidate / 'cloud_app.py').is_file() and (candidate / 'static').is_dir():
+            return candidate
+    raise HomologacaoError(f'{role}: {path} não tem o código da aplicação (wsgi.py, cloud_app.py e static/, ou payload/ do pacote).')
+
+
+def data_source(path):
+    path = Path(path).expanduser().resolve()
+    database = path if path.is_file() else path / 'metas.sqlite3'
+    if not database.is_file():
+        raise HomologacaoError(f'--dados: não encontrei metas.sqlite3 em {path}.')
+    config = database.parent / 'config.json'
+    if not config.is_file():
+        raise HomologacaoError(f'--dados: falta config.json ao lado de {database.name}.')
+    return database, config
+
+
+def copy_code(source, target):
+    """Só o código (arquivos .py da raiz e static/), copiado: um link levaria a wsgi.py de volta à pasta de dados real."""
+    target.mkdir(mode=0o700)
+    for path in source.glob('*.py'):
+        if path.is_file():
+            shutil.copy2(path, target / path.name)
+    shutil.copytree(source / 'static', target / 'static', ignore=shutil.ignore_patterns('__pycache__'))
+
+
+def backup_database(source, target):
+    """Cópia pela API de backup, lendo a origem em modo somente leitura."""
+    with closing(sqlite3.connect('file:' + str(source) + '?mode=ro', uri=True, timeout=30)) as origin, \
+            closing(sqlite3.connect(str(target))) as copy:
+        origin.backup(copy)
+    target.chmod(0o600)
+
+
+def database_size(database):
+    return sum(p.stat().st_size for p in (database, Path(str(database) + '-wal')) if p.is_file())
+
+
+def required_space(database):
+    """Cópia principal, a cópia de antes da candidata, uma cópia de sonda por vez e as árvores de código: 4x o banco e 50 MB."""
+    return 4 * database_size(database) + 50 * 1024 * 1024
+
+
+def check_space(base, database):
+    need, free = required_space(database), shutil.disk_usage(str(base)).free
+    if free < need:
+        raise HomologacaoError(f'Espaço livre insuficiente em {base}: a homologação precisa de cerca de {need // 2**20 + 1} MB e há '
+                               f'{free // 2**20} MB. Nada foi testado. Libere espaço ou use --trabalho com outra pasta.')
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def stale_copies(base, out):
+    """Cópias deixadas por uma homologação morta (o processo dono não existe mais): apagadas, com aviso."""
+    removed, busy = 0, 0
+    for folder in base.glob(PREFIX + '*'):
+        found = re.fullmatch(re.escape(PREFIX) + r'(\d+)-.*', folder.name)
+        if not folder.is_dir() or not found:
+            continue
+        if alive(int(found.group(1))):
+            busy += 1
+            continue
+        shutil.rmtree(folder, ignore_errors=True)
+        removed += not folder.exists()
+    if removed:
+        out(f'Aviso: {removed} cópia(s) deixada(s) por uma homologação interrompida foram apagadas de {base}.')
+    if busy:
+        out(f'Aviso: há {busy} outra(s) homologação(ões) em andamento em {base}.')
+
+
+def prepare(work, database, config, published, candidate):
+    data = work / 'dados'
+    data.mkdir(mode=0o700)
+    backup_database(database, data / 'metas.sqlite3')
+    shutil.copy2(config, data / 'config.json')
+    (data / 'deployment.json').write_text(json.dumps({'origin': ORIGIN}))
+    # Acesso fictício: senha gerada agora, que só vale nesta cópia (o hash real não é lido nem copiado). As versões entram com
+    # ela pelo login, como a tela faz.
+    password = secrets.token_urlsafe(24)
+    salt = secrets.token_bytes(16)
+    (data / 'owner-auth.json').write_text(json.dumps({'salt': salt.hex(), 'iterations': 600000, 'password_hash': hashlib.pbkdf2_hmac(
+        'sha256', password.encode(), salt, 600000).hex()}))
+    root_config = published.parent / 'config.json' if published.name == 'payload' else published / 'config.json'
+    trees = {}
+    for name, source in (('publicada', published), ('candidata', candidate)):
+        tree = work / name
+        copy_code(source, tree)
+        shutil.copy2(root_config if root_config.is_file() else config, tree / 'config.json')
+        (tree / 'data').symlink_to(data, target_is_directory=True)
+        trees[name] = tree
+    return data, trees, password
+
+
+def run_child(work, tree, data, action, extra, limit):
+    token = secrets.token_hex(4)
+    output = work / f'{action}-{tree.name}-{token}.json'
+    arguments_file = work / f'args-{action}-{tree.name}-{token}.json'
+    arguments = {'arvore': str(tree), 'dados': str(data), 'acao': action, 'saida': str(output), 'cookie': SESSION_COOKIE,
+                 'origem': ORIGIN, 'pai': os.getpid(), 'estaticos_do_painel': PANEL_FILES, **extra}
+    arguments_file.touch(mode=0o600)
+    arguments_file.write_text(json.dumps(arguments))
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('OPENAI_', 'META_AI_', 'PYTHON'))}
+    started = time.monotonic()
+    # Grupo de processos próprio: o filho não recebe o Ctrl+C do console (quem decide é o verificador) e, em qualquer saída
+    # daqui (fim, prazo, sinal), o grupo inteiro é encerrado e esperado antes de seguir.
+    process = subprocess.Popen([sys.executable, '-I', '-B', '-c', CHILD, str(arguments_file)], cwd=str(tree), env=env,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    timed_out = False
+    try:
+        process.wait(timeout=limit)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+    finally:
+        if process.poll() is None:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except OSError:
+                process.kill()
+        process.wait()
+        arguments_file.unlink(missing_ok=True)
+    if timed_out:
+        output.unlink(missing_ok=True)
+        return {'ok': False, 'erro': f'tempo esgotado ({limit} s)', 'parede': time.monotonic() - started}
+    try:
+        result = json.loads(output.read_text())
+    except (OSError, ValueError):
+        result = {'ok': False, 'erro': 'sem resposta'}
+    finally:
+        output.unlink(missing_ok=True)
+    result['parede'] = time.monotonic() - started
+    return result
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Fatos lidos direto do banco pela homologação (somente leitura).
+# --------------------------------------------------------------------------------------------------------------------
+def _digest(rows):
+    digest = hashlib.sha256()
+    for row in rows:
+        digest.update(json.dumps(list(row), ensure_ascii=False, default=str).encode())
+        digest.update(b'\n')
+    return digest.hexdigest()
+
+
+def place_key(name):
+    """Mesma comparação de nomes de cliente da aplicação (operations.place_key)."""
+    text = unicodedata.normalize('NFKD', str(name or '').casefold())
+    return ' '.join(''.join(ch for ch in text if not unicodedata.combining(ch)).split())
+
+
+def schema_definition(db):
+    """Definição de cada tabela (colunas com tipo, NOT NULL, padrão e chave; índices, inclusive os automáticos de PRIMARY KEY e
+    UNIQUE, com UNIQUE, origem, parcial, colunas e SQL; chaves estrangeiras) e os gatilhos e visões com o SQL."""
+    tables = {}
+    for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall():
+        columns = {r[1]: [r[2], r[3], r[4], r[5]] for r in db.execute(f'PRAGMA table_info("{name}")')}
+        indexes = {}
+        for r in db.execute(f'PRAGMA index_list("{name}")').fetchall():
+            cols = [c[2] for c in db.execute(f'PRAGMA index_info("{r[1]}")')]
+            sql = db.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name=?", (r[1],)).fetchone()
+            indexes[r[1]] = [r[2], r[3], r[4], cols, (sql[0] if sql else None)]
+        fks = sorted(json.dumps(list(r[2:5]), default=str) for r in db.execute(f'PRAGMA foreign_key_list("{name}")'))
+        tables[name] = {'colunas': columns, 'indices': indexes, 'fks': fks}
+    objects = {f'{r[0]}:{r[1]}': [r[2], r[3]] for r in db.execute("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE type IN ('trigger','view')")}
+    return {'tabelas': tables, 'objetos': objects}
+
+
+def schema_changes(before, after, approved=None, financial=()):
+    """O que a abertura mudou no esquema. Acréscimos (tabela, coluna, índice fora das tabelas financeiras) passam; qualquer
+    remoção ou alteração do que existia reprova, e gatilho, visão ou índice numa tabela financeira novos só passam declarados."""
+    out = {'removidos': 0, 'alterados': 0, 'nao_declarados': 0, 'declarados': 0, 'acrescimos': 0}
+    for name, table in before['tabelas'].items():
+        later = after['tabelas'].get(name)
+        if later is None:
+            out['removidos'] += 1
+            continue
+        for column, definition in table['colunas'].items():
+            if column not in later['colunas']:
+                out['removidos'] += 1
+            elif later['colunas'][column] != definition:
+                out['alterados'] += 1
+        out['acrescimos'] += len(set(later['colunas']) - set(table['colunas']))
+        for index, definition in table['indices'].items():
+            if index not in later['indices']:
+                out['removidos'] += 1
+            elif later['indices'][index] != definition:
+                out['alterados'] += 1
+        for index in set(later['indices']) - set(table['indices']):
+            if name in financial and not index.startswith('sqlite_autoindex'):
+                if approved is not None and approved.allows('esquema.indice_financeiro', index):
+                    out['declarados'] += 1
+                else:
+                    out['nao_declarados'] += 1
+            else:
+                out['acrescimos'] += 1
+        out['removidos'] += len(set(table['fks']) - set(later['fks']))
+    out['acrescimos'] += len(set(after['tabelas']) - set(before['tabelas']))
+    for key, definition in before['objetos'].items():
+        if key not in after['objetos']:
+            out['removidos'] += 1
+        elif after['objetos'][key] != definition:
+            out['alterados'] += 1
+    for key in set(after['objetos']) - set(before['objetos']):
+        kind, name = key.split(':', 1)
+        if approved is not None and approved.allows('esquema.gatilho' if kind == 'trigger' else 'esquema.visao', name):
+            out['declarados'] += 1
+        else:
+            out['nao_declarados'] += 1
+    return out
+
+
+def schema_text(changes):
+    return (f'esquema: {changes["removidos"]} objeto(s) removido(s), {changes["alterados"]} alterado(s) (colunas, índices, UNIQUE, '
+            f'gatilhos ou visões), {changes["nao_declarados"]} gatilho(s), visão(ões) ou índice(s) financeiro(s) novos não declarados, '
+            f'{changes["declarados"]} declarado(s), {changes["acrescimos"]} acréscimo(s)')
+
+
+def read_facts(database):
+    with closing(sqlite3.connect('file:' + str(database) + '?mode=ro', uri=True, timeout=30)) as db:
+        db.row_factory = sqlite3.Row
+        names = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        integrity = db.execute('PRAGMA integrity_check').fetchone()[0]
+        foreign = len(db.execute('PRAGMA foreign_key_check').fetchall())
+
+        def table_rows(table):
+            columns = [r[1] for r in db.execute(f'PRAGMA table_info("{table}")')]
+            listed = ', '.join('"' + c + '"' for c in columns)
+            return {'colunas': columns, 'linhas': [dict(zip(columns, row)) for row in db.execute(f'SELECT {listed} FROM "{table}"')]}
+
+        financial = {table: table_rows(table) for table in FINANCIAL_TABLES if table in names}
+        others = {table: table_rows(table) for table in OTHER_TABLES if table in names}
+        definition = schema_definition(db)
+        terms = {r['entry_id']: [r['mode'], r['rate_cents'], r['minutes'], r['workplace_id']] for r in db.execute('SELECT * FROM entry_terms')} if 'entry_terms' in names else {}
+        kinds = {r['key'].split(':', 1)[1]: r['value'] for r in db.execute("SELECT key,value FROM meta WHERE key LIKE 'income_category:%'")}
+        overrides = {r['entry_id']: r['status_override'] for r in db.execute('SELECT * FROM entry_versions')} if 'entry_versions' in names else {}
+        work = {r['entry_id']: r['work_on'] for r in db.execute('SELECT * FROM job_dates')} if 'job_dates' in names else {}
+        ledger = {}
+        for r in db.execute('SELECT * FROM ledger'):
+            ledger[r['id']] = {'valor': r['amount_cents'], 'prevista': r['due_on'], 'forma': terms.get(r['id']), 'tipo': kinds.get(r['id']),
+                               'situacao': overrides.get(r['id']) or r['status'], 'recebido_em': r['received_on'], 'trabalho': work.get(r['id']),
+                               'turno': r['shift_id'], 'criado': r['created_at'], 'origem': r['source']}
+        agenda = {r['id']: json.loads(r['payload']) for r in db.execute('SELECT * FROM agenda')} if 'agenda' in names else {}
+        workplaces = {r['id']: dict(r) for r in db.execute('SELECT * FROM workplaces')} if 'workplaces' in names else {}
+        open_shifts = {}
+        for r in db.execute("SELECT * FROM shifts WHERE status='open'"):
+            link = db.execute('SELECT agenda_id FROM shift_agenda WHERE shift_id=?', (r['id'],)).fetchone() if 'shift_agenda' in names else None
+            tickets = db.execute('SELECT COUNT(*),COALESCE(SUM(total_cents),0) FROM tickets WHERE shift_id=? AND id NOT IN '
+                                 '(SELECT ticket_id FROM ticket_cancellations)' if 'ticket_cancellations' in names else
+                                 'SELECT COUNT(*),COALESCE(SUM(total_cents),0) FROM tickets WHERE shift_id=?', (r['id'],)).fetchone()
+            open_shifts[r['id']] = {'linha': {k: r[k] for k in r.keys()}, 'agenda': link[0] if link else None, 'comandas': list(tickets),
+                                    **{k: r[k] for k in r.keys()}}
+        edits = {}
+        if 'action_events' in names:
+            for r in db.execute("SELECT entity_id,before_json,created_at FROM action_events WHERE entity='workplace' AND undone=0 ORDER BY created_at"):
+                edits.setdefault(r['entity_id'], []).append((r['created_at'], r['before_json']))
+    return {'integridade': integrity, 'chaves_estrangeiras': foreign, 'financeiro': financial, 'outros': others, 'definicao': definition,
+            'lancamentos': ledger, 'agenda': agenda, 'clientes': workplaces, 'turnos_abertos': open_shifts,
+            'mudancas_de_forma': edits}
+
+
+def expected_mode(facts, job):
+    """Forma do trabalho pela regra da #45, decidida pelos dados: condições gravadas do lançamento ligado; sem elas, a forma do
+    cliente quando o lançamento nasceu (antes da primeira troca de forma posterior); sem lançamento, o cadastro atual."""
+    entry = facts['lancamentos'].get(job.get('entry_id')) if job.get('entry_id') else None
+    if entry and entry['forma']:
+        return entry['forma'][0]
+    place = facts['clientes'].get(job.get('workplace_id'))
+    if not place:
+        return None
+    if entry:
+        for moment, before in facts['mudancas_de_forma'].get(place['id'], []):
+            if moment > (entry['criado'] or ''):
+                try:
+                    return json.loads(before).get('mode') or place['mode']
+                except (TypeError, ValueError):
+                    return place['mode']
+    return place['mode']
+
+
+def _cents_text(cents, comma=False):
+    if not isinstance(cents, int) or cents <= 0:
+        return ''
+    return f'{cents // 100}{"," if comma else "."}{cents % 100:02d}'
+
+
+def reused_entry(facts, shift):
+    """Lançamento que a tela manda reaproveitar ao encerrar o turno aberto (como MetaPresentation.shiftReuseEntry, #45): o do
+    trabalho ligado ao turno; sem vínculo, o do trabalho confirmado do mesmo cliente e dia, na mesma forma; sem agenda, o
+    lançamento em aberto do mesmo cliente e dia que nenhuma agenda usa. Devolve o id ou None."""
+    day = str(shift['started_at'])[:10]
+    mode = 'fixed' if shift['fixed_cents'] and not shift['rate_cents'] else 'hourly'
+    ledger = facts['lancamentos']
+
+    def open_entry(ident):
+        return ident if ident and ident in ledger and ledger[ident]['situacao'] in ('scheduled', 'pending') else None
+
+    def paid_before(ident):
+        """Recebido até o dia do trabalho e ainda sem turno: pago antes do trabalho, é o mesmo trabalho."""
+        row = ledger.get(ident) if ident else None
+        return ident if row and row['situacao'] == 'received' and not row['turno'] and (row['recebido_em'] or '9999') <= day else None
+
+    same_place = lambda job: job.get('date') == day and place_key(job.get('place')) == place_key(shift['source'])
+    if shift['agenda']:
+        jobs = [job for ident, job in facts['agenda'].items() if ident == shift['agenda']]
+    else:
+        jobs = [job for job in facts['agenda'].values() if job.get('state') == 'confirmed' and same_place(job)
+                and (not job.get('entry_id') or (expected_mode(facts, job) or mode) == mode)]
+    for job in jobs:
+        if open_entry(job.get('entry_id')) or paid_before(job.get('entry_id')):
+            return job['entry_id']
+    # Trabalho com lançamento que não serve (cancelado, por exemplo): o turno é trabalho novo. Sem lançamento, o que foi lançado
+    # do mesmo cliente e dia (por exemplo, pago durante o turno) é o mesmo trabalho.
+    if any(job.get('entry_id') for job in jobs):
+        return None
+    # Sem trabalho confirmado: o trabalho do mesmo cliente e dia já pago antes (agenda concluída pelo recebimento).
+    for job in facts['agenda'].values():
+        if job.get('state') == 'worked' and same_place(job) and paid_before(job.get('entry_id')):
+            return job['entry_id']
+    linked = {job.get('entry_id') for job in facts['agenda'].values() if job.get('entry_id')}
+    for ident, row in sorted(ledger.items(), key=lambda item: (item[1]['criado'] or '', item[0])):
+        if not row['turno'] and (open_entry(ident) or paid_before(ident)) and row['trabalho'] == day \
+                and place_key(row['origem']) == place_key(shift['source']) and ident not in linked:
+            return ident
+    return None
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Regras. Cada uma devolve (aprovada, linhas); as linhas só têm contagens e nomes de regras ou de campos.
+# --------------------------------------------------------------------------------------------------------------------
+def rule_opening(openings, facts):
+    lines = []
+    base = facts[0]['chaves_estrangeiras']
+    bad = sum(1 for f in facts if f['integridade'] != 'ok')
+    worse = sum(1 for f in facts[1:] if f['chaves_estrangeiras'] > base)
+    failed = [name for name, result in openings if not result.get('ok')]
+    unhealthy = [name for name, result in openings if result.get('ok') and 'health' in result and not result.get('health')]
+    lines.append(f'{len(facts)} leituras do banco: {bad} sem integridade; {worse} com chave estrangeira quebrada a mais que a cópia original')
+    lines.append(f'{len(openings)} execuções das versões: {len(failed)} não subiram ou não terminaram, {len(unhealthy)} sem /health')
+    for name, result in openings:
+        if not result.get('ok'):
+            lines.append(f'  - {name}: não subiu ({result.get("erro") or "erro"})')
+    times = dict((name, result.get('tempo')) for name, result in openings if result.get('tempo') is not None)
+    slow = False
+    if 'publicada' in times and 'candidata' in times:
+        slow = times['candidata'] > SLOW_FACTOR * times['publicada'] + SLOW_MARGIN
+        lines.append(f'tempo de abertura: publicada {times["publicada"]:.1f} s, candidata {times["candidata"]:.1f} s'
+                     + (f' (MAIS LENTA que {SLOW_FACTOR}x a publicada + {SLOW_MARGIN:.0f} s)' if slow else ''))
+    return not (bad or worse or failed or unhealthy or slow), lines
+
+
+def read_access_schema(path):
+    """Esquema do banco de acesso (sessões e tentativas de login) da cópia, ou None antes de a aplicação criá-lo."""
+    if not path.is_file():
+        return None
+    with closing(sqlite3.connect('file:' + str(path) + '?mode=ro', uri=True, timeout=30)) as db:
+        return schema_definition(db)
+
+
+def rule_access(openings, access_schemas):
+    lines, ok, checked = [], True, 0
+    for name, result in openings:
+        access = result.get('acesso')
+        if not access:
+            continue
+        checked += 1
+        problems = []
+        if access['estado'] != 401 or access['vazou']:
+            problems.append(f'/api/state sem sessão respondeu {access["estado"]}{" COM dados" if access["vazou"] else ""}')
+        if access['envio'] != 401:
+            problems.append(f'envio sem sessão respondeu {access["envio"]}')
+        if access['estaticos']:
+            problems.append(f'{access["estaticos"]} arquivo(s) do painel entregue(s) sem sessão')
+        if access['senha_errada'] == 200 or access['entrou_com_errada']:
+            problems.append('entrou com a senha errada')
+        if access['senha_certa'] != 200 or not access['entrou']:
+            problems.append(f'o dono não conseguiu entrar com a senha certa (respondeu {access["senha_certa"]})')
+        ok = ok and not problems
+        for problem in problems:
+            lines.append(f'  - {name}: {problem}')
+    lines.insert(0, f'{checked} aberturas conferidas: sem sessão, 401 sem dados, envio recusado e arquivos do painel fechados; '
+                    'senha errada recusada e senha certa entrando')
+    known = [schema for schema in access_schemas if schema is not None]
+    changes = [schema_changes(a, b) for a, b in zip(known, known[1:])]
+    lost = sum(c['removidos'] + c['alterados'] + c['nao_declarados'] for c in changes)
+    ok = ok and not lost and len(known) == len(access_schemas)
+    lines.append(f'banco de acesso: {sum(c["removidos"] for c in changes)} objeto(s) removido(s), {sum(c["alterados"] for c in changes)} '
+                 f'alterado(s), {sum(c["nao_declarados"] for c in changes)} gatilho(s) ou visão(ões) novos entre as aberturas')
+    return ok and checked >= 3, lines
+
+
+def compare_totals(a, b):
+    keys = sorted(set(a['totais']) & set(b['totais']))
+    different = [k for k in keys if a['totais'][k] != b['totais'][k]]
+    missing = sorted(set(a['totais']) - set(b['totais']))
+    waiting = a['esperando'] != b['esperando']
+    return keys, different, missing, waiting
+
+
+REPORT_FIELDS = ('received_cents', 'pending_cents', 'scheduled_cents', 'mapped_cents', 'count', 'undated_cents')
+
+
+def report_undated_moves(a, b, different):
+    """Mudança declarada relatorio.trabalho_valores_sem_dia (#29 e #59): na visão por dia do trabalho, um valor sem dia exato passa
+    a entrar só no período do mês dele. Aceita SÓ as diferenças que isso explica, período a período:
+    - com os valores sem dia: cada total (recebido, a receber, programado, mapeado, quantidade, sem dia) muda exatamente o que muda
+      o mesmo total da lista dos sem dia; ou seja, só linhas sem dia entram ou saem;
+    - sem os valores sem dia: os totais ficam iguais (um valor COM dia que mudasse apareceria aqui) e a lista dos sem dia muda
+      igual à da visão com eles;
+    - a lista por cliente da visão com os sem dia, só quando o período passou nas duas conferências.
+    Devolve as chaves aceitas (uma ocorrência da mudança por chave)."""
+    def value(totals, key):
+        found = totals.get(key)
+        return found if isinstance(found, int) else 0
+
+    accepted = []
+    periods = sorted({k.split('|work|', 1)[0] for k in different if '|work|' in k and k.startswith('relatorio[')})
+    for period in periods:
+        com, sem = period + '|work|com sem dia]', period + '|work|sem sem dia]'
+        delta = lambda totals_key: value(b, totals_key) - value(a, totals_key)
+        consistent = all(delta(f'{com}.totals.{f}') == delta(f'{com}.undated.{f}') for f in REPORT_FIELDS)
+        dated_same = all(value(a, f'{sem}.totals.{f}') == value(b, f'{sem}.totals.{f}') for f in REPORT_FIELDS) and \
+            a.get(sem + '.clientes') == b.get(sem + '.clientes')
+        same_undated = all(delta(f'{com}.undated.{f}') == delta(f'{sem}.undated.{f}') for f in REPORT_FIELDS)
+        if not (consistent and dated_same and same_undated):
+            continue
+        accepted += [k for k in different if k.startswith(com + '.') or k.startswith(sem + '.undated.')]
+    return accepted
+
+
+def rule_totals(published, candidate, reverted, approved=None):
+    lines, ok = [], True
+    for label, a, b in (('publicada x candidata', published, candidate), ('publicada x reversão', published, reverted)):
+        if not a or not b:
+            lines.append(f'{label}: sem comparação (uma das versões não subiu)')
+            ok = False
+            continue
+        keys, different, missing, waiting = compare_totals(a, b)
+        declared = []
+        if b is candidate and approved is not None and approved.has('relatorio.trabalho_valores_sem_dia'):
+            declared = report_undated_moves(a['totais'], b['totais'], different)
+            for _ in declared:
+                approved.allows('relatorio.trabalho_valores_sem_dia')
+            different = [k for k in different if k not in declared]
+        hand_wrong = []
+        if b is candidate and approved is not None and approved.has('relatorio.valores_sem_dia_pelo_mes'):
+            # Regra do dono (#59 e #29, para a 3.6.0): o relatório inteiro da candidata tem de bater com a conta feita aqui,
+            # lançamento a lançamento; só então as diferenças dele para a publicada passam, uma a uma, pela mudança declarada.
+            expected = b.get('relatorio_esperado') or {}
+            report_keys = {k for k in b['totais'] if k.startswith('relatorio[')}
+            hand_wrong = sorted(k for k in set(expected) | report_keys if b['totais'].get(k) != expected.get(k))
+            if not expected:
+                hand_wrong = ['sem a conta feita à mão (a candidata não respondeu o relatório)']
+            if not hand_wrong:
+                moved = [k for k in different if k.startswith('relatorio[')]
+                for _ in moved:
+                    approved.allows('relatorio.valores_sem_dia_pelo_mes')
+                declared += moved
+                different = [k for k in different if k not in moved]
+        ok = ok and not different and not missing and not waiting and not hand_wrong
+        lines.append(f'{label}: {len(keys)} totais e situações de metas conferidos, {len(different)} diferentes'
+                     + (f', {len(declared)} pela mudança aprovada do relatório (valores sem dia pelo mês, conferidos um a um)' if declared else '')
+                     + f'; "Esperando você": {len(a["esperando"])} item(ns), {"lista diferente" if waiting else "igual"}')
+        if different:
+            lines.append('  - diferentes: ' + ', '.join(different))
+        if missing:
+            lines.append('  - ausentes na segunda: ' + ', '.join(missing))
+        if hand_wrong:
+            lines.append(f'  - relatório diferente da conta feita à mão pela regra do dono (#59): {len(hand_wrong)} valor(es): ' + ', '.join(hand_wrong[:20]))
+    return ok, lines
+
+
+def ledger_changes(before, after):
+    """Contagem por campo dos lançamentos que mudaram, apareceram ou sumiram."""
+    counts = {field: 0 for field in LEDGER_FIELDS}
+    for ident in set(before) & set(after):
+        for field in LEDGER_FIELDS:
+            if field in before[ident] and field in after[ident] and before[ident][field] != after[ident][field]:
+                counts[field] += 1
+    return counts, len(set(after) - set(before)), len(set(before) - set(after))
+
+
+def transitions(labels, facts):
+    return [(labels[i], facts[i], facts[i + 1]) for i in range(len(facts) - 1)]
+
+
+def rule_ledger(facts, labels, published, candidate, reverted):
+    lines, ok = [], True
+    lines.append(f'{len(facts[0]["lancamentos"])} lançamentos na cópia')
+    for label, before, after in transitions(labels, facts):
+        counts, new, gone = ledger_changes(before['lancamentos'], after['lancamentos'])
+        tables = sorted(t for t in set(before['financeiro']) | set(after['financeiro'])
+                        if table_changed(before['financeiro'].get(t), after['financeiro'].get(t)))
+        changed = sum(counts.values())
+        ok = ok and not changed and not new and not gone and not tables
+        lines.append(f'{label}: ' + ', '.join(f'{n} mudaram de {FIELD_NAMES[f]}' for f, n in counts.items())
+                     + f'; {new} novos, {gone} sumiram; tabelas financeiras diferentes: {", ".join(tables) or "nenhuma"}')
+    for label, a, b in (('na tela, publicada x candidata', published, candidate), ('na tela, publicada x reversão', published, reverted)):
+        if not a or not b:
+            ok = False
+            lines.append(f'{label}: sem comparação (uma das versões não subiu)')
+            continue
+        counts, new, gone = ledger_changes(a['lancamentos'], b['lancamentos'])
+        common = set(a['lancamentos']) & set(b['lancamentos'])
+        exact = sum(1 for i in common if a['lancamentos'][i].get('exata') != b['lancamentos'][i].get('exata'))
+        detail = sum(1 for i in common if a['lancamentos'][i].get('detalhe') != b['lancamentos'][i].get('detalhe'))
+        changed = sum(counts.values()) + exact + detail
+        ok = ok and not changed and not new and not gone
+        lines.append(f'{label}: {len(a["lancamentos"])} lançamentos; '
+                     + ', '.join(f'{n} com {FIELD_NAMES[f]} diferente' for f, n in counts.items() if f != 'forma')
+                     + f', {exact} com "data exata" diferente, {detail} com o detalhe do turno (horas, comissão, total) diferente; '
+                     f'{new} só na segunda, {gone} só na primeira')
+    return ok, lines
+
+
+def rule_other_data(facts, labels, approved):
+    lines, ok = [], True
+    for index, (label, before, after) in enumerate(transitions(labels, facts)):
+        allowed = {'action_events'} if index == 0 else set()  # a primeira abertura pode registrar a reconciliação da agenda
+        changed = sorted(t for t in set(before['outros']) | set(after['outros'])
+                         if t not in allowed and t != 'meta' and table_changed(before['outros'].get(t), after['outros'].get(t)))
+        altered, removed_keys, new_keys, schema_keys = meta_changes(before['outros'].get('meta'), after['outros'].get('meta'))
+        if altered or removed_keys or new_keys:
+            changed = sorted(changed + ['meta'])
+        schema = schema_changes(before['definicao'], after['definicao'], approved, FINANCIAL_TABLES)
+        ok = ok and not changed and not schema['removidos'] and not schema['alterados'] and not schema['nao_declarados']
+        lines.append(f'{label}: dados mudados em {", ".join(changed) or "nenhuma tabela"} (em meta: {altered} chave(s) alterada(s), '
+                     f'{removed_keys} removida(s), {new_keys} nova(s) fora das marcas de migração, {schema_keys} marca(s) de migração nova(s)); '
+                     + schema_text(schema))
+    return ok, lines
+
+
+def table_changed(before, after):
+    """Uma tabela mudou entre duas leituras? Só as colunas que já existiam contam: uma migração pode acrescentar colunas (com
+    valor padrão) e tabelas (que nascem vazias) sem mudar nenhum dado que já existia."""
+    if before is None:
+        return bool(after and after['linhas'])
+    if after is None or any(column not in after['colunas'] for column in before['colunas']):
+        return True
+
+    def projected(table):
+        return sorted(json.dumps([row.get(column) for column in before['colunas']], ensure_ascii=False, default=str) for row in table['linhas'])
+
+    return len(before['linhas']) != len(after['linhas']) or projected(before) != projected(after)
+
+
+def meta_changes(before, after):
+    """(alteradas, removidas, novas não permitidas, marcas de migração novas) entre duas leituras de meta."""
+    old = {row['key']: row['value'] for row in (before or {'linhas': []})['linhas']}
+    new = {row['key']: row['value'] for row in (after or {'linhas': []})['linhas']}
+    added = [key for key in new if key not in old]
+    allowed = [key for key in added if key.startswith(NEW_META_ALLOWED)]
+    return (sum(1 for key in old if key in new and new[key] != old[key]), sum(1 for key in old if key not in new),
+            len(added) - len(allowed), len(allowed))
+
+
+def rule_agenda(facts, labels, published, candidate, reverted):
+    lines, ok = [], True
+    for index, (label, before, after) in enumerate(transitions(labels, facts)):
+        changed = sum(1 for i in set(before['agenda']) & set(after['agenda']) if before['agenda'][i] != after['agenda'][i])
+        new, gone = len(set(after['agenda']) - set(before['agenda'])), len(set(before['agenda']) - set(after['agenda']))
+        if index:  # a primeira abertura pela publicada pode reconciliar a agenda, como no ar
+            ok = ok and not changed and not new and not gone
+        lines.append(f'{label}: {changed} trabalhos mudaram, {new} novos, {gone} sumiram')
+    for label, a, b in (('na tela, publicada x candidata', published, candidate), ('na tela, publicada x reversão', published, reverted)):
+        if not a or not b:
+            ok = False
+            lines.append(f'{label}: sem comparação (uma das versões não subiu)')
+            continue
+        keys = set(a['agenda']) & set(b['agenda'])
+        fields = ('situacao', 'lancamento', 'data', 'cliente', 'pago_antes')
+        changed = sum(1 for i in keys if any(a['agenda'][i][f] != b['agenda'][i][f] for f in fields))
+        extra = len(set(a['agenda']) ^ set(b['agenda']))
+        ok = ok and not changed and not extra
+        lines.append(f'{label}: {len(keys)} trabalhos; {changed} com situação ou vínculo diferente; {extra} só numa das versões')
+    return ok, lines
+
+
+def plan_probes(facts, summary, day=None):
+    """Sondas da regra da #45 (turno pela agenda de cada trabalho, com o relógio no dia dele) e do encerramento de cada turno."""
+    probes, classes = [], {'fixo': 0, 'hora': 0, 'sem_forma': 0, 'projeto': 0}
+    jobs = summary['agenda'] if summary else {}
+    for ident, job in sorted(facts['agenda'].items()):
+        shown = jobs.get(ident, {})
+        if not (job.get('state') == 'confirmed' or shown.get('pago_antes')) or not job.get('workplace_id') or not job.get('date'):
+            continue
+        place = facts['clientes'].get(job['workplace_id'])
+        if place and place.get('category', 'freelance') != 'freelance':
+            classes['projeto'] += 1
+            continue
+        mode = expected_mode(facts, job)
+        entry = facts['lancamentos'].get(job.get('entry_id')) if job.get('entry_id') else None
+        agreed = entry['valor'] if entry else job.get('agreed_cents') or (place or {}).get('amount_cents')
+        # Valor sempre informado no fixo (fictício quando não há): a recusa tem de ser pela forma, não por falta de valor.
+        request = {'kind': 'start', 'date': job['date'], 'start_time': '08:00', 'workplace_id': job['workplace_id'],
+                   'fixed_amount': (_cents_text(agreed) or FICTITIOUS_AGREED) if mode == 'fixed' else '', 'expected_end': None,
+                   'agenda_id': ident}
+        moment = job['date'] + 'T20:00:00'
+        if mode == 'fixed':
+            classes['fixo'] += 1
+            probes.append({'tipo': 'recusa', 'trabalho': ident, 'forma': mode, 'pedido': request, 'relogio': moment})
+        elif mode == 'hourly' and place and place['mode'] == 'hourly':
+            classes['hora'] += 1
+            probes.append({'tipo': 'aceite', 'trabalho': ident, 'forma': mode, 'pedido': request, 'relogio': moment})
+        else:
+            classes['sem_forma'] += 1
+    for ident, shift in sorted(facts['turnos_abertos'].items()):
+        started = datetime.fromisoformat(shift['started_at'])
+        if TZ is not None:
+            started = started.astimezone(TZ) if started.tzinfo else started.replace(tzinfo=TZ)
+        end = started + timedelta(hours=1)
+        fixed = bool(shift['fixed_cents']) and not shift['rate_cents']
+        reuse = reused_entry(facts, shift)
+        # Sem data de pagamento: a previsão do lançamento reaproveitado tem de ficar como estava.
+        request = {'kind': 'close', 'date': end.date().isoformat(), 'end_time': end.strftime('%H:%M'), 'workplace_id': shift['workplace_id'],
+                   'fixed_amount': '', 'expected_end': None}
+        if fixed and reuse:
+            request['agreed_amount'] = _cents_text(facts['lancamentos'][reuse]['valor'])
+        if shift['workplace_id'] == 'rt166':
+            request['closed_total'] = _cents_text(shift['comandas'][1], comma=True) or '0'
+        job = shift['agenda'] or next((i for i, j in facts['agenda'].items() if reuse and j.get('entry_id') == reuse), None)
+        # Valor esperado, calculado aqui a partir da base: 1 h × valor da hora + valor combinado + comandas ÷ divisor.
+        agreed = facts['lancamentos'][reuse]['valor'] if fixed and reuse else shift['fixed_cents']
+        place = facts['clientes'].get(shift['workplace_id']) or {}
+        expected = {'minutos': 60, 'hora': shift['rate_cents'] or 0, 'fixo': agreed or 0, 'divisor': shift.get('commission_divisor'),
+                    'comandas': shift['comandas'][1], 'fim': end.isoformat(), 'dia': str(shift['started_at'])[:10],
+                    # Lançamento novo do encerramento (o do turno ou a diferença): previsto para o dia do fim (sem data de pagamento),
+                    # com o tipo do reaproveitado ou o do cliente, e as condições do turno (forma e valor da hora ou o combinado).
+                    'prevista': end.date().isoformat(),
+                    'tipo': (facts['lancamentos'][reuse]['tipo'] if reuse else None) or ('project' if place.get('category') == 'project' else 'freelance'),
+                    'forma': ['fixed', agreed] if fixed else ['hourly', shift['rate_cents']]}
+        probes.append({'tipo': 'encerrar', 'turno': ident, 'fixo': fixed, 'reaproveitado': reuse, 'trabalho': job, 'esperado': expected,
+                       'pedido': request, 'relogio': (started + timedelta(hours=3)).strftime('%Y-%m-%dT%H:%M:%S')})
+    return probes, classes
+
+
+def plan_write_probes(facts, day):
+    """Sondas de gravação, as ações mais comuns do painel: lançar um recebimento, lançar e desfazer, receber um a receber
+    inteiro (pela lista) e um programado em parte (pelo chat) e exportar. A candidata e a publicada (antes e depois da
+    candidata) fazem as mesmas, cada uma numa cópia descartável."""
+    moment = day + 'T12:00:00'
+    probes = [{'tipo': 'lancar', 'relogio': moment, 'esperado': {'valor': 12345, 'situacao': 'received', 'recebido_em': day},
+               'pedido': {'kind': 'payment', 'income_category': 'freelance', 'source': 'Sonda da homologação', 'label': 'Sonda',
+                          'amounts': ['123.45'], 'date': day}},
+              {'tipo': 'desfazer', 'relogio': moment,
+               'pedido': {'kind': 'payment', 'income_category': 'freelance', 'source': 'Sonda da homologação', 'label': 'Sonda desfeita',
+                          'amounts': ['67.89'], 'date': day}},
+              {'tipo': 'exportar', 'relogio': moment}]
+    ledger = facts['lancamentos']
+    open_rows = sorted(i for i, row in ledger.items() if row['situacao'] in ('pending', 'scheduled') and not row['turno'])
+    pending = [i for i in open_rows if ledger[i]['situacao'] == 'pending']
+    scheduled = [i for i in open_rows if ledger[i]['situacao'] == 'scheduled']
+    if pending:
+        ident = pending[0]
+        probes.append({'tipo': 'receber_lista', 'relogio': moment, 'lancamento': ident, 'valor': _cents_text(ledger[ident]['valor']),
+                       'esperado': {'valor': ledger[ident]['valor'], 'situacao': 'received', 'recebido_em': day}})
+    # "Outro valor" menor numa linha de projeto (decisão 7): parcial dessa linha; o restante continua de projeto (nunca vira freelance).
+    projects = [i for i in open_rows if ledger[i]['tipo'] == 'project' and ledger[i]['valor'] > 2000]
+    if projects:
+        ident = projects[0]
+        probes.append({'tipo': 'receber_linha', 'relogio': moment, 'lancamento': ident, 'valor': _cents_text(ledger[ident]['valor'] - 1000),
+                       'esperado': {'valor': ledger[ident]['valor'] - 1000, 'recebido_em': day}})
+    target = (scheduled or pending[1:] or [None])[0]
+    if target:
+        cents = ledger[target]['valor']
+        part = cents - 1000 if cents > 2000 else max(1, cents // 2)
+        probes.append({'tipo': 'receber_chat', 'relogio': moment, 'lancamento': target,
+                       'pedido': {'kind': 'receive', 'entry_id': target, 'amounts': [_cents_text(part)], 'date': day},
+                       'esperado': {'valor': part, 'situacao': 'received', 'recebido_em': day}})
+    # Meta mensal pela tela: com a pasta de backups normal, um backup novo e íntegro antes da meta; sem escrita nela, a meta é
+    # recusada e não muda.
+    probes += [{'tipo': 'meta', 'variante': variant, 'relogio': moment} for variant in ('normal', 'bloqueada')]
+    return probes
+
+
+# Formulário e cartão do chat sobre o lançamento do turno: (variante, resposta, canal). "igual": o mesmo valor; "menor": R$ 10 a menos
+# (decisão 1, recebimento parcial); "maior": R$ 10 a mais (decisão 4).
+FORM_VARIANTS = (('igual', 'sim', 'form'), ('igual', 'nao', 'form'), ('menor', 'sim', 'form'), ('maior', 'sim', 'form'),
+                 ('menor', 'sim', 'chat'), ('maior', 'sim', 'chat'))
+
+
+def plan_form_probes(facts, closing, day):
+    """Sondas do formulário (issue #58, na ordem inversa da duplicidade): depois do encerramento de cada turno aberto (o mesmo
+    pedido da sonda de encerrar) e sobre o último turno encerrado da base, o mesmo trabalho lançado pelo formulário, do mesmo
+    cliente e dia, com o valor do lançamento do turno. Uma sonda responde "Sim" e outra "Não"."""
+    targets = []
+    for probe in closing:
+        shift = facts['turnos_abertos'][probe['turno']]
+        targets.append((probe['turno'], shift, {k: probe[k] for k in ('tipo', 'pedido', 'reaproveitado')}, probe['relogio']))
+    ledger = facts['lancamentos']
+    rows = (facts['financeiro'].get('shifts') or {}).get('linhas') or []
+    done = sorted((str(r.get('started_at')), str(r['id'])) for r in rows if r.get('status') == 'closed'
+                  and any(e['turno'] == r['id'] and e['situacao'] != 'cancelled' for e in ledger.values()))
+    if done:
+        ident = done[-1][1]
+        shift = next(r for r in rows if str(r['id']) == ident)
+        targets.append((shift['id'], shift, None, max(day, str(shift['started_at'])[:10]) + 'T12:00:00'))
+    probes = []
+    for ident, shift, close, moment in targets:
+        place = facts['clientes'].get(shift.get('workplace_id')) or {}
+        common = {'tipo': 'formulario', 'turno': ident, 'encerrar': close, 'relogio': moment, 'data': moment[:10], 'kind': 'payment',
+                  'dia': str(shift['started_at'])[:10], 'cliente': place.get('id'), 'origem': place.get('name') or shift.get('source'),
+                  'aberto': close is not None, 'modo_cliente': place.get('mode'),
+                  'categoria': 'project' if place.get('category') == 'project' else 'freelance',
+                  'tipo_renda': 'project' if place.get('category') == 'project' else 'freelance'}
+        for variant, answer, channel in FORM_VARIANTS:
+            probes.append(dict(common, variante=variant, resposta=answer, canal=channel))
+    # Trabalho feito sobre um programado (decisão 2): o programado mais recente do trabalho já feito, fora do turno aberto.
+    open_jobs = {facts['agenda'].get(s['agenda'] or '', {}).get('entry_id') for s in facts['turnos_abertos'].values()}
+    scheduled = sorted(((row['trabalho'], i) for i, row in ledger.items() if row['situacao'] == 'scheduled' and row['tipo'] in ('freelance', None)
+                        and not row['turno'] and row['trabalho'] and row['trabalho'] <= day and i not in open_jobs and row['prevista']), reverse=True)
+    if scheduled:
+        work, ident = scheduled[0]
+        row = ledger[ident]
+        terms = row['forma'] or [None, None, None, None]
+        place = facts['clientes'].get(terms[3]) or next((c for c in facts['clientes'].values() if place_key(c.get('name')) == place_key(row['origem'])), {})
+        for channel in ('form', 'chat'):
+            probes.append({'tipo': 'formulario', 'variante': 'programado', 'resposta': 'sim', 'canal': channel, 'turno': None, 'encerrar': None,
+                           'relogio': day + 'T12:00:00', 'kind': 'pending', 'data': row['prevista'], 'dia': work, 'alvo': ident,
+                           'situacao_alvo': 'scheduled', 'cliente': place.get('id'), 'origem': place.get('name') or row['origem'], 'aberto': False})
+    return probes
+
+
+LATE_TICKET = '330.00'      # comanda incluída depois do encerramento: com divisor 33, R$ 10,00 de comissão
+
+
+def plan_scenario_probes(facts, closing, day):
+    """Cenários do trabalho ligado ao turno (#58, decisões 1, 5, 6 e 7), cada um numa cópia descartável, passo a passo, com o
+    Desfazer e o refazer de cada passo:
+    - turno aberto: encerrar; receber parte do a receber ("Recebi outro valor", decisão 7); incluir uma comanda (só RT166, decisão 6);
+      cancelar essa comanda; e, na RT166, encerrar, receber tudo, incluir e cancelar uma comanda (o a receber novo, ligado ao turno);
+    - turno aberto com um a receber ou programado do mesmo trabalho lançado antes: receber parte dele; encerrar; comanda; cancelar;
+    - o último turno da RT166 já encerrado: comanda e cancelar (com total consolidado, a comanda é recusada e nada muda)."""
+    probes = []
+    for probe in closing:
+        shift = facts['turnos_abertos'][probe['turno']]
+        place = facts['clientes'].get(shift['workplace_id']) or {}
+        origin = place.get('name') or shift.get('source')
+        tickets = [{'acao': 'comanda', 'valor': LATE_TICKET}, {'acao': 'cancelar_comanda'}] if shift['workplace_id'] == 'rt166' else []
+        close = {'acao': 'encerrar', 'pedido': probe['pedido']}
+        # Relógio no dia seguinte ao fim do turno: "hoje" (a previsão quando nada do trabalho tem uma) fica diferente do dia do turno.
+        next_day = (date.fromisoformat(probe['esperado']['fim'][:10]) + timedelta(days=1)).isoformat() + 'T09:00:00'
+        kind = 'project' if place.get('category') == 'project' else 'freelance'
+        common = {'tipo': 'cenario', 'turno': probe['turno'], 'origem': origin, 'dia': probe['esperado']['dia'], 'relogio': next_day, 'tipo_renda': kind}
+        if kind == 'project':
+            # Contador de projeto por hora: encerrar, "Recebi", cancelar o recebido (decisão 11), "Outro valor" menor e corrigir o
+            # valor. O tipo de renda continua projeto, a meta do mês (só freelance) não muda e nada vira "Restante do turno".
+            probes.append(dict(common, nome='contador de projeto', passos=[{'acao': 'encerrar', 'pedido': probe['pedido']}, {'acao': 'receber_tudo'},
+                                                                           {'acao': 'cancelar', 'qual': 'recebido'}, {'acao': 'receber_valor', 'menos': 1000},
+                                                                           {'acao': 'editar', 'qual': 'aberto', 'mais': 1000}]))
+        probes.append(dict(common, nome='turno, parcial e comanda', passos=[close, {'acao': 'receber_valor', 'menos': 1000}] + tickets))
+        # Decisão 10: o recebido do trabalho do turno (não a base), cancelado pelo dono, volta a receber na hora.
+        probes.append(dict(common, nome='recebido cancelado', passos=[close, {'acao': 'receber_valor', 'menos': 1000},
+                                                                       {'acao': 'cancelar', 'qual': 'recebido'}] + tickets))
+        if tickets:  # comanda depois de o trabalho inteiro ter sido recebido: entra um a receber novo, ligado ao turno
+            probes.append(dict(common, nome='turno recebido e comanda', passos=[close, {'acao': 'receber_tudo'}] + tickets))
+        before = [i for i, row in facts['lancamentos'].items() if row['situacao'] in ('pending', 'scheduled') and not row['turno']
+                  and row['trabalho'] == common['dia'] and place_key(row['origem']) == place_key(origin)]
+        if before:
+            probes.append(dict(common, nome='parcial antes do encerramento', passos=[{'acao': 'receber_valor', 'menos': 5000, 'programado': True},
+                                                                                    close] + tickets))
+        # Decisão 9: o dono cancela, depois do encerramento, o lançamento de antes do turno (a base, recebida ou não): o valor dela sai da
+        # conta e nada é recriado; uma comanda depois soma só a comissão dela. Cancelado o trabalho inteiro, a comanda é recusada.
+        base = [i for i, row in facts['lancamentos'].items() if row['situacao'] != 'cancelled' and not row['turno']
+                and row['trabalho'] == common['dia'] and place_key(row['origem']) == place_key(origin)]
+        if base:
+            probes.append(dict(common, nome='base cancelada', passos=[close, {'acao': 'cancelar', 'qual': 'base'}] + tickets))
+            # "Outro valor" maior que a linha da diferença: quita a linha e o excesso vai para a base (do mais antigo ao mais novo).
+            probes.append(dict(common, nome='valor maior na linha', passos=[close, {'acao': 'receber_valor', 'mais': 2000}]))
+            # O dono corrige o valor da base depois do encerramento: a conta é refeita na hora.
+            probes.append(dict(common, nome='base corrigida', passos=[close, {'acao': 'editar', 'mais': 1000}] + tickets))
+        if before:
+            # Base paga em parte antes do encerramento e o recebido corrigido depois: nada passa do turno.
+            probes.append(dict(common, nome='recebido da base corrigido', passos=[{'acao': 'receber_valor', 'menos': 5000, 'programado': True}, close,
+                                                                                {'acao': 'editar', 'qual': 'recebido', 'mais': 1000}] + tickets))
+            if tickets:
+                probes.append(dict(common, nome='trabalho cancelado', passos=[close, {'acao': 'cancelar', 'qual': 'diferenca'},
+                                                                               {'acao': 'cancelar', 'qual': 'base'}, tickets[0]]))
+    rows = (facts['financeiro'].get('shifts') or {}).get('linhas') or []
+    done = sorted((str(r.get('started_at')), str(r['id'])) for r in rows if r.get('status') == 'closed' and r.get('workplace_id') == 'rt166')
+    if done:
+        shift = next(r for r in rows if str(r['id']) == done[-1][1])
+        place = facts['clientes'].get(shift['workplace_id']) or {}
+        # Relógio depois do fim do turno (o painel num dia anterior ao fim não poderia mexer num turno que ainda não terminou).
+        ended = datetime.fromisoformat(str(shift['ended_at']))
+        ended = (ended.astimezone(TZ) if ended.tzinfo and TZ is not None else ended.replace(tzinfo=None)) + timedelta(minutes=5)
+        moment = max(max(day, str(shift['started_at'])[:10]) + 'T12:00:00', ended.strftime('%Y-%m-%dT%H:%M:%S'))
+        probes.append({'tipo': 'cenario', 'nome': 'comanda no turno encerrado', 'turno': shift['id'], 'origem': place.get('name') or shift.get('source'),
+                       'dia': str(shift['started_at'])[:10], 'relogio': moment,
+                       'passos': [{'acao': 'comanda', 'valor': LATE_TICKET}, {'acao': 'cancelar_comanda'}]})
+        # Turno encerrado por uma versão anterior (sem a conta gravada no encerramento): parcial, restante cancelado e comanda.
+        probes.append(dict(probes[-1], nome='turno encerrado antes, parcial e restante cancelado',
+                           passos=[{'acao': 'receber_valor', 'menos': 2500}, {'acao': 'cancelar', 'qual': 'restante'},
+                                   {'acao': 'comanda', 'valor': LATE_TICKET}, {'acao': 'cancelar_comanda'}]))
+    return probes
+
+
+def rule_45(facts, summary, probes, classes, answers):
+    if summary is None or answers is None:
+        return False, ['sem verificação: a candidata não subiu ou as sondas não rodaram']
+    jobs = summary['agenda']
+    pairs = [(p, a) for p, a in zip(probes, answers) if p['tipo'] in ('recusa', 'aceite')]
+    fixed = [(p, a) for p, a in pairs if p['tipo'] == 'recusa']
+    hourly = [(p, a) for p, a in pairs if p['tipo'] == 'aceite']
+    fixed_shift = sum(1 for p, a in fixed if a['aceito'])
+    hourly_without = sum(1 for p, a in hourly if not a['aceito'])
+    waiting = sum(1 for p, a in fixed if facts['lancamentos'].get(facts['agenda'][p['trabalho']].get('entry_id') or '', {}).get('situacao') in ('scheduled', 'pending'))
+    # Forma informada à tela: todos os trabalhos com cliente, em qualquer situação.
+    checked = wrong = missing = 0
+    for ident, job in facts['agenda'].items():
+        if not job.get('workplace_id') or ident not in jobs:
+            continue
+        expected = expected_mode(facts, job)
+        if expected is None:
+            continue
+        checked += 1
+        shown = jobs[ident].get('forma')
+        wrong += shown != expected
+        missing += shown == 'ausente'
+    lines = [f'trabalhos de valor fixo (confirmados ou pagos antes): {len(fixed)}, {waiting} com lançamento programado ou a receber '
+             f'("Aguardando recebimento"); {fixed_shift} aceitaram turno pela agenda',
+             f'trabalhos por hora (confirmados ou pagos antes), cada um no dia dele: {len(hourly)}; {hourly_without} sem turno',
+             f'forma do trabalho informada à tela (pay_mode): {checked} trabalhos, {checked - wrong} certas, {wrong} erradas (das quais {missing} ausentes)']
+    if classes['sem_forma'] or classes['projeto']:
+        lines.append(f'fora da regra: {classes["sem_forma"]} sem cliente ou forma definida, {classes["projeto"]} de projeto')
+    return not fixed_shift and not hourly_without and not wrong, lines
+
+
+def _changed(field, before, after):
+    """Forma: muda quando o lançamento tinha condições gravadas e a forma delas é outra (lançamento antigo, sem condições, não
+    tem forma gravada a preservar)."""
+    if field == 'forma':
+        return before is not None and (after is None or before[0] != after[0])
+    return before != after
+
+
+def round_half_up(value):
+    return int(Decimal(value).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+
+
+def expected_closing(probe):
+    """(horas, comissão, total) esperados do encerramento, como a aplicação calcula (meio para cima)."""
+    e = probe['esperado']
+    hourly = round_half_up(Decimal(e['minutos']) * e['hora'] / 60)
+    commission = round_half_up(Decimal(e['comandas']) / e['divisor']) if e['divisor'] else 0
+    return hourly, commission, hourly + e['fixo'] + commission
+
+
+CLOSING_PROBLEMS = ('recusado', 'pergunta_nao_declarada', 'duplicado', 'previsto_virou_recebido', 'reaproveitado_mudou', 'outro_mudou',
+                    'agenda', 'valor_errado', 'turno_errado', 'dia_errado', 'campo_errado')
+
+
+def closing_problems(probe, answer, approved=None):
+    """O que o encerramento do turno aberto fez de errado na cópia descartável, conferido contra o esperado calculado da base
+    (independe da publicada). ``approved`` traz as mudanças declaradas; sem ele (a referência da publicada), nenhuma vale."""
+    problems = {key: 0 for key in CLOSING_PROBLEMS}
+    if not answer['aceito']:
+        problems['recusado'] += 1
+        return problems, None
+    if answer.get('perguntas') and (approved is None or not approved.allows('encerramento.pergunta_mesmo_trabalho')):
+        problems['pergunta_nao_declarada'] += 1
+    before, after = answer['antes']['lancamentos'], answer['depois']['lancamentos']
+    new = set(after) - set(before)
+    holders = sorted(i for i, row in after.items() if row['turno'] == probe['turno'])
+    reuse, day = probe['reaproveitado'], probe['esperado']['dia']
+    hourly, commission, total = expected_closing(probe)
+    rest = None
+    if reuse:
+        if new or holders != [reuse]:
+            if len(new) == 1 and holders == sorted(new) and approved is not None and approved.has('encerramento.diferenca_a_receber') \
+                    and total > before[reuse]['valor']:
+                rest = holders[0]
+                row = after[rest]
+                if row['situacao'] != 'pending' or row['valor'] != total - before[reuse]['valor'] or row['valor'] <= 0:
+                    problems['valor_errado'] += 1
+                else:
+                    approved.allows('encerramento.diferenca_a_receber')
+            else:
+                problems['duplicado'] += 1
+    elif len(new) != 1 or holders != sorted(new):
+        problems['duplicado'] += 1
+    holder = holders[0] if len(holders) == 1 else None
+    # Campos do lançamento novo (o do turno ou a diferença), conferidos contra a base: a declaração publicada_sem_referencia só
+    # dispensa a comparação com a publicada, não estas conferências.
+    expected = probe['esperado']
+    for ident in sorted(new):
+        row = after[ident]
+        forma = list(row['forma'][:2]) if row['forma'] else None
+        # A diferença do "Sim" fica com a previsão do lançamento que já existia; o lançamento novo do turno, com o dia do fim.
+        due = before[reuse]['prevista'] if reuse and before[reuse].get('prevista') else expected.get('prevista', row['prevista'])
+        if row['prevista'] != due or row['tipo'] != expected.get('tipo', row['tipo']) \
+                or ('forma' in expected and forma != expected['forma']) or row['trabalho'] != expected['dia'] or row['recebido_em'] is not None:
+            problems['campo_errado'] += 1
+    detail = answer.get('detalhe') or {}
+    if (detail.get('minutes'), detail.get('hourly_cents'), detail.get('commission_cents'), detail.get('total_cents')) != (probe['esperado']['minutos'], hourly, commission, total):
+        problems['valor_errado'] += 1
+    if holder and holder in new and holder != rest:
+        row = after[holder]
+        if row['valor'] != total or row['situacao'] != 'pending':
+            problems['valor_errado'] += 1
+    if holder and after[holder]['trabalho'] != day:
+        problems['dia_errado'] += 1
+    shift = answer['depois'].get('turnos', {}).get(probe['turno']) or {}
+    try:
+        ended = datetime.fromisoformat(shift.get('fim') or '') == datetime.fromisoformat(probe['esperado']['fim'])
+    except ValueError:
+        ended = False
+    if shift.get('situacao') != 'closed' or not ended:
+        problems['turno_errado'] += 1
+    for ident, row in before.items():
+        later = after.get(ident)
+        if later is None:
+            problems['outro_mudou'] += 1
+        elif ident in (holder, reuse):
+            if row['situacao'] == 'received':
+                if later['situacao'] != 'received' or later['recebido_em'] != row['recebido_em']:
+                    problems['reaproveitado_mudou'] += 1
+            elif later['situacao'] != 'pending' or later['recebido_em'] is not None:
+                problems['previsto_virou_recebido'] += 1
+            elif row['situacao'] == 'scheduled' and approved is not None:
+                approved.allows('encerramento.programado_vira_a_receber')
+            fields = ('valor', 'prevista', 'tipo', 'forma') if probe['fixo'] or rest else ('prevista', 'tipo', 'forma')
+            if any(_changed(f, row[f], later[f]) for f in fields):
+                problems['reaproveitado_mudou'] += 1
+            if row['trabalho'] and later['trabalho'] != row['trabalho']:
+                problems['dia_errado'] += 1
+        elif any(_changed(f, row[f], later[f]) for f in ('valor', 'prevista', 'tipo', 'forma', 'situacao', 'recebido_em', 'turno', 'trabalho')):
+            problems['outro_mudou'] += 1
+    job = probe['trabalho']
+    agenda_before, agenda_after = answer['antes']['agenda'], answer['depois']['agenda']
+    if job:
+        state = agenda_after.get(job)
+        if not state or state[0] != 'worked' or state[1] not in (holder, reuse):
+            problems['agenda'] += 1
+    # Nenhum outro trabalho da agenda muda: só o do turno e os que já estavam no lançamento reaproveitado.
+    for ident, state in agenda_after.items():
+        old = agenda_before.get(ident)
+        if ident == job or old == state or (old and old[1] and old[1] in (reuse, holder)):
+            continue
+        problems['agenda'] += 1
+    return problems, holder
+
+
+def effect(answer):
+    """Efeito de uma sonda no banco, comparável entre versões e cópias: lançamentos novos (sem o id, que muda em cada cópia),
+    lançamentos que mudaram, agenda, turnos, detalhe do turno e exportação."""
+    if not answer:
+        return None
+    # Formulário: se perguntou e se o encerramento antes dele passou. Meta: o que aconteceu com a meta e os backups.
+    extra = {k: answer[k] for k in ('encerrou', 'titular', 'meta', 'cenario') if k in answer}
+    if 'titular' in answer:
+        extra['perguntou'] = bool(answer.get('perguntas'))
+    if not answer['aceito']:
+        return {'status': answer['status'], **extra}
+    norm = lambda row: {f: (row[f][0] if f == 'forma' and row[f] else row[f]) for f in ('valor', 'prevista', 'tipo', 'forma', 'situacao', 'recebido_em', 'trabalho', 'turno')}
+    before, after = answer['antes']['lancamentos'], answer['depois']['lancamentos']
+    new = sorted((json.dumps(norm(after[i]), sort_keys=True, default=str), i) for i in set(after) - set(before))
+    alias = {ident: f'novo{k}' for k, (_, ident) in enumerate(new)}
+    changed = {i: [norm(before[i]), norm(after[i])] for i in before if i in after and norm(before[i]) != norm(after[i])}
+    agenda_before, agenda_after = answer['antes']['agenda'], answer['depois']['agenda']
+    agenda = {i: [agenda_before.get(i), [v[0], alias.get(v[1], v[1])]] for i, v in agenda_after.items() if agenda_before.get(i) != v}
+    shifts_before, shifts_after = answer['antes'].get('turnos', {}), answer['depois'].get('turnos', {})
+    shifts = {i: [shifts_before.get(i), v] for i, v in shifts_after.items() if shifts_before.get(i) != v}
+    return {'status': 200, 'novos': [json.loads(text) for text, _ in new], 'alterados': changed, 'sumiram': sorted(set(before) - set(after)),
+            'agenda': agenda, 'turnos': shifts, 'detalhe': answer.get('detalhe'), **extra}
+
+
+def rule_open_shifts(facts, labels, published, candidate, reverted, probes, answers, published_answers, approved):
+    lines, ok = [], True
+    count = len(facts[0]['turnos_abertos'])
+    lines.append(f'{count} turno(s) aberto(s) na cópia')
+    for label, before, after in transitions(labels, facts):
+        a, b = before['turnos_abertos'], after['turnos_abertos']
+        # Só as colunas que já existiam: uma coluna nova (migração) não é mudança do turno.
+        changed = sum(1 for i in set(a) & set(b) if any(b[i]['linha'].get(k, object()) != v for k, v in a[i]['linha'].items())
+                      or (a[i]['agenda'], a[i]['comandas']) != (b[i]['agenda'], b[i]['comandas']))
+        gone, new = len(set(a) - set(b)), len(set(b) - set(a))
+        ok = ok and not changed and not gone and not new
+        lines.append(f'{label}: {changed} mudaram, {gone} fecharam ou sumiram, {new} novos')
+    for label, a, b in (('na tela, publicada x candidata', published, candidate), ('na tela, publicada x reversão', published, reverted)):
+        if not a or not b:
+            ok = False
+            continue
+        same = a['turno_aberto'] == b['turno_aberto']
+        ok = ok and same
+        lines.append(f'{label}: turno ao vivo {"igual" if same else "DIFERENTE"}')
+    closing = [(p, a) for p, a in zip(probes, answers or []) if p['tipo'] == 'encerrar']
+    if count and (answers is None or len(closing) != count):
+        return False, lines + ['encerramento pela candidata: sem verificação (as sondas não rodaram)']
+    totals = {key: 0 for key in CLOSING_PROBLEMS}
+    different = not_compared = declared_skip = 0
+    published_by_shift = {p['turno']: a for p, a in zip([p for p in probes if p['tipo'] == 'encerrar'], published_answers or [])}
+    for probe, answer in closing:
+        problems, holder = closing_problems(probe, answer, approved)
+        for key, value in problems.items():
+            totals[key] += value
+        reference = published_by_shift.get(probe['turno'])
+        if not answer['aceito']:
+            continue
+        if reference is None:
+            not_compared += 1
+            continue
+        if probe['reaproveitado'] and holder and holder != probe['reaproveitado'] and not any(problems.values()):
+            # A diferença a receber (decisões 1 e 5, declarada): conferida acima, centavo a centavo, contra o total calculado menos o
+            # lançamento que já era o mesmo trabalho. A publicada faz outra conta; comparar com ela não diz nada.
+            declared_skip += 1
+            continue
+        reference_problems, _ = closing_problems(probe, reference)
+        reference_problems.pop('pergunta_nao_declarada')
+        # A publicada só serve de referência quando ela mesma encerra certo. Quando não (por exemplo, conta duas vezes o pago antes
+        # ou recusa o pago durante o turno), a candidata fica só com as conferências próprias, e isso precisa estar declarado.
+        if any(reference_problems.values()):
+            if approved.allows('encerramento.publicada_sem_referencia'):
+                declared_skip += 1
+            else:
+                not_compared += 1
+        elif effect(answer) != effect(reference):
+            different += 1
+    ok = ok and not any(totals.values()) and not different and not not_compared
+    lines.append(f'encerramento pela candidata (cópia descartável, sem data de pagamento): {len(closing)} tentado(s), {totals["recusado"]} recusado(s); '
+                 f'{totals["duplicado"]} com lançamento duplicado ou fora do previsto; {totals["previsto_virou_recebido"]} com o previsto virando recebido; '
+                 f'{totals["reaproveitado_mudou"]} com o lançamento reaproveitado mudando de valor, data prevista, forma, tipo ou recebimento; '
+                 f'{totals["outro_mudou"]} com outro lançamento mudando; {totals["agenda"]} com a agenda errada (o trabalho do turno não concluído, ou outro mudando); '
+                 f'{totals["valor_errado"]} com valor, horas ou comissão diferentes do calculado; {totals["turno_errado"]} com o fim do turno errado; '
+                 f'{totals["dia_errado"]} com o dia do trabalho errado; {totals["campo_errado"]} com data prevista, tipo, forma ou recebimento do '
+                 f'lançamento novo diferentes do esperado; {totals["pergunta_nao_declarada"]} com pergunta "É o mesmo trabalho?" não declarada')
+    lines.append(f'encerramento, candidata x publicada (lançamentos, agenda, turno, horas e comissão): {different} diferente(s); '
+                 f'{not_compared} sem comparação não declarada; {declared_skip} sem comparação declarada (a publicada encerra errado, ou a '
+                 f'candidata lança a diferença a receber)')
+    return ok, lines
+
+
+WRITE_TYPES = ('lancar', 'desfazer', 'exportar', 'receber_lista', 'receber_chat', 'receber_linha', 'meta', 'formulario', 'cenario')
+FORM_PROBLEMS = ('encerramento', 'sem_lancamento_do_turno', 'recusado', 'sem_pergunta', 'pergunta_nao_declarada', 'turno_fora_dos_candidatos',
+                 'duplicado', 'soma_mudou', 'novo_errado', 'outro_mudou', 'sim_errado', 'restante_errado')
+META_PROBLEMS = ('sem_mes', 'recusada', 'sem_backup', 'backup_invalido', 'backup_depois', 'meta_errada', 'sem_bloqueio', 'aceita_sem_backup',
+                 'mudou_sem_backup')
+
+
+def _active_sum(rows):
+    return sum(row['valor'] or 0 for row in rows.values() if row['situacao'] != 'cancelled')
+
+
+def form_problems(probe, answer, approved):
+    """Conferência própria da sonda do formulário ou do cartão do chat (#58), contra o esperado calculado da base. Com a pergunta
+    declarada (formulario.pergunta_mesmo_trabalho), a candidata TEM de perguntar "É o mesmo trabalho?" com o alvo entre os
+    candidatos. Depois, conforme a variante:
+    - "igual", "menor" e "maior", "Sim", sobre o trabalho inteiro (mesmo cliente e dia; com a conta única do turno, o valor pode ir
+      para qualquer a receber dele): entra exatamente o valor informado, recebido na data informada; o que já estava recebido não
+      muda; a soma do trabalho só cresce o que passar do que faltava (decisão 4); um restante a receber (decisão 1) fica no mesmo
+      dia, com uma data prevista que o trabalho já tinha; trabalho já todo recebido não muda (decisão 3);
+    - "igual", "Não": exatamente um lançamento novo, recebido na data informada, com o valor lançado, sem data prevista, freelance,
+      no dia do trabalho e com a forma do cliente;
+    - "programado", "Sim" (trabalho feito): o programado passa a a receber, com o mesmo valor e a mesma data prevista; nada novo (decisão 2).
+    Em todos, nenhum outro lançamento muda. Sem a declaração, a candidata faz o mesmo que a publicada (comparação em rule_writes)."""
+    problems = {key: 0 for key in FORM_PROBLEMS}
+    if not answer:
+        problems['recusado'] += 1
+        return problems
+    if approved is None or not approved.has('formulario.pergunta_mesmo_trabalho'):
+        # Sem a mudança declarada, a candidata faz o mesmo que a publicada (comparação em rule_writes); perguntar não estava aprovado.
+        problems['pergunta_nao_declarada'] += bool(answer.get('perguntas'))
+        return problems
+    if answer.get('encerrou', 200) != 200:
+        problems['encerramento'] += 1
+        return problems
+    if answer.get('titular') is False:
+        problems['sem_lancamento_do_turno'] += 1
+        return problems
+    if answer.get('aplicavel') is False:
+        return problems  # alvo já recebido: recebimento parcial ou maior não se aplica (contado à parte)
+    if not answer['aceito']:
+        problems['recusado'] += 1
+        return problems
+    asked = bool(answer.get('perguntas'))
+    if not asked:
+        problems['sem_pergunta'] += 1
+    else:
+        approved.allows('formulario.pergunta_mesmo_trabalho')
+    if asked and probe['resposta'] == 'sim' and not answer['perguntas'][0]['sim']:
+        problems['turno_fora_dos_candidatos'] += 1
+    before, after = answer['antes']['lancamentos'], answer['depois']['lancamentos']
+    new = [after[i] for i in sorted(set(after) - set(before))]
+    target, sent, day, variant = answer.get('alvo'), answer.get('valor'), answer.get('data'), probe['variante']
+    old, later = before.get(target) or {}, after.get(target) or {}
+    total = _active_sum(after) - _active_sum(before)
+    keep = ('prevista', 'tipo', 'forma', 'trabalho', 'turno')
+    if probe['resposta'] == 'nao':
+        problems['duplicado'] += len(new) > 1
+        row = new[0] if len(new) == 1 else {}
+        forma = (row.get('forma') or [None])[0]
+        problems['novo_errado'] += len(new) != 1 or row['valor'] != sent or row['situacao'] != 'received' or row['recebido_em'] != day \
+            or row['prevista'] is not None or (row['tipo'] or 'freelance') != probe.get('tipo_renda', 'freelance') or row['trabalho'] != probe['dia'] \
+            or (probe.get('modo_cliente') is not None and forma != probe['modo_cliente'])
+        touched = set()
+    elif variant == 'programado':
+        problems['duplicado'] += bool(new)
+        problems['soma_mudou'] += total != 0
+        problems['sim_errado'] += later.get('situacao') != 'pending' or later.get('recebido_em') is not None \
+            or any(later.get(f) != old.get(f) for f in ('valor',) + keep)
+        touched = {target}
+    else:
+        # O trabalho inteiro (mesmo cliente e dia, freelance): com a conta única do turno, o recebimento pode ir para qualquer a receber
+        # dele (a base, o restante ou a diferença). O que conta: entra exatamente o valor informado, na data informada; o que já
+        # estava recebido não muda; o total só cresce se entrou mais do que faltava (decisão 4); um restante novo fica com uma data
+        # prevista que o trabalho já tinha e no mesmo dia (decisão 1).
+        work_before, work_after = _work_entries(answer['antes'], probe), _work_entries(answer['depois'], probe)
+        received = lambda work: sum(r['valor'] for r in work.values() if r['situacao'] == 'received')
+        owed = lambda work: sum(r['valor'] for r in work.values() if r['situacao'] in ('pending', 'scheduled'))
+        got, missing = received(work_before), owed(work_before)
+        expected_in = sent if missing else 0
+        problems['sim_errado'] += received(work_after) - got != expected_in
+        problems['soma_mudou'] += received(work_after) + owed(work_after) != max(got + missing, got + expected_in)
+        for ident, row in work_before.items():
+            if row['situacao'] == 'received':
+                current = work_after.get(ident) or {}
+                problems['sim_errado'] += current.get('valor') != row['valor'] or current.get('recebido_em') != row['recebido_em']
+        due = {r['prevista'] for r in work_before.values() if r['situacao'] in ('pending', 'scheduled')}
+        for ident, row in work_after.items():
+            if row['situacao'] == 'received' and (work_before.get(ident) or {}).get('situacao') != 'received':
+                problems['sim_errado'] += row['recebido_em'] != day
+            if row['situacao'] in ('pending', 'scheduled') and (ident not in work_before or row['valor'] <= 0):
+                problems['restante_errado'] += row['prevista'] not in due or row['valor'] <= 0 or row['recebido_em'] is not None
+        problems['duplicado'] += sum(1 for i, r in work_after.items() if i not in work_before and r['situacao'] == 'received')
+        touched = set(work_before) | set(work_after)
+    for ident, row in before.items():
+        if ident in touched:
+            continue
+        current = after.get(ident)
+        if current is None or any(_changed(f, row[f], current[f]) for f in ('valor', 'prevista', 'tipo', 'forma', 'situacao', 'recebido_em', 'turno', 'trabalho')):
+            problems['outro_mudou'] += 1
+    return problems
+
+
+SCENARIO_PROBLEMS = ('recusado', 'recusa_esperada', 'soma_errada', 'recebido_mudou', 'ressuscitado', 'parcial_errado', 'recriado', 'previsao_errada',
+                     'tipo_errado', 'meta_mensal_mudou',
+                     'sem_desfazer', 'desfazer_errado', 'refazer_diferente')
+
+
+def _active_view(facts):
+    return {i: (r['valor'], r['prevista'], r['situacao'], r['recebido_em'], r['tipo'] or 'freelance', r['trabalho'], r['turno'])
+            for i, r in facts['lancamentos'].items() if r['situacao'] != 'cancelled'}
+
+
+def _active_tickets(facts):
+    return {i for i, ticket in (facts.get('comandas') or {}).items() if not ticket[2]}
+
+
+def _work_entries(facts, probe):
+    """Lançamentos ativos do trabalho do cenário: mesmo cliente, mesmo dia do trabalho e o tipo de renda dele (freelance, ou projeto
+    no contador de projeto)."""
+    kind = probe.get('tipo_renda') or 'freelance'
+    return {i: r for i, r in facts['lancamentos'].items() if r['situacao'] != 'cancelled' and r['trabalho'] == probe['dia']
+            and place_key((facts.get('origens') or {}).get(i)) == place_key(probe['origem']) and (r['tipo'] or 'freelance') == kind}
+
+
+def shift_total(facts, shift_id):
+    """Total do turno encerrado, calculado aqui da cópia (minutos × valor da hora + combinado + comissão das comandas que valem, ou
+    do total consolidado), meio para cima, como a aplicação. None com o turno aberto."""
+    shift = facts['turnos'].get(shift_id)
+    if not shift or shift['situacao'] != 'closed' or not shift['fim']:
+        return None
+    minutes = max(0, int((datetime.fromisoformat(shift['fim']) - datetime.fromisoformat(shift['inicio'])).total_seconds() // 60))
+    sales = facts['consolidados'].get(shift_id)
+    if sales is None:
+        sales = sum(total for owner, total, cancelled in facts['comandas'].values() if owner == shift_id and not cancelled)
+    divisor = facts['divisores'].get(shift_id)
+    commission = round_half_up(Decimal(sales) / divisor) if divisor and sales else 0
+    return round_half_up(Decimal(minutes) * (shift['hora'] or 0) / 60) + (shift['fixo'] or 0) + commission
+
+
+def _redo_view(before, after):
+    """O que o passo fez, sem os ids dos lançamentos novos (que mudam ao refazer)."""
+    view, old = _active_view(after), set(before['lancamentos'])
+    return (sorted(v for i, v in view.items() if i not in old), {i: v for i, v in view.items() if i in old},
+            len(_active_tickets(after)))
+
+
+def _settlement_problem(before_work, after_work, sent, day, line=None):
+    """"Recebi" e "Outro valor" numa LINHA (``line``): o valor exato quita a linha; o menor é parcial dela, com o restante nela (a
+    previsão e o dia dela); o maior quita a linha e o excesso quita os outros a receber do trabalho, do mais antigo ao mais novo; o
+    que passa do total em aberto vale o que entrou. Sem linha (o chat "recebi 150 da A+"), vale sobre o trabalho, do mais antigo ao
+    mais novo. Entra exatamente o valor enviado, na data informada. Devolve True quando o resultado foge disso."""
+    received = lambda work: sum(r['valor'] for r in work.values() if r['situacao'] == 'received')
+    if received(after_work) - received(before_work) != sent:
+        return True
+    open_before = sorted(((i != line, r.get('criado') or '', i) for i, r in before_work.items() if r['situacao'] in ('pending', 'scheduled')))
+    open_before = [(c, i) for _, c, i in open_before]
+    left, expected = sent, []
+    for _, ident in open_before:
+        row = before_work[ident]
+        if left >= row['valor']:
+            left -= row['valor']
+        elif left > 0:
+            expected.append((row['valor'] - left, row['prevista'], row['trabalho']))
+            left = 0
+        else:
+            expected.append((row['valor'], row['prevista'], row['trabalho']))
+    found = sorted((r['valor'], r['prevista'], r['trabalho']) for r in after_work.values() if r['situacao'] in ('pending', 'scheduled'))
+    fresh = [r for i, r in after_work.items() if r['situacao'] == 'received' and (before_work.get(i) or {}).get('situacao') != 'received']
+    return found != sorted(expected) or any(r['recebido_em'] != day for r in fresh)
+
+
+def returning_due(cancelled, work_before, cancelled_id, day, cancelled_rows=None):
+    """Previsão do que volta a receber pelas decisões 10 e 11 (decisão do responsável técnico, "data combinada mantida"): a do
+    próprio lançamento cancelado; sem ela, a de outro lançamento do mesmo trabalho (a mais cedo dos ativos; sem ativo com previsão, a
+    dos cancelados do trabalho, que guardam a data combinada); sem nenhuma, hoje."""
+    if cancelled.get('prevista'):
+        return cancelled['prevista']
+    others = sorted(r['prevista'] for i, r in work_before.items() if i != cancelled_id and r.get('prevista'))
+    others = others or sorted(r['prevista'] for i, r in (cancelled_rows or {}).items() if i != cancelled_id and r.get('prevista'))
+    return others[0] if others else day
+
+
+def scenario_problems(probe, answer):
+    """Conferência própria de um cenário do trabalho ligado ao turno (decisões 1, 5, 6, 7, 8, 9 e 10 da #58, e as regras do
+    coordenador do #47 que as seguem), passo a passo, contra a conta da base. Depois de cada passo (e de refazê-lo), com o turno
+    encerrado, a soma do trabalho (mesmo cliente e dia) é max(total do turno calculado aqui, base, recebido) − cancelado, em que:
+    - base: o que o trabalho tinha antes do turno (corrigido quando o dono edita o valor dela);
+    - cancelado: o que o dono cancelou depois do encerramento, se é a base (recebida ou não, decisão 9) ou se não estava recebido;
+      um recebido que não é a base, cancelado, volta a receber na hora (decisão 10) e não sai da conta.
+    E ainda: o que já foi recebido não muda; nada cancelado volta; cancelar a base ou o que falta receber não recria nada; "Recebi" e
+    "Outro valor" quitam o trabalho do mais antigo ao mais novo; o Desfazer de cada passo volta exatamente ao estado de antes
+    (lançamentos e comandas); e refazer dá o mesmo resultado."""
+    problems = {key: 0 for key in SCENARIO_PROBLEMS}
+    steps = (answer or {}).get('passos')
+    if not steps:
+        problems['recusado'] += 1
+        return problems
+    settled = probe['turno'] in (steps[0]['antes'].get('consolidados') or {})
+    start = _work_entries(steps[0]['antes'], probe)
+    base_ids = {i for i, r in start.items() if r['turno'] != probe['turno']}
+    base_value = sum(start[i]['valor'] for i in base_ids)
+    owner_cancelled = {}  # o que o dono cancelou e sai da conta (a base, ou o que não estava recebido), com o valor de antes
+    split_base = False
+    owner_adjust = 0  # correções explícitas do dono num a receber que não é a base: valem nos dois sentidos
+    for index, step in enumerate(steps):
+        before, day = step['antes'], probe['relogio'][:10]
+        if index < len(probe.get('passos') or ()):
+            step = dict(step, pedido=probe['passos'][index].get('pedido'))
+        if step.get('nao_aplicavel'):
+            break
+        if step['acao'] == 'comanda' and owner_cancelled and not _work_entries(before, probe):
+            # Trabalho inteiro cancelado pelo dono: a comanda é recusada e nada volta.
+            problems['recusa_esperada'] += step['status'] == 200 or _active_view(step['depois']) != _active_view(before)
+            break
+        target = step.get('cancelado')
+        old_target = (before['lancamentos'].get(target) or {}) if target else {}
+        # Decisão 11: o recebido cancelado volta a receber, seja da base ou não; a decisão 9 (sai da conta) vale para o que não
+        # estava recebido (a base a receber ou programada, a diferença).
+        if step['acao'] == 'cancelar' and target and old_target.get('situacao') != 'received':
+            owner_cancelled[target] = old_target.get('valor') or 0
+        if step['acao'] in ('receber_valor', 'receber_tudo') and step.get('alvo') in base_ids:
+            split_base = True  # base paga em parte: corrigir uma parte dela não aumenta o que o trabalho vale (nada passa do turno)
+        edited_before = (before['lancamentos'].get(step.get('editado')) or {}) if step.get('editado') else {}
+        if step['acao'] == 'editar' and step['status'] == 200 and step.get('editado') not in base_ids \
+                and edited_before.get('situacao') in ('pending', 'scheduled'):
+            # Decisão do responsável técnico ("a edição do dono é mantida"): a correção do dono entra na conta como ajuste do dono.
+            # O valor que o dono digitou (não o que ficou gravado): uma conta que desfaz a correção não pode se dar razão.
+            asked = step.get('valor_editado')
+            owner_adjust += (asked if asked is not None else (step['depois']['lancamentos'].get(step['editado']) or {}).get('valor', 0)) \
+                - edited_before.get('valor', 0)
+        if step['acao'] == 'editar' and step.get('editado') in base_ids and step['status'] == 200 and not split_base:
+            base_value += (step['depois']['lancamentos'].get(step['editado']) or {}).get('valor', 0) - \
+                (before['lancamentos'].get(step['editado']) or {}).get('valor', 0)
+        if settled and step['acao'] in ('comanda', 'cancelar_comanda'):
+            problems['recusa_esperada'] += step['status'] == 200 or _active_view(step['depois']) != _active_view(before)
+            break
+        if step['status'] != 200:
+            problems['recusado'] += 1
+            break
+        snapshots = [step['depois']] + ([step['refeito']] if step.get('refazer') == 200 else [])
+        kind = probe.get('tipo_renda') or 'freelance'
+        if kind == 'project':
+            # A meta do mês só conta freelance: nada no contador de projeto a muda.
+            first = steps[0].get('mensal_antes')
+            problems['meta_mensal_mudou'] += sum(1 for key in ('mensal_depois', 'mensal_refeito')
+                                                 if step.get(key) is not None and first is not None and step[key] != first)
+        for after in snapshots:
+            same = [r for i, r in after['lancamentos'].items() if i not in steps[0]['antes']['lancamentos'] and r['situacao'] != 'cancelled'
+                    and place_key((after.get('origens') or {}).get(i)) == place_key(probe['origem'])]
+            problems['tipo_errado'] += sum(1 for r in same if (r['tipo'] or 'freelance') != kind
+                                           or (kind == 'project' and str(r.get('rotulo') or '').casefold().startswith('restante do turno')))
+            total = shift_total(after, probe['turno'])
+            work, work_before = _work_entries(after, probe), _work_entries(before, probe)
+            received = sum(r['valor'] for r in work.values() if r['situacao'] == 'received')
+            if total is not None:
+                gone = sum(v for i, v in owner_cancelled.items() if (after['lancamentos'].get(i) or {}).get('situacao') == 'cancelled')
+                problems['soma_errada'] += sum(r['valor'] for r in work.values()) != max(max(total, base_value, received) + owner_adjust - gone, 0)
+            elif step['acao'] in ('receber_valor', 'receber_tudo'):
+                problems['soma_errada'] += sum(r['valor'] for r in work.values()) != sum(r['valor'] for r in work_before.values())
+            if step['acao'] == 'cancelar' and old_target.get('situacao') != 'received':
+                problems['recriado'] += any(i not in before['lancamentos'] and r['situacao'] != 'cancelled' for i, r in after['lancamentos'].items())
+            if step['acao'] == 'cancelar' and old_target.get('situacao') == 'received':
+                grown = [r for i, r in work.items() if r['situacao'] in ('pending', 'scheduled')
+                         and (i not in work_before or r['valor'] > work_before[i]['valor'])]
+                dropped = {i: r for i, r in before['lancamentos'].items() if r['situacao'] == 'cancelled' and r['trabalho'] == probe['dia']
+                           and place_key((before.get('origens') or {}).get(i)) == place_key(probe['origem'])}
+                expected_due = returning_due(old_target, work_before, target, day, dropped)
+                problems['previsao_errada'] += not grown or any(r['prevista'] != expected_due for r in grown)
+            if step['acao'] == 'encerrar' and base_ids:
+                # A diferença criada no encerramento com "Sim" fica com a previsão do lançamento que já existia; sem ela, a do diálogo
+                # (a sonda não manda data de pagamento: o dia do fim).
+                due = {before['lancamentos'][i]['prevista'] for i in base_ids if (before['lancamentos'].get(i) or {}).get('prevista')}
+                due = due or {(step.get('pedido') or {}).get('date')}
+                problems['previsao_errada'] += any(r['prevista'] not in due for i, r in work.items()
+                                                   if i not in work_before and r['situacao'] in ('pending', 'scheduled'))
+            for ident, row in before['lancamentos'].items():
+                later = after['lancamentos'].get(ident) or {}
+                if ident in (target, step.get('editado')):
+                    continue
+                if row['situacao'] == 'received' and any(later.get(f) != row[f] for f in ('situacao', 'valor', 'recebido_em')):
+                    problems['recebido_mudou'] += 1
+                if row['situacao'] == 'cancelled' and later.get('situacao') != 'cancelled':
+                    problems['ressuscitado'] += 1
+            if step['acao'] in ('receber_valor', 'receber_tudo'):
+                sent = step.get('valor_recebido') if step['acao'] == 'receber_valor' else (before['lancamentos'].get(step.get('alvo')) or {}).get('valor')
+                problems['parcial_errado'] += _settlement_problem(work_before, work, sent or 0, day, step.get('alvo'))
+        changed = _active_view(step['depois']) != _active_view(before) or _active_tickets(step['depois']) != _active_tickets(before)
+        if not step.get('evento'):
+            problems['sem_desfazer'] += changed
+        elif step.get('desfazer') != 200 or _active_view(step['desfeito']) != _active_view(before) \
+                or _active_tickets(step['desfeito']) != _active_tickets(before):
+            problems['desfazer_errado'] += 1
+        elif step.get('refazer') != 200 or _redo_view(before, step['refeito']) != _redo_view(before, step['depois']):
+            problems['refazer_diferente'] += 1
+    return problems
+
+
+def no_month(answer):
+    return bool(((answer or {}).get('meta') or {}).get('sem_mes'))
+
+
+def meta_problems(probe, answer, reference=None):
+    """Conferência própria da sonda da meta mensal: com a pasta de backups normal, a meta muda para o valor pedido depois de UM
+    backup novo e íntegro; sem escrita nela, a meta é recusada e não muda."""
+    problems = {key: 0 for key in META_PROBLEMS}
+    meta = (answer or {}).get('meta') or {}
+    if not answer or meta.get('sem_mes'):
+        # A tela não oferece mês (meta geral vencida, antes de criar a seguinte): sem verificação, mas não é defeito se a publicada,
+        # na mesma cópia, também não oferece. Uma candidata que deixa de oferecer o mês reprova.
+        problems['sem_mes'] += not (answer and no_month(reference))
+        return problems
+    changed_ledger = answer['antes']['lancamentos'] != answer['depois']['lancamentos']
+    if probe['variante'] == 'normal':
+        if not answer['aceito']:
+            problems['recusada'] += 1
+            return problems
+        problems['sem_backup'] += meta.get('novos_backups') != 1
+        problems['backup_invalido'] += meta.get('integros') != meta.get('novos_backups') or not meta.get('integros')
+        problems['backup_depois'] += meta.get('antes_da_meta') != meta.get('novos_backups') or not meta.get('antes_da_meta')
+        problems['meta_errada'] += not meta.get('mudou') or not meta.get('valor_pedido') or changed_ledger
+        return problems
+    if not meta.get('bloqueada'):
+        problems['sem_bloqueio'] += 1  # a pasta continuou gravável (por exemplo, rodando como root): sem verificação
+        return problems
+    problems['aceita_sem_backup'] += answer['aceito']
+    problems['mudou_sem_backup'] += bool(meta.get('mudou')) or bool(meta.get('novos_backups')) or changed_ledger
+    return problems
+
+
+def kind_changes(answer):
+    """Lançamentos que mudaram de tipo de renda numa sonda (também em cada passo de um cenário). Projeto nunca vira freelance, e
+    nenhum tipo muda por uma gravação do painel."""
+    if not answer:
+        return 0
+    pairs = [(answer.get('antes'), answer.get('depois'))] + [(step.get('antes'), step.get(key)) for step in answer.get('passos') or ()
+                                                            for key in ('depois', 'refeito') if step.get(key)]
+    count = 0
+    for before, after in pairs:
+        if not before or not after:
+            continue
+        for ident, row in before['lancamentos'].items():
+            later = after['lancamentos'].get(ident)
+            if later and (later['tipo'] or 'freelance') != (row['tipo'] or 'freelance'):
+                count += 1
+    return count
+
+
+def published_wrong(probe, answer):
+    """Conferência própria da publicada (na referência e na reversão). Uma publicada que já tem a decisão 7 (o restante a receber
+    do recebimento de outro valor) também está certa."""
+    if probe['tipo'] == 'receber_chat':
+        decided = Approved([{'id': 'publicada', 'tipo': 'turno.conta_unica'}])
+        return write_problem(probe, answer) and write_problem(probe, answer, decided)
+    return write_problem(probe, answer)
+
+
+def write_problem(probe, answer, approved=None):
+    """Conferência própria de uma sonda de gravação. Devolve True quando o resultado está errado."""
+    if probe['tipo'] == 'formulario':
+        return any(form_problems(probe, answer, approved).values())
+    if probe['tipo'] == 'meta':
+        return any(meta_problems(probe, answer, answer).values())
+    if not answer or not answer['aceito']:
+        return True
+    if probe['tipo'] == 'exportar':
+        return not answer.get('tabelas') or not answer['tabelas'].get('ledger')
+    before, after = answer['antes']['lancamentos'], answer['depois']['lancamentos']
+    new = [after[i] for i in set(after) - set(before)]
+    others = [i for i in before if i != probe.get('lancamento')]
+    if any(_changed(f, before[i][f], after.get(i, {}).get(f, object())) for i in others for f in ('valor', 'prevista', 'situacao', 'recebido_em', 'trabalho', 'turno')):
+        return True
+    expected = probe.get('esperado') or {}
+    if probe['tipo'] == 'lancar':
+        return len(new) != 1 or any(new[0][k] != v for k, v in expected.items())
+    if probe['tipo'] == 'desfazer':
+        return any(row['situacao'] != 'cancelled' for row in new)
+    row = after.get(probe['lancamento']) or {}
+    if probe['tipo'] == 'receber_linha' and not (approved is not None and approved.has('turno.conta_unica')):
+        return False  # sem a decisão 7 declarada, vale a comparação com a publicada
+    if probe['tipo'] in ('receber_chat', 'receber_linha') and approved is not None and approved.has('turno.conta_unica'):
+        # Decisões 7 e 8 (declaradas): o cartão de uma linha com valor menor é parcial dessa linha: entra o valor enviado, recebido na
+        # data informada, e o restante fica nela, com a previsão, o tipo e o dia dela; a soma não muda.
+        old = before.get(probe['lancamento']) or {}
+        rows = [after[i] for i in set(after) - set(before)] + ([row] if row else [])
+        got = [r for r in rows if r['situacao'] == 'received']
+        owed = sorted((r['valor'], r['prevista'], r['trabalho'], r['tipo'] or 'freelance') for r in rows if r['situacao'] in ('pending', 'scheduled'))
+        return sum(r['valor'] for r in got) != expected['valor'] or any(r['recebido_em'] != expected.get('recebido_em') for r in got) \
+            or owed != [((old.get('valor') or 0) - expected['valor'], old.get('prevista'), old.get('trabalho'), old.get('tipo') or 'freelance')]
+    return bool(new) or any(row.get(k) != v for k, v in expected.items())
+
+
+def export_differs(answer, reference):
+    """Exportação: cada tabela que a publicada exporta sai também, com as mesmas linhas (tabela nova da migração pode aparecer)."""
+    if not answer or not reference or 'tabelas' not in (reference or {}):
+        return False
+    mine, theirs = answer.get('tabelas') or {}, reference.get('tabelas') or {}
+    # Tabelas com os dados do dono (meta pode ganhar a marca de uma migração, e o histórico, os eventos dela).
+    kept = FINANCIAL_TABLES + ('agenda', 'entry_notes', 'messages', 'proposals')
+    return any(mine.get(name) != count for name, count in theirs.items() if name in kept)
+
+
+def rule_writes(probes, candidate_answers, published_before, published_after, approved=None):
+    """Sondas de gravação: a candidata grava o esperado e igual à publicada; e a publicada, depois da candidata (a reversão), grava
+    igual ao que gravava antes dela (um gatilho, uma coluna nova ou uma restrição trocada pela migração aparecem aqui).
+
+    Formulário (#58): com a pergunta declarada, a candidata é conferida pelo esperado (pergunta, "Sim" sem lançamento novo, "Não"
+    com um novo) e, se a publicada não pergunta, sem comparação com ela; a publicada é conferida só contra ela mesma (reversão).
+    Meta mensal: candidata e publicada conferidas pelo esperado (backup novo e íntegro; sem escrita nos backups, recusa)."""
+    approved = approved if approved is not None else Approved()
+    writes = [p for p in probes if p['tipo'] in WRITE_TYPES]
+    if candidate_answers is None or published_before is None or published_after is None:
+        return False, ['sem verificação: uma das execuções das sondas não terminou']
+    cand = dict(zip(range(len(probes)), candidate_answers))
+    reference = [p for p in probes if p['tipo'] in WRITE_TYPES + ('encerrar',)]
+    before = dict(zip(map(id, reference), published_before))
+    after = dict(zip(map(id, reference), published_after))
+    wrong = differs = declared_skip = month_missing = scenarios = 0
+    scenario = {key: 0 for key in SCENARIO_PROBLEMS}
+    form = {key: 0 for key in FORM_PROBLEMS}
+    meta = {key: 0 for key in META_PROBLEMS}
+    kinds = sum(kind_changes(cand.get(i)) for i, p in enumerate(probes) if p['tipo'] in WRITE_TYPES + ('encerrar',))
+    for index, probe in enumerate(probes):
+        if probe['tipo'] not in WRITE_TYPES:
+            continue
+        answer, reference_answer = cand.get(index), before.get(id(probe))
+        if probe['tipo'] == 'cenario':
+            scenarios += 1
+            if approved.has('turno.conta_unica'):
+                found = scenario_problems(probe, answer)
+                for key, value in found.items():
+                    scenario[key] += value
+                wrong += any(found.values())
+                if not any(found.values()):
+                    approved.allows('turno.conta_unica')
+                declared_skip += 1  # a publicada não tem a conta única do trabalho: a candidata fica com a conta da base, declarada
+            else:
+                differs += effect(answer) != effect(reference_answer)
+            continue
+        if probe['tipo'] in ('formulario', 'meta'):
+            found = form_problems(probe, answer, approved) if probe['tipo'] == 'formulario' else meta_problems(probe, answer, reference_answer)
+            month_missing += probe['tipo'] == 'meta' and no_month(answer) and no_month(reference_answer)
+            totals = form if probe['tipo'] == 'formulario' else meta
+            for key, value in found.items():
+                totals[key] += value
+            wrong += any(found.values())
+        else:
+            wrong += write_problem(probe, answer, approved)
+        if probe['tipo'] in ('receber_chat', 'receber_linha') and approved.has('turno.conta_unica') and answer and answer.get('aceito') \
+                and not write_problem(probe, answer, approved):
+            approved.allows('turno.conta_unica')
+            declared_skip += 1  # decisão 7: a publicada troca o valor do lançamento; a candidata deixa o restante (conferido acima)
+            continue
+        if probe['tipo'] == 'formulario' and probe['resposta'] == 'sim' and approved.has('formulario.pergunta_mesmo_trabalho') \
+                and not (reference_answer or {}).get('perguntas'):
+            declared_skip += 1  # "Sim": a publicada não pergunta; a candidata fica com as conferências próprias, declaradas
+            continue
+        if probe['tipo'] == 'formulario' and (reference_answer or {}).get('encerrou', 200) != 200 \
+                and approved.allows('encerramento.publicada_sem_referencia'):
+            declared_skip += 1  # a publicada nem encerra este turno (o mesmo caso declarado no encerramento): sem referência
+            continue
+        if probe['tipo'] == 'formulario' and answer and reference_answer and answer.get('valor') != reference_answer.get('valor') \
+                and probe['aberto'] and approved.allows('encerramento.diferenca_a_receber'):
+            declared_skip += 1  # o lançamento do turno vale outro tanto pela diferença declarada no encerramento: o "Não" lança outro valor
+            continue
+        if probe['tipo'] == 'formulario':
+            # "Não": a publicada grava o mesmo trabalho novo, sem perguntar; o efeito tem de ser o mesmo (sem contar a pergunta).
+            without = lambda found: {k: v for k, v in (effect(found) or {}).items() if k != 'perguntou'}
+            differs += without(answer) != without(reference_answer)
+            continue
+        differs += effect(answer) != effect(reference_answer) or export_differs(answer, reference_answer)
+    reverted_wrong = sum(1 for probe in reference if effect(after.get(id(probe))) != effect(before.get(id(probe)))
+                         or export_differs(after.get(id(probe)), before.get(id(probe)))
+                         or (probe['tipo'] in WRITE_TYPES and probe['tipo'] not in ('formulario', 'cenario') and published_wrong(probe, before.get(id(probe)))))
+    forms = [p for p in writes if p['tipo'] == 'formulario']
+    not_applicable = sum(1 for i, p in enumerate(probes) if p['tipo'] == 'formulario' and (cand.get(i) or {}).get('aplicavel') is False)
+    metas = [p for p in writes if p['tipo'] == 'meta']
+    ok = not wrong and not differs and not reverted_wrong and bool(forms) and len(metas) == 2 and not kinds
+    lines = [f'{len(writes)} sondas de gravação (lançar, lançar e desfazer, exportar, receber inteiro pela lista, receber em parte pelo chat, '
+             f'meta mensal e formulário depois do turno): {wrong} com resultado da candidata diferente do esperado, {differs} diferentes da publicada'
+             + (f', {declared_skip} sem comparação declarada (a publicada não pergunta "É o mesmo trabalho?" no formulário, ou nem encerra o turno)'
+                if declared_skip else ''),
+             f'formulário e cartão do chat (mesmo cliente e dia; {len({p["turno"] for p in forms if p["aberto"]})} turno(s) aberto(s) encerrado(s) '
+             f'antes, {len({p["turno"] for p in forms if p["turno"] and not p["aberto"]})} já encerrado(s) e '
+             f'{sum(1 for p in forms if p["variante"] == "programado")} trabalho(s) feito(s) sobre programado; mesmo valor com "Sim" e "Não", '
+             f'menor e maior com "Sim"): {len(forms)} sonda(s); '
+             f'{form["encerramento"]} com o encerramento antes recusado; {form["sem_lancamento_do_turno"]} sem lançamento do turno; '
+             f'{form["recusado"]} recusada(s); {form["sem_pergunta"]} sem a pergunta "É o mesmo trabalho?"; '
+             f'{form["pergunta_nao_declarada"]} com a pergunta não declarada; {form["turno_fora_dos_candidatos"]} sem o lançamento do turno entre os candidatos; '
+             f'{form["duplicado"]} com lançamento duplicado; {form["soma_mudou"]} com a soma mudando no "Sim"; '
+             f'{form["novo_errado"]} sem exatamente um lançamento novo certo no "Não"; {form["sim_errado"]} com o lançamento escolhido no "Sim" '
+             f'diferente do esperado (situação, recebimento, valor, data prevista, tipo, forma ou dia); {form["restante_errado"]} com o restante '
+             f'do recebimento parcial errado; {form["outro_mudou"]} com outro lançamento mudando; {not_applicable} sem a receber para o '
+             f'recebimento parcial ou maior (o lançamento do turno já estava recebido)',
+             f'meta mensal pela tela: {len(metas)} sonda(s); {meta["sem_mes"]} sem o mês que a publicada oferece; {meta["recusada"]} recusada(s) com a pasta de '
+             f'backups normal; {meta["sem_backup"]} sem exatamente um backup novo; {meta["backup_invalido"]} com backup sem integrity_check ok '
+             f'ou incompleto; {meta["backup_depois"]} com o backup feito depois (já com a meta nova); {meta["meta_errada"]} com a meta diferente do pedido; {meta["sem_bloqueio"]} sem como bloquear a pasta de backups '
+             f'(sem verificação); {meta["aceita_sem_backup"]} aceita(s) sem poder fazer backup; {meta["mudou_sem_backup"]} com a meta ou os dados '
+             f'mudando sem backup' + (f'; SEM VERIFICAÇÃO em {month_missing}: nesta base a tela não oferece mês para a meta (meta geral '
+                                       f'vencida), nem na publicada' if month_missing else ''),
+             f'trabalho ligado ao turno (encerrar, receber parte, comanda depois do encerramento e cancelar a comanda, cada passo desfeito '
+             f'e refeito): {scenarios} cenário(s)' + (f'; {scenario["recusado"]} com passo recusado; {scenario["recusa_esperada"]} aceitando comanda '
+             f'em turno de total consolidado; {scenario["soma_errada"]} com a soma do trabalho diferente do total do turno calculado da base; '
+             f'{scenario["recebido_mudou"]} com recebido mudando; {scenario["ressuscitado"]} com lançamento cancelado voltando; '
+             f'{scenario["parcial_errado"]} com o recebimento de outro valor errado (recebido, restante, data prevista ou dia); '
+             f'{scenario["recriado"]} com lançamento recriado depois de o dono cancelar a base ou a diferença; '
+             f'{scenario["previsao_errada"]} com a previsão errada no que volta a receber ou na diferença do encerramento; '
+             f'{scenario["tipo_errado"]} com tipo de renda errado (projeto virando freelance) ou com o nome "Restante do turno" num projeto; '
+             f'{scenario["meta_mensal_mudou"]} com a meta do mês mudando no contador de projeto; '
+             f'{scenario["sem_desfazer"]} sem Desfazer; {scenario["desfazer_errado"]} com o Desfazer sem voltar ao estado de antes; '
+             f'{scenario["refazer_diferente"]} refeitos com outro resultado' if approved.has('turno.conta_unica') else
+             ', comparados com a publicada (sem a mudança turno.conta_unica declarada)'),
+             f'tipo de renda: {kinds} lançamento(s) mudando de tipo nas sondas (projeto nunca vira freelance)',
+             f'reversão (a publicada sobre uma cópia do banco depois da candidata): {len(reference)} sondas, incluindo encerramentos; '
+             f'{reverted_wrong} falharam ou gravaram diferente do que a publicada grava antes da candidata']
+    if not forms:
+        lines.append('sem turno na base para a sonda do formulário: sem verificação')
+    return ok, lines
+
+
+# --------------------------------------------------------------------------------------------------------------------
+DISK_FULL = ('Faltou espaço em disco em {base} durante a homologação. Nada foi aprovado: isso não é um defeito da candidata. '
+             'Libere espaço e rode de novo.')
+
+
+def no_space(error):
+    """Falta de espaço em disco, vinda do sistema ou do SQLite."""
+    import errno
+    return (isinstance(error, OSError) and error.errno == errno.ENOSPC) or \
+        (isinstance(error, sqlite3.Error) and ('full' in str(error).lower() or 'no space' in str(error).lower()))
+
+
+def default_moment():
+    now = datetime.now(TZ) if TZ is not None else datetime.now()
+    return now.date().isoformat(), now.strftime('%H:%M')
+
+
+def cleanup(work):
+    """Apaga a cópia com os sinais suspensos (um segundo Ctrl+C não a deixa pela metade). Devolve True só se a pasta sumiu."""
+    handlers = {}
+    for name in ('SIGINT', 'SIGTERM', 'SIGHUP'):
+        if hasattr(signal, name):
+            try:
+                handlers[name] = signal.signal(getattr(signal, name), _ignore)
+            except ValueError:  # fora da linha principal: sem como suspender
+                pass
+    try:
+        for _ in range(10):
+            shutil.rmtree(work, ignore_errors=True)
+            if not work.exists():
+                break
+            time.sleep(0.2)
+        return not work.exists()
+    finally:
+        if not _IGNORE_AFTER_CLEANUP:
+            for name, handler in handlers.items():
+                signal.signal(getattr(signal, name), handler)
+
+
+def default_changes(candidate):
+    """mudancas_aprovadas.json que vem com o pacote extraído (pasta do pacote ou scripts/), quando não se informa nenhum."""
+    folder = Path(candidate).expanduser().resolve()
+    return [path for path in (folder / 'mudancas_aprovadas.json', folder / 'scripts' / 'mudancas_aprovadas.json') if path.is_file()][:1]
+
+
+def homologar(dados, publicada, candidata, dia=None, hora=None, trabalho=None, out=print, tempo_limite=TIME_LIMIT, mudancas=None,
+              folga_disco=None, versao=None):
+    """Roda a homologação. Devolve (aprovado, relatório); o relatório só tem regras e contagens.
+
+    ``mudancas``: arquivos mudancas_aprovadas.json (padrão: o do pacote extraído, se houver). ``versao``: a da candidata quando ela
+    é uma pasta de código (o pacote extraído traz a dele no manifest.json); o arquivo de mudanças precisa ser dessa versão."""
+    versao = candidate_version(candidata, versao)
+    approved = load_changes(mudancas if mudancas is not None else default_changes(candidata), versao)
+    published, candidate = code_folder(publicada, '--publicada'), code_folder(candidata, '--candidata')
+    database, config = data_source(dados)
+    today, now = default_moment()
+    day = dia or today
+    try:
+        date.fromisoformat(day)
+        clock = datetime.strptime(hora or now, '%H:%M').strftime('%H:%M:%S')
+    except ValueError:
+        raise HomologacaoError('Use --dia AAAA-MM-DD e --hora HH:MM.') from None
+    moment = f'{day}T{clock}'
+    base = Path(trabalho).expanduser().resolve() if trabalho else Path(tempfile.gettempdir()).resolve()
+    if not base.is_dir():
+        raise HomologacaoError(f'--trabalho: {base} não é uma pasta.')
+    stale_copies(base, out)
+    check_space(base, database)
+    work = Path(tempfile.mkdtemp(prefix=f'{PREFIX}{os.getpid()}-', dir=str(base)))
+    _last.update(pasta=work, apagada=None)
+    work.chmod(0o700)
+    try:
+        try:
+            data, trees, password = prepare(work, database, config, published, candidate)
+        except (OSError, sqlite3.Error) as error:
+            if no_space(error):
+                raise HomologacaoError(DISK_FULL.format(base=base)) from None
+            raise
+        db = data / 'metas.sqlite3'
+        facts = [read_facts(db)]
+        access_db = data / 'access.sqlite3'
+        access_schemas = []
+        openings = []
+        labels = ['abertura pela publicada', 'troca para a candidata', 'reversão para a publicada']
+
+        def child(tree, action, extra, limit=tempo_limite):
+            result = run_child(work, trees[tree], data, action, extra, limit)
+            if result.get('erro') == 'sem_espaco' or (not result.get('ok') and shutil.disk_usage(str(base)).free < database_size(db) + 10 * 2**20):
+                raise HomologacaoError(DISK_FULL.format(base=base))
+            return result
+
+        first = child('publicada', 'abrir', {'relogio': moment, 'senha': password})
+        openings.append(('publicada', first))
+        facts.append(read_facts(db))
+        access_schemas.append(read_access_schema(access_db))
+        # Cópia do banco antes da candidata: é sobre ela que a publicada faz as sondas de referência (um gatilho ou uma coluna nova
+        # criados pela candidata não chegam lá) e é com ela que a reversão é comparada.
+        before_candidate = work / 'antes-da-candidata.sqlite3'
+        try:
+            backup_database(db, before_candidate)
+        except (OSError, sqlite3.Error) as error:
+            if no_space(error):
+                raise HomologacaoError(DISK_FULL.format(base=base)) from None
+            raise
+        second = child('candidata', 'abrir', {'relogio': moment, 'senha': password})
+        openings.append(('candidata', second))
+        facts.append(read_facts(db))
+        access_schemas.append(read_access_schema(access_db))
+        cand_summary = second.get('resumo') if second.get('ok') else None
+        probes, classes = plan_probes(facts[2], cand_summary, day)
+        probes = probes + plan_write_probes(facts[2], day)
+        probes = probes + plan_form_probes(facts[2], [p for p in probes if p['tipo'] == 'encerrar'], day)
+        probes = probes + plan_scenario_probes(facts[2], [p for p in probes if p['tipo'] == 'encerrar'], day)
+        reference_probes = [p for p in probes if p['tipo'] in WRITE_TYPES + ('encerrar',)]
+        answers = published_answers = reverted_answers = None
+        if cand_summary is not None:
+            folder = work / 'sondas'
+            folder.mkdir(mode=0o700)
+
+            def probe_run(tree, items, source):
+                result = child(tree, 'sondar', {'sondas': items, 'pasta_sondas': str(folder), 'relogio': moment, 'senha': password,
+                                                'banco_sondas': str(source), 'folga_disco': folga_disco}, tempo_limite + PROBE_TIME * len(items))
+                return result, (result.get('sondas') if result.get('ok') else None)
+
+            result, answers = probe_run('candidata', probes, db)
+            openings.append(('candidata (sondas)', result))
+            # As mesmas gravações pela publicada: antes da candidata (a referência) e depois dela (a reversão precisa continuar gravando).
+            result, published_answers = probe_run('publicada', reference_probes, before_candidate)
+            openings.append(('publicada (sondas antes da candidata)', result))
+            result, reverted_answers = probe_run('publicada', reference_probes, db)
+            openings.append(('publicada (sondas depois da candidata)', result))
+        third = child('publicada', 'abrir', {'relogio': moment, 'senha': password})
+        openings.append(('reversão', third))
+        facts.append(read_facts(db))
+        access_schemas.append(read_access_schema(access_db))
+        summaries = [r.get('resumo') if r.get('ok') else None for r in (first, second, third)]
+        rules = [
+            ('abertura', rule_opening(openings, facts)),
+            ('acesso', rule_access(openings, access_schemas)),
+            ('totais', rule_totals(*summaries, approved)),
+            ('lancamentos', rule_ledger(facts, labels, *summaries)),
+            ('outros_dados', rule_other_data(facts, labels, approved)),
+            ('agenda', rule_agenda(facts, labels, *summaries)),
+            ('regra_45', rule_45(facts[2], cand_summary, probes, classes, answers)),
+            ('turnos_abertos', rule_open_shifts(facts, labels, *summaries, probes, answers, published_answers, approved)),
+            ('gravacao', rule_writes(probes, answers, published_answers, reverted_answers, approved)),
+        ]
+    finally:
+        _last['apagada'] = cleanup(work)
+    passed = all(ok for _, (ok, _) in rules)
+    report = {'aprovado': passed, 'dia': day, 'regras': {name: {'aprovada': ok, 'linhas': lines} for name, (ok, lines) in rules},
+              'copia_apagada': _last['apagada'], 'mudancas_aprovadas': dict(approved.count)}
+    out(f'Homologação do Minhas Metas: versão publicada x candidata, na mesma cópia do banco (dia do painel {day}).')
+    out('A cópia fica numa pasta temporária própria; o banco de origem só é lido.')
+    out(f'Mudanças aprovadas declaradas' + (f' (versão {versao})' if approved.entries else '') + f': {len(approved.entries)}'
+        + ('' if approved.entries else ' (nenhuma: toda diferença reprova).'))
+    for line in approved.lines():
+        out('    ' + line)
+    for name, (ok, lines) in rules:
+        out(f'[{"OK" if ok else "REPROVADA"}] {name}')
+        for line in lines:
+            out('    ' + line)
+    failed = [name for name, (ok, _) in rules if not ok]
+    out('Cópia de trabalho apagada.' if _last['apagada'] else f'Cópia de trabalho NÃO apagada: apague a pasta {work} (tem dados privados).')
+    out('RESULTADO: APROVADO' if passed else f'RESULTADO: REPROVADO ({len(failed)} regra(s): {", ".join(failed)})')
+    return passed, report
+
+
+def _ignore(signum, frame):
+    """Tratador que não faz nada: o sinal é absorvido. Melhor que SIG_IGN, que com um sinal já pendente faz o Python escrever
+    "Signal ... ignored due to race condition" no console."""
+
+
+def _stop(signum, frame):
+    # Só o primeiro sinal vale: os seguintes (Ctrl+C repetido, console fechando) são absorvidos desde já, antes da limpeza,
+    # para nenhum deles interromper a cópia sendo apagada.
+    for name in ('SIGINT', 'SIGTERM', 'SIGHUP'):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), _ignore)
+    raise Interrompida(signum)
+
+
+def _copy_line():
+    if _last['pasta'] is None:
+        return 'Nenhuma cópia do banco tinha sido feita.'
+    if _last['apagada']:
+        return 'A cópia temporária foi apagada.'
+    return f'A cópia temporária NÃO foi apagada: apague a pasta {_last["pasta"]} (tem dados privados).'
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='Compara a versão candidata com a publicada sobre uma cópia própria do banco. '
+                                                 'Saída 0 = aprovado, 1 = reprovado.')
+    parser.add_argument('--dados', required=True, help='pasta de dados (metas.sqlite3 e config.json) ou o arquivo .sqlite3; só é lida')
+    parser.add_argument('--publicada', required=True, help='pasta do código no ar (ou outra pasta com o código da versão publicada)')
+    parser.add_argument('--candidata', required=True, help='pasta do pacote extraído (com payload/) ou pasta de código da candidata')
+    parser.add_argument('--dia', help='dia do painel, AAAA-MM-DD (padrão: hoje em São Paulo)')
+    parser.add_argument('--hora', help='hora do painel, HH:MM (padrão: agora em São Paulo)')
+    parser.add_argument('--trabalho', help='pasta onde criar a cópia temporária (padrão: a pasta temporária do sistema)')
+    parser.add_argument('--tempo-limite', type=int, default=TIME_LIMIT, help=f'segundos para cada versão subir (padrão {TIME_LIMIT})')
+    parser.add_argument('--versao', help='versão da candidata, quando ela é uma pasta de código (o pacote extraído traz a dele)')
+    parser.add_argument('--mudancas-aprovadas', action='append', default=None, metavar='ARQUIVO',
+                        help='mudancas_aprovadas.json da versão (pode repetir; padrão: o que vem no pacote extraído, se houver)')
+    args = parser.parse_args(argv)
+    _last.update(pasta=None, apagada=None)
+    try:
+        approved, _ = homologar(args.dados, args.publicada, args.candidata, args.dia, args.hora, args.trabalho, tempo_limite=args.tempo_limite,
+                                mudancas=args.mudancas_aprovadas, versao=args.versao)
+    except HomologacaoError as error:
+        print('Homologação interrompida: ' + str(error) + ' ' + _copy_line() + ' RESULTADO: REPROVADO')
+        return 1
+    except (KeyboardInterrupt, Interrompida):
+        print('Homologação interrompida por sinal. ' + _copy_line() + ' RESULTADO: REPROVADO')
+        return 1
+    except Exception as error:  # nunca a mensagem: pode trazer dados do banco
+        if no_space(error):
+            print('Homologação interrompida: ' + DISK_FULL.format(base=_last['pasta'].parent if _last['pasta'] else 'a pasta de trabalho')
+                  + ' ' + _copy_line() + ' RESULTADO: REPROVADO')
+            return 1
+        print(f'Homologação interrompida por erro ({type(error).__name__}). {_copy_line()} RESULTADO: REPROVADO')
+        return 1
+    return 0 if approved else 1
+
+
+if __name__ == '__main__':
+    _IGNORE_AFTER_CLEANUP = True
+    for _name in ('SIGINT', 'SIGTERM', 'SIGHUP'):  # console fechado ou Ctrl+C: a cópia ainda é apagada (o finally roda)
+        if hasattr(signal, _name):
+            signal.signal(getattr(signal, _name), _stop)
+    _code = main()
+    # Sai sem a finalização do Python: nela, os tratadores voltam ao padrão e um sinal que ainda chega (o segundo Ctrl+C, o
+    # console fechando) mataria o processo depois de tudo pronto. A saída já foi escrita e a cópia, apagada.
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(_code)

@@ -1,0 +1,13 @@
+{
+  "versao": "3.7.0",
+  "explicacao": "Mudanças de comportamento aprovadas pelo dono que a homologação (scripts/homologar.py) aceita nesta versão. Cada entrada vale só para o tipo e a regra indicados e aparece na saída com quantas vezes ocorreu. Qualquer outra diferença reprova. Ver docs/homologacao.md.",
+  "mudancas": [
+    {
+      "id": "29-relatorio-trabalho-sem-dia",
+      "tipo": "relatorio.trabalho_valores_sem_dia",
+      "regra": "totais",
+      "decisao": "#29 e #59 (Meus trabalhos e ganhos)",
+      "o_que_muda": "No relatório por dia do trabalho com \"Incluir valores sem data exata\", o valor sem dia entra pelo mês dele, como na visão por recebimento."
+    }
+  ]
+}

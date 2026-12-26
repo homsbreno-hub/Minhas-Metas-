@@ -12,7 +12,10 @@ const output=process.env.MOBILE_QA_OUTPUT||'/tmp/minhas-metas-mobile-qa';
 fs.mkdirSync(output,{recursive:true});
 const state=buildState();
 const openBrowsers=[];
-const baselineRef=process.env.MOBILE_BASE_REF;
+/* Baseline mode (captures from a git ref, no checks): MOBILE_LAYOUT_BASELINE_REF. It used to be MOBILE_BASE_REF, the same
+ * name desktop-identical.cjs uses for its base, so exporting it for that test silently turned this one into 0 checks. */
+const baselineRef=process.env.MOBILE_LAYOUT_BASELINE_REF;
+if(process.env.MOBILE_BASE_REF&&!baselineRef)console.log('MOBILE_BASE_REF is for desktop-identical.cjs and is ignored here; use MOBILE_LAYOUT_BASELINE_REF for baseline captures.');
 /* The comfort audit always fails on HTML text under 12 px. MOBILE_STRICT=1 also fails on what later steps
  * of issue #25 still have to fix (chart text inside the SVG, touch targets under 44 px in the content);
  * without it those are only recorded in results.json. */
@@ -1212,6 +1215,9 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
  assert.equal(writes,0,'visual tests never submit financial data');
  assert.deepEqual(failures,[],`${failures.length} layout check(s) failed`);
  if(!baselineRef)assert(served.dayOpenings()>=cases.length,'every load asks for the day opening');
+ // A run that checked nothing is not a pass (0 conferências).
+ if(!baselineRef&&!results.some(r=>r.views>0))throw Error('no checks ran (0 conferências)');
+ if(baselineRef)console.log(`MODO DE BASE (${baselineRef}): só capturas, 0 conferências.`);
  const phone=results.filter(r=>r.audits),sum=key=>phone.reduce((total,r)=>total+Object.values(r[key]).reduce((a,b)=>a+b,0),0);
  console.log(JSON.stringify({cases:results.length,viewChecks:baselineRef?0:results.length*5,forms:baselineRef?0:results.length*6,recordMenus:results.reduce((t,r)=>t+(r.recordMenus||0),0),inlineForms:results.reduce((t,r)=>t+(r.inlineForms||0),0),pendingAudit:baselineRef?undefined:{strict,smallText:sum('smallText'),smallTargets:sum('smallTargets')},writes,output}));
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{for(const browser of openBrowsers)await browser.close();served?.close();});
