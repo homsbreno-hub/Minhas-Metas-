@@ -1,6 +1,8 @@
 # Histórico de versões
 
-## 3.6.0 (não publicada)
+## 3.6.0 (publicada em 25/12/2026)
+
+Publicada às 23h33 (Brasília), commit `72f4131`. Registro em `deploy/versao-3.6.0/publicacao.json`. Textos pendentes, sem efeito em valores: issue #63 (3.6.1).
 
 Parte da 3.5.0 publicada (commit `4caafd9`) e não muda o banco de dados (`metas.sqlite3`). Com a #11, o banco de acesso (`access.sqlite3`, sessões e tentativas de senha) ganha a tabela `devices`, só com o sha256 dos aparelhos conhecidos e da sessão que gravou cada um, que a 3.5.0 ignora numa reversão. Como publicar e como voltar atrás: `deploy/versao-3.6.0/ROTEIRO.md`. Pré-requisito: a issue #30 na `main`.
 
