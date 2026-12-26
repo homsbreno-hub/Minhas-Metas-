@@ -795,6 +795,12 @@ class Operations:
             if shift: return shift
         return None
 
+    @staticmethod
+    def rest_label(label):
+        """Nome do restante de um parcial: "Restante de <linha>"; o restante de um restante fica com o nome dele, sem encadear
+        ("Restante do turno de 23/12", não "Restante de Restante do turno de 23/12"; issue #63)."""
+        return label if label.startswith('Restante ') else 'Restante de '+label
+
     def _create_rest(self, db, parent, amount, key, label=None):
         """Restante de um recebimento parcial (decisões 1 e 7): a receber, ligado ao mesmo trabalho (``partial_of:``), com a mesma
         previsão, o mesmo tipo e o mesmo dia do trabalho (o do lançamento ou, no lançamento de um turno, o dia do turno)."""
@@ -802,7 +808,7 @@ class Operations:
         import clients
         ident=uuid.uuid4().hex;now=datetime.now(TZ).isoformat()
         due=parent['due_on'] or today()
-        db.execute('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)',(ident,parent['source'],(label or 'Restante de '+parent['label'])[:250],amount,'pending',None,due,None,now,key))
+        db.execute('INSERT INTO ledger VALUES(?,?,?,?,?,?,?,?,?,?)',(ident,parent['source'],(label or self.rest_label(parent['label']))[:250],amount,'pending',None,due,None,now,key))
         db.execute('INSERT INTO meta VALUES(?,?)',('income_category:'+ident,parent['income_category']))
         db.execute('INSERT INTO meta VALUES(?,?)',('partial_of:'+ident,parent['id']))
         work=parent.get('_work_on')
@@ -1323,8 +1329,10 @@ class Operations:
             moved='passou de programado para a receber' if same['status']=='scheduled' else 'ficou como estava'
             first=same.get('_first_due',same.get('due_on'))
             due=f", prevista para {first[8:10]}/{first[5:7]}, como o lançamento existente" if first else ''
-            return (f"É o mesmo trabalho: {brl(same.get('_family_total',same['amount_cents']))} da {same['source']} {moved} e a diferença das horas, {brl(diff)}, "
-                    f"entrou a receber{due}, ligada ao mesmo trabalho.{gone}")
+            total=same.get('_family_total',same['amount_cents'])
+            # O total do trabalho, como no formulário com horas ("R$ 180,00 no total"; issue #63).
+            return (f"É o mesmo trabalho: {brl(total)} da {same['source']} {moved} e a diferença das horas, {brl(diff)}, "
+                    f"entrou a receber{due}, ligada ao mesmo trabalho ({brl(total+diff)} no total).{gone}")
         due=f", previsto para {same['due_on'][8:10]}/{same['due_on'][5:7]}" if same.get('due_on') else ''
         if same['status']=='received':
             state='recebido'+(f" em {same['received_on'][8:10]}/{same['received_on'][5:7]}" if same.get('received_on') else '')

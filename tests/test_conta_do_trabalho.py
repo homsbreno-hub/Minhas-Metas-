@@ -261,7 +261,7 @@ class RegisterEarningsAndHoursFormTest(Base):
                 self.assertEqual(self.active(), rows)
                 if same_job:
                     self.assertEqual(result['message'], 'É o mesmo trabalho: R$ 80,00 da Bar Hora ficou como estava e a diferença das horas, R$ 40,00, entrou a receber, '
-                                                        'prevista para 20/12, como o lançamento existente, ligada ao mesmo trabalho.')
+                                                        'prevista para 20/12, como o lançamento existente, ligada ao mesmo trabalho (R$ 120,00 no total).')
                     self.store.command({'action': 'undo', 'event_id': result['event_id'], 'request_key': 'desfazer'})
                     self.assertEqual(self.active(), [('pending', 8000)])
 

@@ -283,6 +283,11 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
                 for other in members[1:]: join(other, members[0])
             for row in ledger:
                 row["job"] = root(row["id"])
+            # Trabalho sem turno com recebimento parcial ou horas registradas (marca partial_value:): o recebido cancelado volta a receber
+            # (decisão 12, ver Operations._restore_partial). O cartão de cancelamento do chat usa isto para não dizer "sai das metas".
+            marked = {root(r["key"][len("partial_value:"):]) for r in db.execute("SELECT key FROM meta WHERE key LIKE 'partial_value:%'") if r["key"][len("partial_value:"):] in parent}
+            for row in ledger:
+                row["partial_job"] = row["job"] in marked
             # Agenda que ainda espera o trabalho mostra o valor e a previsão do lançamento agendado dela: editados ou
             # remarcados pela lista, são esses que valem, e é deles que a edição da agenda parte.
             booked = {row["id"]: row for row in ledger if row["status"] == "scheduled"}
@@ -1150,7 +1155,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
             open_cents = sum(m['amount_cents'] for m in open_rows)
             extra = self._account_note(settled)
             if value < open_cents:
-                labels = [f"“Restante de {row['label']}”" if any(row is p for p, _ in paid) else f"“{row['label']}”" for row, _ in remain]
+                labels = [f"“{self.rest_label(row['label'])}”" if any(row is p for p, _ in paid) else f"“{row['label']}”" for row, _ in remain]
                 return (f"É o mesmo trabalho: recebimento parcial. {brl(value)} da {name} ficaram recebidos em {dm} e {self._remaining_text(remain)} "
                         f"({' e '.join(labels)}). Se o cliente pagou menos de propósito, cancele o restante em Registros." + extra)
             if value > open_cents:
@@ -1317,6 +1322,11 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
         change, open_total = settled["changed"], settled["open_total"]
         if not change:
             fixed = sum(r["amount_cents"] for r in settled["active"])
+            if shift["fixed_cents"] and not shift["rate_cents"] and db.execute("SELECT 1 FROM meta WHERE key=?", ("shift_base:" + shift["id"],)).fetchone():
+                # Turno de valor fixo de versão anterior ligado a um lançamento ("Sim"): o trabalho fica com o valor combinado (o da base),
+                # e a comissão não muda o a receber (issue #63).
+                return (f"{head}: este trabalho fica com o valor combinado ({brl(fixed)}); a comissão não muda o a receber. "
+                        "O que já foi recebido não muda.")
             return (f"{head}: o valor já lançado deste trabalho ({brl(fixed)}) cobre o turno; nada muda no a receber. "
                     "O que já foi recebido não muda.")
         detail = f"o a receber deste trabalho passa a {brl(open_total)} ({sign(change)})" if open_total else "não fica nada a receber deste trabalho"

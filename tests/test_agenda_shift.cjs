@@ -214,7 +214,7 @@ test('bateria 2 do PR #47 (decisao 6): turno da RT166 ja recebido mostra "Comand
 });
 test('bateria 2 do PR #47: agenda de valor fixo paga em parte mostra o que ainda falta, nao "Recebido antes do trabalho"',()=>{
  const job={...agendaJob('fixed-entry',DAY),state:'worked',awaiting_shift:true,rest_cents:5000,rest_due_on:'2026-12-20'};
- const s=baseState([job],{ledger:[{...agendaEntry('fixed-entry','received'),amount_cents:15000}]});
+ const s=baseState([job],{ledger:[{...agendaEntry('fixed-entry','received'),amount_cents:15000,received_on:'2026-12-04'}]});
  assert.deepEqual(p.scheduleStatus(job,s),{key:'confirmed',label:'Recebido em parte · R$ 50,00 a receber previsto para 20/12',icon:'◷'});
  const paid={...job,rest_cents:undefined};
  assert.equal(p.scheduleStatus(paid,s).label,'Recebido antes do trabalho');
@@ -373,4 +373,13 @@ test('bateria 3: com o turno da agenda aberto, "Editar" (dia e cliente) some; o 
  const shown=agendaButtons('hourly',DAY,{active_shift:own});
  assert.ok(!shown.includes('Editar'),shown.join(', '));
  assert.ok(agendaButtons('hourly',DAY).includes('Editar'),'sem o turno aberto, "Editar" continua');
+});
+
+test('issue #63 (item 6): "Recebido antes do trabalho" so com o recebimento de um dia anterior ao do trabalho',()=>{
+ // Valor fixo pago no próprio dia do trabalho (depois do trabalho): só "Recebido". Pago na véspera: "Recebido antes do trabalho".
+ const job=paidJob();
+ for(const [received,label] of [[DAY,'Recebido'],['2026-12-04','Recebido antes do trabalho']]){
+  const s=baseState([job],{ledger:[{...paidEntry,received_on:received}]});
+  assert.equal(p.scheduleStatus(job,s).label,label,received);
+ }
 });

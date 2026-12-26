@@ -443,3 +443,19 @@ test('bateria 5: estimativa da agenda fala em trabalhos, nao em turnos',()=>{
  assert.ok(!experience.includes('turno(s)'));
  assert.ok(experience.includes('Sem trabalhos futuros confirmados para estimar.'));
 });
+
+test('issue #63 (item 2): previa do encerramento do trabalho pago antes mostra o total que e gravado',()=>{
+ // Bar Hora R$ 30/h, 10h às 13h = R$ 90; R$ 120 pagos antes: o lançado maior fica (decisão 5), "R$ 120,00 no total; nada a receber"
+ // (antes: "R$ 90,00 no total; R$ 0,00 a receber").
+ const flat=n=>[n,...(n.children||[]).flatMap(flat)];
+ const preview=(ledger,time)=>{const ui=screen(clientState());
+  ui.run(`state.active_shift={id:'s1',agenda_id:'j1',started_at:'2026-12-10T10:00:00-03:00',rate_cents:3000,fixed_cents:0,workplace_id:'b1',commission_divisor:null,sales_cents:0};
+   state.schedule=[{id:'j1',entry_id:'e1',state:'worked',date:'2026-12-10'}];state.ledger=${JSON.stringify(ledger)};
+   $('shift-date').value='2026-12-10';$('shift-time').value='${time}';previewProductShift();`);
+  return flat(ui.elements['shift-preview']).map(n=>n.textContent.replace(/\s/g,' '));};
+ let texts=preview([{id:'e1',source:'Bar Teste',status:'received',amount_cents:12000,revision:1,job:'e1'}],'13:00');
+ assert.ok(texts.includes('R$ 120,00 no total; nada a receber'),texts.join(' | '));
+ // Pago em parte antes (90 recebidos + 30 a receber, o mesmo trabalho) e turno de 5h (150): 150 no total, 60 a receber.
+ texts=preview([{id:'e1',source:'Bar Teste',status:'received',amount_cents:9000,revision:1,job:'e1'},{id:'r1',source:'Bar Teste',status:'pending',amount_cents:3000,revision:0,job:'e1'}],'15:00');
+ assert.ok(texts.includes('R$ 150,00 no total; R$ 60,00 a receber'),texts.join(' | '));
+});
