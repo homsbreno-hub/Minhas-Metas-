@@ -7,7 +7,7 @@ Aplicação pessoal de metas: Python 3.13, WSGI, SQLite e HTML/CSS/JavaScript.
 No ar no PythonAnywhere: **versão 3.7.0** (commit `5e406c4`), publicada em 26/12/2026 às 12h07 sobre a 3.6.0 (commit `72f4131`). Instalada pelo instalador de `deploy/versao-3.7.0/`, depois da homologação na hospedagem (`scripts/homologar.py` sobre uma cópia do banco real: aprovado), com backup manual, backup do instalador e backup automático da migração. A migração criou só as tabelas `entry_details` e `client_agreements`, vazias, e a marca `schema_trabalhos`; tabelas financeiras e esquema anterior iguais antes e depois. Registro: `deploy/versao-3.7.0/publicacao.json`. O que mudou: `CHANGELOG.md`.
 
 - Página pública 200, `/entrar` 200, API sem sessão 401, `/health` ok e nenhum erro novo no log depois do Reload.
-- Conferência só de leitura do banco (`conferir_depois_370.py`): OK, nenhum dado antigo mudado.
+- Conferência só de leitura do banco (`conferir_depois_370.py`): OK, nenhum dado antigo mudado. O dono conferiu os números do painel (iguais aos de antes) e um lançamento novo pelo chat.
 - Para voltar: `reverter.py` da pasta `/home/Behoms/backups/antes-3.7.0-20261226T150725851808Z` e Reload (volta só o código).
 
 ## Estado em 25/12/2026

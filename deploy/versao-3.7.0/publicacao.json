@@ -31,7 +31,7 @@
   "health": "ok",
   "read_only_check_after_reload": "scripts/conferir_depois_370.py contra o backup manual: conferencia OK; todas as tabelas antigas iguais; meta com 1 linha nova (schema_trabalhos) e 0 antigas mudadas; entry_details e client_agreements novas e vazias; esquema antigo sem alteração; nenhum objeto inesperado; integrity ok; 0 chaves estrangeiras quebradas",
   "error_log_after_reload": "sem erros novos (último registro de 12/12/2026)",
-  "personal_login_visual_validation": "pendente: dono confere os números do painel e a área Meus trabalhos e ganhos",
+  "personal_login_visual_validation": "dono conferiu: números do painel iguais aos anotados antes; depois lançou pelo chat um freelance para 27/12, que entrou certo e apareceu no programado para recebimento",
   "rollback": "python3.13 /home/Behoms/backups/antes-3.7.0-20261226T150725851808Z/scripts/reverter.py /home/Behoms/backups/antes-3.7.0-20261226T150725851808Z e depois Reload (volta só o código; o banco fica)",
   "known_limits": "trabalho com linhas em meses diferentes conta o tempo em cada mês; salário aparece como 1 trabalho; horas registradas pela 3.6.0 aparecem como tempo não informado; nenhum efeito em valores"
 }
