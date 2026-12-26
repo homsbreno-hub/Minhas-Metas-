@@ -2,6 +2,14 @@
 
 Aplicação pessoal de metas: Python 3.13, WSGI, SQLite e HTML/CSS/JavaScript.
 
+## Estado em 25/12/2026
+
+No ar no PythonAnywhere: **versão 3.6.0** (commit `72f4131`), publicada em 25/12/2026 às 23h33 sobre a 3.5.0 (commit `4caafd9`). Instalada pelo instalador de `deploy/versao-3.6.0/`, depois da homologação na hospedagem (`scripts/homologar.py` sobre uma cópia do banco real: aprovado), com backup do banco e do código, ensaio numa cópia do banco e tabelas financeiras e esquema iguais antes e depois. Registro: `deploy/versao-3.6.0/publicacao.json`. O que mudou: `CHANGELOG.md`.
+
+- Página pública 200, `/entrar` 200, API sem sessão 401, `/health` ok e nenhum erro novo no log depois do Reload.
+- O dono conferiu os números do painel (iguais aos de antes), o endereço do limite de senha no computador e o "Sair".
+- Pendente: textos da issue #63 (3.6.1); a 3.7.0 ("Meus trabalhos e ganhos") vem em seguida.
+
 ## Estado em 24/12/2026
 
 No ar no PythonAnywhere: **versão 3.5.0** (commit `4caafd9`), publicada em 24/12/2026 logo depois da 3.4.0 (commit `b57b5fb`). As duas foram instaladas pelos instaladores de `deploy/versao-3.4.0/` e `deploy/versao-3.5.0/`, com backup do banco e do código, ensaio numa cópia do banco e tabelas financeiras iguais antes e depois. Registros: `deploy/versao-3.4.0/publicacao.json` e `deploy/versao-3.5.0/publicacao.json`. O que mudou: `CHANGELOG.md`.
