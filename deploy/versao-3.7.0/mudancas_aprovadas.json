@@ -112,6 +112,13 @@
       "o_que_muda": "O acordo do cliente (prazo habitual) só sugere a data prevista quando não há data combinada; gravar o acordo não mexe em nenhum lançamento, e o trabalho lançado com a data combinada fica com ela."
     },
     {
+      "id": "29-horas-medida-mais-recente",
+      "tipo": "relatorio.horas_medida_mais_recente",
+      "regra": "gravacao",
+      "decisao": "#29 e #58, decisão 13 do dono (horas com \"Sim\" são a medida mais recente do tempo do trabalho), PR #53 57c1e84",
+      "o_que_muda": "Horas informadas com \"Sim\" num trabalho que já existia, mesmo sem diferença a lançar (valem menos que o já lançado), passam a ser o tempo do trabalho no relatório; o valor não muda e nada novo é lançado. A sonda lança 10 h em valor num cliente por hora e depois 3 h e 2 h com \"Sim\": o tempo tem de ser 180 e depois 120 minutos."
+    },
+    {
       "id": "63-restante-sem-encadear",
       "tipo": "texto.restante_sem_encadear",
       "regra": "gravacao",

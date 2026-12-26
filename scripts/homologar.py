@@ -134,6 +134,7 @@ CHANGE_KINDS = {
     'relatorio.ganhos_por_trabalho': ('totais', 'Meus trabalhos e ganhos conta por TRABALHO: tempo uma vez, dinheiro somando as linhas ativas, média = dinheiro ÷ tempo (conferido consulta a consulta)'),
     'tela.registros_sem_totais_por_empresa': ('totais', 'Registros deixa de mostrar os totais por empresa, que passam para Meus trabalhos e ganhos (por cliente)'),
     'acordo.previsao_combinada': ('gravacao', 'acordo do cliente: gravar o prazo não mexe em lançamento, e a data prevista combinada informada nunca é trocada pela do acordo'),
+    'relatorio.horas_medida_mais_recente': ('gravacao', 'horas com "Sim" sem diferença: o tempo do trabalho no relatório passa a ser a medida mais recente (decisão 13)'),
     'texto.restante_sem_encadear': ('gravacao', 'restante de um restante fica com o nome dele, sem "Restante de Restante" (#63)'),
 }
 CHANGE_FIELDS = ('id', 'tipo', 'regra', 'decisao', 'o_que_muda')
@@ -463,7 +464,7 @@ def conferir_ganhos(app, token, state):
         d = r.get("shift_detail") or {}
         if d.get("ended_at") and (d.get("minutes") or 0) > 0:
             turnos.setdefault(trabalho_de(r["id"]), set()).add(d["minutes"])
-    erros = {k: 0 for k in ("status", "trabalho", "tempo_por_linha", "tempo_do_turno", "dinheiro", "contagem", "tempo_total", "media", "relatorio")}
+    erros = {k: 0 for k in ("status", "trabalho", "tempo_por_linha", "tempo_do_turno", "dinheiro", "contagem", "tempo_total", "media", "relatorio", "planilha")}
     grupos_chaves = {"dinheiro": ("received_cents", "pending_cents", "scheduled_cents", "to_receive_cents", "total_cents", "cancelled_cents"),
                      "contagem": ("count", "cancelled_count", "timed_count", "untimed_count"), "tempo_total": ("minutes", "received_minutes"),
                      "media": ("received_timed_cents", "hourly_cents", "projected_timed_cents", "projected_hourly_cents")}
@@ -512,6 +513,7 @@ def conferir_ganhos(app, token, state):
                 for sem_dia in (True, False):
                     consultas.append(({"period": "range", "from": de, "to": ate, "basis": base, "include_undated": sem_dia}, (de, ate, base, sem_dia)))
     vistos, varias, com_tempo, com_turno = set(), set(), set(), set()
+    planilhas = 0
     for filtros, periodo in consultas:
         status, corpo = pedir(app, "POST", "/api/earnings", filtros, token)
         if status != 200:
@@ -538,6 +540,9 @@ def conferir_ganhos(app, token, state):
                 if itens[0].get("duration_minutes") not in turnos[job]:
                     erros["tempo_do_turno"] += 1
         confere(r.get("totals") or {}, conta(rows))
+        if filtros.get("period") == "all" or periodo == (inicio, fim, "payment", True):
+            planilhas += 1
+            erros["planilha"] += not conferir_planilha(app, token, filtros, (r.get("totals") or {}).get("minutes") or 0)
         for chave, campo in (("by_client", "source"), ("by_service", "service")):
             grupos = r.get(chave) or []
             nomes = {row.get(campo) for row in rows}
@@ -555,8 +560,55 @@ def conferir_ganhos(app, token, state):
             nome = "relatorio[" + de + ".." + ate + "|" + base + "|" + ("com" if sem_dia else "sem") + " sem dia]"
             ok = all((r.get("totals") or {}).get(k) == mao[nome + ".totals." + k] for k in ("received_cents", "pending_cents", "scheduled_cents"))
         erros["relatorio"] += not ok
-    return {"existe": True, "consultas": len(consultas), "erros": erros, "trabalhos": len(vistos), "varias_linhas": len(varias),
+    return {"existe": True, "consultas": len(consultas), "erros": erros, "planilhas": planilhas, "trabalhos": len(vistos), "varias_linhas": len(varias),
             "com_tempo": len(com_tempo), "com_turno": len(com_turno), "varias_com_tempo": len(varias & com_tempo)}
+
+
+def ler_planilha(dados):
+    """Abas de um .xlsx: {nome: [linhas]}, cada linha uma lista de células (texto ou número). Só para conferir contas; nada sai daqui."""
+    import zipfile, xml.etree.ElementTree as ET
+    ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+    rel = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+    with zipfile.ZipFile(io.BytesIO(dados)) as z:
+        livro = ET.fromstring(z.read("xl/workbook.xml"))
+        alvos = {r.get("Id"): r.get("Target") for r in ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))}
+        abas = {}
+        for aba in livro.find("m:sheets", ns):
+            alvo = alvos[aba.get(rel)].lstrip("/")
+            caminho = alvo if alvo.startswith("xl/") else "xl/" + alvo
+            linhas = []
+            for linha in ET.fromstring(z.read(caminho)).iter("{%s}row" % ns["m"]):
+                celulas = {}
+                for c in linha.findall("m:c", ns):
+                    ref = "".join(ch for ch in c.get("r") if ch.isalpha())
+                    coluna = 0
+                    for ch in ref:
+                        coluna = coluna * 26 + ord(ch) - 64
+                    if c.get("t") == "inlineStr":
+                        celulas[coluna - 1] = "".join(x.text or "" for x in c.iter("{%s}t" % ns["m"]))
+                    elif c.find("m:v", ns) is not None:
+                        celulas[coluna - 1] = float(c.find("m:v", ns).text)
+                linhas.append([celulas.get(i) for i in range(max(celulas) + 1)] if celulas else [])
+            abas[aba.get("name")] = linhas
+    return abas
+
+
+def conferir_planilha(app, token, filtros, total_minutos):
+    """Planilha da área nova (#29): o tempo do Resumo ("Horas informadas") e a soma da coluna de duração da aba Lançamentos são o
+    tempo do relatório (uma vez por trabalho). Devolve True quando bate."""
+    status, corpo = pedir(app, "POST", "/api/earnings/xlsx", filtros, token)
+    if status != 200:
+        return False
+    try:
+        abas = ler_planilha(corpo)
+        resumo = next(l for l in abas["Resumo"] if l and l[0] == "Horas informadas")
+        cabecalho = abas["Lançamentos"][0]
+        coluna = next(i for i, c in enumerate(cabecalho) if isinstance(c, str) and c.startswith("Duração"))
+        soma = sum(l[coluna] for l in abas["Lançamentos"][1:] if len(l) > coluna and isinstance(l[coluna], float))
+    except (KeyError, StopIteration, ValueError, IndexError):
+        return False
+    resumo_min = resumo[1] * 60 if len(resumo) > 1 and isinstance(resumo[1], float) else 0
+    return abs(resumo_min - total_minutos) < 0.5 and abs(soma * 60 - total_minutos) < 0.5
 
 
 def tela_registros(app, token):
@@ -783,6 +835,50 @@ def executar(app, token, sonda, dia):
                 status, corpo = responder_perguntas(app, token, proposta, status, corpo,
                                                     sonda["alvo"] if sonda["resposta"] == "sim" else None, perguntas, revisao)
         return status, perguntas, extra
+    if tipo == "horas":
+        # Decisão 13 (#29): horas com "Sim" que não geram diferença (valem menos que o já lançado) são a medida mais recente do tempo
+        # do trabalho. Um trabalho de R$ 10 horas lançado em valor, depois 3 h com "Sim" e depois 2 h com "Sim": o valor não muda, nada
+        # novo, e o tempo no relatório passa a 180 e depois 120 minutos.
+        estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
+        # Cliente por hora com valor da hora e sem comissão (a comissão do RT166 não cabe em horas): freelance ou projeto.
+        lugar = next((p for p in sorted(estado.get("workplaces", []), key=lambda p: p["id"]) if p.get("mode") == "hourly"
+                      and (p.get("amount_cents") or 0) > 0 and p["id"] != "rt166" and not p.get("commission_divisor")), None)
+        if not lugar:
+            extra["horas"] = {"sem_cliente": True}
+            return 200, perguntas, extra
+        texto = lambda v: str(v // 100) + "." + "%02d" % (v % 100)
+        base = {"kind": "pending", "income_category": "project" if lugar.get("category") == "project" else "freelance",
+                "date": sonda["prevista"], "work_date": sonda["dia"], "notes": "",
+                "source": lugar["name"], "workplace_id": lugar["id"]}
+        ids = {r["id"] for r in estado.get("ledger", [])}
+        # Em valor, como o lançamento manual sem as horas (sem o cliente cadastrado no pedido, só o nome).
+        valor = {k: v for k, v in base.items() if k != "workplace_id"}
+        status, corpo = pedir(app, "POST", "/api/propose", dict(valor, label="Sonda das horas", amounts=[texto(lugar["amount_cents"] * 10)], request_key=chave), token)
+        if status == 200:
+            proposta = json.loads(corpo)["id"]
+            status, corpo = pedir(app, "POST", "/api/apply", {"id": proposta, "revision": 0}, token)
+            status, corpo = responder_perguntas(app, token, proposta, status, corpo, None, perguntas)
+        estado = json.loads(pedir(app, "GET", "/api/state", token=token)[1])
+        novos = [r["id"] for r in estado.get("ledger", []) if r["id"] not in ids]
+        if status != 200 or len(novos) != 1:
+            extra["horas"] = {"lancado": False}
+            return status or 0, perguntas, extra
+        alvo = novos[0]
+        medidas = []
+        for horas in (3, 2):
+            status, corpo = pedir(app, "POST", "/api/propose", dict(base, label="Horas", hours=str(horas), amounts=[texto(lugar["amount_cents"] * horas)],
+                                                                    request_key=chave + "-" + str(horas)), token)
+            if status == 200:
+                proposta = json.loads(corpo)["id"]
+                status, corpo = pedir(app, "POST", "/api/apply", {"id": proposta, "revision": 0}, token)
+                status, corpo = responder_perguntas(app, token, proposta, status, corpo, alvo, perguntas)
+            if status != 200:
+                return status, perguntas, extra
+            s, c = pedir(app, "POST", "/api/earnings", {"period": "all"}, token)
+            linhas = json.loads(c).get("rows", []) if s == 200 else []
+            medidas.append(next((r.get("duration_minutes") for r in linhas if r["id"] == alvo), "ausente") if s == 200 else None)
+        extra["horas"] = {"lancado": True, "medidas": medidas, "valor_hora": lugar["amount_cents"]}
+        return 200, perguntas, extra
     if tipo == "restante":
         # Recebimento parcial de uma linha e, depois, parcial do restante dela (o restante de um restante, #63): R$ 10,00 de cada vez.
         alvo = sonda["lancamento"]
@@ -1102,7 +1198,7 @@ def sondar():
                 # Recebimento parcial ou maior só vale sobre um a receber (o recebido continua como está, sem pergunta nova a conferir).
                 pre["aplicavel"] = bool(alvo) and (sonda["variante"] in ("igual", "programado") or linhas[alvo]["situacao"] == "pending")
                 pre["alvo"] = alvo
-            elif sonda["tipo"] in ("meta", "cenario", "acordo"):
+            elif sonda["tipo"] in ("meta", "cenario", "acordo", "horas"):
                 sonda = dict(sonda, pasta=str(pasta))
             if pre.get("encerrou", 200) != 200 or pre.get("titular") is False or pre.get("aplicavel") is False:
                 status, perguntas, extra = 0, [], {}
@@ -1675,7 +1771,8 @@ EARNINGS_PROBLEMS = {'status': 'consulta recusada', 'trabalho': 'com linha em tr
                      'tempo_por_linha': 'com tempos diferentes entre as linhas de um trabalho',
                      'tempo_do_turno': 'com trabalho de turno encerrado e outro tempo', 'dinheiro': 'com dinheiro diferente da soma das linhas ativas',
                      'contagem': 'com contagem de trabalhos errada', 'tempo_total': 'com o tempo somado diferente de uma vez por trabalho',
-                     'media': 'com a média por hora diferente de dinheiro ÷ tempo', 'relatorio': 'com totais diferentes do relatório do período (#59)'}
+                     'media': 'com a média por hora diferente de dinheiro ÷ tempo', 'relatorio': 'com totais diferentes do relatório do período (#59)',
+                     'planilha': 'planilha(s) com a duração somada ou o tempo do Resumo diferente do tempo do relatório'}
 
 
 def earnings_by_job(candidate, answers):
@@ -1689,7 +1786,8 @@ def earnings_by_job(candidate, answers):
     count = lambda key: sum(g.get(key, 0) for g in found if g.get('existe'))
     line = (f'Meus trabalhos e ganhos (#29), conta por trabalho: {count("consultas")} consulta(s) (na cópia e depois de {len(found) - 1} '
             f'encerramento(s) e cenário(s)); {count("trabalhos")} trabalho(s) vistos, {count("varias_linhas")} com mais de uma linha ativa, '
-            f'{count("com_tempo")} com tempo, {count("varias_com_tempo")} com tempo e mais de uma linha, {count("com_turno")} com turno encerrado; '
+            f'{count("com_tempo")} com tempo, {count("varias_com_tempo")} com tempo e mais de uma linha, {count("com_turno")} com turno encerrado, '
+            f'{count("planilhas")} planilha(s) conferida(s); '
             + '; '.join(f'{total[key]} {text}' for key, text in EARNINGS_PROBLEMS.items()))
     return not any(total.values()), [line]
 
@@ -1925,6 +2023,8 @@ def plan_write_probes(facts, day):
         ident = projects[0]
         probes.append({'tipo': 'receber_linha', 'relogio': moment, 'lancamento': ident, 'valor': _cents_text(ledger[ident]['valor'] - 1000),
                        'esperado': {'valor': ledger[ident]['valor'] - 1000, 'recebido_em': day}})
+    # Horas com "Sim" sem diferença (#29, decisão 13): um trabalho novo, dez dias antes, num cliente por hora.
+    probes.append({'tipo': 'horas', 'relogio': moment, 'dia': (date.fromisoformat(day) - timedelta(days=10)).isoformat(), 'prevista': day})
     # Parcial de uma linha e parcial do restante dela (#63: o restante de um restante): R$ 10,00 de cada vez, numa linha sem turno.
     rests = [i for i in pending if ledger[i]['valor'] > 3000]
     if rests:
@@ -2310,7 +2410,7 @@ def rule_open_shifts(facts, labels, published, candidate, reverted, probes, answ
     return ok, lines
 
 
-WRITE_TYPES = ('lancar', 'desfazer', 'exportar', 'receber_lista', 'receber_chat', 'receber_linha', 'meta', 'formulario', 'cenario', 'acordo', 'restante')
+WRITE_TYPES = ('lancar', 'desfazer', 'exportar', 'receber_lista', 'receber_chat', 'receber_linha', 'meta', 'formulario', 'cenario', 'acordo', 'restante', 'horas')
 FORM_PROBLEMS = ('encerramento', 'sem_lancamento_do_turno', 'recusado', 'sem_pergunta', 'pergunta_nao_declarada', 'turno_fora_dos_candidatos',
                  'duplicado', 'soma_mudou', 'novo_errado', 'outro_mudou', 'sim_errado', 'restante_errado')
 META_PROBLEMS = ('sem_mes', 'recusada', 'sem_backup', 'backup_invalido', 'backup_depois', 'meta_errada', 'sem_bloqueio', 'aceita_sem_backup',
@@ -2686,6 +2786,13 @@ def write_problem(probe, answer, approved=None):
         return len(new) != 1 or any(new[0][k] != v for k, v in expected.items())
     if probe['tipo'] == 'desfazer':
         return any(row['situacao'] != 'cancelled' for row in new)
+    if probe['tipo'] == 'horas':
+        # Um lançamento novo (o trabalho em valor), a receber, com 10 horas de valor; as horas com "Sim" não criam nada nem mudam o valor.
+        info = answer.get('horas') or {}
+        if info.get('sem_cliente'):
+            return False
+        return not info.get('lancado') or len(new) != 1 or new[0]['situacao'] != 'pending' or new[0]['valor'] != info.get('valor_hora', 0) * 10 \
+            or new[0]['trabalho'] != probe['dia']
     if probe['tipo'] == 'restante':
         # Duas vezes R$ 10,00: R$ 20,00 recebidos na data, e um só a receber com o resto, a previsão, o dia e o tipo da linha.
         rows = [after[i] for i in set(after) - set(before)] + [after.get(probe['lancamento']) or {}]
@@ -2839,6 +2946,17 @@ def rule_writes(probes, candidate_answers, published_before, published_after, ap
         lines += found_lines
         if found_ok:
             approved.allows('acordo.previsao_combinada')
+    if approved.has('relatorio.horas_medida_mais_recente'):
+        items = [(p, cand.get(i)) for i, p in enumerate(probes) if p['tipo'] == 'horas']
+        measured = [((a or {}).get('horas') or {}) for _, a in items]
+        usable = [m for m in measured if not m.get('sem_cliente')]
+        wrong_time = sum(1 for m in usable if m.get('medidas') != [180, 120])
+        ok = ok and bool(items) and not wrong_time
+        if usable and not wrong_time:
+            approved.allows('relatorio.horas_medida_mais_recente')
+        lines.append(f'horas com "Sim" sem diferença (decisão 13): {len(usable)} sonda(s) (trabalho de 10 h lançado em valor, depois 3 h e 2 h com '
+                     f'"Sim"); {wrong_time} com o tempo do relatório diferente da medida mais recente (180 e depois 120 minutos)'
+                     + ('; SEM VERIFICAÇÃO: nenhum cliente por hora com valor da hora na base' if not usable else ''))
     if approved.has('texto.restante_sem_encadear'):
         made, chained = rest_labels(probes, cand)
         ok = ok and not chained
