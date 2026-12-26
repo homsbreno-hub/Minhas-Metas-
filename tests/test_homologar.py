@@ -778,7 +778,7 @@ class FormAndGoalProbeTest(Base):
         relock = "if _trava:\n    _pasta.chmod(0o500)"
         for name, domain, expected in (
                 # Meta sem backup: o backup feito some (também com a pasta sem escrita, a meta é aceita).
-                ('m10', goal_wrapper(before=unblock, cleanup=relock, after="for _f in _novos:\n    _f.unlink()"),
+                ('m10', goal_wrapper(before=unblock, cleanup="for _f in (set(_pasta.glob('*')) if _pasta.is_dir() else set()) - _antes:\n    _f.unlink()\n" + relock),
                  ('1 sem exatamente um backup novo', '1 aceita(s) sem poder fazer backup', '1 com a meta ou os dados mudando sem backup')),
                 # Backup vazio: o arquivo novo vira um banco sem os lançamentos.
                 ('m10-backup-vazio', goal_wrapper(after="for _f in _novos:\n    _f.unlink()\n    _c = _gs.connect(str(_f))\n    _c.execute('CREATE TABLE vazio(x)')\n    _c.commit()\n    _c.close()"),
