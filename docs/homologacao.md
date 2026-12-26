@@ -119,12 +119,14 @@ A saída tem uma linha por regra, `[OK]` ou `[REPROVADA]`, com contagens. Ela **
   - "Não": exatamente um lançamento novo, recebido na data informada, com o valor lançado, sem data prevista, freelance, no dia do trabalho e com a forma do cliente; o efeito é comparado com o da publicada, que grava o mesmo sem perguntar.
   Nenhum outro lançamento muda. Sem a declaração, a candidata faz o mesmo que a publicada. **Trabalho ligado ao turno:** com a mudança `turno.conta_unica` declarada, depois de cada passo (e de refazê-lo), com o turno encerrado, a soma dos lançamentos do trabalho (mesmo cliente e dia) é o total do turno calculado aqui (minutos × valor da hora + combinado + comissão das comandas que valem), nunca acima dele, salvo o que já foi recebido; o recebido não muda; nada cancelado volta; "Recebi outro valor" menor deixa o restante a receber (decisão 7); o Desfazer volta exatamente ao estado de antes (lançamentos e comandas); refazer dá o mesmo resultado; com total consolidado, a comanda é recusada; a soma do trabalho é max(total do turno, base, recebido) + as correções explícitas do dono num a receber que não é a base (valem nos dois sentidos; "nada passa do turno" vale para o que o sistema calcula sozinho) − o que o dono cancelou depois do encerramento e não estava recebido (a base a receber ou programada, ou a diferença: sai da conta e nada é recriado, decisão 9); um recebido cancelado, da base ou não, volta a receber na hora, com a previsão do próprio lançamento, ou, sem ela, a de outro lançamento do mesmo trabalho, ou, sem nenhuma, hoje (decisões 10 e 11); "Recebi" e "Outro valor" numa linha quitam a linha (o valor menor é parcial dela, com o restante nela; o maior quita a linha e o excesso vai para os outros a receber, do mais antigo ao mais novo); a diferença do encerramento com "Sim" fica com a previsão do lançamento que já existia ou, sem ela, a do diálogo. Os cenários rodam no dia seguinte ao turno, para "hoje" ser diferente do dia do turno. **Publicada depois da candidata (reversão):** as mesmas gravações, inclusive o encerramento, dão o mesmo que ela dá antes da candidata. Assim, uma coluna, um gatilho ou uma restrição trocada pela migração aparecem aqui |
 
-**Migração.** Uma migração que só acrescenta é aceita:
+**Migração.** Na troca para a candidata e na reversão, toda mudança de esquema precisa estar declarada em `mudancas_aprovadas.json`, com o nome exato:
 
-- tabelas e índices novos;
-- colunas novas, com valor padrão;
-- tabela financeira nova, desde que nasça vazia;
-- marca de esquema (`schema_*`) e registro do backup automático (`auto_backup:*`) em `meta`.
+- tabela nova (`esquema.tabela_nova`): tem de existir depois que a candidata abre e nascer vazia; uma linha nela logo depois da migração reprova;
+- coluna nova numa tabela existente (`esquema.coluna_nova`, objeto `tabela.coluna`), com valor padrão;
+- marca de esquema em `meta` (`esquema.marca`, objeto `chave=valor`): tem de existir com exatamente esse valor;
+- backup automático da migração (`esquema.backup`, objeto com o começo do nome do arquivo): os arquivos novos em `data/backups` têm esse nome, são íntegros e são de antes da migração (mesmas tabelas e mesmo número de lançamentos da base); só com ele declarado o registro `auto_backup:*` em `meta` passa.
+
+Tabela, coluna, índice, gatilho, visão ou chave em `meta` a mais, não declarados, reprovam. Só na criação das bases fictícias (da 3.5.0 para a publicada) a migração já publicada é aceita sem declaração.
 
 Mudar ou apagar um dado que já existia reprova.
 
@@ -155,10 +157,11 @@ Uma mudança de comportamento que o dono aprovou não pode reprovar a versão, e
 | `formulario.pergunta_mesmo_trabalho` | O formulário e o cartão do chat perguntarem "É o mesmo trabalho?" antes de gravar o mesmo trabalho (a publicada não pergunta). **Exige** a pergunta e confere cada valor contra o esperado: sem ela, reprova |
 | `turno.conta_unica` | O trabalho ligado ao turno com uma conta só (base, restante, diferença e comandas), conferida passo a passo contra o total calculado da base, sem comparação com a publicada |
 | `esquema.gatilho`, `esquema.visao`, `esquema.indice_financeiro` | Criar o gatilho, a visão ou o índice nomeado em `objeto` |
+| `esquema.tabela_nova`, `esquema.coluna_nova`, `esquema.marca`, `esquema.backup` | A migração da versão, objeto a objeto (ver **Migração** acima) |
 
 - **Validação:** arquivo que não é um objeto com a lista `mudancas`, sem `versao`, de outra versão que a candidata, chave repetida, tipo desconhecido, regra errada para o tipo, decisão sem issue (`#número`), id repetido ou o mesmo tipo em duas entradas interrompem a homologação, com a mensagem apontando o arquivo. No CI, um teste confere que cada issue citada existe.
 - **Saída:** cada mudança declarada aparece no começo, com a decisão e quantas vezes ocorreu nesta base. Qualquer diferença que não bate com uma entrada reprova.
-- **Ciclo de vida:** o arquivo vale só para aquela versão. Quem traz a mudança declara a entrada no mesmo PR. Depois da publicação, a versão seguinte começa sem as entradas da anterior: o comportamento novo já é o da publicada.
+- **Ciclo de vida:** o arquivo vale só para aquela versão. Quem traz a mudança declara a entrada no mesmo PR. Depois da publicação, o comportamento novo já é o da publicada e não conta como mudança. Quando a regra dele tem conferência exata (por exemplo, a conta do relatório da #59 ou a pergunta "É o mesmo trabalho?" da #58), a versão seguinte pode manter a entrada com `"herdada": "x.y.z"` (a versão publicada que trouxe o comportamento): a regra exata continua valendo e a saída mostra `[COMPORTAMENTO DA PUBLICADA x.y.z, conferido pela regra exata ...]`.
 
 - **`RESULTADO: APROVADO`** (saída 0): siga para o instalador.
 - **`RESULTADO: REPROVADO (...)`** (saída 1): **não instale**. Copie a saída inteira para quem cuida do código; ela não tem dados privados. Uma regra reprovada é um erro da candidata, ou da base, a corrigir antes do deploy.

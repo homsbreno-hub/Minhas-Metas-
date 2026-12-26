@@ -127,6 +127,10 @@ CHANGE_KINDS = {
     'esquema.gatilho': ('outros_dados', 'gatilho novo no banco (nome em "objeto")'),
     'esquema.visao': ('outros_dados', 'visão nova no banco (nome em "objeto")'),
     'esquema.indice_financeiro': ('outros_dados', 'índice novo numa tabela financeira (nome em "objeto")'),
+    'esquema.tabela_nova': ('outros_dados', 'tabela nova criada pela migração, VAZIA (nome em "objeto"); declarada, tem de existir'),
+    'esquema.coluna_nova': ('outros_dados', 'coluna nova numa tabela que já existia ("tabela.coluna" em "objeto")'),
+    'esquema.marca': ('outros_dados', 'marca da migração em meta ("chave=valor" em "objeto"); declarada, tem de existir com esse valor'),
+    'esquema.backup': ('outros_dados', 'backup automático antes da migração (prefixo do arquivo em "objeto"); declarado, um só, íntegro e de antes'),
 }
 CHANGE_FIELDS = ('id', 'tipo', 'regra', 'decisao', 'o_que_muda')
 
@@ -149,8 +153,12 @@ class Approved:
         return any(entry['tipo'] == kind for entry in self.entries)
 
     def lines(self):
-        return [f'[MUDANÇA APROVADA {entry["decisao"]}] {entry["id"]} ({entry["regra"]}): {entry["o_que_muda"]} '
+        return [(f'[COMPORTAMENTO DA PUBLICADA {entry["herdada"]}, conferido pela regra exata {entry["decisao"]}] ' if entry.get('herdada') else
+                 f'[MUDANÇA APROVADA {entry["decisao"]}] ') + f'{entry["id"]} ({entry["regra"]}): {entry["o_que_muda"]} '
                 f'Ocorreu {self.count.get(entry["id"], 0)} vez(es) nesta base.' for entry in self.entries]
+
+    def objects(self, kind):
+        return [entry.get('objeto') for entry in self.entries if entry['tipo'] == kind]
 
 
 def _no_repeated_keys(pairs):
@@ -202,6 +210,8 @@ def load_changes(paths, versao=None):
                 raise HomologacaoError(f'{path.name}: mudança {entry["id"]} com tipo desconhecido ou regra errada para o tipo.')
             if entry['tipo'].startswith('esquema.') and not entry.get('objeto'):
                 raise HomologacaoError(f'{path.name}: mudança {entry["id"]} de esquema precisa do nome do objeto.')
+            if 'herdada' in entry and (not isinstance(entry['herdada'], str) or not re.fullmatch(r'\d+\.\d+\.\d+', entry['herdada'])):
+                raise HomologacaoError(f'{path.name}: mudança {entry["id"]} com "herdada" sem a versão publicada (x.y.z).')
             if not re.search(r'(?<![\w#])#[1-9]\d*\b', entry['decisao']):
                 raise HomologacaoError(f'{path.name}: mudança {entry["id"]} sem a issue da decisão do dono (#número).')
             if any(e['id'] == entry['id'] for e in entries):
@@ -905,9 +915,11 @@ def sondar():
             pre = {}
             if sonda["tipo"] == "formulario":
                 # Primeiro o encerramento do turno (como a sonda de encerrar), depois o formulário: o "antes" é o banco já encerrado.
+                base_ids = sorted(antes["lancamentos"])
                 if sonda.get("encerrar"):
                     status, pre_perguntas, _ = executar(app, token, sonda["encerrar"], sonda["relogio"][:10])
                     pre = {"encerrou": status, "perguntas_encerrar": len(pre_perguntas)}
+                pre["ids_base"] = base_ids  # os lançamentos criados no encerramento têm outro id em cada cópia
                 antes = fatos_sonda(pasta / "metas.sqlite3")
                 linhas = antes["lancamentos"]
                 if sonda.get("alvo"):  # alvo escolhido pela base (o programado do trabalho feito)
@@ -1148,7 +1160,7 @@ def schema_definition(db):
     return {'tabelas': tables, 'objetos': objects}
 
 
-def schema_changes(before, after, approved=None, financial=()):
+def schema_changes(before, after, approved=None, financial=(), strict=False):
     """O que a abertura mudou no esquema. Acréscimos (tabela, coluna, índice fora das tabelas financeiras) passam; qualquer
     remoção ou alteração do que existia reprova, e gatilho, visão ou índice numa tabela financeira novos só passam declarados."""
     out = {'removidos': 0, 'alterados': 0, 'nao_declarados': 0, 'declarados': 0, 'acrescimos': 0}
@@ -1162,22 +1174,37 @@ def schema_changes(before, after, approved=None, financial=()):
                 out['removidos'] += 1
             elif later['colunas'][column] != definition:
                 out['alterados'] += 1
-        out['acrescimos'] += len(set(later['colunas']) - set(table['colunas']))
+        for column in set(later['colunas']) - set(table['colunas']):
+            if not strict:
+                out['acrescimos'] += 1
+            elif approved is not None and approved.allows('esquema.coluna_nova', f'{name}.{column}'):
+                out['declarados'] += 1
+            else:
+                out['nao_declarados'] += 1
         for index, definition in table['indices'].items():
             if index not in later['indices']:
                 out['removidos'] += 1
             elif later['indices'][index] != definition:
                 out['alterados'] += 1
         for index in set(later['indices']) - set(table['indices']):
-            if name in financial and not index.startswith('sqlite_autoindex'):
+            if (name in financial or strict) and not index.startswith('sqlite_autoindex'):
                 if approved is not None and approved.allows('esquema.indice_financeiro', index):
                     out['declarados'] += 1
                 else:
                     out['nao_declarados'] += 1
+            elif strict:
+                out['nao_declarados'] += 1  # índice automático novo numa tabela que já existia: UNIQUE ou chave nova
             else:
                 out['acrescimos'] += 1
         out['removidos'] += len(set(table['fks']) - set(later['fks']))
-    out['acrescimos'] += len(set(after['tabelas']) - set(before['tabelas']))
+    for name in set(after['tabelas']) - set(before['tabelas']):
+        # Tabela nova: na troca para a candidata, só a declarada (com os índices e chaves dela).
+        if not strict:
+            out['acrescimos'] += 1
+        elif approved is not None and approved.allows('esquema.tabela_nova', name):
+            out['declarados'] += 1
+        else:
+            out['nao_declarados'] += 1
     for key, definition in before['objetos'].items():
         if key not in after['objetos']:
             out['removidos'] += 1
@@ -1194,7 +1221,7 @@ def schema_changes(before, after, approved=None, financial=()):
 
 def schema_text(changes):
     return (f'esquema: {changes["removidos"]} objeto(s) removido(s), {changes["alterados"]} alterado(s) (colunas, índices, UNIQUE, '
-            f'gatilhos ou visões), {changes["nao_declarados"]} gatilho(s), visão(ões) ou índice(s) financeiro(s) novos não declarados, '
+            f'gatilhos ou visões), {changes["nao_declarados"]} objeto(s) novo(s) não declarado(s) (tabela, coluna, índice, gatilho ou visão), '
             f'{changes["declarados"]} declarado(s), {changes["acrescimos"]} acréscimo(s)')
 
 
@@ -1236,9 +1263,11 @@ def read_facts(database):
         if 'action_events' in names:
             for r in db.execute("SELECT entity_id,before_json,created_at FROM action_events WHERE entity='workplace' AND undone=0 ORDER BY created_at"):
                 edits.setdefault(r['entity_id'], []).append((r['created_at'], r['before_json']))
+    with closing(sqlite3.connect('file:' + str(database) + '?mode=ro', uri=True, timeout=30)) as db:
+        counts = {name: db.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0] for name in sorted(names) if not name.startswith('sqlite_')}
     return {'integridade': integrity, 'chaves_estrangeiras': foreign, 'financeiro': financial, 'outros': others, 'definicao': definition,
             'lancamentos': ledger, 'agenda': agenda, 'clientes': workplaces, 'turnos_abertos': open_shifts,
-            'mudancas_de_forma': edits}
+            'mudancas_de_forma': edits, 'contagens': counts}
 
 
 def expected_mode(facts, job):
@@ -1495,20 +1524,46 @@ def rule_ledger(facts, labels, published, candidate, reverted):
     return ok, lines
 
 
-def rule_other_data(facts, labels, approved):
+def rule_other_data(facts, labels, approved, backups=None):
+    """Notas, mensagens, propostas, metas, histórico e o esquema iguais entre as aberturas. A primeira abertura (a publicada sobre a
+    cópia) pode fazer a migração dela, já publicada. Na troca para a candidata e na reversão, só o que a migração declarou: tabela
+    nova VAZIA (e ela tem de aparecer), coluna nova, a marca com o valor exato e um backup de antes; qualquer outro objeto, coluna,
+    índice, linha nas tabelas novas ou valor que já existia reprova."""
     lines, ok = [], True
+    declared_tables = set(approved.objects('esquema.tabela_nova')) if approved is not None else set()
     for index, (label, before, after) in enumerate(transitions(labels, facts)):
+        strict = index > 0
         allowed = {'action_events'} if index == 0 else set()  # a primeira abertura pode registrar a reconciliação da agenda
         changed = sorted(t for t in set(before['outros']) | set(after['outros'])
                          if t not in allowed and t != 'meta' and table_changed(before['outros'].get(t), after['outros'].get(t)))
-        altered, removed_keys, new_keys, schema_keys = meta_changes(before['outros'].get('meta'), after['outros'].get('meta'))
+        altered, removed_keys, new_keys, schema_keys = meta_changes(before['outros'].get('meta'), after['outros'].get('meta'), approved, strict)
         if altered or removed_keys or new_keys:
             changed = sorted(changed + ['meta'])
-        schema = schema_changes(before['definicao'], after['definicao'], approved, FINANCIAL_TABLES)
-        ok = ok and not changed and not schema['removidos'] and not schema['alterados'] and not schema['nao_declarados']
+        schema = schema_changes(before['definicao'], after['definicao'], approved, FINANCIAL_TABLES, strict)
+        filled = sorted(t for t in declared_tables if (after.get('contagens') or {}).get(t))
+        missing = sorted(t for t in declared_tables if t not in (after.get('contagens') or {})) if index == 1 else []
+        marks_missing = []
+        if index == 1 and approved is not None:
+            meta_after = {row['key']: row['value'] for row in (after['outros'].get('meta') or {'linhas': []})['linhas']}
+            marks_missing = [m for m in approved.objects('esquema.marca') if f'{m.split("=", 1)[0]}={meta_after.get(m.split("=", 1)[0])}' != m]
+        ok = ok and not changed and not schema['removidos'] and not schema['alterados'] and not schema['nao_declarados'] \
+            and not filled and not missing and not marks_missing
         lines.append(f'{label}: dados mudados em {", ".join(changed) or "nenhuma tabela"} (em meta: {altered} chave(s) alterada(s), '
                      f'{removed_keys} removida(s), {new_keys} nova(s) fora das marcas de migração, {schema_keys} marca(s) de migração nova(s)); '
-                     + schema_text(schema))
+                     + schema_text(schema)
+                     + (f'; tabelas novas declaradas: {len(declared_tables) - len(missing)} de {len(declared_tables)}, {len(filled)} com linhas'
+                        f'{" (" + ", ".join(filled) + ")" if filled else ""}' if declared_tables and strict else '')
+                     + (f'; marca declarada ausente ou com outro valor: {", ".join(marks_missing)}' if marks_missing else ''))
+    if backups is not None:
+        expected = approved.objects('esquema.backup') if approved is not None else []
+        good = [b for b in backups if any(b['nome'].startswith(prefix) for prefix in expected) and b['integro'] and b['de_antes']]
+        wrong = len(backups) != len(expected) or len(good) != len(expected)
+        for prefix in expected:
+            if any(b['nome'].startswith(prefix) for b in good):
+                approved.allows('esquema.backup', prefix)
+        ok = ok and not wrong
+        lines.append(f'backup na troca para a candidata: {len(backups)} arquivo(s) novo(s) na pasta de backups da cópia, {len(good)} íntegro(s), '
+                     f'de antes da migração e com o nome declarado; {len(expected)} declarado(s)')
     return ok, lines
 
 
@@ -1526,12 +1581,23 @@ def table_changed(before, after):
     return len(before['linhas']) != len(after['linhas']) or projected(before) != projected(after)
 
 
-def meta_changes(before, after):
-    """(alteradas, removidas, novas não permitidas, marcas de migração novas) entre duas leituras de meta."""
+def meta_changes(before, after, approved=None, strict=False):
+    """(alteradas, removidas, novas não permitidas, marcas de migração novas) entre duas leituras de meta. Na troca para a candidata
+    (``strict``), a marca de migração só passa declarada (esquema.marca, com o valor exato) e o registro de backup só com o backup
+    declarado (esquema.backup)."""
     old = {row['key']: row['value'] for row in (before or {'linhas': []})['linhas']}
     new = {row['key']: row['value'] for row in (after or {'linhas': []})['linhas']}
     added = [key for key in new if key not in old]
-    allowed = [key for key in added if key.startswith(NEW_META_ALLOWED)]
+    if strict:
+        marks = set(approved.objects('esquema.marca')) if approved is not None else set()
+        backups = approved.objects('esquema.backup') if approved is not None else []
+        allowed = [key for key in added if (key.startswith('schema_') and f'{key}={new[key]}' in marks)
+                   or (key.startswith('auto_backup:') and backups)]
+        for key in allowed:
+            if key.startswith('schema_'):
+                approved.allows('esquema.marca', f'{key}={new[key]}')
+    else:
+        allowed = [key for key in added if key.startswith(NEW_META_ALLOWED)]
     return (sum(1 for key in old if key in new and new[key] != old[key]), sum(1 for key in old if key not in new),
             len(added) - len(allowed), len(allowed))
 
@@ -1930,6 +1996,7 @@ def effect(answer):
         return None
     # Formulário: se perguntou e se o encerramento antes dele passou. Meta: o que aconteceu com a meta e os backups.
     extra = {k: answer[k] for k in ('encerrou', 'titular', 'meta', 'cenario') if k in answer}
+    extra.pop('ids_base', None)
     if 'titular' in answer:
         extra['perguntou'] = bool(answer.get('perguntas'))
     if not answer['aceito']:
@@ -1939,6 +2006,13 @@ def effect(answer):
     new = sorted((json.dumps(norm(after[i]), sort_keys=True, default=str), i) for i in set(after) - set(before))
     alias = {ident: f'novo{k}' for k, (_, ident) in enumerate(new)}
     changed = {i: [norm(before[i]), norm(after[i])] for i in before if i in after and norm(before[i]) != norm(after[i])}
+    if answer.get('ids_base') is not None:
+        # Lançamentos criados dentro da própria sonda (o encerramento antes do formulário): sem o id, que muda em cada cópia.
+        base = set(answer['ids_base'])
+        made = sorted((json.dumps(value, sort_keys=True, default=str), i) for i, value in changed.items() if i not in base)
+        for k, (_, ident) in enumerate(made):
+            changed[f'criado{k}'] = changed.pop(ident)
+            alias[ident] = f'criado{k}'
     agenda_before, agenda_after = answer['antes']['agenda'], answer['depois']['agenda']
     agenda = {i: [agenda_before.get(i), [v[0], alias.get(v[1], v[1])]] for i, v in agenda_after.items() if agenda_before.get(i) != v}
     shifts_before, shifts_after = answer['antes'].get('turnos', {}), answer['depois'].get('turnos', {})
@@ -2635,7 +2709,21 @@ def homologar(dados, publicada, candidata, dia=None, hora=None, trabalho=None, o
             if no_space(error):
                 raise HomologacaoError(DISK_FULL.format(base=base)) from None
             raise
+        backups_dir = data / 'backups'
+        backups_before = set(backups_dir.glob('*')) if backups_dir.is_dir() else set()
+        before_tables = set(facts[-1]['contagens'])
         second = child('candidata', 'abrir', {'relogio': moment, 'senha': password})
+        new_backups = []
+        for path in sorted((set(backups_dir.glob('*')) if backups_dir.is_dir() else set()) - backups_before):
+            try:
+                with closing(sqlite3.connect('file:' + str(path) + '?mode=ro', uri=True)) as copy:
+                    sound = copy.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
+                    tables = {r[0] for r in copy.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+                    rows = copy.execute('SELECT COUNT(*) FROM ledger').fetchone()[0] if 'ledger' in tables else None
+            except sqlite3.Error:
+                sound, tables, rows = False, set(), None
+            # De antes da migração: as mesmas tabelas e os mesmos lançamentos do banco antes da candidata.
+            new_backups.append({'nome': path.name, 'integro': sound, 'de_antes': tables == before_tables and rows == len(facts[-1]['lancamentos'])})
         openings.append(('candidata', second))
         facts.append(read_facts(db))
         access_schemas.append(read_access_schema(access_db))
@@ -2672,7 +2760,7 @@ def homologar(dados, publicada, candidata, dia=None, hora=None, trabalho=None, o
             ('acesso', rule_access(openings, access_schemas)),
             ('totais', rule_totals(*summaries, approved)),
             ('lancamentos', rule_ledger(facts, labels, *summaries)),
-            ('outros_dados', rule_other_data(facts, labels, approved)),
+            ('outros_dados', rule_other_data(facts, labels, approved, new_backups)),
             ('agenda', rule_agenda(facts, labels, *summaries)),
             ('regra_45', rule_45(facts[2], cand_summary, probes, classes, answers)),
             ('turnos_abertos', rule_open_shifts(facts, labels, *summaries, probes, answers, published_answers, approved)),
