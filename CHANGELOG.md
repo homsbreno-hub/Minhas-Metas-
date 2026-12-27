@@ -17,6 +17,12 @@ Em preparação, sobre a 3.8.0 publicada. Ainda sem pacote nem roteiro de public
   - Cantos de 8 px, como o restante do painel, na foto enviada no chat, no chip do anexo, no campo de edição do cartão de revisão do chat e no ícone "↗" do ritmo no Início. Eles ficavam retos por um erro de digitação no nome da medida (`--radius-smallall`). Teste novo: `tests/test_css_tokens.cjs` (toda medida usada nos estilos existe).
   - Sai do código a barra flutuante de progresso ao rolar o Início (`#sticky-command`), que já estava escondida desde o pedido do dono. Nada muda na tela.
   - Em "Empresas e ajustes", o botão do histórico importado passa de "Ver 220 mensagens" para "Ver histórico", e sai a frase "As 18 fotos e os PDFs indisponíveis no link original continuam identificados como não recuperados." O histórico aberto pelo botão não muda.
+  - Textos sem nome fixo de cliente ou empresa:
+    - meta mensal: "Felhen não entra na meta mensal." passa a "salário e projetos não entram na meta mensal.", que é a regra (a meta mensal conta só freelance);
+    - "Enviar foto das comandas" escreve no chat "Confira os totais finais destas comandas do turno…" (sem "da RT166");
+    - o campo Origem do lançamento, antes de ser preenchido pela tela, sugere "Ex.: nome do cliente";
+    - chat sem IA (como na hospedagem hoje): "Comandas com 10% só valem para o cliente com comissão por comanda." no lugar de "…são só da RT166."; nas fotos, sai "sem comissão da RT" e "nesta prévia" vira "de fotos" ("Sem leitura automática de fotos: …").
+    O prompt da IA e as regras de cálculo não mudam. Teste novo: `tests/test_textos_genericos.py`.
 
 ## 3.8.0 (publicada em 26/12/2026)
 

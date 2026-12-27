@@ -83,7 +83,7 @@ def offline(text, state, photo_ids):
     cleaned = re.sub(r"(?i)comandas?|reais|r\$|fechadas?|[:;]", " ", text).strip()
     if cleaned and re.fullmatch(r"[\d.,\s]+", cleaned):
         if state.get("active_shift") and state["active_shift"]["workplace_id"] != "rt166":
-            return "Aqui vale só o valor combinado (por hora ou por turno), sem comissão. Comandas com 10% são só da RT166.", None
+            return "Aqui vale só o valor combinado (por hora ou por turno), sem comissão. Comandas com 10% só valem para o cliente com comissão por comanda.", None
         values = re.findall(r"\d+(?:[.,]\d{1,2})?", cleaned)
         if values:
             for value in values:
@@ -104,8 +104,8 @@ def offline(text, state, photo_ids):
         return "Há mais de um pagamento com esse valor. Escolha o certo na lista de recebimentos.", None
     if photo_ids:
         if state.get("active_shift") and state["active_shift"]["workplace_id"] != "rt166":
-            return "Guardei a foto. Aqui vale só o pagamento combinado, sem comissão da RT. Sem leitura automática nesta prévia: registre o valor fechado no cadastro de freelance.", None
-        return "Guardei a foto. Sem leitura automática nesta prévia: digite os totais das comandas, um por linha, para eu calcular a comissão.", None
+            return "Guardei a foto. Aqui vale só o pagamento combinado, sem comissão. Sem leitura automática de fotos: registre o valor fechado no cadastro de freelance.", None
+        return "Guardei a foto. Sem leitura automática de fotos: digite os totais das comandas, um por linha, para eu calcular a comissão.", None
     return (f"Recebido: {brl(state['received_cents'])}; com o programado: {brl(state['mapped_cents'])}. Faltam {brl(state['gap_cents'])} para a meta de {brl(state['goal_cents'])}. "
             "Posso registrar “entrei 18h10”, comandas (uma por linha) ou “recebi 180 da A+”. Para agendar um trabalho, use Novo freelance."), None
 
