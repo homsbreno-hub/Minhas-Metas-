@@ -274,7 +274,7 @@ main{
   display:grid;
   place-items:center;
   background:var(--color-surface-soft);
-  border-radius:var(--radius-smallall);
+  border-radius:var(--radius-small);
   width:32px;
   height:32px;
   flex-shrink:0;
@@ -442,7 +442,7 @@ main{
   text-transform:uppercase}
 .message img{
   max-width:100%;
-  border-radius:var(--radius-smallall);
+  border-radius:var(--radius-small);
   display:block;
   margin:var(--space-1) 0}
 .proposal{
@@ -458,7 +458,7 @@ main{
   width:100%;
   padding:var(--space-2);
   border:1px solid var(--line);
-  border-radius:var(--radius-smallall);
+  border-radius:var(--radius-small);
   resize:vertical;
   font-size:var(--text-small);
   background:var(--color-surface);
@@ -508,7 +508,7 @@ main{
   font-size:var(--text-micro);
   background:var(--color-surface-soft);
   padding:var(--space-1) var(--space-2);
-  border-radius:var(--radius-smallall)}
+  border-radius:var(--radius-small)}
 .due-panel{
   background:var(--color-attention-soft);
   border-color:var(--color-attention)}

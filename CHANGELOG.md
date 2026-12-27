@@ -13,6 +13,8 @@ Em preparação, sobre a 3.8.0 publicada. Ainda sem pacote nem roteiro de public
   - Oito regras CSS repetidas perdem a cópia de cima; fica a de baixo, que é a que vale.
   - Testes: `tests/test_arquivos_servidos.py` (todo arquivo listado para servir existe); o caso "decisao 8" do cartão antigo sai de `test_clients.cjs` e o valor igual ao previsto entra em `test_chat_cards.cjs`; `test_deploy_380.py` aceita a árvore depois da 3.8.0 publicada.
   - `docs/registro-de-erros.md` registra os defeitos achados no levantamento que dependem da decisão do dono: consulta pública quebrada, "Freelances recebidos" somando projetos, o texto "÷ 11" da consulta pública e `--radius-smallall` com cantos de 0 px.
+- **#16 Decisões do dono de 27/12/2026 (grupos B e C do plano da issue).** Nenhum valor, regra, data ou situação muda, e o banco também não muda.
+  - Cantos de 8 px, como o restante do painel, na foto enviada no chat, no chip do anexo, no campo de edição do cartão de revisão do chat e no ícone "↗" do ritmo no Início. Eles ficavam retos por um erro de digitação no nome da medida (`--radius-smallall`). Teste novo: `tests/test_css_tokens.cjs` (toda medida usada nos estilos existe).
 
 ## 3.8.0 (publicada em 26/12/2026)
 
