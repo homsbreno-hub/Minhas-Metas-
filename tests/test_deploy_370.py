@@ -69,10 +69,15 @@ needs_29 = unittest.skipUnless(HAS_29, 'a issue #29 (earnings.py) ainda não est
                                        'worktree com a feat/meus-trabalhos-e-ganhos mesclada, ou depois do merge dela')
 
 
+def published_commits():
+    """Commits das versões publicadas, da mais nova para a mais antiga (pelo publicacao.json de cada versão em deploy/)."""
+    records = sorted(REPO.glob('deploy/versao-*/publicacao.json'), key=lambda p: tuple(int(x) for x in p.parent.name.split('-')[1].split('.')))
+    return [json.loads(record.read_text())['commit'] for record in reversed(records)]
+
+
 def published_commit():
     """Commit da última versão publicada: o do publicacao.json da versão mais alta em deploy/."""
-    records = sorted(REPO.glob('deploy/versao-*/publicacao.json'), key=lambda p: tuple(int(x) for x in p.parent.name.split('-')[1].split('.')))
-    return json.loads(records[-1].read_text())['commit']
+    return published_commits()[0]
 
 
 def removed_after_publication(names):
@@ -83,12 +88,16 @@ def removed_after_publication(names):
 
 
 def tree_bytes(name):
-    """Conteúdo de ``name`` na árvore. Um arquivo que saiu depois da última publicação vem do commit publicado: os ensaios
-    das versões publicadas continuam montando os pacotes delas, com a lista que elas têm."""
+    """Conteúdo de ``name`` na árvore. Um arquivo que saiu depois de uma publicação vem do commit publicado mais recente que
+    ainda o tem: os ensaios das versões publicadas continuam montando os pacotes delas, com a lista que elas têm, também depois
+    de publicada a versão que o tirou (a 3.9.0 tirou a consulta pública; o commit dela já não tem esses arquivos)."""
     path = REPO / name
     if path.is_file():
         return path.read_bytes()
-    return subprocess.run(['git', '-C', str(REPO), 'show', f'{published_commit()}:{name}'], check=True, capture_output=True).stdout
+    for commit in published_commits():
+        if subprocess.run(['git', '-C', str(REPO), 'cat-file', '-e', f'{commit}:{name}'], capture_output=True).returncode == 0:
+            return subprocess.run(['git', '-C', str(REPO), 'show', f'{commit}:{name}'], check=True, capture_output=True).stdout
+    raise FileNotFoundError(f'{name} não existe na árvore nem em nenhum commit publicado')
 
 
 # main de 24/12/2026 com o pacote da 3.6.0 (PR #44) e a issue #30 (PR #50), antes da issue #29.
