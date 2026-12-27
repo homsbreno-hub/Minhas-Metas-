@@ -18,7 +18,7 @@ from pathlib import Path
 
 import clients
 from domain import Store
-from public_server import ReadOnlyStore, public_state
+from readonly_store import ReadOnlyStore
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((ROOT / 'config.example.json').read_text())
@@ -263,13 +263,12 @@ class ClientsMigrationTest(unittest.TestCase):
         self.assertEqual(schema_of(self.db_path), ({'id', 'name', 'mode', 'amount_cents', 'commission_divisor', 'category'}, True))
         self.assertEqual({p['id']: p['category'] for p in store.snapshot(DAY)['workplaces']}, {'rt166': 'freelance', 'aplus': 'freelance'})
 
-    def test_public_read_of_a_database_not_yet_migrated_works(self):
+    def test_read_only_of_a_database_not_yet_migrated_works(self):
         build_main_database(self.folder)
         state = ReadOnlyStore(self.folder, copy.deepcopy(CONFIG)).snapshot(DAY)
         self.assertEqual({p['category'] for p in state['workplaces']}, {'freelance'})
-        public = public_state(ReadOnlyStore(self.folder, copy.deepcopy(CONFIG)))
-        self.assertEqual({p['name'] for p in public['workplaces']}, {'RT166', 'A+ Gastronomia', 'Bar Teste'})
-        self.assertEqual(schema_of(self.db_path)[1], False, 'a leitura pública não migra')
+        self.assertEqual({p['name'] for p in state['workplaces']}, {'RT166', 'A+ Gastronomia', 'Bar Teste'})
+        self.assertEqual(schema_of(self.db_path)[1], False, 'a leitura sem migrar não migra')
 
 
 

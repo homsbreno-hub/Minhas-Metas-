@@ -1,7 +1,4 @@
 'use strict';
-if(!document.body.classList.contains('public-access')){
- const cloudAPI=api;api=async function(path,data){const result=await cloudAPI(path,data);if(path==='/api/state'&&result.access==='public_readonly'){window.location.replace('/entrar');throw Error('Entre novamente para continuar.');}return result;};
-}
 /* Sair (path '/sair') ou sair e esquecer este aparelho ('/sair-e-esquecer'). Sessão já vencida: não há o que encerrar. O servidor
  * responde ok com next:'/entrar' (ou 401, se for o de antes desta versão): vai para a senha. */
 async function cloudLeave(path,button){
@@ -14,8 +11,7 @@ async function cloudLeave(path,button){
 }
 document.addEventListener('DOMContentLoaded',()=>{
  const actions=document.querySelector('.top-actions');if(!actions)return;
- if(document.body.classList.contains('public-access')){const link=document.createElement('a');link.className='button quiet cloud-login';link.href='/entrar';link.textContent='Entrar e lançar';actions.append(link);}
- else{document.body.classList.add('cloud-owner');const tag=document.querySelector('.local-tag');if(tag)tag.textContent='Seu painel · nuvem';const exit=document.createElement('button');exit.className='button quiet';exit.type='button';exit.textContent='Sair';exit.addEventListener('click',()=>cloudLeave('/sair',exit));actions.append(exit);
+ document.body.classList.add('cloud-owner');const tag=document.querySelector('.local-tag');if(tag)tag.textContent='Seu painel · nuvem';const exit=document.createElement('button');exit.className='button quiet';exit.type='button';exit.textContent='Sair';exit.addEventListener('click',()=>cloudLeave('/sair',exit));actions.append(exit);
   /* "Sair" mantém este aparelho conhecido (protege a entrada do dono contra tentativas de terceiros). Em computador
    * emprestado, a opção discreta no fim de "Empresas e ajustes" sai e faz o aparelho ser esquecido; pede confirmação no próprio bloco. */
   const dashboard=document.querySelector('.dashboard');if(!dashboard)return;
@@ -32,5 +28,4 @@ document.addEventListener('DOMContentLoaded',()=>{
   no.addEventListener('click',()=>{confirm.hidden=true;forget.hidden=false;forget.focus();});
   yes.addEventListener('click',()=>cloudLeave('/sair-e-esquecer',yes));
   block.append(make('span','eyebrow','ESTE APARELHO'),title,text,forget,confirm);dashboard.append(block);
- }
 });

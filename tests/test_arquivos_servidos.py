@@ -1,4 +1,4 @@
-"""Todo arquivo de static/ que o painel, a hospedagem ou a consulta pública listam para servir existe (limpeza da #16).
+"""Todo arquivo de static/ que o painel ou a hospedagem listam para servir existe (limpeza da #16).
 
 Um nome listado sem arquivo, como era "/lion.svg" em server.py, fazia o pedido dar erro 500 na nuvem em vez de 404.
 """
@@ -28,10 +28,10 @@ class ServedFilesExistTest(unittest.TestCase):
         missing = sorted(path for path, name in files.items() if not (STATIC / name).is_file())
         self.assertEqual(missing, [], 'listados em server.py sem arquivo em static/')
 
-    def test_every_file_listed_by_the_cloud_and_the_public_page_exists(self):
-        script = ('import json, sys; sys.path.insert(0, "."); import cloud_app, public_server; '
+    def test_every_file_listed_by_the_cloud_exists(self):
+        script = ('import json, sys; sys.path.insert(0, "."); import cloud_app; '
                   'print(json.dumps({"publico": {p: n for p, (n, _) in cloud_app.PUBLIC_ASSETS.items()}, '
-                  '"nuvem": cloud_app.CLOUD_ASSETS, "consulta": public_server.FILES}))')
+                  '"nuvem": cloud_app.CLOUD_ASSETS}))')
         listed = subprocess.run([sys.executable, '-c', script], cwd=str(ROOT), capture_output=True, text=True, timeout=120)
         self.assertEqual(listed.returncode, 0, listed.stderr)
         for group, files in json.loads(listed.stdout).items():

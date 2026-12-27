@@ -29,7 +29,7 @@ import earnings
 import server
 import xlsx
 from domain import Store
-from public_server import ReadOnlyStore
+from readonly_store import ReadOnlyStore
 from same_job_answer import answer
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -653,20 +653,6 @@ class ImportedAndSalaryTest(Base):
                          'sem tempo: o freelance e o importado; o salário fica fora')
         salary = self.report(income_category='salary')['totals']
         self.assertEqual((salary['received_cents'], salary['timed_count'], salary['untimed_count'], salary['hourly_cents']), (400000, 0, 0, None))
-
-    def test_public_consult_does_not_load_the_owner_area(self):
-        import public_server
-        app = public_server.build_public_server(self.store.folder, 0)
-        thread = threading.Thread(target=app.serve_forever, daemon=True)
-        thread.start()
-        self.addCleanup(app.server_close)
-        self.addCleanup(app.shutdown)
-        with urllib.request.urlopen(f'http://127.0.0.1:{app.server_port}/', timeout=10) as response:
-            html = response.read().decode()
-        self.assertIn('class="public-access"', html)
-        for asset in ('/earnings.js', '/earnings.css'):
-            self.assertNotIn(asset, html, 'a área do dono não é pedida pela consulta pública (nem dá 404)')
-        self.assertIn('/app.js', html)
 
 
 class UndatedData(Base):

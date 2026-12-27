@@ -92,7 +92,7 @@ function render(){
  text('monthly-pace',state.monthly_gap_cents===null?'Defina o próximo objetivo para acompanhar o ritmo.':state.monthly_gap_cents===0?'Meta coberta pelos recebimentos e valores programados. Confira os pagamentos pendentes.':cash(view.monthPaceCents)+' por dia em novas receitas até '+dateLabel(state.month_end)+', considerando os valores a receber.');
  moneyText('year-mapped',state.mapped_cents);text('year-percent',view.goalPercent.toFixed(1).replace('.',',')+'% cobertos');bars('year-received-bar','year-pending-bar',state.received_cents,state.pending_cents,state.goal_cents);
  $('month-track').setAttribute('aria-label','Meta mensal: '+cash(state.monthly_received_cents)+' recebidos e '+cash(state.monthly_pending_cents)+' programados.');$('year-track').setAttribute('aria-label','Meta geral de '+goalName(state.goal_cents)+': '+cash(state.received_cents)+' recebidos e '+cash(state.pending_cents)+' programados.');
- const details=$('year-details');details.replaceChildren();addLine(details,'Dinheiro já recebido',cash(state.received_cents),null,{key:'received',label:'Recebido',icon:'✓'});for(const r of state.ledger.filter(r=>['pending','scheduled'].includes(r.status)&&r.due_on&&r.due_on>=state.goal_start&&r.due_on<=state.deadline)){const line=addLine(details,r.source+' · até '+dateLabel(r.due_on),cash(r.amount_cents),null,MetaPresentation.status(r,state.date));if(!document.body.classList.contains('public-access')&&r.source.toLowerCase().includes('felhen')){const actions=node('div','composition-actions');actions.append(centralButton('Confirmar recebimento',()=>openReceiptConfirmation(r)),centralButton(r.notes?'Ver notas':'Adicionar notas',()=>openEntryNotes(r)));line.append(actions);}}
+ const details=$('year-details');details.replaceChildren();addLine(details,'Dinheiro já recebido',cash(state.received_cents),null,{key:'received',label:'Recebido',icon:'✓'});for(const r of state.ledger.filter(r=>['pending','scheduled'].includes(r.status)&&r.due_on&&r.due_on>=state.goal_start&&r.due_on<=state.deadline)){const line=addLine(details,r.source+' · até '+dateLabel(r.due_on),cash(r.amount_cents),null,MetaPresentation.status(r,state.date));if(r.source.toLowerCase().includes('felhen')){const actions=node('div','composition-actions');actions.append(centralButton('Confirmar recebimento',()=>openReceiptConfirmation(r)),centralButton(r.notes?'Ver notas':'Adicionar notas',()=>openEntryNotes(r)));line.append(actions);}}
  text('year-pace',cash(view.goalPaceCents)+' / dia');text('days-left','Ritmo considerando hoje e os valores programados');text('felhen-total',cash(state.ledger.filter(r=>MetaPresentation.isFixedIncome(r.source)&&['pending','scheduled'].includes(r.status)).reduce((n,r)=>n+r.amount_cents,0)));simulate();renderDue();renderShift();renderPlaces();renderMessages();
  const agentStatus={connected:'Agente conectado · memória das metas',ready:'Agente pronto · envie sua mensagem',error:'Conexão interrompida · tente novamente',offline:'Assistente por regras'};
  text('chat-status',!state.ai_available?agentStatus.offline:agentStatus[state.ai_status]||agentStatus.ready);
@@ -135,7 +135,7 @@ function renderClientList(){
   for(const place of group){
    const value=place.mode==='hourly'?cash(place.amount_cents)+'/h':place.amount_cents?cash(place.amount_cents)+(category==='project'?'/entrega':' · valor fixo'):(category==='project'?'Valor por entrega a combinar':'Valor fixo a combinar');
    const row=addLine(list,place.name,value,place.commission_divisor?'Comissão extraída das comandas fechadas':null);row.classList.add('client-row');row.dataset.clientId=place.id;
-   if(!document.body.classList.contains('public-access')){const edit=node('button','button client-edit','Alterar forma de pagamento');edit.type='button';edit.setAttribute('aria-label','Alterar forma de pagamento de '+place.name);edit.addEventListener('click',()=>openClientDialog({place}));const actions=node('div','client-actions');actions.append(edit);row.append(actions);}
+   const edit=node('button','button client-edit','Alterar forma de pagamento');edit.type='button';edit.setAttribute('aria-label','Alterar forma de pagamento de '+place.name);edit.addEventListener('click',()=>openClientDialog({place}));const actions=node('div','client-actions');actions.append(edit);row.append(actions);
   }
  }
  if(!state.workplaces.length)list.append(node('p','muted-note','Nenhum cliente cadastrado. Toque em “Novo cliente” e diga como ele paga.'));
@@ -344,7 +344,7 @@ $('chat-form').addEventListener('submit',e=>{e.preventDefault();const input=$('m
 // para o outro pede de novo quando a data muda. Se o pedido falhar, a próxima atualização tenta outra vez.
 let dayOpeningDate=null,dayOpeningBusy=false;
 async function openDay(){
- if(dayOpeningBusy||!MetaPresentation.dayOpeningDue(dayOpeningDate,state)||document.body.classList.contains('public-access')||typeof toggleAssistant!=='function')return;dayOpeningBusy=true;const day=state.date;
+ if(dayOpeningBusy||!MetaPresentation.dayOpeningDue(dayOpeningDate,state)||typeof toggleAssistant!=='function')return;dayOpeningBusy=true;const day=state.date;
  try{
   const opening=await api('/api/day-open',{});dayOpeningDate=day;
   // O estado do painel é lido depois da resposta: se a pessoa abriu o chat enquanto esperava, ele não é fechado na cara dela.
