@@ -8,6 +8,7 @@ No ar no PythonAnywhere: **versão 3.8.0** (commit `bfad269`), publicada em 26/1
 
 - Página pública 200, `/entrar` 200, API sem sessão 401, `/health` ok e nenhum erro novo no log depois do Reload.
 - Para voltar: `reverter.py` da pasta `/home/Behoms/backups/antes-3.8.0-20261226T212724876178Z` e Reload (volta só o código).
+- Em preparo, não publicada: **3.9.0** (limpeza da #16, PR #74), com pacote e roteiro em `deploy/versao-3.9.0/`. Não muda o banco. Os três arquivos da consulta pública que saíram ficam na hospedagem sem uso; a reversão devolve o código exato da 3.8.0.
 
 ## Estado em 26/12/2026
 
