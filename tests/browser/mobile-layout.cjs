@@ -657,8 +657,6 @@ const switchMode=async page=>{
  if(await page.evaluate(()=>!!document.querySelector('#mobile-account #display-mode-toggle')))await page.locator('.view-nav [data-open-view="settings"]').click();
  await page.locator('#display-mode-toggle').click();
  await page.locator('.view-nav [data-open-view="home"]').click();
- // The page marks the hero as off screen while another tab is open; that mark is cleared a frame after coming back.
- await page.waitForFunction(()=>!document.querySelector('.command-room').classList.contains('offscreen'),null,{timeout:3000}).catch(()=>{});
 };
 /* Agenda (M25-23): with no shift running the pay rule is one folded line; both lists use the same title style. */
 const shiftHelpChecks=async(page,check,label,width)=>{

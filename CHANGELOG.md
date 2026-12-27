@@ -15,6 +15,7 @@ Em preparação, sobre a 3.8.0 publicada. Ainda sem pacote nem roteiro de public
   - `docs/registro-de-erros.md` registra os defeitos achados no levantamento que dependem da decisão do dono: consulta pública quebrada, "Freelances recebidos" somando projetos, o texto "÷ 11" da consulta pública e `--radius-smallall` com cantos de 0 px.
 - **#16 Decisões do dono de 27/12/2026 (grupos B e C do plano da issue).** Nenhum valor, regra, data ou situação muda, e o banco também não muda.
   - Cantos de 8 px, como o restante do painel, na foto enviada no chat, no chip do anexo, no campo de edição do cartão de revisão do chat e no ícone "↗" do ritmo no Início. Eles ficavam retos por um erro de digitação no nome da medida (`--radius-smallall`). Teste novo: `tests/test_css_tokens.cjs` (toda medida usada nos estilos existe).
+  - Sai do código a barra flutuante de progresso ao rolar o Início (`#sticky-command`), que já estava escondida desde o pedido do dono. Nada muda na tela.
 
 ## 3.8.0 (publicada em 26/12/2026)
 

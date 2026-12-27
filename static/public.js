@@ -17,7 +17,6 @@ function renderPublicAccess(){
  $('next-action').onclick=()=>refresh().then(()=>toast('Metas atualizadas.')).catch(e=>toast(e.message,true));
  // Replace the original confirmation listener by cloning this one public action.
  if(!$('next-action').dataset.public){const old=$('next-action'),fresh=old.cloneNode(true);fresh.dataset.public='true';fresh.onclick=()=>refresh().then(()=>toast('Metas atualizadas.')).catch(e=>toast(e.message,true));old.replaceWith(fresh);}
- if($('sticky-add')){$('sticky-add').hidden=true;}
  if(!document.querySelector('[data-public-analysis]')){
   const nav=document.querySelector('.view-nav');
   const b=centralButton('Análises',()=>showView('analysis'));b.dataset.publicAnalysis='true';nav.append(b);
