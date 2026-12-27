@@ -9,6 +9,9 @@
   const live=state.ledger.filter(r=>r.status!=='cancelled');
   const received=live.filter(r=>r.status==='received'&&r.received_on>=state.goal_start&&r.received_on<=state.date&&r.received_on<=state.deadline);
   const worked=live.filter(r=>MetaPresentation.isFreelance(r)&&['received','pending'].includes(r.status)&&r.work_on&&r.work_on<=state.date&&(r.shift_id||!/(primeiro lote|pagamento conjunto|sábado \+|sabado \+)/i.test(r.label)));
+  // Recebido do período da meta por tipo de renda, com a mesma classificação das metas (calculations.income_category,
+  // que o servidor já grava em cada linha; para registros antigos sem tipo vale a regra fixa). A soma é state.received_cents.
+  const received_by_category={salary:0,project:0,freelance:0};for(const r of received)received_by_category[MetaPresentation.incomeCategory(r)]+=r.amount_cents;
   const names=[...new Set([...state.workplaces.map(p=>p.name),...live.map(r=>r.source)])];
   const sources=names.map(source=>{
    const jobs=worked.filter(r=>r.source===source),credits=jobs.filter(r=>r.status==='received'&&r.received_date_exact&&r.received_on>=r.work_on);
@@ -29,7 +32,7 @@
   const weeks=new Set();for(const row of live){const date=row.work_on&&row.work_on<=state.date?row.work_on:row.status==='received'&&row.received_date_exact?row.received_on:null;if(date){const d=new Date(date+'T12:00:00Z'),dow=(d.getUTCDay()+6)%7;weeks.add(addDays(date,-dow));}}
   const todayWeek=addDays(state.date,-(new Date(state.date+'T12:00:00Z').getUTCDay()+6)%7);
   let cursor=weeks.has(todayWeek)?todayWeek:addDays(todayWeek,-7),streak=0;while(weeks.has(cursor)){streak++;cursor=addDays(cursor,-7);}
-  return {sources,worked,average_cents:average,sample_count:worked.length,turns_remaining:average?Math.ceil(state.gap_cents/average):null,estimates,agenda_count:calendar.length,agenda_estimate_cents:estimates.filter(j=>!j.already_mapped).reduce((n,j)=>n+(j.average_cents||0),0),month_estimate_cents:monthEstimate.reduce((n,j)=>n+j.average_cents,0),month_estimate_count:monthEstimate.length,unknown_payment_count:estimates.filter(j=>!j.expected_on&&!j.already_mapped).length,streak,closing:{month:previousMonth,total_cents:sum(monthRows),freelance_cents:sum(monthFreelas),sources:names.map(source=>({source,total_cents:sum(monthFreelas.filter(r=>r.source===source))})).filter(s=>s.total_cents),best,goal_contribution:state.goal_cents?sum(monthRows)/state.goal_cents*100:0}};
+  return {sources,received_by_category,worked,average_cents:average,sample_count:worked.length,turns_remaining:average?Math.ceil(state.gap_cents/average):null,estimates,agenda_count:calendar.length,agenda_estimate_cents:estimates.filter(j=>!j.already_mapped).reduce((n,j)=>n+(j.average_cents||0),0),month_estimate_cents:monthEstimate.reduce((n,j)=>n+j.average_cents,0),month_estimate_count:monthEstimate.length,unknown_payment_count:estimates.filter(j=>!j.expected_on&&!j.already_mapped).length,streak,closing:{month:previousMonth,total_cents:sum(monthRows),freelance_cents:sum(monthFreelas),sources:names.map(source=>({source,total_cents:sum(monthFreelas.filter(r=>r.source===source))})).filter(s=>s.total_cents),best,goal_contribution:state.goal_cents?sum(monthRows)/state.goal_cents*100:0}};
  }
  function simulate(state,extra,insights){
   extra=Math.max(0,Math.round(extra)||0);const total=state.mapped_cents+extra,gap=Math.max(0,state.goal_cents-total),days=Math.max(1,day(state.deadline)-day(state.date)+1);

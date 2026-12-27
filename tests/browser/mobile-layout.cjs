@@ -329,7 +329,8 @@ const analysisChecks=async(page,check,label,width)=>{
  check(panel.enabled.length>0&&panel.disabled.every(top=>top>=Math.max(...panel.enabled)-.5),`${label}: shortcuts without a sample must come after the usable ones`);
  const sources=await page.evaluate(()=>{
   const {box}=__qa;
-  return {split:box(document.querySelector('.income-split')).height,rows:[...document.querySelectorAll('.source-row')].map(row=>{const name=row.querySelector('strong'),value=row.querySelector(':scope>div:last-child strong'),own=box(row);return {name:name.textContent,height:own.height,lines:Math.round(box(name).height/parseFloat(getComputedStyle(name).lineHeight)),right:own.right,valueRight:box(value).right,inside:box(name).right<=own.right+.5&&box(value).left>=box(name).left};})};
+  const byType=MetaInsights.analyze(state).received_by_category;
+  return {split:box(document.querySelector('.income-split')).height,splitCards:[...document.querySelectorAll('.income-split>div')].map(card=>card.textContent),splitExpected:[['Salário recebido',byType.salary],['Projetos recebidos',byType.project],['Freelances recebidos',byType.freelance]].map(([label,value])=>label+cash(value)),splitSum:byType.salary+byType.project+byType.freelance===state.received_cents,rows:[...document.querySelectorAll('.source-row')].map(row=>{const name=row.querySelector('strong'),value=row.querySelector(':scope>div:last-child strong'),own=box(row);return {name:name.textContent,height:own.height,lines:Math.round(box(name).height/parseFloat(getComputedStyle(name).lineHeight)),right:own.right,valueRight:box(value).right,inside:box(name).right<=own.right+.5&&box(value).left>=box(name).left};})};
  });
  check(sources.rows.some(row=>row.name===LONG_PLACE),`${label}: fixture must list the long company name among the sources`);
  for(const row of sources.rows){
@@ -337,7 +338,10 @@ const analysisChecks=async(page,check,label,width)=>{
   // A name of up to two lines fits in 115 px; each further line of a very long name adds one line of text.
   if(comfortable)check(row.height<=115+Math.max(0,row.lines-2)*21,`${label}: source "${row.name}" is ${Math.round(row.height)} px tall with a ${row.lines}-line name`);
  }
- if(comfortable)check(sources.split<=110,`${label}: the Felhen and freelance summary is ${Math.round(sources.split)} px tall (limit 110)`);
+ check(JSON.stringify(sources.splitCards)===JSON.stringify(sources.splitExpected)&&sources.splitSum,`${label}: the summary must show salary, projects and freelances received, adding up to the received total (${JSON.stringify(sources.splitCards)})`);
+ // Same allowance per card as the old two-card summary (110 px): 18 px of frame plus 46 px per card, so three cards get 156 px.
+ const splitLimit=18+46*sources.splitCards.length;
+ if(comfortable)check(sources.split<=splitLimit,`${label}: the salary, project and freelance summary is ${Math.round(sources.split)} px tall (limit ${splitLimit})`);
  // Chart: today in the middle of the period, a week before the deadline, right after the start, and a goal of 120 mil.
  for(const [moment,date,goal] of [['fixture day',null,null],['a week before the deadline','2026-12-24',null],['right after the start','2026-10-20',null],['six-digit goal',null,12000000]]){
   const chart=await chartLabels(page,date,goal),where=`${label} chart, ${moment}`;
@@ -746,7 +750,7 @@ const earningsChecks=async(page,check,label,mobile,width,comfort)=>{
  check(print.head&&print.caption==='Filtros: '+await page.locator('#earnings-caption').innerText()&&print.shown&&print.hidden.length===0,`${label}: the print of "Meus trabalhos e ganhos" must show only the query with its filters (${JSON.stringify(print)})`);
  await page.locator('.view-nav [data-open-view="home"]').click();
 };
-/* Análises (M25-19): the pace is the main number, "Felhen a receber" is one line, chart legend in a row, value table that shows it opens. */
+/* Análises (M25-19): the pace is the main number, "Salário a receber" is one line, chart legend in a row, value table that shows it opens. */
 const analysisPolishChecks=async(page,check,label,width)=>{
  const comfortable=width>=360;
  const panel=await page.evaluate(()=>{
@@ -756,8 +760,8 @@ const analysisPolishChecks=async(page,check,label,width)=>{
   const result={pace:size('#year-pace'),felhen:size('#felhen-total'),paceFits:document.querySelector('#year-pace').scrollWidth<=document.querySelector('#year-pace').clientWidth,cell:box(document.querySelector('.analysis-grid>div:nth-child(2)')).height,legend:box(document.querySelector('.evolution-chart .legend')).height,closed,opened:{mark:mark(),scroll:table.scrollWidth-table.clientWidth,rights:[...table.querySelectorAll('tr')].map(row=>Math.round(box(row.lastElementChild).right))},segments};
   table.open=false;return result;
  });
- check(panel.pace>panel.felhen&&panel.paceFits,`${label}: the pace (${panel.pace} px) must be the main number, above "Felhen a receber" (${panel.felhen} px)`);
- if(comfortable)check(panel.cell<=80,`${label}: "Felhen a receber" is ${Math.round(panel.cell)} px tall (limit 80)`);
+ check(panel.pace>panel.felhen&&panel.paceFits,`${label}: the pace (${panel.pace} px) must be the main number, above "Salário a receber" (${panel.felhen} px)`);
+ if(comfortable)check(panel.cell<=80,`${label}: "Salário a receber" is ${Math.round(panel.cell)} px tall (limit 80)`);
  if(comfortable)check(panel.legend<=56,`${label}: the chart legend is ${Math.round(panel.legend)} px tall (limit 56)`);
  check(!panel.closed.open&&panel.closed.mark==='＋'&&panel.opened.mark==='−'&&panel.closed.height>=44,`${label}: the value table must show that it opens (${JSON.stringify(panel.closed)}, open "${panel.opened.mark}")`);
  if(comfortable)check(panel.opened.scroll<=1,`${label}: the open value table scrolls sideways by ${panel.opened.scroll} px`);
