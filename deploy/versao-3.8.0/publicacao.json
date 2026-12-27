@@ -29,7 +29,7 @@
   "health": "ok",
   "live_code_check": "static/app.js e static/assistant.js no ar sem 'sem IA'; subtítulo 'Assistente por regras'",
   "error_log_after_reload": "sem erros novos (último registro de 12/12/2026)",
-  "personal_login_visual_validation": "pendente: dono confere os números do painel e o cabeçalho do chat",
+  "personal_login_visual_validation": "dono conferiu em 27/12/2026: números do painel iguais e cabeçalho do chat só \"Assistente por regras\"",
   "rollback": "python3.13 /home/Behoms/backups/antes-3.8.0-20261226T212724876178Z/scripts/reverter.py /home/Behoms/backups/antes-3.8.0-20261226T212724876178Z e depois Reload (volta só o código; o banco não muda)",
   "note": "deploy feito pelo responsável técnico pelo Chrome do dono, com autorização explícita dele; o dono estava longe do Mac"
 }
