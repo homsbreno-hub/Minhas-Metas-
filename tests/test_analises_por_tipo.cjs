@@ -44,3 +44,12 @@ test('as fontes e o tipo medem o mesmo período',()=>{
 test('sem recebidos, os três tipos ficam em zero',()=>{
  assert.deepEqual(insights.analyze({...state,received_cents:0,ledger:[]}).received_by_category,{salary:0,project:0,freelance:0});
 });
+
+test('a etiqueta de salário segue o tipo da origem, não o nome Felhen',()=>{
+ const a=insights.analyze(state),tag=name=>a.sources.find(s=>s.source===name).is_salary;
+ assert.equal(tag('Felhen'),true);          // antigo sem tipo: salário pela regra fixa
+ assert.equal(tag('Empresa Exemplo'),true); // salário de outra empresa
+ assert.equal(tag('NetEasy'),false);
+ assert.equal(tag('Projeto Exemplo'),false);
+ assert.equal(tag('Bar Exemplo'),false);
+});

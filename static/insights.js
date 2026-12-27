@@ -14,8 +14,8 @@
   const received_by_category={salary:0,project:0,freelance:0};for(const r of received)received_by_category[MetaPresentation.incomeCategory(r)]+=r.amount_cents;
   const names=[...new Set([...state.workplaces.map(p=>p.name),...live.map(r=>r.source)])];
   const sources=names.map(source=>{
-   const jobs=worked.filter(r=>r.source===source),credits=jobs.filter(r=>r.status==='received'&&r.received_date_exact&&r.received_on>=r.work_on);
-   return {source,received_cents:sum(received.filter(r=>r.source===source)),monthly_cents:sum(received.filter(r=>r.source===source&&r.received_on.slice(0,7)===state.month)),jobs:jobs.length,average_cents:jobs.length?Math.round(sum(jobs)/jobs.length):null,payment_days:credits.length?Math.ceil(credits.reduce((n,r)=>n+day(r.received_on)-day(r.work_on),0)/credits.length):null,payment_samples:credits.length};
+   const own=live.filter(r=>r.source===source),jobs=worked.filter(r=>r.source===source),credits=jobs.filter(r=>r.status==='received'&&r.received_date_exact&&r.received_on>=r.work_on);
+   return {source,is_salary:own.length>0&&own.every(r=>MetaPresentation.incomeCategory(r)==='salary'),received_cents:sum(received.filter(r=>r.source===source)),monthly_cents:sum(received.filter(r=>r.source===source&&r.received_on.slice(0,7)===state.month)),jobs:jobs.length,average_cents:jobs.length?Math.round(sum(jobs)/jobs.length):null,payment_days:credits.length?Math.ceil(credits.reduce((n,r)=>n+day(r.received_on)-day(r.work_on),0)/credits.length):null,payment_samples:credits.length};
   });
   const average=worked.length?Math.round(sum(worked)/worked.length):null;
   const calendar=state.schedule.filter(j=>j.state==='confirmed'&&j.date>=state.date);
