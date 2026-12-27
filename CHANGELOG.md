@@ -1,6 +1,8 @@
 # Histórico de versões
 
-## 3.9.0 (não publicada)
+## 3.9.0 (publicada em 27/12/2026)
+
+Publicada em 27/12/2026 às 18h33 (horário de Brasília), commit `3fc7bf4`, sobre a 3.8.0 (commit `bfad269`). Homologação na hospedagem aprovada (9 de 9); tabelas financeiras e esquema iguais antes e depois, sem migração. Registro: `deploy/versao-3.9.0/publicacao.json`.
 
 Em preparação, sobre a 3.8.0 publicada. Pacote e roteiro em `deploy/versao-3.9.0/`; nada publicado.
 

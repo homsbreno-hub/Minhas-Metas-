@@ -2,13 +2,19 @@
 
 Aplicação pessoal de metas: Python 3.13, WSGI, SQLite e HTML/CSS/JavaScript.
 
+## Estado em 27/12/2026
+
+No ar no PythonAnywhere: **versão 3.9.0** (commit `3fc7bf4`), publicada em 27/12/2026 às 18h33 sobre a 3.8.0 (commit `bfad269`). Limpeza da #16: Análises separadas por tipo de renda, "Salário a receber", "Ver histórico", textos genéricos, cantos de 8 px e saída da consulta pública e de código morto; o banco não muda. Homologação na hospedagem aprovada, backup do banco e do código, tabelas financeiras e esquema iguais. Os três arquivos da consulta pública ficam na hospedagem sem uso (303 para quem não entrou). Registro: `deploy/versao-3.9.0/publicacao.json`.
+
+- Página pública 200, `/entrar` 200, API sem sessão 401, `/health` ok e nenhum erro novo no log depois do Reload.
+- Para voltar: `reverter.py` da pasta `/home/Behoms/backups/antes-3.9.0-20261227T213322187523Z` e Reload (volta o código da 3.8.0).
+
 ## Estado em 26/12/2026, noite
 
 No ar no PythonAnywhere: **versão 3.8.0** (commit `bfad269`), publicada em 26/12/2026 às 18h27 sobre a 3.7.0 (commit `5e406c4`). Chat da #46: cabeçalho só "Assistente por regras" e textos mais curtos; o banco não muda. Homologação na hospedagem aprovada (a 1ª rodada reprovou por um defeito do verificador, corrigido no PR #72), backup do banco e do código, tabelas financeiras e esquema iguais. Registro: `deploy/versao-3.8.0/publicacao.json`.
 
 - Página pública 200, `/entrar` 200, API sem sessão 401, `/health` ok e nenhum erro novo no log depois do Reload.
 - Para voltar: `reverter.py` da pasta `/home/Behoms/backups/antes-3.8.0-20261226T212724876178Z` e Reload (volta só o código).
-- Em preparo, não publicada: **3.9.0** (limpeza da #16, PR #74), com pacote e roteiro em `deploy/versao-3.9.0/`. Não muda o banco. Os três arquivos da consulta pública que saíram ficam na hospedagem sem uso; a reversão devolve o código exato da 3.8.0.
 
 ## Estado em 26/12/2026
 
