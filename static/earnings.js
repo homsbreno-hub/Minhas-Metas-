@@ -4,7 +4,6 @@
  * gera a planilha, com os filtros aplicados na tela. Nada aqui grava lançamentos; só o acordo do cliente é salvo. */
 const EARNINGS_NO_SERVICE='__sem_classificacao__';
 let earningsReport=null,earningsClients=[],earningsSequence=0,earningsTimer=null,earningsScheduled=false,agreementEditing=null,agreementKey=null;
-const earningsOwner=()=>!document.body.classList.contains('public-access');
 const earningsDay=iso=>iso?iso.slice(8,10)+'/'+iso.slice(5,7)+'/'+iso.slice(0,4):'';
 function earningsPeriod(){return document.querySelector('input[name="earnings-period"]:checked')?.value||'month';}
 function earningsFilters(){
@@ -16,7 +15,7 @@ function earningsExportReady(ready){for(const id of ['earnings-xlsx','earnings-p
 // A tela mostra exatamente o resultado de `report`: nenhuma consulta agendada, em curso ou com erro depois dele.
 function earningsShowing(report,sequence){return !!report&&earningsReport===report&&sequence===earningsSequence&&!earningsScheduled&&!$('earnings-view').hasAttribute('aria-busy')&&$('earnings-error').hidden;}
 async function loadEarnings(){
- if(typeof state==='undefined'||!state||!earningsOwner())return;
+ if(typeof state==='undefined'||!state)return;
  clearTimeout(earningsTimer);earningsScheduled=false;
  const filters=earningsFilters(),sequence=++earningsSequence;
  $('earnings-range').hidden=filters.period!=='range';
@@ -165,7 +164,7 @@ function openAgreement(client){
  $('agreement-dialog').showModal();
 }
 function initializeEarnings(){
- if(!earningsOwner()||!document.querySelector('.view-nav'))return;
+ if(!document.querySelector('.view-nav'))return;
  // Botão próprio, separado das cinco abas (decisão do dono). No celular a barra já tem cinco abas e o "+": a entrada fica em Registros.
  const tab=node('button','earnings-tab','Meus trabalhos e ganhos');tab.type='button';tab.id='open-earnings';tab.dataset.openView='earnings';tab.addEventListener('click',()=>showView('earnings'));document.querySelector('.view-nav').append(tab);
  const entry=node('button','button earnings-entry','Meus trabalhos e ganhos · totais e exportação');entry.type='button';entry.id='records-earnings-entry';entry.addEventListener('click',()=>showView('earnings'));

@@ -206,11 +206,14 @@ test('valor fixo com lancamento ligado aguarda o recebimento antes, no dia e dep
 test('bateria 2 do PR #47 (decisao 6): turno da RT166 ja recebido mostra "Comandas" para incluir a comanda esquecida',()=>{
  const ui=screen(baseState([]));
  const row={id:'t1',source:'RT166',label:'Turno de 10/12 — 5h00',amount_cents:12000,status:'received',received_on:'2026-12-11',received_date_exact:true,revision:1,shift_id:'s1',
-  income_category:'freelance',shift_detail:{started_at:'2026-12-10T10:00:00-03:00',ended_at:'2026-12-10T15:00:00-03:00',tickets:[]}};
+  income_category:'freelance',shift_detail:{workplace_id:'rt166',started_at:'2026-12-10T10:00:00-03:00',ended_at:'2026-12-10T15:00:00-03:00',tickets:[]}};
  const flat=n=>[n,...(n.children||[]).flatMap(flat)];
  const buttons=r=>flat(ui.run('recordRow('+JSON.stringify(r)+')')).filter(n=>n.tag==='button').map(n=>n.textContent);
  assert.ok(buttons(row).includes('Comandas'));
  assert.ok(!buttons({...row,status:'cancelled'}).includes('Comandas'));
+ // Limpeza da #16: a regra segue o cliente do turno (rt166), não o nome gravado na origem do lançamento.
+ assert.ok(buttons({...row,source:'RT 166 Centro'}).includes('Comandas'),'origem com outro nome, mesmo cliente');
+ assert.ok(!buttons({...row,shift_detail:{...row.shift_detail,workplace_id:'bar-exemplo'}}).includes('Comandas'),'outro cliente com a origem RT166');
 });
 test('bateria 2 do PR #47: agenda de valor fixo paga em parte mostra o que ainda falta, nao "Recebido antes do trabalho"',()=>{
  const job={...agendaJob('fixed-entry',DAY),state:'worked',awaiting_shift:true,rest_cents:5000,rest_due_on:'2026-12-20'};

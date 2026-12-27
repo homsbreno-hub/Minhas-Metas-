@@ -2,7 +2,7 @@
 # Lidos por scripts/landing_demo/capture.cjs e por tests/test_landing.py. Um termo por linha; comparação sem acento,
 # sem maiúsculas e com espaços normalizados. Linhas começando com # são comentários.
 #
-# Aqui só entram termos que já estão no código do repositório: nomes do proprietário (static/public.js, HOSPEDAGEM.md),
+# Aqui só entram termos que já estão no código do repositório: nomes do proprietário (server.py, HOSPEDAGEM.md),
 # locais e empresas reais (domain.py, calculations.py, server.py), o fornecedor de IA opcional e textos das bases de teste.
 # Valores financeiros reais do proprietário NÃO entram aqui: ficam em termos-privados.txt, fora do Git (ver o README).
 breno

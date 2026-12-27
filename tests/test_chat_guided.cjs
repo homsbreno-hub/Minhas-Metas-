@@ -183,7 +183,6 @@ test('atalho Fazer um registro inicia o passo a passo e a abertura do dia e pedi
  assert.equal(/innerHTML/.test(assistant.replace(/holder\.innerHTML/g,'')),false,'nada do chat entra por innerHTML');
  assert(app.includes("api('/api/day-open',{})"));assert(app.includes('refresh().then(openDay)'));
  assert(app.includes("MetaPresentation.dayOpeningPlan(opening,document.documentElement.dataset.displayMode,chat)"));
- assert(app.includes("document.body.classList.contains('public-access')"),'a consulta pública não pede a abertura');
  assert.equal(/Math\.random/.test(assistant+app),false);
 });
 test('abertura do dia nao muda a preferencia guardada do painel do chat',()=>{

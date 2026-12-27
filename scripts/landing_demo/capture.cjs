@@ -52,7 +52,7 @@ const SHOTS=[
  {file:'registros.webp',view:'records',selector:'#income-report'},
 ];
 // Só o que não faz parte do cartão fotografado: navegação fixa, botão de modo e avisos flutuantes. Em Registros, o formulário de filtros.
-const CAPTURE_CSS=`.view-nav,#sticky-command,#display-mode-toggle,#opening-teaser,#toast,#assistant-fab{display:none!important}
+const CAPTURE_CSS=`.view-nav,#display-mode-toggle,#opening-teaser,#toast,#assistant-fab{display:none!important}
 #income-filter-form,#undated-note,#report-error{display:none!important}
 .demo-label{position:absolute!important;z-index:5;right:auto!important;bottom:auto!important;width:auto!important;height:auto!important;margin:0!important;display:block!important;grid-area:auto!important;padding:6px 10px;border-radius:6px;background:#e9b44c;color:#0a2921;font:700 13px/1.2 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;letter-spacing:.2px}`;
 

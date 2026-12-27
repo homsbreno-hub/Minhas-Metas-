@@ -45,6 +45,19 @@ tree, code_tree, git, commit_all = d370.tree, d370.code_tree, d370.git, d370.com
 CHANGED_BY_46 = ['chat_rules.py', 'domain.py', 'server.py', 'static/app.js', 'static/assistant.js', 'static/central.js',
                  'static/display-mode.css', 'static/display-mode.js', 'static/experience.css', 'static/experience.js',
                  'static/index.html', 'static/presentation.js', 'static/style.css']
+# Depois da publicação da 3.8.0, esta árvore já é a versão seguinte: os arquivos que ela muda em relação ao commit publicado
+# da 3.8.0 também aparecem como alterados no pacote gerado daqui. Antes da publicação (sem o registro), vale só a lista da #46.
+RECORD_380 = REPO / 'deploy' / 'versao-3.8.0' / 'publicacao.json'
+
+
+def changed_since_370():
+    """Lista exata que o gerador deve calcular desta árvore: a da #46 mais o que mudou depois da 3.8.0 publicada."""
+    if not RECORD_380.exists():
+        return CHANGED_BY_46
+    commit = json.loads(RECORD_380.read_text())['commit']
+    later = {n for n in arquivos.FILES
+             if subprocess.run(['git', '-C', str(REPO), 'show', f'{commit}:{n}'], capture_output=True).stdout != d370.tree_bytes(n)}
+    return sorted(set(CHANGED_BY_46) | later)
 
 
 def extract_370(target, names=None):
@@ -71,7 +84,7 @@ def add_380(folder, sha370, record=True, change=None):
     """Commit da 3.8.0 por cima: código da raiz, scripts da 3.8.0 e o registro da 3.7.0."""
     for name in arquivos.FILES:
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(REPO / name, folder / name)
+        (folder / name).write_bytes(d370.tree_bytes(name))
     for source in arquivos.SCRIPT_SOURCES.values():
         (folder / source).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO / source, folder / source)
@@ -128,14 +141,16 @@ class ListTest(unittest.TestCase):
             for node in ast.walk(ast.parse((REPO / (module + '.py')).read_text())):
                 names = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module] if isinstance(node, ast.ImportFrom) and node.module else []
                 queue.extend(n.split('.')[0] for n in names if n.split('.')[0] in local)
-        self.assertEqual({m + '.py' for m in needed}, set(arquivos.PYTHON_FILES))
+        # Saíram depois da publicação (consulta pública, limpeza da #16): ficam na lista publicada, fora da árvore e do que o app carrega.
+        removed = d370.removed_after_publication(set(arquivos.FILES))
+        self.assertLessEqual(removed, {'public_server.py', 'static/public.js', 'static/public.css'})
+        self.assertEqual({m + '.py' for m in needed}, set(arquivos.PYTHON_FILES) - removed)
         import cloud_app
-        import public_server
         served = set(re.findall(r'"/[^"]+":\s*"([^"]+)"', re.search(r'allowed_files = \{[^}]+\}', (REPO / 'server.py').read_text())[0]))
-        served |= {name for name, kind in cloud_app.PUBLIC_ASSETS.values()} | set(cloud_app.CLOUD_ASSETS.values()) | set(public_server.FILES.values())
+        served |= {name for name, kind in cloud_app.PUBLIC_ASSETS.values()} | set(cloud_app.CLOUD_ASSETS.values())
         served |= {'landing.html', 'entrar.html', 'index.html'}
         existing = {str(p.relative_to(REPO / 'static')) for p in (REPO / 'static').rglob('*') if p.is_file()}
-        self.assertEqual({'static/' + n for n in served & existing}, set(arquivos.STATIC_FILES))
+        self.assertEqual({'static/' + n for n in served & existing}, set(arquivos.STATIC_FILES) - removed)
 
     def test_approved_changes_inherit_every_entry_of_the_370(self):
         # A #46 não traz mudança de comportamento: o arquivo da 3.8.0 repete todas as entradas da 3.7.0, cada uma "herdada"
@@ -266,16 +281,16 @@ class PackageTest(unittest.TestCase):
             scripts = {n[len('scripts/'):]: package.read(n) for n in names if n.startswith('scripts/')}
         self.assertEqual(names, {'manifest.json'} | {'payload/' + n for n in arquivos.FILES} | {'scripts/' + n for n in arquivos.SCRIPTS})
         for name, content in payload.items():
-            self.assertEqual(content, (REPO / name).read_bytes(), name)
+            self.assertEqual(content, d370.tree_bytes(name), name)
         for name, source in arquivos.SCRIPT_SOURCES.items():
             self.assertEqual(scripts[name], (REPO / source).read_bytes())
         # A base publicada é exatamente o manifesto do pacote 3.7.0 que o gerador da 3.7.0 produz do commit publicado.
         published = {n: item['sha256'] for n, item in package_370()[2]['arquivos'].items()}
         self.assertEqual(self.manifest['base_publicada'], published)
         self.assertEqual((self.manifest['versao_anterior']['versao'], self.manifest['versao_anterior']['arquivos']), ('3.7.0', 47))
-        changed = sorted(n for n in arquivos.FILES if arquivos.sha256((REPO / n).read_bytes()) != published.get(n))
+        changed = sorted(n for n in arquivos.FILES if arquivos.sha256(d370.tree_bytes(n)) != published.get(n))
         self.assertEqual(self.manifest['alterados'], changed)
-        self.assertEqual(changed, CHANGED_BY_46)
+        self.assertEqual(changed, changed_since_370())
 
     def test_the_370_package_built_here_is_the_published_one(self):
         name, data, _ = package_370()
@@ -388,7 +403,7 @@ class InstallTest(unittest.TestCase):
         receipt = json.loads(done.stdout.splitlines()[0])
         self.assertEqual((receipt['status'], receipt['financeiro_igual'], receipt['esquema_igual'], receipt['integridade'], receipt['migracao']),
                          ('instalado_aguardando_reload', True, True, 'ok', None))
-        self.assertEqual((receipt['arquivos_atualizados'], receipt['arquivos_novos'], receipt['arquivos_alterados']), (47, [], CHANGED_BY_46))
+        self.assertEqual((receipt['arquivos_atualizados'], receipt['arquivos_novos'], receipt['arquivos_alterados']), (47, [], changed_since_370()))
         self.assertEqual((receipt['versao_anterior']['versao'], receipt['versao_anterior']['commit']), ('3.7.0', self.manifest['versao_anterior']['commit']))
         self.assertEqual(receipt['esquema']['antes'], receipt['esquema']['depois'])
         backup_dir = Path(receipt['backup'])

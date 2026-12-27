@@ -309,7 +309,7 @@ html[data-display-mode="mobile"] .evolution-chart>svg{min-height:0;height:auto;m
 html[data-display-mode="mobile"] .chart-axis{font-size:14px}
 html[data-display-mode="mobile"] .chart-realized,html[data-display-mode="mobile"] .chart-planned{stroke-width:2.5}
 html[data-display-mode="mobile"] .chart-goal{stroke-width:1.5;stroke-dasharray:5 4}
-/* M25-19: o ritmo é o número principal do painel e "Felhen a receber" vira uma linha; os trechos da barra de fontes ganham um fio de separação; a legenda do gráfico fica em linha e a tabela de valores mostra que abre. */
+/* M25-19: o ritmo é o número principal do painel e "Salário a receber" vira uma linha; os trechos da barra de fontes ganham um fio de separação; a legenda do gráfico fica em linha e a tabela de valores mostra que abre. */
 html[data-display-mode="mobile"] .analysis-grid>div:first-child strong{font-size:clamp(26px,7.4vw,30px);line-height:1.25}
 html[data-display-mode="mobile"] .analysis-grid>div:nth-child(2){display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:12px;align-items:baseline;padding:12px 0}
 html[data-display-mode="mobile"] .analysis-grid>div:nth-child(2) strong{grid-column:2;grid-row:1;font-size:18px;margin:0;white-space:nowrap}

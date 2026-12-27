@@ -36,8 +36,6 @@
  const narrow=window.matchMedia('(max-width: 1023px)').matches;
  let mode;try{mode=readMode(window.localStorage,narrow);}catch{mode=narrow?'mobile':'desktop';}
  const mediaRules=new Map();let toggle,details,moved=[],breakdowns=[],pendingLabel=null,navLabel=null,filterDetails=null,filterMarker=null,shiftHelpOpen=false,homeParts=[],desktopHome=null,account=null,accountMoved=[],exitButton=null,chatLabel=null,askBox=null,passing=null;
- /* The public page (body.public-access) has no "Sair" and no settings tab: the owner-only arrangements below leave it as it was. */
- const owner=()=>!document.body.classList.contains('public-access');
  const make=(tag,className,text)=>{const element=document.createElement(tag);if(className)element.className=className;if(text!==undefined)element.textContent=text;return element;};
  /* Moves an element into a container of one layout (phone or computer) and leaves a marker in its place; restoreDetails() brings it back. */
  const lift=(element,target)=>{const marker=document.createComment('mobile-detail-position');element.before(marker);moved.push({element,marker});target.append(element);};
@@ -94,7 +92,7 @@
  /* Owner's phone only: the chat button gets a short label so the header fits on one line; the full name stays for screen readers. */
  function compactChat(){
   const button=document.getElementById('open-assistant');if(!button)return;
-  if(mode==='mobile'&&owner()){if(chatLabel===null){chatLabel=button.textContent;button.textContent='Chat';button.setAttribute('aria-label','Chat · '+chatLabel);}}
+  if(mode==='mobile'){if(chatLabel===null){chatLabel=button.textContent;button.textContent='Chat';button.setAttribute('aria-label','Chat · '+chatLabel);}}
   else if(chatLabel!==null){button.textContent=chatLabel;button.removeAttribute('aria-label');chatLabel=null;}
  }
  /* Phone only: the filters of "Registros" fold into one line so the totals show on the first screen. The form itself moves (listeners and values are kept); restoreFilters() puts it back where the marker is. */
@@ -149,7 +147,7 @@
   * it was. restoreDetails() undoes it. */
  function buildDesktopHome(){
   const hero=document.querySelector('main>.command-room'),sprint=hero?.querySelector('.command-sprint');
-  if(desktopHome||!owner()||!hero||!sprint)return;
+  if(desktopHome||!hero||!sprint)return;
   desktopHome=part(make('div','desktop-home'),'desktop-home');hero.before(desktopHome);lift(hero,desktopHome);
   const side=make('div','desktop-home-side'),{due,upcoming}=homeBlocks(),month=part(make('section','panel mobile-home-block desktop-month'),'desktop-month');
   const head=make('div','section-title'),title=make('h2','','Meta do mês'),legend=make('div','legend desktop-month-legend');
@@ -205,19 +203,11 @@
  }
  function addDetails(){
   if(details||!document.querySelector('.command-progress'))return;
-  const optionB=owner();
   details=make('details','mobile-goal-details');details.append(make('summary','','Detalhes da meta'));
-  // Owner: the hero keeps ring, amount, what is missing and days left (with the deadline right under them), so the split goes to the details. Public page: what is missing and the deadline go there, as before.
-  for(const selector of [optionB?'.hero-breakdown':'#hero-uncovered','#hero-action-plan','#hero-goal-encouragement',...(optionB?[]:['#hero-goal-deadline']),'.command-goal>span:last-child','.goal-relationship']){const element=document.querySelector(selector);if(element)lift(element,details);}
+  // The hero keeps ring, amount, what is missing and days left (with the deadline right under them), so the split goes to the details.
+  for(const selector of ['.hero-breakdown','#hero-action-plan','#hero-goal-encouragement','.command-goal>span:last-child','.goal-relationship']){const element=document.querySelector(selector);if(element)lift(element,details);}
   const content=document.querySelector('.command-content');
-  if(optionB)buildHome();
-  else{
-   // Public page, phone order: numbers, next action, month goal, then the details; histories after the month goal and the bigger goal.
-   const next=content?.querySelector(':scope>.next-step'),sprint=content?.querySelector(':scope>.command-sprint');
-   if(next&&sprint){const marker=document.createComment('mobile-detail-position');next.before(marker);moved.push({element:next,marker});sprint.before(next);}
-   const overall=document.querySelector('.dashboard>.overall-panel');
-   if(overall)for(const id of ['general-history','month-closing']){const element=document.getElementById(id);if(!element)continue;const marker=document.createComment('mobile-detail-position');element.before(marker);moved.push({element,marker});overall.after(element);}
-  }
+  buildHome();
   (content||document.querySelector('.command-progress')).append(details);
   for(const [index,span] of [...document.querySelectorAll('.hero-breakdown>span')].entries()){
    const value=span.querySelector('b');if(!value)continue;
@@ -227,7 +217,7 @@
  function restoreDetails(){for(const {span,children} of breakdowns)span.replaceChildren(...children);breakdowns=[];for(const {element,marker} of moved){marker.before(element);marker.remove();}moved=[];for(const element of homeParts)element.remove();homeParts=[];desktopHome=null;details?.remove();details=null;}
  /* Owner's phone header (decision of 24/12/2026) keeps the brand, the chat and the pending count on one line: "Sair" and this toggle go to a block of their own at the top of "Empresas e ajustes". restoreAccount() puts both back where the markers are. */
  function moveAccount(){
-  if(account||!toggle||!owner())return;
+  if(account||!toggle)return;
   const first=document.getElementById('places')?.closest('section')||document.querySelector('.dashboard>.experience-settings');if(!first)return;
   account=make('section','panel mobile-account');account.id='mobile-account';account.dataset.view='settings';account.hidden=document.body.dataset.view!=='settings';account.setAttribute('aria-label','Conta e exibição');
   account.append(make('span','eyebrow','CONTA E EXIBIÇÃO'));first.before(account);

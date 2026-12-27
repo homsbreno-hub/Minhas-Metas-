@@ -23,7 +23,6 @@ from domain import SameJobQuestion, Store
 from general_goals import GeneralGoalError
 from monthly_goals import MonthlyGoalError
 from operations import ActionValidationError
-from public_server import PublicHandler, ReadOnlyStore
 from server import Handler, ROOT
 
 SESSION_COOKIE='__Host-metas-session'
@@ -336,13 +335,21 @@ class WSGIResponse:
             data=data.replace(b'</head>',b'<link rel="stylesheet" href="/cloud.css"><script src="/cloud.js" defer></script></head>')
         if isinstance(data,dict) and self.path=='/api/state' and isinstance(self,OwnerRequest):
             data={**data,'access':'owner_cloud'}
-        elif isinstance(data,dict) and self.path=='/api/state' and data.get('access')=='public_readonly':
-            data={**data,'login_available':True}
         extra={'X-Robots-Tag':'noindex, nofollow, noarchive',**(extra or {})}
         return Handler.respond(self,data,status,content_type,extra)
 
 class OwnerRequest(WSGIResponse,Handler):pass
-class VisitorRequest(WSGIResponse,PublicHandler):pass
+class VisitorRequest(WSGIResponse,Handler):
+    """Segunda barreira para quem não entrou: o despacho de CloudApplication já responde à apresentação, à senha, aos arquivos
+    públicos e aos dados (401) antes de chegar aqui. Se um caminho novo escapar dessa conferência, nada do painel é servido:
+    os dados e os envios respondem 401 e o resto vai para a senha. Não há store: o visitante não lê nem grava o banco."""
+    def do_GET(self):
+        if self.path.startswith('/api/'):self.respond({'error':'Digite sua senha para acessar seus dados.'},401)
+        else:self.respond(b'',303,extra={'Location':'/entrar'})
+    def route_post(self,path,data):self.respond({'error':'Entre no seu painel para alterar registros.'},401)
+    def do_POST(self):self.route_post(self.path,None)
+    do_HEAD=do_GET
+    do_PUT=do_PATCH=do_DELETE=do_OPTIONS=do_POST
 
 class CloudApplication:
     def __init__(self,folder,origin,auth_file=None,allow_insecure_local=False):
@@ -368,7 +375,7 @@ class CloudApplication:
         credentials=json.loads(Path(auth_file or self.folder/'owner-auth.json').read_text())
         self.auth=CloudAuth(self.folder,credentials)
         self.server=SimpleNamespace(store=Store(self.folder,config),agent=CloudAgent(),chat_lock=threading.Lock())
-        self.public_server=SimpleNamespace(store=ReadOnlyStore(self.folder,config))
+        self.visitor_server=SimpleNamespace(store=None)
     def cookie(self,token,clear=False):
         return f'{SESSION_COOKIE}={token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age={0 if clear else SESSION_SECONDS}'
     def device_cookie(self,device):
@@ -386,7 +393,7 @@ class CloudApplication:
         auth_busy=False
         try:owner=self.auth.valid(token)
         except sqlite3.Error:owner,auth_busy=False,True
-        request=OwnerRequest(self.server,environ) if owner else VisitorRequest(self.public_server,environ)
+        request=OwnerRequest(self.server,environ) if owner else VisitorRequest(self.visitor_server,environ)
         try:
             if environ.get('HTTP_HOST','').lower()!=self.host:
                 request.respond({'error':'Endereço não permitido.'},403)
