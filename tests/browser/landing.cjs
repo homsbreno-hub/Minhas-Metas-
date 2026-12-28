@@ -6,10 +6,12 @@
  * Confere de 320 a 1440 px, incluindo celular deitado (667x375) e tablet em pé (768): sem rolagem lateral, sem erro de script
  * nem bloqueio da CSP, cabeçalho em uma linha sem a marca encostar nos links, primeira dobra no celular em pé, texto e alvos
  * de toque, botão de assinatura (mensagem sem navegar e sem cobrir o botão tocado), imagens da demonstração e "Entrar"
- * levando ao formulário.
+ * levando ao formulário. Em todos os tamanhos, nos dois navegadores, a senha errada mostra a mensagem, marca os dois campos
+ * (aria-invalid e aria-describedby), põe o foco na senha e o botão "Acessar meu painel" continua na primeira dobra, com os
+ * rótulos e a mensagem visíveis (as tentativas do endereço local são zeradas antes de cada caso, para não chegar ao limite).
  */
 const {webkit,chromium}=require('playwright');
-const {spawn}=require('node:child_process');
+const {spawn,spawnSync}=require('node:child_process');
 const fs=require('node:fs'),path=require('node:path'),readline=require('node:readline');
 const assert=require('node:assert/strict');
 const root=path.resolve(__dirname,'../..');
@@ -46,7 +48,7 @@ acesso_ficticio.criar_acesso(folder)
 holder={}
 server=make_server('127.0.0.1',0,lambda env,start:holder['app'](env,start),server_class=Threaded,handler_class=Quiet)
 holder['app']=CloudApplication(folder,f'http://127.0.0.1:{server.server_port}',allow_insecure_local=True)
-print(server.server_port,flush=True)
+print(server.server_port,folder,flush=True)
 server.serve_forever()
 `;
 
@@ -54,15 +56,34 @@ function startServer(){
  const child=spawn('python3',['-c',SERVER],{cwd:root,stdio:['ignore','pipe','inherit']});
  return new Promise((resolve,reject)=>{
   child.once('exit',code=>reject(Error('servidor local terminou: '+code)));
-  readline.createInterface({input:child.stdout}).once('line',line=>resolve({child,port:Number(line)}));
+  readline.createInterface({input:child.stdout}).once('line',line=>{const [port,...folder]=line.split(' ');resolve({child,port:Number(port),folder:folder.join(' ')});});
  });
 }
 
 const cases=[['webkit',320,568],['webkit',360,640],['webkit',390,664],['webkit',667,375],['webkit',768,1024],['webkit',1440,900],
- ['chromium',320,568],['chromium',390,844],['chromium',768,1024],['chromium',1440,900]];
+ ['chromium',320,568],['chromium',360,640],['chromium',390,844],['chromium',667,375],['chromium',768,1024],['chromium',1440,900]];
+
+// Zera as tentativas de entrada do acesso fictício do servidor de teste: todo caso erra a senha uma vez pelo mesmo endereço
+// (127.0.0.1), e o limite por endereço é de 5 tentativas.
+function resetAttempts(folder){
+ const done=spawnSync('python3',['-c','import sqlite3,sys\ndb=sqlite3.connect(sys.argv[1])\ndb.execute("DELETE FROM attempts")\ndb.commit()',path.join(folder,'access.sqlite3')],{encoding:'utf8'});
+ assert.equal(done.status,0,done.stderr);
+}
+
+// Na primeira dobra (com a página no topo): o botão de entrar e, depois do erro, os rótulos e a mensagem, todos visíveis.
+async function loginFold(page,label,withError){
+ await page.evaluate(()=>window.scrollTo(0,0));
+ const fold=await page.evaluate(selectors=>Object.fromEntries(selectors.map(s=>{const e=document.querySelector(s),box=e.getBoundingClientRect();
+  return [s,{bottom:Math.round(box.bottom*100)/100,visible:box.height>0&&box.width>0&&getComputedStyle(e).visibility!=='hidden',height:innerHeight}];})),
+  ['label[for=owner-email]','label[for=owner-password]','#owner-email','#owner-password',...(withError?['#login-error']:[]),'.login-submit']);
+ for(const [selector,box] of Object.entries(fold)){
+  assert(box.visible,`${label}: ${selector} escondido${withError?' depois do erro':''}`);
+  assert(box.bottom<=box.height,`${label}: ${selector} fora da primeira dobra${withError?' depois do erro':''} (${box.bottom} > ${box.height})`);
+ }
+}
 
 (async()=>{
- const {child,port}=await startServer();
+ const {child,port,folder}=await startServer();
  const origin=`http://127.0.0.1:${port}`;
  const results=[],heights={};
  try{
@@ -205,11 +226,11 @@ const cases=[['webkit',320,568],['webkit',360,640],['webkit',390,664],['webkit',
      const box=await page.evaluate(id=>{const e=document.getElementById(id);return {font:getComputedStyle(e).fontSize,height:e.getBoundingClientRect().height};},id);
      assert.equal(box.font,'16px',`${label}: fonte de #${id}`);assert(box.height>=48,`${label}: altura de #${id} ${box.height}`);
     }
-    assert(await page.evaluate(()=>document.querySelector('.login-submit').getBoundingClientRect().bottom<=innerHeight),`${label}: botão de entrar na primeira dobra`);
+    await loginFold(page,label,false);
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),`${label}: /entrar sem rolagem lateral`);
-    if(width===390){
-     // Senha errada (fictícia): mensagem genérica, o e-mail fica, a senha sai e o foco volta para a senha. Só em dois
-     // casos, para não chegar ao limite de tentativas.
+    {
+     // Senha errada (fictícia): mensagem genérica, o e-mail fica, a senha sai e o foco volta para a senha, em todo tamanho.
+     resetAttempts(folder);
      await page.locator('#owner-email').fill(acesso.email);
      await page.locator('#owner-password').fill('senha-ficticia-errada');
      await page.locator('.login-submit').click();
@@ -222,10 +243,14 @@ const cases=[['webkit',320,568],['webkit',360,640],['webkit',390,664],['webkit',
       assert.equal(await page.locator('#'+id).getAttribute('aria-describedby'),'login-error');
       assert.equal(await page.locator('#'+id).getAttribute('aria-invalid'),'true');
      }
+     // Depois do erro, a mensagem ocupa uma linha a mais: o botão continua na primeira dobra (celular deitado e 320x568).
+     await loginFold(page,label,true);
+     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),`${label}: /entrar sem rolagem lateral depois do erro`);
+     if(engine==='webkit'&&(width===667||width===320))await shoot({path:path.join(output,`entrar-${width}x${height}-erro.png`)});
     }
     await page.locator('a.login-back').click();
     await page.waitForURL(origin+'/');
-    if(width===390){
+    {
      // A recusa da senha errada é esperada: o 400 e, no Chrome, o corpo dessa resposta abandonado ao sair da página.
      errors.splice(0,errors.length,...errors.filter(text=>!/400|Bad Request/.test(text)));
      failed.splice(0,failed.length,...failed.filter(text=>!/^(400 |POST ).*\/entrar( net::ERR_ABORTED)?$/.test(text)));
