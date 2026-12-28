@@ -227,7 +227,12 @@ def _passos(parser, argv, console, aqui=HERE):
                   'access_anterior_sha256': sha_guarda, 'tabelas_removidas': feito['tabelas_removidas'],
                   'tabelas_criadas': feito['tabelas_criadas'], 'sessoes': feito['sessoes'], 'aparelhos': feito['aparelhos'],
                   'conferencia': 'ok' if not problemas else 'reprovada'}
-        caminho = base.gravar_recibo(pasta, RECEIPT_PREFIX, recibo)
+        try:
+            caminho = base.gravar_recibo(pasta, RECEIPT_PREFIX, recibo)
+        except OSError as erro:
+            raise Parada('O acesso foi restaurado' + (' (conferência reprovada: ' + '; '.join(problemas) + ')' if problemas else '')
+                         + ', mas não consegui gravar o recibo (' + str(erro.strerror or erro) + '). O access de antes está em '
+                         + str(guarda) + '.') from None
         if problemas:
             console.dizer('Restaurado, mas a conferência reprovou (' + '; '.join(problemas) + '). O access de antes está em '
                           + str(guarda) + '. Recibo: ' + str(caminho))

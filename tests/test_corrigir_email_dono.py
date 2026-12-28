@@ -249,6 +249,28 @@ class TravaDoInstaladorTest(Caso):
         problemas = self.trava()
         self.assertTrue(any('não tem a impressão do e-mail' in p and 'rode o script de novo' in p for p in problemas), problemas)
 
+    def test_disco_cheio_no_recibo_pendente_nao_trava_o_instalador(self):
+        import errno
+        original, cortes = self.m.base.arquivo_novo, []
+
+        def cheio(caminho, conteudo):
+            if 'recibo-correcao-email-' in Path(caminho).name and not cortes:
+                cortes.append(1)
+                handle = os.open(str(caminho), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                os.write(handle, conteudo[:len(conteudo) // 2])
+                os.close(handle)
+                raise OSError(errno.ENOSPC, 'No space left on device')
+            return original(caminho, conteudo)
+        with patch.object(self.m.base, 'arquivo_novo', cheio):
+            codigo, texto = self.rodar(respostas())
+        self.assertEqual(codigo, 1, texto)
+        self.assertEqual(self.email(), [(ERRADO,)])
+        self.assertEqual(ac.backups(self.data, 'recibo-correcao-email-'), [])
+        self.assertEqual([p.name for p in ac.backups(self.data) if p.name.startswith('.')], [])
+        self.assertEqual(self.trava(), [])  # o recibo do criar continua valendo para o e-mail gravado
+        self.assertEqual(self.rodar(respostas())[0], 0)
+        self.assertEqual(self.trava(), [])
+
     def test_impressao_e_o_hmac_com_o_sal_e_nao_revela_o_email(self):
         self.assertEqual(self.rodar(respostas())[0], 0)
         [recibo] = ac.backups(self.data, 'recibo-correcao-email-')

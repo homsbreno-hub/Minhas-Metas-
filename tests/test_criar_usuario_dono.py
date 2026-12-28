@@ -328,6 +328,44 @@ class PontaAPontaTest(Caso):
         problemas = ac.carregar('arquivos.py').owner_receipt_problems(self.data, self.raiz, ac.EMAIL)[0]
         self.assertTrue(any('pendente' in p for p in problemas), problemas)
 
+    def test_disco_cheio_no_recibo_pendente_nao_deixa_recibo_cortado(self):
+        # Disco cheio no meio da gravação do recibo pendente (escrita parcial seguida de ENOSPC): nada fica gravado no acesso,
+        # nenhum recibo cortado sobra com o nome final, e rodar de novo com espaço deixa a trava do instalador sem problemas.
+        import errno
+        original, cortes = self.m.arquivo_novo, []
+
+        def cheio(caminho, conteudo):
+            if 'recibo-usuarios-' in Path(caminho).name and not cortes:
+                cortes.append(Path(caminho).name)
+                handle = os.open(str(caminho), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                os.write(handle, conteudo[:len(conteudo) // 2])
+                os.close(handle)
+                raise OSError(errno.ENOSPC, 'No space left on device')
+            return original(caminho, conteudo)
+        with patch.object(self.m, 'arquivo_novo', cheio):
+            codigo, texto = self.rodar(ac.respostas())
+        self.assertEqual(codigo, 1, texto)
+        self.assertIn('Não consegui gravar o recibo', texto)
+        self.assertTrue(cortes)
+        self.assertNotIn('users', ac.tabelas(self.acesso))
+        self.assertEqual([p.name for p in ac.backups(self.data) if 'recibo' in p.name], [], 'nenhum recibo, nem temporário')
+        codigo, texto = self.rodar(ac.respostas())
+        self.assertEqual(codigo, 0, texto)
+        self.assertEqual(ac.carregar('arquivos.py').owner_receipt_problems(self.data, self.raiz, ac.EMAIL)[0], [])
+
+    def test_interrupcao_na_gravacao_do_recibo_apaga_o_temporario(self):
+        original = self.m.os.replace
+
+        def interrompe(origem, destino):
+            if 'recibo-usuarios-' in Path(destino).name:
+                raise KeyboardInterrupt
+            return original(origem, destino)
+        with patch.object(self.m.os, 'replace', interrompe):
+            codigo, texto = self.rodar(ac.respostas())
+        self.assertEqual(codigo, 1, texto)
+        self.assertEqual([p.name for p in ac.backups(self.data) if 'recibo' in p.name], [])
+        self.assertNotIn('users', ac.tabelas(self.acesso))
+
     def test_senha_diferente_no_fim_reprova(self):
         codigo, texto = self.rodar(ac.respostas(final_senha='senha-errada-ficticia'))
         self.assertEqual(codigo, 1)

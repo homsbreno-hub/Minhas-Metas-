@@ -45,6 +45,7 @@ diferentes param sem gravar. Cada execução faz um backup novo, e nenhum códig
 Este arquivo também serve de base para corrigir_email_dono.py e restaurar_acesso.py, da mesma pasta.
 """
 import argparse
+import errno
 import fcntl
 import getpass
 import hashlib
@@ -623,9 +624,33 @@ def ponta_a_ponta(console, au, acesso, credencial):
     return au.password_matches(usuario, senha, falsa)
 
 
+def gravar_atomico(caminho, conteudo, novo=False):
+    """Grava ``conteudo`` em ``caminho`` de uma vez: primeiro no temporário oculto ``.<nome>.novo`` (arquivo_novo, 600, com
+    fsync) e só então os.replace para o nome final. Em qualquer falha, inclusive Ctrl+C ou disco cheio no meio da escrita,
+    o temporário sai e o nome final fica como estava (nunca um recibo cortado, que a trava do instalador recusaria para
+    sempre). ``novo``: o nome final não pode existir antes."""
+    temporario = caminho.with_name('.' + caminho.name + '.novo')
+    try:
+        if novo and caminho.exists():
+            raise FileExistsError(errno.EEXIST, 'já existe', str(caminho))
+        try:
+            temporario.unlink()
+        except FileNotFoundError:
+            pass
+        arquivo_novo(temporario, conteudo)
+        os.replace(str(temporario), str(caminho))
+    except BaseException:
+        try:
+            temporario.unlink()
+        except OSError:
+            pass
+        raise
+
+
 def gravar_recibo(pasta, prefixo, recibo):
+    """Recibo novo em ``pasta``, gravado de uma vez (gravar_atomico)."""
     caminho = pasta / (prefixo + recibo['data_utc'] + '.json')
-    arquivo_novo(caminho, (json.dumps(recibo, indent=2, ensure_ascii=False) + '\n').encode())
+    gravar_atomico(caminho, (json.dumps(recibo, indent=2, ensure_ascii=False) + '\n').encode(), novo=True)
     return caminho
 
 
@@ -649,23 +674,11 @@ def gravar_recibo_pendente(pasta, prefixo, recibo, backup):
 
 def concluir_recibo(caminho, recibo):
     """Troca o recibo pendente pelo final, de uma vez (arquivo novo com 600 e os.replace)."""
-    temporario = caminho.with_name('.' + caminho.name + '.novo')
     try:
-        try:
-            temporario.unlink()
-        except FileNotFoundError:
-            pass
-        arquivo_novo(temporario, (json.dumps(recibo, indent=2, ensure_ascii=False) + '\n').encode())
-        os.replace(str(temporario), str(caminho))
-    except BaseException as erro:
-        try:
-            temporario.unlink()
-        except OSError:
-            pass
-        if isinstance(erro, OSError):
-            raise Parada('Não consegui gravar o recibo final em ' + str(caminho) + ' (' + str(erro.strerror or erro) + '). Ele '
-                         'ficou pendente e o instalador recusa a troca: rode este script de novo.') from None
-        raise
+        gravar_atomico(caminho, (json.dumps(recibo, indent=2, ensure_ascii=False) + '\n').encode())
+    except OSError as erro:
+        raise Parada('Não consegui gravar o recibo final em ' + str(caminho) + ' (' + str(erro.strerror or erro) + '). Ele '
+                     'ficou pendente e o instalador recusa a troca: rode este script de novo.') from None
 
 
 # --- Fluxo --------------------------------------------------------------------------------------------------------------
