@@ -2,7 +2,6 @@
 import copy
 import hashlib
 import io
-import itertools
 import json
 import sqlite3
 import tempfile
@@ -37,25 +36,10 @@ def quick_hash(name, password, salt, iterations, dklen=None):
     return hashlib.sha256(salt + password).digest()
 
 
-# As falhas destes testes vêm de visitantes, cada uma com um e-mail fictício diferente: assim os limites por endereço,
-# por aparelho e global continuam conferidos como antes da #80. O limite por e-mail tem testes próprios em
-# tests/test_usuarios_acesso.py. A senha certa vai sempre com o e-mail do usuário 1.
-_VISITORS = itertools.count()
-_USED_EMAILS = {EMAIL}
-
-
-def visitor_email():
-    email = 'visitante-%d@exemplo.invalid' % next(_VISITORS)
-    _USED_EMAILS.add(email)
-    return email
-
-
+# Todas as tentativas vão com o e-mail do usuário 1: na 3.10.0 não há limite por e-mail (decisão do dono de 28/12/2026;
+# volta na #79), e os limites conferidos aqui são os por endereço, por aparelho e global, como na 3.9.0.
 def email_for(password, email=None):
-    return email if email is not None else EMAIL if password == PASSWORD else visitor_email()
-
-
-def email_buckets():
-    return [hashlib.sha256((SALT.hex() + 'email:' + email).encode()).hexdigest() for email in sorted(_USED_EMAILS)]
+    return email if email is not None else EMAIL
 
 
 def credentials(compute=quick_hash):
@@ -108,9 +92,7 @@ class LoginCase(unittest.TestCase):
     def attempts(self):
         """Contagens por endereço ou aparelho; a soma de todos os endereços fica em global_attempts()."""
         with closing(sqlite3.connect(self.auth.path)) as db:
-            emails = email_buckets()
-            return db.execute('SELECT count,expires FROM attempts WHERE bucket<>? AND bucket NOT IN (%s) ORDER BY expires' % ','.join('?' * len(emails)),
-                              (cloud_app.GLOBAL_BUCKET, *emails)).fetchall()
+            return db.execute('SELECT count,expires FROM attempts WHERE bucket<>? ORDER BY expires', (cloud_app.GLOBAL_BUCKET,)).fetchall()
 
     def global_attempts(self):
         with closing(sqlite3.connect(self.auth.path)) as db:
@@ -244,7 +226,7 @@ class SimultaneousAttemptsTest(LoginCase):
             raise RuntimeError('falha simulada no cálculo')
         self.during_hash = broken
         with self.assertRaisesRegex(RuntimeError, 'falha simulada'):
-            self.auth.login(visitor_email(), WRONG, OTHER_ADDRESS, 8)
+            self.auth.login(EMAIL, WRONG, OTHER_ADDRESS, 8)
         self.assertEqual(self.checking(), 0)
 
     def test_slots_left_by_a_worker_that_died_expire(self):

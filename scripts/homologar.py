@@ -38,8 +38,9 @@ Regras (cada uma aprovada ou reprovada):
    tabela, coluna nem índice, só ganha os declarados (acesso.tabela_nova, acesso.indice_novo) e não perde sessão nem
    aparelho vigente entre as aberturas. Versão com e-mail (com access_users.py, #80): entra com {email, password}, e o
    usuário fictício (pessoa@exemplo.invalid) é criado no acesso da cópia antes da primeira abertura dela, depois das da
-   publicada; só a senha não entra, e mensagem única, e-mail com maiúsculas e espaços, limite por e-mail e isenção do
-   aparelho conhecido são conferidos numa cópia do acesso (declarado em acesso.entrada_com_email);
+   publicada; só a senha não entra, e mensagem única, e-mail com maiúsculas e espaços, AUSÊNCIA de limite por e-mail
+   (decisão do dono de 28/12/2026; volta na #79) e isenção do aparelho conhecido são conferidos numa cópia do acesso
+   (declarado em acesso.entrada_com_email);
  - totais: recebido, programado, a receber, quanto falta, metas do mês e gerais (valores, situação, encerramento, início e
    prazo), "Esperando você" e o relatório do período (mês a mês e inteiro), iguais na publicada, na candidata e na reversão;
  - lancamentos: nenhum lançamento muda de valor, data prevista, forma, tipo, situação, recebimento, dia do trabalho ou
@@ -143,7 +144,7 @@ CHANGE_KINDS = {
     'texto.restante_sem_encadear': ('gravacao', 'restante de um restante fica com o nome dele, sem "Restante de Restante" (#63)'),
     'acesso.tabela_nova': ('acesso', 'tabela nova em data/access.sqlite3 (nome em "objeto"), criada antes da troca pelo script do dono (na cópia, pelo usuário fictício)'),
     'acesso.indice_novo': ('acesso', 'índice novo em data/access.sqlite3 (nome em "objeto")'),
-    'acesso.entrada_com_email': ('acesso', 'entrada com e-mail e senha (#80): só a senha é recusada; mensagem única, e-mail com maiúsculas e espaços, limite por e-mail e isenção do aparelho conhecido conferidos'),
+    'acesso.entrada_com_email': ('acesso', 'entrada com e-mail e senha (#80): só a senha é recusada; mensagem única, e-mail com maiúsculas e espaços, sem limite por e-mail (volta na #79) e isenção do aparelho conhecido conferidos'),
 }
 # Usuário fictício que o verificador cria no acesso da cópia para as versões que entram com e-mail (com access_users.py).
 FICTITIOUS_EMAIL = 'pessoa@exemplo.invalid'
@@ -735,9 +736,11 @@ def fatos_sonda(banco):
 
 def regras_do_email():
     """Regras da entrada com e-mail (#80), pela CloudAuth da versão, numa cópia do acesso desta abertura (apagada no fim):
-    mensagem única para senha errada e e-mail inexistente; e-mail com maiúsculas e espaços entra; cinco erros com o mesmo
-    e-mail, de endereços diferentes, bloqueiam também o certo; e o aparelho conhecido do dono fica isento do global cheio e
-    do e-mail bloqueado (com o e-mail digitado errado, a resposta é a mensagem única, nunca "Muitas tentativas")."""
+    mensagem única para senha errada e e-mail inexistente; e-mail com maiúsculas e espaços entra; NÃO há limite por e-mail
+    (decisão do dono de 28/12/2026; volta na #79): cinco ou mais erros com o e-mail do dono, de um endereço só ou de
+    endereços diferentes (abaixo do global), não impedem o dono de entrar de outro endereço sem aparelho conhecido; e o
+    aparelho conhecido do dono fica isento do global cheio (com o e-mail digitado errado, a resposta é a mensagem única,
+    nunca "Muitas tentativas")."""
     import cloud_app
     dados = Path(args["dados"])
     pasta = Path(args["saida"]).parent / ("regras-email-" + secrets.token_hex(4))
@@ -763,9 +766,12 @@ def regras_do_email():
         inexistente = tentar("ninguem@exemplo.invalid", senha, "198.51.100.2")[0]
         maiusculas, entrada = tentar("  " + email.upper() + " ", senha, "198.51.100.3")
         aparelho = entrada[1] if entrada else None
-        for i in range(cloud_app.LOGIN_ATTEMPTS):
+        for i in range(cloud_app.LOGIN_ATTEMPTS + 2):  # um terceiro, de um endereço só
+            tentar(email, senha + "-errada", "203.0.113.50")
+        de_um_endereco = tentar(email, senha, "203.0.113.98")[0]
+        for i in range(cloud_app.LOGIN_ATTEMPTS):  # terceiros, cada um de um endereço
             tentar(email, senha + "-errada", "203.0.113.%d" % (i + 1))
-        bloqueado = tentar(email, senha, "203.0.113.99")[0]
+        de_varios = tentar(email, senha, "203.0.113.99")[0]
         with sqlite3.connect(str(pasta / "access.sqlite3")) as db:  # o global cheio, como num ataque de muitos endereços
             db.execute("INSERT OR REPLACE INTO attempts(bucket,count,expires) VALUES(?,?,?)",
                        (cloud_app.GLOBAL_BUCKET, cloud_app.LOGIN_GLOBAL_ATTEMPTS, time.time() + 3600))
@@ -774,7 +780,7 @@ def regras_do_email():
         sem_aparelho = tentar(email, senha, "203.0.113.102")[0]
         return {"mensagem_unica": errada == inexistente and errada != "entrou",
                 "maiusculas_e_espacos": maiusculas == "entrou" and bool(aparelho),
-                "limite_por_email": bloqueado == cloud_app.TOO_MANY_ATTEMPTS,
+                "sem_limite_por_email": de_um_endereco == "entrou" and de_varios == "entrou",
                 "aparelho_isento": digitado_errado == errada and no_aparelho == "entrou",
                 "sem_aparelho_bloqueado": sem_aparelho == cloud_app.TOO_MANY_ATTEMPTS}
     finally:
@@ -1919,9 +1925,11 @@ def access_schema_changes(before, after, approved):
 
 EMAIL_RULES = {'mensagem_unica': 'senha errada e e-mail inexistente com respostas diferentes',
                'maiusculas_e_espacos': 'o e-mail com maiúsculas e espaços nas pontas não entrou',
-               'limite_por_email': 'cinco erros com o mesmo e-mail, de endereços diferentes, não bloquearam o e-mail',
-               'aparelho_isento': 'o aparelho conhecido não ficou isento do global cheio e do e-mail bloqueado',
-               'sem_aparelho_bloqueado': 'sem o aparelho conhecido, o e-mail bloqueado entrou'}
+               'sem_limite_por_email': 'há limite por e-mail: erros de terceiros com o e-mail do dono (de um endereço ou de vários, '
+                                       'abaixo do global) impediram o dono de entrar de outro endereço (decisão do dono de '
+                                       '28/12/2026: sem limite por e-mail até a #79)',
+               'aparelho_isento': 'o aparelho conhecido não ficou isento do global cheio',
+               'sem_aparelho_bloqueado': 'sem o aparelho conhecido, o global cheio não bloqueou'}
 
 
 def rule_access(openings, access_schemas, approved=None, access_rows=None, user_at=(), email_trees=()):
@@ -1960,7 +1968,7 @@ def rule_access(openings, access_schemas, approved=None, access_rows=None, user_
             lines.append(f'  - {name}: {problem}')
     lines.insert(0, f'{checked} aberturas conferidas: sem sessão, 401 sem dados, envio recusado e arquivos do painel fechados; '
                     'senha errada recusada e senha certa entrando' + (f'; {email_checked} com e-mail: só a senha recusada, mensagem '
-                    'única, e-mail com maiúsculas e espaços, limite por e-mail e isenção do aparelho conhecido' if email_checked else ''))
+                    'única, e-mail com maiúsculas e espaços, sem limite por e-mail e isenção do aparelho conhecido' if email_checked else ''))
     known = [schema for schema in access_schemas if schema is not None]
     if user_at:
         lines.append(f'usuário fictício ({FICTITIOUS_EMAIL}) criado no acesso da cópia depois de {user_at[0]} abertura(s), para '

@@ -1,4 +1,4 @@
-"""Entrada com e-mail e senha (issue #80): usuários, vínculos de sessão e de aparelho, limites e saudação.
+"""Entrada com e-mail e senha (issue #80): usuários, vínculos de sessão e de aparelho, limites (sem limite por e-mail na 3.10.0) e saudação.
 
 Dados fictícios: pessoa@exemplo.invalid, senha fictícia e "Pessoa fictícia". O PBKDF2 é trocado por um cálculo barato
 onde há dezenas de tentativas; o caminho com o PBKDF2 real está em test_landing, test_evolucao e nos demais que usam
@@ -182,22 +182,26 @@ class LoginTest(AccessCase):
             self.assertEqual(self.attempt(email, password), ('recusado', WRONG_LOGIN))
         self.assertEqual((self.hashed, self.rows('SELECT * FROM attempts')), ([], []))
 
-    def test_email_limit_counts_across_addresses(self):
-        for index in range(5):
-            self.assertEqual(self.attempt(EMAIL, WRONG, NOW + index, '203.0.113.%d' % index), ('recusado', WRONG_LOGIN))
-        # Sexta tentativa, de outro endereço e com a senha certa: o e-mail está bloqueado por 15 minutos.
-        self.assertEqual(self.attempt(EMAIL, SENHA, NOW + 10, '192.0.2.50'), ('recusado', BLOCKED))
-        self.assertEqual(self.rows('SELECT count FROM attempts WHERE bucket=?', email_bucket(EMAIL)), [(5,)])
-        # Outro e-mail do mesmo endereço não está bloqueado; o do dono volta depois de 15 minutos.
-        self.assertEqual(self.attempt('ninguem@exemplo.invalid', WRONG, NOW + 11, '192.0.2.50'), ('recusado', WRONG_LOGIN))
-        self.assertEqual(self.attempt(EMAIL, SENHA, NOW + 4 + 900, '192.0.2.50')[0], 'ok')
-        self.assertEqual(self.rows('SELECT count FROM attempts WHERE bucket=?', email_bucket(EMAIL)), [], 'o acerto zera o e-mail')
+    def test_no_email_limit_a_third_party_does_not_lock_the_owner_out(self):
+        # Decisão do dono de 28/12/2026: sem limite por e-mail na 3.10.0 (volta na #79). Um terceiro que sabe o e-mail do
+        # dono erra a senha muitas vezes de um único endereço: só esse endereço fica bloqueado.
+        for index in range(8):
+            expected = WRONG_LOGIN if index < 5 else BLOCKED
+            self.assertEqual(self.attempt(EMAIL, WRONG, NOW + index, '203.0.113.66'), ('recusado', expected), index)
+        # O dono, de outro endereço e de um aparelho novo (sem cookie), entra na hora.
+        result = self.attempt(EMAIL, SENHA, NOW + 10, '192.0.2.50')
+        self.assertEqual(result[0], 'ok')
+        self.assertTrue(result[2], 'aparelho novo criado')
+        # Nenhuma contagem por e-mail foi gravada; o endereço do terceiro continua bloqueado.
+        self.assertEqual(self.rows('SELECT COUNT(*) FROM attempts WHERE bucket=?', email_bucket(EMAIL)), [(0,)])
+        self.assertEqual(self.attempt(EMAIL, SENHA, NOW + 11, '203.0.113.66'), ('recusado', BLOCKED))
 
-    def test_unknown_email_is_also_limited(self):
-        for index in range(5):
-            self.attempt('ninguem@exemplo.invalid', WRONG, NOW + index, '203.0.113.%d' % index)
-        self.assertEqual(self.attempt('ninguem@exemplo.invalid', WRONG, NOW + 6, '192.0.2.9'), ('recusado', BLOCKED))
-        self.assertEqual(self.attempt('NINGUEM@exemplo.invalid ', WRONG, NOW + 6, '192.0.2.9'), ('recusado', BLOCKED))
+    def test_no_email_limit_across_addresses_below_the_global(self):
+        # Cinco ou mais erros com o e-mail do dono, cada um de um endereço, abaixo do global: o dono entra de um aparelho novo.
+        for index in range(12):
+            self.assertEqual(self.attempt(EMAIL, WRONG, NOW + index, '203.0.113.%d' % index), ('recusado', WRONG_LOGIN))
+        self.assertEqual(self.attempt(EMAIL, SENHA, NOW + 20, '192.0.2.51')[0], 'ok')
+        self.assertEqual(self.attempt('ninguem@exemplo.invalid', WRONG, NOW + 21, '192.0.2.52'), ('recusado', WRONG_LOGIN))
 
     def test_success_keeps_the_global_count(self):
         self.attempt(EMAIL, WRONG, NOW, '203.0.113.1')
@@ -212,11 +216,9 @@ class KnownDeviceTest(AccessCase):
         self.assertEqual(result[0], 'ok')
         return result[2]
 
-    def test_known_device_is_spared_from_global_and_email_limits_even_with_a_wrong_email(self):
+    def test_known_device_is_spared_from_the_global_limit_even_with_a_wrong_email(self):
         device = self.known_device()
         self.block_global()
-        for index in range(5):  # terceiros esgotam o limite do e-mail do dono
-            self.attempt(EMAIL, WRONG, NOW + index, '203.0.113.%d' % index)
         self.assertEqual(self.attempt(EMAIL, SENHA, NOW + 6, '192.0.2.77'), ('recusado', BLOCKED), 'aparelho novo: bloqueado')
         # No aparelho de sempre, o e-mail digitado errado dá a mensagem de sempre, nunca "Muitas tentativas".
         for typed in ('pesoa@exemplo.invalid', 'ninguem@exemplo.invalid', EMAIL):
@@ -231,7 +233,7 @@ class KnownDeviceTest(AccessCase):
             self.attempt('pesoa@exemplo.invalid', WRONG, NOW + index, device=device)
         self.assertEqual(self.attempt(EMAIL, SENHA, NOW + 6, device=device), ('recusado', BLOCKED))
 
-    def test_device_of_another_user_does_not_spare_the_email_of_user_one(self):
+    def test_device_of_another_user_counts_only_its_own_attempts(self):
         self.second_user()
         device = 'aparelho-da-outra-pessoa'
         with self.db() as db, db:
@@ -241,9 +243,13 @@ class KnownDeviceTest(AccessCase):
         for index in range(5):
             self.attempt(EMAIL, WRONG, NOW + index, '203.0.113.%d' % index)
         self.block_global()
-        self.assertEqual(self.attempt(EMAIL, SENHA, NOW + 6, device=device), ('recusado', BLOCKED), 'o e-mail de outro usuário conta')
-        # O e-mail da própria pessoa do aparelho (ou um inexistente) não conta; o global não se aplica.
+        # Como na 3.9.0: aparelho conhecido conta só as próprias tentativas; os erros com o e-mail do usuário 1 vindos de
+        # outros endereços e o global não se aplicam (sem limite por e-mail na 3.10.0).
         self.assertEqual(self.attempt('ninguem@exemplo.invalid', WRONG, NOW + 6, device=device), ('recusado', WRONG_LOGIN))
+        for index in range(4):
+            self.attempt(OTHER_EMAIL, WRONG, NOW + 7 + index, device=device)
+        self.assertEqual(self.attempt(OTHER_EMAIL, 'outra-senha-ficticia', NOW + 12, device=device), ('recusado', BLOCKED),
+                         'a quinta falha no aparelho bloqueia o aparelho')
 
     def test_device_of_a_blocked_user_is_not_known(self):
         device = self.known_device()

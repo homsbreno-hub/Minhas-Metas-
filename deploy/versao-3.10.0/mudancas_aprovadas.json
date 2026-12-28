@@ -39,7 +39,7 @@
       "tipo": "acesso.entrada_com_email",
       "regra": "acesso",
       "decisao": "#80, desenho aprovado pelo dono e decisões de 28/12/2026",
-      "o_que_muda": "A entrada passa a pedir e-mail e senha ({email, password}); só {password} é recusado. A mesma resposta (\"E-mail ou senha não conferem.\") para senha errada e e-mail inexistente; o e-mail entra com maiúsculas e espaços nas pontas; cinco erros com o mesmo e-mail bloqueiam por 15 minutos, também de outro endereço; o aparelho conhecido do dono fica isento do limite global e do limite do e-mail, mesmo com o e-mail digitado errado. A publicada (3.9.0) continua entrando só com a senha, também depois de a candidata abrir o acesso."
+      "o_que_muda": "A entrada passa a pedir e-mail e senha ({email, password}); só {password} é recusado. A mesma resposta (\"E-mail ou senha não conferem.\") para senha errada e e-mail inexistente; o e-mail entra com maiúsculas e espaços nas pontas; não há limite por e-mail (decisão do dono de 28/12/2026; volta na #79): erros de terceiros com o e-mail do dono não impedem o dono de entrar de outro endereço; os limites são os da 3.9.0, e o aparelho conhecido do dono fica isento do limite global, mesmo com o e-mail digitado errado. A publicada (3.9.0) continua entrando só com a senha, também depois de a candidata abrir o acesso."
     },
     {
       "id": "58-pergunta-mesmo-trabalho",

@@ -949,7 +949,7 @@ class EmailAccessTest(Base):
         approved, report, text = self.run_check(self.current)
         self.assert_only(report)
         lines = self.lines(report, 'acesso')
-        self.assertIn('1 com e-mail: só a senha recusada, mensagem única, e-mail com maiúsculas e espaços, limite por e-mail e isenção '
+        self.assertIn('1 com e-mail: só a senha recusada, mensagem única, e-mail com maiúsculas e espaços, sem limite por e-mail e isenção '
                       'do aparelho conhecido', lines)
         self.assertIn('usuário fictício (pessoa@exemplo.invalid) criado no acesso da cópia depois de 1 abertura(s), para candidata', lines)
         self.assertIn('banco de acesso: 0 objeto(s) removido(s), 0 alterado(s), 0 novo(s) não declarado(s)', lines)
@@ -976,9 +976,10 @@ class EmailAccessTest(Base):
 
     def test_email_rules_and_lost_sessions_fail(self):
         for name, mutation, expected in (
-                ('sem-limite-do-email', dict(replace=[('cloud_app.py', 'if not known:buckets=[(bucket,LOGIN_ATTEMPTS),(email_bucket,LOGIN_ATTEMPTS),',
-                                                       'if not known:buckets=[(bucket,LOGIN_ATTEMPTS),')]),
-                 'candidata: cinco erros com o mesmo e-mail, de endereços diferentes, não bloquearam o e-mail'),
+                # Decisão do dono de 28/12/2026: sem limite por e-mail na 3.10.0 (volta na #79). A candidata que o põe de volta reprova.
+                ('com-limite-do-email', dict(replace=[('cloud_app.py', "buckets=[(bucket,LOGIN_ATTEMPTS)]+",
+                                                       "buckets=[(bucket,LOGIN_ATTEMPTS),(self._bucket('email:'+email),LOGIN_ATTEMPTS)]+")]),
+                 'candidata: há limite por e-mail'),
                 ('so-a-senha', dict(replace=[('cloud_app.py', 'email=access_users.normalize_email(email)',
                                               "email=access_users.normalize_email(email) or 'pessoa@exemplo.invalid'")]),
                  'candidata: entrou só com a senha, sem o e-mail'),

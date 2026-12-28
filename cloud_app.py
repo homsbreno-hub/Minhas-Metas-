@@ -200,8 +200,8 @@ class CloudAuth:
     def _blocked(attempts,moment,limit=LOGIN_ATTEMPTS):
         return bool(attempts and attempts[0]>=limit and attempts[1]>moment)
     def _refused(self,db,buckets,moment):
-        """Algum bucket aplicável bloqueado: o do endereço ou do aparelho conhecido, o do e-mail e, para quem não tem
-        aparelho conhecido, o global. ``buckets``: lista de (bucket, limite)."""
+        """Algum bucket aplicável bloqueado: o do endereço ou do aparelho conhecido e, para quem não tem aparelho
+        conhecido, o global. ``buckets``: lista de (bucket, limite)."""
         return any(self._blocked(self._attempts(db,bucket),moment,limit) for bucket,limit in buckets)
     def _count_failure(self,db,bucket,moment):
         # A falha que completa o limite grava o fim do bloqueio. Quem está bloqueado não chega aqui, então esse prazo não é mais alterado.
@@ -229,14 +229,18 @@ class CloudAuth:
         """Confere e-mail e senha e devolve (sessão, aparelho).
 
         Contagem das falhas: por endereço (``remote``, vindo de client_address), cinco em sequência bloqueiam 15 minutos;
-        por e-mail digitado (exista ele ou não), também cinco em 15 minutos; somadas de todos os endereços,
+        somadas de todos os endereços,
         LOGIN_GLOBAL_ATTEMPTS bloqueiam quem não tem aparelho conhecido. O limite global cobre quem troca de endereço a
         cada tentativa (rede grande, ou cabeçalho do proxy forjado). Para ele não virar outro jeito de trancar o dono
         para fora, o navegador em que o dono já entrou guarda um cookie de aparelho (DEVICE_COOKIE, só um número
         aleatório, sem dar acesso a nada): aparelho vigente ligado a um usuário ativo é "conhecido", QUALQUER que seja o
         e-mail digitado (um erro de digitação no aparelho de sempre não tira a isenção). Nele a contagem é a do próprio
-        aparelho, que só quem tem o cookie consegue gastar; o global não se aplica, e o do e-mail só se o e-mail for de
-        outro usuário existente. A sessão válida também nunca passa por aqui.
+        aparelho, que só quem tem o cookie consegue gastar, e o global não se aplica. A sessão válida também nunca passa
+        por aqui.
+
+        Sem limite por e-mail na 3.10.0 (decisão do dono de 28/12/2026): com ele, um terceiro que soubesse o e-mail do
+        dono, de um único endereço, o manteria fora de qualquer aparelho novo enquanto insistisse. Ele volta na #79, com o
+        cadastro aberto.
 
         Mensagem única (WRONG_LOGIN) para e-mail inexistente, senha errada, usuário bloqueado e formato inválido; o
         PBKDF2 roda sempre (credencial falsa sem usuário), para o tempo não revelar se o e-mail existe.
@@ -247,7 +251,6 @@ class CloudAuth:
         if email is None or not isinstance(password,str) or not 12<=len(password)<=512:
             raise ValueError(WRONG_LOGIN)
         device_digest=self._device_digest(device)
-        email_bucket=self._bucket('email:'+email)
         # 1. Só leitura: quem já está bloqueado é recusado sem gastar o cálculo da senha nem disputar a gravação.
         with self.db() as db:
             moment=clock()
@@ -255,9 +258,7 @@ class CloudAuth:
             device_user=access_users.linked_user(db,'devices',device_digest,moment) if device_digest else None
             known=device_user is not None and access_users.active(db,device_user)
             bucket=self._bucket('aparelho:'+device_digest if known else str(remote))
-            if not known:buckets=[(bucket,LOGIN_ATTEMPTS),(email_bucket,LOGIN_ATTEMPTS),(GLOBAL_BUCKET,LOGIN_GLOBAL_ATTEMPTS)]
-            elif user is not None and user['id']!=device_user:buckets=[(bucket,LOGIN_ATTEMPTS),(email_bucket,LOGIN_ATTEMPTS)]
-            else:buckets=[(bucket,LOGIN_ATTEMPTS)]
+            buckets=[(bucket,LOGIN_ATTEMPTS)]+([] if known else [(GLOBAL_BUCKET,LOGIN_GLOBAL_ATTEMPTS)])
             if self._refused(db,buckets,moment):raise ValueError(TOO_MANY_ATTEMPTS)
         # 2. Transação curta para reservar uma vaga de cálculo. Sem ela, uma rajada do mesmo endereço passava inteira
         #    pelo passo 1 e cada pedido gastava um PBKDF2, embora só cinco fossem avaliados. A reserva fica no banco
@@ -294,7 +295,7 @@ class CloudAuth:
             elif not valid:
                 for counted,_ in buckets:self._count_failure(db,counted,moment)
             else:
-                db.execute('DELETE FROM attempts WHERE bucket IN (?,?)',(bucket,email_bucket))
+                db.execute('DELETE FROM attempts WHERE bucket=?',(bucket,))
                 db.execute('DELETE FROM sessions WHERE expires<=?',(moment,))
                 token=secrets.token_urlsafe(32)
                 session_digest=hashlib.sha256(token.encode()).hexdigest()
