@@ -11,6 +11,7 @@ import sqlite3
 import sys
 import threading
 import time
+import access_users
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from email.message import Message
@@ -50,7 +51,10 @@ LOGIN_GLOBAL_CHECKS=10
 GLOBAL_BUCKET='todos-os-enderecos'  # os demais são sha256 em hexadecimal: não há colisão
 DEVICE_COOKIE='__Host-metas-device'
 DEVICE_SECONDS=400*24*60*60  # o máximo que os navegadores aceitam para um cookie
-WRONG_PASSWORD='Não foi possível entrar. Confira sua senha.'
+# Mesma mensagem para e-mail inexistente, senha errada, usuário bloqueado e formato inválido (issue #80).
+WRONG_LOGIN='E-mail ou senha não conferem.'
+WRONG_PASSWORD=WRONG_LOGIN
+SIGNED_OUT='Entre com seu e-mail e sua senha para acessar seus dados.'
 TOO_MANY_ATTEMPTS='Muitas tentativas. Aguarde 15 minutos antes de tentar novamente.'
 TOO_MANY_AT_ONCE='Há muitas tentativas de entrada ao mesmo tempo. Aguarde alguns segundos e tente novamente.'
 AUTH_BUSY='O acesso está ocupado agora. Aguarde alguns segundos e tente novamente; nada foi alterado.'
@@ -172,8 +176,13 @@ class CloudAuth:
             db.execute('BEGIN IMMEDIATE')
             if 'session' not in {row[1] for row in db.execute('PRAGMA table_info(devices)')}:
                 db.execute('ALTER TABLE devices ADD COLUMN session TEXT')
+            # Usuários (issue #80): só tabelas novas, criadas na mesma transação; as quatro acima não mudam de esquema.
+            access_users.ensure_schema(db)
             db.commit()
         self.path.chmod(0o600)
+        # owner-auth.json passa a servir só de sal das contagens. A credencial falsa (conferida quando o e-mail não pode
+        # entrar) é gerada uma vez por processo, com as iterações da senha do dono: o cálculo custa o mesmo.
+        self.dummy=access_users.dummy_credentials(credentials['iterations'],secrets.token_hex(16),secrets.token_hex(32))
     @contextmanager
     def db(self):
         db=sqlite3.connect(self.path,timeout=10)
@@ -190,10 +199,10 @@ class CloudAuth:
     @staticmethod
     def _blocked(attempts,moment,limit=LOGIN_ATTEMPTS):
         return bool(attempts and attempts[0]>=limit and attempts[1]>moment)
-    def _refused(self,db,bucket,known,moment):
-        """Bloqueio do endereço (ou do aparelho conhecido) e, para quem não tem aparelho conhecido, o bloqueio global."""
-        if self._blocked(self._attempts(db,bucket),moment):return True
-        return not known and self._blocked(self._attempts(db,GLOBAL_BUCKET),moment,LOGIN_GLOBAL_ATTEMPTS)
+    def _refused(self,db,buckets,moment):
+        """Algum bucket aplicável bloqueado: o do endereço ou do aparelho conhecido, o do e-mail e, para quem não tem
+        aparelho conhecido, o global. ``buckets``: lista de (bucket, limite)."""
+        return any(self._blocked(self._attempts(db,bucket),moment,limit) for bucket,limit in buckets)
     def _count_failure(self,db,bucket,moment):
         # A falha que completa o limite grava o fim do bloqueio. Quem está bloqueado não chega aqui, então esse prazo não é mais alterado.
         old=self._attempts(db,bucket)
@@ -202,38 +211,54 @@ class CloudAuth:
         # Contagem global: janela FIXA de 15 minutos aberta na primeira falha; só a 50ª (que inicia o bloqueio) muda o prazo.
         # Se cada falha renovasse o prazo, duas redes errando defasadas manteriam a soma viva até chegar a 50.
         if bucket==GLOBAL_BUCKET and count>1 and count<LOGIN_GLOBAL_ATTEMPTS:expires=old[1]
-        db.execute('INSERT INTO attempts VALUES(?,?,?) ON CONFLICT(bucket) DO UPDATE SET count=excluded.count,expires=excluded.expires',(bucket,count,expires))
+        db.execute('INSERT INTO attempts(bucket,count,expires) VALUES(?,?,?) ON CONFLICT(bucket) DO UPDATE SET count=excluded.count,expires=excluded.expires',(bucket,count,expires))
     @staticmethod
     def _device_digest(device):
         if not device or not isinstance(device,str) or len(device)>128:return None
         return hashlib.sha256(device.encode()).hexdigest()
-    def _password_matches(self,password):
-        """Cálculo caro (PBKDF2). Nunca chamar com transação de escrita aberta: seguraria o banco de sessões para todos."""
-        digest=hashlib.pbkdf2_hmac('sha256',password.encode(),bytes.fromhex(self.credentials['salt']),self.credentials['iterations']).hex()
-        return hmac.compare_digest(digest,self.credentials['password_hash'])
-    def login(self,password,remote,now=None):
+    def _bucket(self,kind):
+        return hashlib.sha256((self.credentials['salt']+kind).encode()).hexdigest()
+    def _password_matches(self,user,password):
+        """Cálculo caro (PBKDF2), feito sempre, também sem usuário. Nunca chamar com transação de escrita aberta:
+        seguraria o banco de sessões para todos."""
+        return access_users.password_matches(user,password,self.dummy)
+    def login(self,email,password,remote,now=None):
         """Entrada sem aparelho conhecido. Devolve só a sessão."""
-        return self.enter(password,remote,now=now)[0]
-    def enter(self,password,remote,device=None,now=None):
-        """Confere a senha e devolve (sessão, aparelho).
+        return self.enter(email,password,remote,now=now)[0]
+    def enter(self,email,password,remote,device=None,now=None):
+        """Confere e-mail e senha e devolve (sessão, aparelho).
 
         Contagem das falhas: por endereço (``remote``, vindo de client_address), cinco em sequência bloqueiam 15 minutos;
-        somadas de todos os endereços, LOGIN_GLOBAL_ATTEMPTS bloqueiam quem não tem aparelho conhecido. O limite global
-        cobre quem troca de endereço a cada tentativa (rede grande, ou cabeçalho do proxy forjado). Para ele não virar
-        outro jeito de trancar o dono para fora, o navegador em que o dono já entrou guarda um cookie de aparelho
-        (DEVICE_COOKIE, só um número aleatório, sem dar acesso a nada): com ele a contagem é a do próprio aparelho, que
-        só quem tem o cookie consegue gastar, e o limite global não se aplica. A sessão válida também nunca passa por aqui.
+        por e-mail digitado (exista ele ou não), também cinco em 15 minutos; somadas de todos os endereços,
+        LOGIN_GLOBAL_ATTEMPTS bloqueiam quem não tem aparelho conhecido. O limite global cobre quem troca de endereço a
+        cada tentativa (rede grande, ou cabeçalho do proxy forjado). Para ele não virar outro jeito de trancar o dono
+        para fora, o navegador em que o dono já entrou guarda um cookie de aparelho (DEVICE_COOKIE, só um número
+        aleatório, sem dar acesso a nada): aparelho vigente ligado a um usuário ativo é "conhecido", QUALQUER que seja o
+        e-mail digitado (um erro de digitação no aparelho de sempre não tira a isenção). Nele a contagem é a do próprio
+        aparelho, que só quem tem o cookie consegue gastar; o global não se aplica, e o do e-mail só se o e-mail for de
+        outro usuário existente. A sessão válida também nunca passa por aqui.
+
+        Mensagem única (WRONG_LOGIN) para e-mail inexistente, senha errada, usuário bloqueado e formato inválido; o
+        PBKDF2 roda sempre (credencial falsa sem usuário), para o tempo não revelar se o e-mail existe.
         """
         clock=time.time if now is None else lambda:now
-        if not isinstance(password,str) or not 12<=len(password)<=512:
-            raise ValueError(WRONG_PASSWORD)
+        # 0. Formato: recusado sem cálculo e sem contar (depende só do texto digitado).
+        email=access_users.normalize_email(email)
+        if email is None or not isinstance(password,str) or not 12<=len(password)<=512:
+            raise ValueError(WRONG_LOGIN)
         device_digest=self._device_digest(device)
+        email_bucket=self._bucket('email:'+email)
         # 1. Só leitura: quem já está bloqueado é recusado sem gastar o cálculo da senha nem disputar a gravação.
         with self.db() as db:
             moment=clock()
-            known=bool(device_digest) and db.execute('SELECT 1 FROM devices WHERE digest=? AND expires>?',(device_digest,moment)).fetchone() is not None
-            bucket=hashlib.sha256((self.credentials['salt']+('aparelho:'+device_digest if known else str(remote))).encode()).hexdigest()
-            if self._refused(db,bucket,known,moment):raise ValueError(TOO_MANY_ATTEMPTS)
+            user=access_users.find_by_email(db,email)
+            device_user=access_users.linked_user(db,'devices',device_digest,moment) if device_digest else None
+            known=device_user is not None and access_users.active(db,device_user)
+            bucket=self._bucket('aparelho:'+device_digest if known else str(remote))
+            if not known:buckets=[(bucket,LOGIN_ATTEMPTS),(email_bucket,LOGIN_ATTEMPTS),(GLOBAL_BUCKET,LOGIN_GLOBAL_ATTEMPTS)]
+            elif user is not None and user['id']!=device_user:buckets=[(bucket,LOGIN_ATTEMPTS),(email_bucket,LOGIN_ATTEMPTS)]
+            else:buckets=[(bucket,LOGIN_ATTEMPTS)]
+            if self._refused(db,buckets,moment):raise ValueError(TOO_MANY_ATTEMPTS)
         # 2. Transação curta para reservar uma vaga de cálculo. Sem ela, uma rajada do mesmo endereço passava inteira
         #    pelo passo 1 e cada pedido gastava um PBKDF2, embora só cinco fossem avaliados. A reserva fica no banco
         #    porque a hospedagem atende com mais de um processo: um limite em memória valeria só dentro de cada um.
@@ -245,11 +270,11 @@ class CloudAuth:
             db.execute('DELETE FROM checking WHERE started<=?',(moment-LOGIN_CHECK_SECONDS,))
             busy=db.execute('SELECT COUNT(*) FROM checking WHERE bucket=?',(bucket,)).fetchone()[0]>=LOGIN_ATTEMPTS
             if not busy and not known:busy=db.execute('SELECT COUNT(*) FROM checking').fetchone()[0]>=LOGIN_GLOBAL_CHECKS
-            if not busy:db.execute('INSERT INTO checking VALUES(?,?,?)',(slot,bucket,moment))
+            if not busy:db.execute('INSERT INTO checking(id,bucket,started) VALUES(?,?,?)',(slot,bucket,moment))
         if busy:raise ValueError(TOO_MANY_AT_ONCE)
         # 3. Cálculo da senha sem nenhuma transação aberta; outras tentativas e a conferência de sessão não esperam por ele.
         try:
-            valid=self._password_matches(password)
+            valid=self._password_matches(user,password)
         except BaseException:
             with self.db() as db:db.execute('DELETE FROM checking WHERE id=?',(slot,))
             raise
@@ -264,59 +289,97 @@ class CloudAuth:
             moment=clock()
             # Contagens vencidas não servem mais para nada: sem esta limpeza, cada endereço que já errou ficava para sempre.
             db.execute('DELETE FROM attempts WHERE expires<=?',(moment,))
-            blocked=self._refused(db,bucket,known,moment)
+            blocked=self._refused(db,buckets,moment)
             if blocked:pass
             elif not valid:
-                self._count_failure(db,bucket,moment)
-                if not known:self._count_failure(db,GLOBAL_BUCKET,moment)
+                for counted,_ in buckets:self._count_failure(db,counted,moment)
             else:
-                db.execute('DELETE FROM attempts WHERE bucket=?',(bucket,))
+                db.execute('DELETE FROM attempts WHERE bucket IN (?,?)',(bucket,email_bucket))
                 db.execute('DELETE FROM sessions WHERE expires<=?',(moment,))
                 token=secrets.token_urlsafe(32)
                 session_digest=hashlib.sha256(token.encode()).hexdigest()
-                db.execute('INSERT INTO sessions VALUES(?,?)',(session_digest,moment+SESSION_SECONDS))
+                db.execute('INSERT INTO sessions(digest,expires) VALUES(?,?)',(session_digest,moment+SESSION_SECONDS))
+                db.execute('INSERT INTO session_users(session_digest,user_id) VALUES(?,?)',(session_digest,user['id']))
                 # Aparelho conhecido: renova o prazo do cookie. Senão (primeira entrada, cookie vencido ou inválido), cria outro.
                 db.execute('DELETE FROM devices WHERE expires<=?',(moment,))
                 # Se o registro venceu enquanto a senha era calculada, o UPDATE não acha nada e um aparelho novo é criado.
-                if not (known and db.execute('UPDATE devices SET expires=?,session=? WHERE digest=?',(moment+DEVICE_SECONDS,session_digest,device_digest)).rowcount):
+                if known and db.execute('UPDATE devices SET expires=?,session=? WHERE digest=?',(moment+DEVICE_SECONDS,session_digest,device_digest)).rowcount:
+                    # Grava também o vínculo que faltava (aparelho criado pela 3.9.0) ou o troca para quem entrou.
+                    db.execute('INSERT OR REPLACE INTO device_users(device_digest,user_id) VALUES(?,?)',(device_digest,user['id']))
+                else:
                     device=secrets.token_urlsafe(32)
-                    db.execute('INSERT INTO devices(digest,expires,session) VALUES(?,?,?)',(hashlib.sha256(device.encode()).hexdigest(),moment+DEVICE_SECONDS,session_digest))
+                    new_digest=hashlib.sha256(device.encode()).hexdigest()
+                    db.execute('INSERT INTO devices(digest,expires,session) VALUES(?,?,?)',(new_digest,moment+DEVICE_SECONDS,session_digest))
+                    db.execute('INSERT OR REPLACE INTO device_users(device_digest,user_id) VALUES(?,?)',(new_digest,user['id']))
+                access_users.drop_orphan_links(db)
         if blocked:raise ValueError(TOO_MANY_ATTEMPTS)
-        if not valid:raise ValueError(WRONG_PASSWORD)
+        if not valid:raise ValueError(WRONG_LOGIN)
         return token,device
-    def valid(self,token,now=None):
-        if not token or not isinstance(token,str) or len(token)>128:return False
+    def session_user(self,token,now=None):
+        """Usuário da sessão vigente ({'id', 'preferred_name'}) ou None.
+
+        Sessão sem vínculo (aberta pela 3.9.0) vale como do usuário 1 enquanto ele for o único usuário, e o vínculo é
+        gravado aqui. Sessão de usuário bloqueado deixa de valer na próxima requisição. Trava até a #77: só o usuário 1
+        tem acesso (remover antes da #77)."""
+        if not token or not isinstance(token,str) or len(token)>128:return None
         now=time.time() if now is None else now
+        digest=hashlib.sha256(token.encode()).hexdigest()
         with self.db() as db:
-            return db.execute('SELECT 1 FROM sessions WHERE digest=? AND expires>?',(hashlib.sha256(token.encode()).hexdigest(),now)).fetchone() is not None
+            user_id=access_users.linked_user(db,'sessions',digest,now)
+            if user_id!=access_users.OWNER_ID:return None  # remover antes da #77
+            user=access_users.get(db,user_id)
+            if user is None or user['status']!=access_users.ACTIVE:return None
+            if not access_users.has_link(db,'sessions',digest):
+                db.execute('INSERT OR IGNORE INTO session_users(session_digest,user_id) SELECT ?,? WHERE EXISTS(SELECT 1 FROM sessions WHERE digest=?)',
+                           (digest,user_id,digest))
+            return {'id':user['id'],'preferred_name':user['preferred_name']}
+    def user_for(self,token,now=None):
+        user=self.session_user(token,now)
+        return user['id'] if user else None
+    def valid(self,token,now=None):
+        return self.user_for(token,now) is not None
     def ensure_device(self,device,token,now=None):
         """Dono com sessão válida e sem aparelho conhecido (por exemplo, sessão aberta antes desta versão): devolve um
-        cookie de aparelho novo. Aparelho já conhecido, ou sessão que deixou de existir: None, nada é gravado.
+        cookie de aparelho novo, ligado ao usuário da sessão. Aparelho já conhecido: None, e o vínculo que faltar
+        (aparelho criado pela 3.9.0) é gravado com o usuário da sessão. Sessão que deixou de existir: None, nada é gravado.
 
         A sessão é conferida de novo na própria gravação: outra aba pode ter usado "Sair e esquecer este aparelho" depois
         de esta requisição passar por valid(); sem isso, o aparelho esquecido voltava a ser conhecido."""
         moment=time.time() if now is None else now
         digest=self._device_digest(device)
         if not token or not isinstance(token,str) or len(token)>128:return None
+        session_digest=hashlib.sha256(token.encode()).hexdigest()
         with self.db() as db:
-            if digest and db.execute('SELECT 1 FROM devices WHERE digest=? AND expires>?',(digest,moment)).fetchone():return None
+            user_id=access_users.linked_user(db,'sessions',session_digest,moment)
+            if user_id is None:return None
+            if digest and db.execute('SELECT 1 FROM devices WHERE digest=? AND expires>?',(digest,moment)).fetchone():
+                db.execute('INSERT OR IGNORE INTO device_users(device_digest,user_id) SELECT ?,? WHERE EXISTS(SELECT 1 FROM sessions WHERE digest=? AND expires>?)',
+                           (digest,user_id,session_digest,moment))
+                return None
             db.execute('DELETE FROM devices WHERE expires<=?',(moment,))
             device=secrets.token_urlsafe(32)
-            session_digest=hashlib.sha256(token.encode()).hexdigest()
+            new_digest=hashlib.sha256(device.encode()).hexdigest()
             written=db.execute('INSERT INTO devices(digest,expires,session) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM sessions WHERE digest=? AND expires>?)',
-                               (hashlib.sha256(device.encode()).hexdigest(),moment+DEVICE_SECONDS,session_digest,session_digest,moment)).rowcount
+                               (new_digest,moment+DEVICE_SECONDS,session_digest,session_digest,moment)).rowcount
+            if written:db.execute('INSERT OR REPLACE INTO device_users(device_digest,user_id) VALUES(?,?)',(new_digest,user_id))
         return device if written else None
     def logout(self,token,device=None,forget=False):
         """Encerra a sessão. O aparelho continua conhecido, a não ser em "Sair e esquecer este aparelho" (``forget``),
         para computador emprestado: aí sai o aparelho do cookie e qualquer outro gravado para esta sessão (por exemplo,
-        por outra aba que carregava o painel no mesmo instante), na mesma transação que apaga a sessão."""
+        por outra aba que carregava o painel no mesmo instante), com os vínculos, na mesma transação que apaga a sessão."""
         device_digest=self._device_digest(device) if forget else None
         session_digest=hashlib.sha256(token.encode()).hexdigest() if token else None
         if session_digest or device_digest:
             with self.db() as db:
-                if session_digest:db.execute('DELETE FROM sessions WHERE digest=?',(session_digest,))
-                if device_digest:db.execute('DELETE FROM devices WHERE digest=?',(device_digest,))
-                if forget and session_digest:db.execute('DELETE FROM devices WHERE session=?',(session_digest,))
+                if session_digest:
+                    db.execute('DELETE FROM sessions WHERE digest=?',(session_digest,))
+                    db.execute('DELETE FROM session_users WHERE session_digest=?',(session_digest,))
+                if device_digest:
+                    db.execute('DELETE FROM devices WHERE digest=?',(device_digest,))
+                    db.execute('DELETE FROM device_users WHERE device_digest=?',(device_digest,))
+                if forget and session_digest:
+                    db.execute('DELETE FROM device_users WHERE device_digest IN (SELECT digest FROM devices WHERE session=?)',(session_digest,))
+                    db.execute('DELETE FROM devices WHERE session=?',(session_digest,))
 
 class WSGIResponse:
     def __init__(self,server,environ):
@@ -335,6 +398,13 @@ class WSGIResponse:
             data=data.replace(b'</head>',b'<link rel="stylesheet" href="/cloud.css"><script src="/cloud.js" defer></script></head>')
         if isinstance(data,dict) and self.path=='/api/state' and isinstance(self,OwnerRequest):
             data={**data,'access':'owner_cloud'}
+        # Saudação do painel (issue #80): "como quer ser chamado" do usuário da sessão, no estado de /api/state e em toda
+        # resposta que traz 'state' (as ações, metas, acordos, locais e o chat devolvem o estado, e a tela o troca
+        # inteiro). config.json['owner'] continua como reserva e segue no texto do chat e na planilha.
+        name=getattr(self,'user_name',None)
+        if name and isinstance(data,dict) and isinstance(self,OwnerRequest):
+            if self.path=='/api/state':data={**data,'owner':name}
+            if isinstance(data.get('state'),dict):data={**data,'state':{**data['state'],'owner':name}}
         extra={'X-Robots-Tag':'noindex, nofollow, noarchive',**(extra or {})}
         return Handler.respond(self,data,status,content_type,extra)
 
@@ -344,7 +414,7 @@ class VisitorRequest(WSGIResponse,Handler):
     públicos e aos dados (401) antes de chegar aqui. Se um caminho novo escapar dessa conferência, nada do painel é servido:
     os dados e os envios respondem 401 e o resto vai para a senha. Não há store: o visitante não lê nem grava o banco."""
     def do_GET(self):
-        if self.path.startswith('/api/'):self.respond({'error':'Digite sua senha para acessar seus dados.'},401)
+        if self.path.startswith('/api/'):self.respond({'error':SIGNED_OUT},401)
         else:self.respond(b'',303,extra={'Location':'/entrar'})
     def route_post(self,path,data):self.respond({'error':'Entre no seu painel para alterar registros.'},401)
     def do_POST(self):self.route_post(self.path,None)
@@ -391,9 +461,11 @@ class CloudApplication:
         # para o visitante, mas os dados (/api/*) e os envios (exceto a própria senha) respondem 503, "tente de novo":
         # um 401 mandaria o dono já logado para a tela de senha e um envio dele pareceria recusado por falta de login.
         auth_busy=False
-        try:owner=self.auth.valid(token)
-        except sqlite3.Error:owner,auth_busy=False,True
+        try:user=self.auth.session_user(token)
+        except sqlite3.Error:user,auth_busy=None,True
+        owner=user is not None
         request=OwnerRequest(self.server,environ) if owner else VisitorRequest(self.visitor_server,environ)
+        if owner:request.user_name=user['preferred_name']
         try:
             if environ.get('HTTP_HOST','').lower()!=self.host:
                 request.respond({'error':'Endereço não permitido.'},403)
@@ -409,7 +481,7 @@ class CloudApplication:
                 elif path=='/' and not owner:
                     request.respond(LANDING_HTML.encode(),content_type='text/html; charset=utf-8')
                 elif not owner and path.startswith('/api/'):
-                    request.respond({'error':'Digite sua senha para acessar seus dados.'},401)
+                    request.respond({'error':SIGNED_OUT},401)
                 elif not owner and path not in VISITOR_PATHS:
                     request.respond(b'',303,extra={'Location':'/entrar'})
                 elif path in PUBLIC_ASSETS:
@@ -441,8 +513,8 @@ class CloudApplication:
                     raw=environ['wsgi.input'].read(length)
                     data=json.loads(raw)
                     if not isinstance(data,dict):raise ValueError('Envio inválido.')
-                    if path=='/entrar' or (path=='/' and not owner):
-                        new_token,new_device=self.auth.enter(data.get('password'),client_address(environ,self.trust_proxy),device)
+                    if path=='/entrar':
+                        new_token,new_device=self.auth.enter(data.get('email'),data.get('password'),client_address(environ,self.trust_proxy),device)
                         # O cookie do aparelho vai antes: o da sessão fica por último, como era a única resposta antes.
                         request.send_header('Set-Cookie',self.device_cookie(new_device))
                         request.respond({'ok':True},extra={'Set-Cookie':self.cookie(new_token)})
