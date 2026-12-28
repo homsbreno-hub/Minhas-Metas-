@@ -2,6 +2,13 @@
 
 Aplicação pessoal de metas: Python 3.13, WSGI, SQLite e HTML/CSS/JavaScript.
 
+## Estado em 28/12/2026
+
+No ar no PythonAnywhere: **versão 3.10.0** (commit `fc55c8e`, merge `6b791a5`), publicada em 28/12/2026 às 17h15 sobre a 3.9.0 (commit `3fc7bf4`). Entrada com **e-mail e senha** (#80): o dono é o usuário 1, com a mesma senha de antes; o cadastro aberto continua desligado. O `access.sqlite3` ganhou só as tabelas `users`, `session_users` e `device_users` e um índice; `metas.sqlite3`, `config.json` e `owner-auth.json` não mudaram. Sem limite de tentativas por e-mail (volta na #79). Registro: `deploy/versao-3.10.0/publicacao.json`.
+
+- Página pública 200, `/entrar` 200 com o campo de e-mail, API sem sessão 401, `/health` ok e nenhum erro novo no log depois do Reload.
+- Para voltar: `reverter.py` da pasta `/home/Behoms/backups/antes-3.10.0-20261228T201452721956Z` e Reload (volta o código da 3.9.0, que entra só com a senha).
+
 ## Estado em 27/12/2026
 
 No ar no PythonAnywhere: **versão 3.9.0** (commit `3fc7bf4`), publicada em 27/12/2026 às 18h33 sobre a 3.8.0 (commit `bfad269`). Limpeza da #16: Análises separadas por tipo de renda, "Salário a receber", "Ver histórico", textos genéricos, cantos de 8 px e saída da consulta pública e de código morto; o banco não muda. Homologação na hospedagem aprovada, backup do banco e do código, tabelas financeiras e esquema iguais. Os três arquivos da consulta pública ficam na hospedagem sem uso (303 para quem não entrou). Registro: `deploy/versao-3.9.0/publicacao.json`.
