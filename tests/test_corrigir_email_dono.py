@@ -148,6 +148,22 @@ class RecusaTest(Caso):
             with self.subTest(email=email):
                 self.recusa(respostas(email=email), 'não é válido')
 
+    def test_ctrl_c_durante_o_backup_apaga_a_copia_parcial(self):
+        # A cópia oculta já tem o e-mail e o hash do usuário 1: com Ctrl+C no meio do backup, ela sai.
+        original = self.m.base.integro
+        vistas = []
+
+        def interrompe(caminho):
+            if Path(caminho).name.startswith('.antes-correcao-email-'):
+                vistas.append(Path(caminho).stat().st_size)
+                raise KeyboardInterrupt
+            return original(caminho)
+        with patch.object(self.m.base, 'integro', interrompe):
+            texto = self.recusa(respostas(), 'Interrompido. Nada foi alterado.')
+        self.assertTrue(vistas and vistas[0] > 0)
+        self.assertEqual([p.name for p in ac.backups(self.data) if p.name.startswith('.')], [], texto)
+        self.assertEqual(self.email(), [(ERRADO,)])
+
     def test_sem_usuario_1(self):
         outra = self.tmp / 'outra'
         ac.hospedagem(outra, compute=ac.quick_hash)

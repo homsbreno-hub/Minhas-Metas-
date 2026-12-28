@@ -209,6 +209,22 @@ class RecusaTest(Caso):
         self.assertFalse((self.data / 'backups' / 'SHA256SUMS').exists())
         self.assertIn('Nada foi alterado', texto)
 
+    def test_ctrl_c_durante_o_backup_apaga_a_copia_parcial(self):
+        # Ctrl+C com a cópia oculta já cheia (e-mail e hash, numa reexecução): ela sai, e "Nada foi alterado" é verdade.
+        original = self.m.integro
+        vistas = []
+
+        def interrompe(caminho):
+            if Path(caminho).name.startswith('.antes-usuarios-'):
+                vistas.append(Path(caminho).stat().st_size)
+                raise KeyboardInterrupt
+            return original(caminho)
+        with patch.object(self.m, 'integro', interrompe):
+            texto = self.recusa(ac.respostas(), 'Interrompido. Nada foi alterado.')
+        self.assertTrue(vistas and vistas[0] > 0, 'a cópia parcial existia, com dados, quando veio o Ctrl+C')
+        self.assertFalse((self.data / 'backups' / 'SHA256SUMS').exists())
+        self.assertEqual([p.name for p in (self.data / 'backups').iterdir()], [], texto)
+
     def test_backup_diferente_da_origem_nao_deixa_gravar(self):
         original = self.m.resumo
         chamadas = []

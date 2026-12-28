@@ -464,7 +464,8 @@ def sha256_registrado(caminho):
 def backup_conferido(origem_db, destino):
     """Backup pela API do SQLite de ``origem_db`` (arquivo), chamado com a origem em BEGIN IMMEDIATE por outra conexão: nada
     muda durante a cópia. A cópia sai com 600, passa no integrity_check e tem linhas, conteúdo e esquema iguais aos da origem;
-    só então ganha o nome final e o sha256 entra em SHA256SUMS. Falha: Parada, e a cópia parcial (nunca registrada) sai."""
+    só então ganha o nome final e o sha256 entra em SHA256SUMS. Falha: Parada, e a cópia parcial (nunca registrada) sai; numa
+    interrupção (Ctrl+C), a cópia parcial também sai e a interrupção segue."""
     parcial = destino.with_name('.' + destino.name + '.parcial')
     try:
         arquivo_novo(parcial, b'')
@@ -485,6 +486,11 @@ def backup_conferido(origem_db, destino):
         _apagar_parcial(parcial)
         raise Parada('O backup do acesso falhou (' + type(erro).__name__ + ': ' + str(getattr(erro, 'strerror', None) or erro)
                      + '). Nada foi alterado.') from None
+    except BaseException:
+        # Ctrl+C (KeyboardInterrupt) ou outra saída no meio da cópia: a cópia oculta já pode ter e-mail e hash, e a saída vai
+        # dizer "Nada foi alterado". Ela sai antes de a interrupção seguir.
+        _apagar_parcial(parcial)
+        raise
     try:
         digest = registrar_sha256(destino.parent, destino)
     except OSError as erro:
