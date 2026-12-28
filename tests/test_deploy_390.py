@@ -60,6 +60,7 @@ host = json.loads((code / "data" / "deployment.json").read_text())["origin"].spl
 left = {name: (code / name).read_bytes() for name in ("public_server.py", "static/public.js", "static/public.css")}
 def get(path, owner):
     app.auth.valid = lambda token, now=None: owner
+    app.auth.session_user = lambda token, now=None: {"id": 1, "preferred_name": "Pessoa fict\u00edcia"} if owner else None  # 3.10.0 (#80)
     app.auth.ensure_device = lambda *args, **kwargs: None
     answer = {}
     body = b"".join(app({"PATH_INFO": path, "REQUEST_METHOD": "GET", "HTTP_HOST": host, "wsgi.url_scheme": "https",
@@ -80,7 +81,7 @@ def changed_since_380():
     """Lista exata que o gerador deve calcular desta árvore: o que mudou desde a 3.8.0 publicada (e, depois da publicação da
     3.9.0, também o que vier depois dela, que também difere da 3.8.0)."""
     return sorted(n for n in arquivos.FILES
-                  if subprocess.run(['git', '-C', str(REPO), 'show', f'{COMMIT_380}:{n}'], capture_output=True).stdout != d370.tree_bytes(n))
+                  if subprocess.run(['git', '-C', str(REPO), 'show', f'{COMMIT_380}:{n}'], capture_output=True).stdout != d370.version_bytes('3.9.0', n))
 
 
 def extract_380(target, names=None):
@@ -107,7 +108,7 @@ def add_390(folder, sha380, record=True, change=None, keep_left=False):
     """Commit da 3.9.0 por cima: código da raiz, scripts da 3.9.0, o registro da 3.8.0 e os três da consulta pública apagados."""
     for name in arquivos.FILES:
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
-        (folder / name).write_bytes(d370.tree_bytes(name))
+        (folder / name).write_bytes(d370.version_bytes('3.9.0', name))
     for source in arquivos.SCRIPT_SOURCES.values():
         (folder / source).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO / source, folder / source)
@@ -141,18 +142,8 @@ def probe(root):
 
 
 def app_modules():
-    """Módulos desta árvore carregados a partir de wsgi.py (imports lidos do código, sem executar)."""
-    local = {p.stem for p in REPO.glob('*.py')}
-    needed, queue = set(), ['wsgi']
-    while queue:
-        module = queue.pop()
-        if module in needed:
-            continue
-        needed.add(module)
-        for node in ast.walk(ast.parse((REPO / (module + '.py')).read_text())):
-            names = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module] if isinstance(node, ast.ImportFrom) and node.module else []
-            queue.extend(n.split('.')[0] for n in names if n.split('.')[0] in local)
-    return needed
+    """Módulos carregados a partir de wsgi.py no código da 3.9.0 (do commit publicado dela; imports lidos, sem executar)."""
+    return d370.version_modules('3.9.0')
 
 
 class ListTest(unittest.TestCase):
@@ -305,7 +296,7 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(names, {'manifest.json'} | {'payload/' + n for n in arquivos.FILES} | {'scripts/' + n for n in arquivos.SCRIPTS})
         self.assertFalse(set(LEFT) & set(payload))
         for name, content in payload.items():
-            self.assertEqual(content, d370.tree_bytes(name), name)
+            self.assertEqual(content, d370.version_bytes('3.9.0', name), name)
         for name, source in arquivos.SCRIPT_SOURCES.items():
             self.assertEqual(scripts[name], (REPO / source).read_bytes())
         # A base publicada é exatamente o manifesto do pacote 3.8.0 que o gerador da 3.8.0 produz do commit publicado.
@@ -313,7 +304,7 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(self.manifest['base_publicada'], published)
         self.assertEqual((self.manifest['versao_anterior']['versao'], self.manifest['versao_anterior']['arquivos']), ('3.8.0', 47))
         self.assertEqual(self.manifest['deixados_na_hospedagem'], {n: published[n] for n in LEFT})
-        changed = sorted(n for n in arquivos.FILES if arquivos.sha256(d370.tree_bytes(n)) != published.get(n))
+        changed = sorted(n for n in arquivos.FILES if arquivos.sha256(d370.version_bytes('3.9.0', n)) != published.get(n))
         self.assertEqual(self.manifest['alterados'], changed)
         self.assertEqual(changed, changed_since_380())
 

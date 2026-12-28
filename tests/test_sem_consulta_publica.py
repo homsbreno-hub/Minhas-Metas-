@@ -15,6 +15,7 @@ from pathlib import Path
 import cloud_app
 from cloud_app import CloudApplication, VisitorRequest
 from domain import Store
+from acesso_ficticio import criar_usuario
 
 ROOT = Path(__file__).parents[1]
 CONFIG = json.loads((ROOT / 'config.example.json').read_text())
@@ -33,7 +34,7 @@ class VisitorTest(unittest.TestCase):
         Store(folder, copy.deepcopy(CONFIG));(folder / 'config.json').write_text(json.dumps(CONFIG))
         salt = bytes(range(16))
         auth = {'salt': salt.hex(), 'iterations': 600000, 'password_hash': hashlib.pbkdf2_hmac('sha256', b'senha-apenas-ficticia', salt, 600000).hex()}
-        (folder / 'owner-auth.json').write_text(json.dumps(auth));self.app = CloudApplication(folder, 'https://example.test')
+        (folder / 'owner-auth.json').write_text(json.dumps(auth));criar_usuario(folder, auth, senha='senha-apenas-ficticia');self.app = CloudApplication(folder, 'https://example.test')
 
     def request(self, path, method='GET', payload=None):
         body = json.dumps(payload).encode() if payload is not None else b'';result = {}
@@ -53,7 +54,7 @@ class VisitorTest(unittest.TestCase):
             with self.subTest(path=path):
                 answer = self.request(path)
                 self.assertEqual(answer['status'], 401)
-                self.assertEqual(json.loads(answer['body']), {'error': 'Digite sua senha para acessar seus dados.'})
+                self.assertEqual(json.loads(answer['body']), {'error': 'Entre com seu e-mail e sua senha para acessar seus dados.'})
         for path in ('/api/apply', '/api/chat', '/api/action'):
             with self.subTest(path=path):
                 self.assertEqual(self.request(path, 'POST', {})['status'], 401)

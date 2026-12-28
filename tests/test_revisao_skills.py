@@ -207,7 +207,7 @@ class SessionDatabaseBusyTest(flow.RouteCase):
     """Achado 6: banco de sessões travado não manda o dono para a tela de senha nem recusa o envio por falta de login."""
 
     def test_data_and_changes_answer_try_again_while_pages_stay_available(self):
-        with patch.object(CloudAuth, 'valid', side_effect=sqlite3.OperationalError('database is locked')):
+        with patch.object(CloudAuth, 'session_user', side_effect=sqlite3.OperationalError('database is locked')):
             state = self.request('/api/state')
             edit = self.request('/api/proposal-edit', {'id': 'qualquer', 'changes': {}})
             chat = self.say('quanto falta?')

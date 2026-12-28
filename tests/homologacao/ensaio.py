@@ -12,9 +12,11 @@ Uso, na raiz do repositório (com o histórico inteiro do Git, para ler o commit
    e amanhã em relação à base, e as variações no dia.
 4. Instalação (se houver ``deploy/versao-y/`` sem publicação): o gerador monta o pacote do HEAD; uma hospedagem fictícia
    recebe o código da publicada e a base, aberta pela publicada (com a migração dela, como no ar); o verificador roda como
-   na hospedagem (pacote extraído); o instalador instala; a
-   versão nova responde /health; o reverter devolve o código; a publicada volta a responder; as tabelas financeiras e o
-   esquema ficam iguais aos de antes da instalação.
+   na hospedagem (pacote extraído). Se o pacote trouxer ``scripts/criar_usuario_dono.py`` (3.10.0, #80): o instalador sem
+   esse passo é recusado sem mudar nada, e o script do pacote extraído cria o usuário fictício (pessoa@exemplo.invalid)
+   antes da instalação. O instalador instala; a versão nova responde /health; o reverter devolve o código (sem
+   access_users.py); a publicada volta a responder e a entrar com a senha; as tabelas financeiras e o esquema ficam iguais
+   aos de antes da instalação; e a reinstalação (script de novo, instalador) passa.
 Sai com 0 só se tudo passar. A saída não tem valores (a base é fictícia, mas o formato é o da hospedagem).
 """
 import argparse
@@ -49,6 +51,25 @@ body = b"".join(wsgi.application({"PATH_INFO": "/health", "REQUEST_METHOD": "GET
                                   "wsgi.input": io.BytesIO(b""), "REMOTE_ADDR": "127.0.0.1"}, lambda s, h: answer.update(status=s)))
 print("ok" if answer.get("status", "").startswith("200") and json.loads(body).get("status") == "ok" else "falhou")
 '''
+# Entrada como a tela da versão no ar: com access_users.py (#80), {email, password}; sem ele (a publicada), só {password}. A
+# senha e o e-mail fictícios chegam pela entrada padrão. Imprime o status da resposta.
+ENTRADA = r'''
+import io, json, sys
+from pathlib import Path
+code = Path(sys.argv[1]).resolve()
+given = json.loads(sys.stdin.read())
+sys.path.insert(0, str(code))
+import wsgi
+origin = json.loads((code / "data" / "deployment.json").read_text())["origin"]
+body = {"password": given["senha"]} if not (code / "access_users.py").is_file() else {"email": given["email"], "password": given["senha"]}
+raw = json.dumps(body).encode()
+answer = {}
+b"".join(wsgi.application({"PATH_INFO": "/entrar", "REQUEST_METHOD": "POST", "HTTP_HOST": origin.split("//", 1)[1], "wsgi.url_scheme": "https",
+                           "wsgi.input": io.BytesIO(raw), "REMOTE_ADDR": "127.0.0.1", "CONTENT_TYPE": "application/json",
+                           "CONTENT_LENGTH": str(len(raw)), "HTTP_ORIGIN": origin, "HTTP_X_META_REQUEST": "1"},
+                          lambda s, h: answer.update(status=s)))
+print(answer.get("status", "").split(" ")[0])
+'''
 
 
 class Etapas:
@@ -82,6 +103,13 @@ def run(*command, cwd=REPO, check_output=False):
 def health(code):
     done = subprocess.run([sys.executable, '-I', '-B', '-c', HEALTH, str(code)], cwd=str(code), capture_output=True, text=True, timeout=600)
     return done.returncode == 0 and done.stdout.strip().endswith('ok')
+
+
+def entra(code):
+    """A versão no ar em ``code`` entra com a senha fictícia da base (e o e-mail fictício, se for versão com e-mail)."""
+    done = subprocess.run([sys.executable, '-I', '-B', '-c', ENTRADA, str(code)], cwd=str(code), capture_output=True, text=True, timeout=600,
+                          input=json.dumps({'email': base_dono.EMAIL_FICTICIO, 'senha': base_dono.SENHA_FICTICIA}))
+    return done.returncode == 0 and done.stdout.strip().endswith('200')
 
 
 def tabelas_declaradas():
@@ -203,11 +231,27 @@ def instalacao(pasta, publicada, commit_publicado, dados, verificador):
     intacta = depois_regras['financeiro'] == antes['financeiro'] and depois_regras['agenda'] == antes['agenda']
     print(f'    base de origem intacta depois do verificador: {"sim" if intacta else "NÃO"}', flush=True)
 
+    script_do_dono = extraido / 'scripts' / 'criar_usuario_dono.py'
+    sem_script_recusado, usuario_criado = True, True
+    if script_do_dono.is_file():
+        # 3.10.0 (#80): sem o usuário do dono, o instalador recusa sem mudar nada; depois, o script do pacote extraído o cria.
+        print('\n-- instalador sem o criar_usuario_dono.py (tem de recusar)', flush=True)
+        feito = run(sys.executable, extraido / 'scripts' / 'instalar.py', pacote, '--raiz', raiz, '--backups', backups, cwd=extraido)
+        sem_script_recusado = feito.returncode != 0 and 'criar_usuario_dono.py' in feito.stdout + feito.stderr and codigo(raiz) == codigo_antes
+        print(f'    recusado sem mudar o código: {"sim" if sem_script_recusado else "NÃO"}', flush=True)
+        print('\n-- criar_usuario_dono.py do pacote extraído (usuário fictício)', flush=True)
+        retorno, saida = base_dono.criar_usuario(script_do_dono, raiz)
+        for linha in saida.strip().splitlines()[-6:]:
+            print('    ' + linha, flush=True)
+        usuario_criado = retorno == 0
+
     print('\n-- instalador', flush=True)
     feito = run(sys.executable, extraido / 'scripts' / 'instalar.py', pacote, '--raiz', raiz, '--backups', backups, cwd=extraido)
     instalado = feito.returncode == 0 and '"status": "instalado_aguardando_reload"' in feito.stdout
     nova_responde = instalado and health(raiz)
-    print(f'    instalado: {"sim" if instalado else "NÃO"}; versão nova responde /health: {"sim" if nova_responde else "NÃO"}', flush=True)
+    nova_entra = nova_responde and entra(raiz)
+    print(f'    instalado: {"sim" if instalado else "NÃO"}; versão nova responde /health: {"sim" if nova_responde else "NÃO"}; '
+          f'entra: {"sim" if nova_entra else "NÃO"}', flush=True)
 
     print('\n-- reversão', flush=True)
     copias = sorted(backups.glob('antes-*')) if backups.is_dir() else []
@@ -217,14 +261,25 @@ def instalacao(pasta, publicada, commit_publicado, dados, verificador):
         revertido = feito.returncode == 0 and reversao_certa(feito.stdout)
     mesmo_codigo = codigo(raiz) == codigo_antes
     publicada_responde = revertido and health(raiz)
+    publicada_entra = publicada_responde and entra(raiz)
     depois = homologar.read_facts(raiz / 'data' / 'metas.sqlite3')
     mesmo_financeiro = depois['financeiro'] == antes['financeiro'] and depois['turnos_abertos'] == antes['turnos_abertos']
     print(f'    revertido: {"sim" if revertido else "NÃO"}; código igual ao de antes: {"sim" if mesmo_codigo else "NÃO"}; '
-          f'publicada responde /health: {"sim" if publicada_responde else "NÃO"}; tabelas financeiras e turno aberto iguais aos de antes: '
-          f'{"sim" if mesmo_financeiro else "NÃO"}; integridade: {depois["integridade"]}', flush=True)
+          f'publicada responde /health: {"sim" if publicada_responde else "NÃO"}; publicada entra: {"sim" if publicada_entra else "NÃO"}; '
+          f'tabelas financeiras e turno aberto iguais aos de antes: {"sim" if mesmo_financeiro else "NÃO"}; integridade: {depois["integridade"]}', flush=True)
+    reinstalado = True
+    if script_do_dono.is_file():
+        # Reinstalação depois de uma volta: o script de novo (idempotente) e o instalador.
+        print('\n-- reinstalação (script de novo e instalador)', flush=True)
+        retorno, _ = base_dono.criar_usuario(script_do_dono, raiz)
+        feito = run(sys.executable, extraido / 'scripts' / 'instalar.py', pacote, '--raiz', raiz, '--backups', backups, cwd=extraido)
+        reinstalado = (retorno == 0 and feito.returncode == 0 and '"status": "instalado_aguardando_reload"' in feito.stdout
+                       and health(raiz) and entra(raiz))
+        print(f'    reinstalado: {"sim" if reinstalado else "NÃO"}', flush=True)
     # O verificador reprovado vira uma etapa à parte no resumo: a instalação e a reversão são conferidas mesmo assim.
     verificador.append(ok_regras and intacta)
-    return all((instalado, nova_responde, revertido, mesmo_codigo, publicada_responde, mesmo_financeiro, depois['integridade'] == 'ok'))
+    return all((sem_script_recusado, usuario_criado, instalado, nova_responde, nova_entra, revertido, mesmo_codigo, publicada_responde,
+                publicada_entra, mesmo_financeiro, depois['integridade'] == 'ok', reinstalado))
 
 
 def main(argv=None):

@@ -44,11 +44,21 @@ def configure(username,password,root=ROOT):
     auth_file.write_text(json.dumps(value));auth_file.chmod(0o600)
     deployment=folder/'deployment.json';deployment.write_text(json.dumps({'origin':'https://'+username.lower()+'.pythonanywhere.com'}));deployment.chmod(0o600)
 
-if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('--username',required=True);p.add_argument('--data-archive',type=Path);args=p.parse_args()
-    if args.data_archive:import_data(args.data_archive)
+# Desde a 3.10.0 a entrada pede e-mail e senha: a senha gravada aqui só vale depois que o usuário 1 existir em
+# data/access.sqlite3, criado pelo script do pacote (issue #80). Sem ele, ninguém entra no painel.
+PROXIMO_PASSO=('Senha do painel gravada. Falta o usuário do dono, e até lá ninguém entra: recarregue a aplicação na aba Web e, '
+               'no console Bash, na pasta do pacote extraído da versão instalada, rode python3.13 scripts/criar_usuario_dono.py '
+               'até "Conferência de ponta a ponta: ok" (HOSPEDAGEM.md, "Instalação inicial"). A senha não foi exibida nem '
+               'registrada nos logs.')
+
+def main(argv=None,root=ROOT):
+    p=argparse.ArgumentParser();p.add_argument('--username',required=True);p.add_argument('--data-archive',type=Path);args=p.parse_args(argv)
+    if args.data_archive:import_data(args.data_archive,root)
     password=getpass.getpass('Crie uma senha para o seu painel (mínimo 12 caracteres): ')
     confirmation=getpass.getpass('Confirme a senha: ')
     if password!=confirmation:raise SystemExit('As senhas não coincidem. Nenhuma senha foi gravada.')
-    configure(args.username,password)
-    print('Acesso configurado. Recarregue a aplicação na aba Web. A senha não foi exibida nem registrada nos logs.')
+    configure(args.username,password,root)
+    print(PROXIMO_PASSO)
+
+if __name__=='__main__':
+    main()

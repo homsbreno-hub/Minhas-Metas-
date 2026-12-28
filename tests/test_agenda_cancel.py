@@ -9,6 +9,7 @@ from pathlib import Path
 
 from cloud_app import CloudApplication, SESSION_COOKIE
 from domain import Store
+from acesso_ficticio import criar_usuario, corpo
 
 CONFIG = json.loads((Path(__file__).parents[1] / 'config.example.json').read_text())
 CONFIG.update(owner='Pessoa ficticia', seed=[], schedule=[{'place':'Local ficticio','date':'2026-11-01','status':'Confirmado','time_note':'A confirmar'}])
@@ -112,9 +113,9 @@ class AgendaCancellationHttpTest(unittest.TestCase):
         self.password = 'senha-ficticia-apenas-teste'
         salt = bytes(range(16))
         auth = {'salt':salt.hex(),'iterations':600000,'password_hash':hashlib.pbkdf2_hmac('sha256',self.password.encode(),salt,600000).hex()}
-        (folder/'owner-auth.json').write_text(json.dumps(auth))
+        (folder/'owner-auth.json').write_text(json.dumps(auth));criar_usuario(folder, auth, senha=self.password)
         self.app = CloudApplication(folder,'https://example.test')
-        login = self.request('/entrar',{'password':self.password})
+        login = self.request('/entrar',corpo(self.password))
         cookie = SimpleCookie();cookie.load(login['headers']['Set-Cookie'])
         self.cookie = SESSION_COOKIE+'='+cookie[SESSION_COOKIE].value
 

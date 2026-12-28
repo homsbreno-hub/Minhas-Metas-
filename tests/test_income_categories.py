@@ -9,6 +9,7 @@ from calculations import income_category
 from domain import Store
 from ai_agent import PROPERTIES, validate_answer
 import test_evolucao as fixtures
+from acesso_ficticio import corpo
 
 CONFIG=copy.deepcopy(fixtures.CONFIG)
 CONFIG['monthly_goals']={'2026-12':50000}
@@ -102,7 +103,7 @@ class IncomeCategoriesHttpTest(unittest.TestCase):
         from http.cookies import SimpleCookie
         from cloud_app import SESSION_COOKIE
         f=fixtures.PrivacyTest('test_writes_locked');f.setUp();self.addCleanup(f.doCleanups)
-        login=f.request('/entrar','POST',{'password':f.password});cookie=SimpleCookie();cookie.load(login['headers']['Set-Cookie']);header=SESSION_COOKIE+'='+cookie[SESSION_COOKIE].value
+        login=f.request('/entrar','POST',corpo(f.password));cookie=SimpleCookie();cookie.load(login['headers']['Set-Cookie']);header=SESSION_COOKIE+'='+cookie[SESSION_COOKIE].value
         page=f.request('/',cookie=header)
         self.assertIn(b'id="job-category"',page['body'])
         for kind in ('salary','project','freelance'):

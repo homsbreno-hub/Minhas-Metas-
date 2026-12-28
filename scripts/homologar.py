@@ -35,7 +35,12 @@ Regras (cada uma aprovada ou reprovada):
  - abertura: integridade, chaves estrangeiras, /health, tempo de abertura (a candidata não pode ser muito mais lenta);
  - acesso: o dono entra pelo login com a senha (fictícia, gerada para a cópia) e a senha errada não entra; sem sessão,
    /api/state responde 401 sem dados, um envio responde 401 e os arquivos do painel não saem; o banco de acesso não perde
-   tabela, coluna nem índice;
+   tabela, coluna nem índice, só ganha os declarados (acesso.tabela_nova, acesso.indice_novo) e não perde sessão nem
+   aparelho vigente entre as aberturas. Versão com e-mail (com access_users.py, #80): entra com {email, password}, e o
+   usuário fictício (pessoa@exemplo.invalid) é criado no acesso da cópia antes da primeira abertura dela, depois das da
+   publicada; só a senha não entra, e mensagem única, e-mail com maiúsculas e espaços, AUSÊNCIA de limite por e-mail
+   (decisão do dono de 28/12/2026; volta na #79) e isenção do aparelho conhecido são conferidos numa cópia do acesso
+   (declarado em acesso.entrada_com_email);
  - totais: recebido, programado, a receber, quanto falta, metas do mês e gerais (valores, situação, encerramento, início e
    prazo), "Esperando você" e o relatório do período (mês a mês e inteiro), iguais na publicada, na candidata e na reversão;
  - lancamentos: nenhum lançamento muda de valor, data prevista, forma, tipo, situação, recebimento, dia do trabalho ou
@@ -137,7 +142,13 @@ CHANGE_KINDS = {
     'relatorio.horas_medida_mais_recente': ('gravacao', 'horas com "Sim" sem diferença: o tempo do trabalho no relatório passa a ser a medida mais recente (decisão 13)'),
     'conta.horas_abaixo_da_base': ('gravacao', 'horas com "Sim" na conta do trabalho: base corrigida para baixo dá max(horas, base); base cancelada, max(horas, base) − base (decisões 13 e 9)'),
     'texto.restante_sem_encadear': ('gravacao', 'restante de um restante fica com o nome dele, sem "Restante de Restante" (#63)'),
+    'acesso.tabela_nova': ('acesso', 'tabela nova em data/access.sqlite3 (nome em "objeto"), criada antes da troca pelo script do dono (na cópia, pelo usuário fictício)'),
+    'acesso.indice_novo': ('acesso', 'índice novo em data/access.sqlite3 (nome em "objeto")'),
+    'acesso.entrada_com_email': ('acesso', 'entrada com e-mail e senha (#80): só a senha é recusada; mensagem única, e-mail com maiúsculas e espaços, sem limite por e-mail (volta na #79) e isenção do aparelho conhecido conferidos'),
 }
+# Usuário fictício que o verificador cria no acesso da cópia para as versões que entram com e-mail (com access_users.py).
+FICTITIOUS_EMAIL = 'pessoa@exemplo.invalid'
+FICTITIOUS_NAME = 'Pessoa fictícia'
 CHANGE_FIELDS = ('id', 'tipo', 'regra', 'decisao', 'o_que_muda')
 
 
@@ -222,7 +233,7 @@ def load_changes(paths, versao=None):
                 raise HomologacaoError(f'{path.name}: cada mudança precisa de {", ".join(CHANGE_FIELDS)}.')
             if entry['tipo'] not in CHANGE_KINDS or CHANGE_KINDS[entry['tipo']][0] != entry['regra']:
                 raise HomologacaoError(f'{path.name}: mudança {entry["id"]} com tipo desconhecido ou regra errada para o tipo.')
-            if entry['tipo'].startswith('esquema.') and not entry.get('objeto'):
+            if entry['tipo'].startswith(('esquema.', 'acesso.tabela', 'acesso.indice')) and not entry.get('objeto'):
                 raise HomologacaoError(f'{path.name}: mudança {entry["id"]} de esquema precisa do nome do objeto.')
             if 'herdada' in entry and (not isinstance(entry['herdada'], str) or not re.fullmatch(r'\d+\.\d+\.\d+', entry['herdada'])):
                 raise HomologacaoError(f'{path.name}: mudança {entry["id"]} com "herdada" sem a versão publicada (x.y.z).')
@@ -348,11 +359,13 @@ def pedir(app, metodo, caminho, corpo=None, token=None):
     return int(resposta.get("status", "0").split()[0]), corpo_resposta
 
 
-def entrar(app, senha):
+def entrar(app, senha, email=True):
     """Login do dono como a tela faz, com a senha fictícia desta cópia (gerada na hora; a senha real não é usada nem copiada).
+    Versão com e-mail (``args["email"]``, #80): {email, password}; sem ele, {password}. ``email=False`` manda só a senha.
     Devolve (status, token ou None)."""
+    corpo = {"email": args["email"], "password": senha} if email and args.get("email") else {"password": senha}
     try:
-        status, _ = pedir(app, "POST", "/entrar", {"password": senha})
+        status, _ = pedir(app, "POST", "/entrar", corpo)
     except Exception:
         return 500, None
     for nome, valor in pedir.cabecalhos:
@@ -721,6 +734,90 @@ def fatos_sonda(banco):
         db.close()
 
 
+def regras_do_email():
+    """Regras da entrada com e-mail (#80), pela CloudAuth da versão, numa cópia do acesso desta abertura (apagada no fim):
+    mensagem única para senha errada e e-mail inexistente; e-mail com maiúsculas e espaços entra; NÃO há limite por e-mail
+    (decisão do dono de 28/12/2026; volta na #79): cinco ou mais erros com o e-mail do dono, de um endereço só ou de
+    endereços diferentes (abaixo do global), não impedem o dono de entrar de outro endereço sem aparelho conhecido; e o
+    aparelho conhecido do dono fica isento do global cheio (com o e-mail digitado errado, a resposta é a mensagem única,
+    nunca "Muitas tentativas")."""
+    import cloud_app
+    dados = Path(args["dados"])
+    pasta = Path(args["saida"]).parent / ("regras-email-" + secrets.token_hex(4))
+    pasta.mkdir(mode=0o700)
+    try:
+        origem = sqlite3.connect("file:" + str(dados / "access.sqlite3") + "?mode=ro", uri=True, timeout=30)
+        copia = sqlite3.connect(str(pasta / "access.sqlite3"))
+        try:
+            origem.backup(copia)
+        finally:
+            copia.close()
+            origem.close()
+        auth = cloud_app.CloudAuth(pasta, json.loads((dados / "owner-auth.json").read_text()))
+        email, senha = args["email"], args["senha"]
+
+        def tentar(e, s, endereco, aparelho=None):
+            try:
+                return "entrou", auth.enter(e, s, endereco, aparelho)
+            except ValueError as erro:
+                return str(erro), None
+
+        errada = tentar(email, senha + "-errada", "198.51.100.1")[0]
+        inexistente = tentar("ninguem@exemplo.invalid", senha, "198.51.100.2")[0]
+        maiusculas, entrada = tentar("  " + email.upper() + " ", senha, "198.51.100.3")
+        aparelho = entrada[1] if entrada else None
+        for i in range(cloud_app.LOGIN_ATTEMPTS + 2):  # um terceiro, de um endereço só
+            tentar(email, senha + "-errada", "203.0.113.50")
+        de_um_endereco = tentar(email, senha, "203.0.113.98")[0]
+        for i in range(cloud_app.LOGIN_ATTEMPTS):  # terceiros, cada um de um endereço
+            tentar(email, senha + "-errada", "203.0.113.%d" % (i + 1))
+        de_varios = tentar(email, senha, "203.0.113.99")[0]
+        with sqlite3.connect(str(pasta / "access.sqlite3")) as db:  # o global cheio, como num ataque de muitos endereços
+            db.execute("INSERT OR REPLACE INTO attempts(bucket,count,expires) VALUES(?,?,?)",
+                       (cloud_app.GLOBAL_BUCKET, cloud_app.LOGIN_GLOBAL_ATTEMPTS, time.time() + 3600))
+        digitado_errado = tentar("pessoa.errada@exemplo.invalid", senha, "203.0.113.100", aparelho)[0]
+        no_aparelho = tentar(email, senha, "203.0.113.101", aparelho)[0]
+        sem_aparelho = tentar(email, senha, "203.0.113.102")[0]
+        return {"mensagem_unica": errada == inexistente and errada != "entrou",
+                "maiusculas_e_espacos": maiusculas == "entrou" and bool(aparelho),
+                "sem_limite_por_email": de_um_endereco == "entrou" and de_varios == "entrou",
+                "aparelho_isento": digitado_errado == errada and no_aparelho == "entrou",
+                "sem_aparelho_bloqueado": sem_aparelho == cloud_app.TOO_MANY_ATTEMPTS}
+    finally:
+        shutil.rmtree(str(pasta), ignore_errors=True)
+
+
+def criar_usuario():
+    """Usuário fictício no acesso da cópia (#80), pelo access_users.py desta versão, como o scripts/criar_usuario_dono.py faz na
+    hospedagem: as tabelas novas, o usuário 1 com o sal, as iterações e o hash do owner-auth.json fictício da cópia, e os
+    vínculos das sessões e aparelhos vigentes. Uma transação; rodar de novo não muda nada."""
+    import access_users
+    dados = Path(args["dados"])
+    credencial = json.loads((dados / "owner-auth.json").read_text())
+    db = sqlite3.connect(str(dados / "access.sqlite3"), timeout=30, isolation_level=None)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        access_users.ensure_schema(db)
+        if not db.execute("SELECT COUNT(*) FROM users").fetchone()[0]:
+            access_users.create_user(db, args["email"], args["nome"], credencial["salt"], credencial["iterations"],
+                                     credencial["password_hash"], full_name="", user_id=access_users.OWNER_ID)
+        agora = time.time()
+        # O acesso pode ainda não ter sessions ou devices (versão com e-mail como publicada, antes da primeira abertura; ou uma
+        # publicada antiga, sem aparelhos): só liga o que existe.
+        existem = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for tabela, (vinculos, coluna) in (("sessions", ("session_users", "session_digest")), ("devices", ("device_users", "device_digest"))):
+            if tabela not in existem:
+                continue
+            db.execute("INSERT OR IGNORE INTO " + vinculos + "(" + coluna + ",user_id) SELECT digest,? FROM " + tabela + " WHERE expires>?",
+                       (access_users.OWNER_ID, agora))
+        db.execute("COMMIT")
+    finally:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        db.close()
+    result["usuario"] = True
+
+
 def abrir():
     """Sobe a versão pela wsgi.py dela (como no Reload): /health, acesso sem sessão e /api/state com uma sessão do dono."""
     if (tree / "wsgi.py").is_symlink() or (tree / "wsgi.py").resolve().parent != tree:
@@ -750,6 +847,13 @@ def abrir():
     certa, token = entrar(app, args["senha"])
     result["acesso"] = {"estado": status, "vazou": vazou, "envio": envio, "estaticos": estaticos,
                         "senha_errada": errada, "entrou_com_errada": bool(token_errado), "senha_certa": certa, "entrou": bool(token)}
+    if args.get("email"):
+        # Entrada com e-mail (#80): só a senha não entra; e as regras do e-mail, numa cópia do acesso (as tentativas gastas ali
+        # não bloqueiam as aberturas seguintes).
+        so_senha, token_so_senha = entrar(app, args["senha"], email=False)
+        result["acesso"]["so_senha"] = so_senha
+        result["acesso"]["entrou_so_com_senha"] = bool(token_so_senha)
+        result["acesso"]["regras_email"] = regras_do_email()
     if not token:
         raise SystemExit("o login do dono falhou")
     status, corpo = pedir(app, "GET", "/api/state", token=token)
@@ -1307,6 +1411,9 @@ def sondar():
             antes = fatos_sonda(pasta / "metas.sqlite3")
             if acesso:
                 shutil.copy2(str(acesso[0]), str(pasta / "access.sqlite3"))
+            elif (dados / "access.sqlite3").is_file():
+                # O acesso da cópia (com o usuário fictício, nas versões com e-mail): o primeiro login entra por ele.
+                shutil.copy2(str(dados / "access.sqlite3"), str(pasta / "access.sqlite3"))
             app = cloud_app.create_app(pasta, args["origem"])
             if acesso:
                 token = acesso[1]
@@ -1371,7 +1478,7 @@ def sem_espaco(error):
 
 try:
     sys.path.insert(0, str(tree))
-    {"abrir": abrir, "sondar": sondar}[args["acao"]]()
+    {"abrir": abrir, "sondar": sondar, "criar_usuario": criar_usuario}[args["acao"]]()
     result["ok"] = True
 except BaseException as error:  # o tipo basta: a mensagem pode trazer valores ou nomes
     result["erro"] = "sem_espaco" if sem_espaco(error) else type(error).__name__
@@ -1777,8 +1884,57 @@ def read_access_schema(path):
         return schema_definition(db)
 
 
-def rule_access(openings, access_schemas):
+def read_access_rows(path):
+    """Sessões e aparelhos do acesso da cópia ({tabela: {digest: expires}}), para conferir que nenhuma abertura os apaga."""
+    if not path.is_file():
+        return None
+    with closing(sqlite3.connect('file:' + str(path) + '?mode=ro', uri=True, timeout=30)) as db:
+        names = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        return {table: dict(db.execute(f'SELECT digest,expires FROM {table}').fetchall()) if table in names else {}
+                for table in ('sessions', 'devices')}
+
+
+def access_schema_changes(before, after, approved):
+    """Mudanças no esquema do acesso entre duas aberturas: o que existia não pode sumir nem mudar (``schema_changes``); tabela
+    nova e índice novo (fora os automáticos de uma tabela nova) só declarados (acesso.tabela_nova, acesso.indice_novo); gatilho
+    e visão novos, nunca. Devolve (removidos, alterados, não declarados, declarados)."""
+    base = schema_changes(before, after)
+    undeclared, declared = base['nao_declarados'], 0
+    for name in set(after['tabelas']) - set(before['tabelas']):
+        if approved is not None and approved.allows('acesso.tabela_nova', name, novas=True):
+            declared += 1
+        else:
+            undeclared += 1
+        for index in after['tabelas'][name]['indices']:
+            if index.startswith('sqlite_autoindex'):
+                continue
+            if approved is not None and approved.allows('acesso.indice_novo', index, novas=True):
+                declared += 1
+            else:
+                undeclared += 1
+    for name in set(before['tabelas']) & set(after['tabelas']):
+        for index in set(after['tabelas'][name]['indices']) - set(before['tabelas'][name]['indices']):
+            if not index.startswith('sqlite_autoindex') and approved is not None and approved.allows('acesso.indice_novo', index, novas=True):
+                declared += 1
+            else:
+                undeclared += 1
+    for name in set(after['tabelas']) & set(before['tabelas']):
+        undeclared += len(set(after['tabelas'][name]['colunas']) - set(before['tabelas'][name]['colunas']))
+    return base['removidos'], base['alterados'], undeclared, declared
+
+
+EMAIL_RULES = {'mensagem_unica': 'senha errada e e-mail inexistente com respostas diferentes',
+               'maiusculas_e_espacos': 'o e-mail com maiúsculas e espaços nas pontas não entrou',
+               'sem_limite_por_email': 'há limite por e-mail: erros de terceiros com o e-mail do dono (de um endereço ou de vários, '
+                                       'abaixo do global) impediram o dono de entrar de outro endereço (decisão do dono de '
+                                       '28/12/2026: sem limite por e-mail até a #79)',
+               'aparelho_isento': 'o aparelho conhecido não ficou isento do global cheio',
+               'sem_aparelho_bloqueado': 'sem o aparelho conhecido, o global cheio não bloqueou'}
+
+
+def rule_access(openings, access_schemas, approved=None, access_rows=None, user_at=(), email_trees=()):
     lines, ok, checked = [], True, 0
+    email_checked = 0
     for name, result in openings:
         access = result.get('acesso')
         if not access:
@@ -1795,17 +1951,40 @@ def rule_access(openings, access_schemas):
             problems.append('entrou com a senha errada')
         if access['senha_certa'] != 200 or not access['entrou']:
             problems.append(f'o dono não conseguiu entrar com a senha certa (respondeu {access["senha_certa"]})')
+        if 'regras_email' in access:
+            # Versão com e-mail (#80): mudança declarada, só a senha recusada e as regras do e-mail conferidas.
+            email_checked += 1
+            # Com a publicada sem e-mail, é mudança desta candidata e só passa declarada; com a publicada já com e-mail, é o
+            # comportamento dela.
+            if 'publicada' not in email_trees and (approved is None or not approved.allows('acesso.entrada_com_email')):
+                problems.append('entrada com e-mail sem a mudança declarada (acesso.entrada_com_email)')
+            if access.get('so_senha') == 200 or access.get('entrou_so_com_senha'):
+                problems.append('entrou só com a senha, sem o e-mail')
+            for key, message in EMAIL_RULES.items():
+                if not (access['regras_email'] or {}).get(key):
+                    problems.append(message)
         ok = ok and not problems
         for problem in problems:
             lines.append(f'  - {name}: {problem}')
     lines.insert(0, f'{checked} aberturas conferidas: sem sessão, 401 sem dados, envio recusado e arquivos do painel fechados; '
-                    'senha errada recusada e senha certa entrando')
+                    'senha errada recusada e senha certa entrando' + (f'; {email_checked} com e-mail: só a senha recusada, mensagem '
+                    'única, e-mail com maiúsculas e espaços, sem limite por e-mail e isenção do aparelho conhecido' if email_checked else ''))
     known = [schema for schema in access_schemas if schema is not None]
-    changes = [schema_changes(a, b) for a, b in zip(known, known[1:])]
-    lost = sum(c['removidos'] + c['alterados'] + c['nao_declarados'] for c in changes)
-    ok = ok and not lost and len(known) == len(access_schemas)
-    lines.append(f'banco de acesso: {sum(c["removidos"] for c in changes)} objeto(s) removido(s), {sum(c["alterados"] for c in changes)} '
-                 f'alterado(s), {sum(c["nao_declarados"] for c in changes)} gatilho(s) ou visão(ões) novos entre as aberturas')
+    if user_at:
+        lines.append(f'usuário fictício ({FICTITIOUS_EMAIL}) criado no acesso da cópia depois de {user_at[0]} abertura(s), para '
+                     + ', '.join(sorted(email_trees)))
+    changes = [access_schema_changes(a, b, approved) for a, b in zip(known, known[1:])]
+    removed, altered, undeclared, declared = (sum(c[i] for c in changes) for i in range(4))
+    ok = ok and not (removed or altered or undeclared) and len(known) == len(access_schemas)
+    lines.append(f'banco de acesso: {removed} objeto(s) removido(s), {altered} alterado(s), {undeclared} novo(s) não declarado(s) '
+                 f'(tabela, coluna, índice, gatilho ou visão) e {declared} declarado(s) entre as aberturas')
+    rows = [r for r in (access_rows or []) if r is not None]
+    now = time.time()
+    lost = sum(1 for a, b in zip(rows, rows[1:]) for table in ('sessions', 'devices')
+               for digest, expires in a[table].items() if digest not in b[table] and expires > now)
+    if access_rows:
+        ok = ok and not lost and len(rows) == len(access_rows)
+        lines.append(f'sessões e aparelhos vigentes que sumiram entre as aberturas: {lost}')
     return ok and checked >= 3, lines
 
 
@@ -3426,16 +3605,33 @@ def homologar(dados, publicada, candidata, dia=None, hora=None, trabalho=None, o
         openings = []
         labels = ['abertura pela publicada', 'troca para a candidata', 'reversão para a publicada']
 
+        # Versões que entram com e-mail (#80): as que têm access_users.py. O usuário fictício é criado no acesso da cópia antes da
+        # primeira abertura de uma delas (normalmente a candidata), depois das aberturas da publicada, como na hospedagem.
+        email_trees = {name for name, tree in trees.items() if (tree / 'access_users.py').is_file()}
+        access_rows = []
+        user_at = []
+
         def child(tree, action, extra, limit=tempo_limite):
+            if tree in email_trees:
+                extra = dict(extra, email=FICTITIOUS_EMAIL)
             result = run_child(work, trees[tree], data, action, extra, limit)
             if result.get('erro') == 'sem_espaco' or (not result.get('ok') and shutil.disk_usage(str(base)).free < database_size(db) + 10 * 2**20):
                 raise HomologacaoError(DISK_FULL.format(base=base))
             return result
 
+        def create_user(tree):
+            if tree in email_trees and not user_at:
+                made = child(tree, 'criar_usuario', {'nome': FICTITIOUS_NAME})
+                user_at.append(len(access_schemas))  # entre a abertura anterior e a próxima
+                if not made.get('ok'):
+                    raise HomologacaoError('Não consegui criar o usuário fictício no acesso da cópia para a versão com e-mail. Nada foi aprovado.')
+
+        create_user('publicada')
         first = child('publicada', 'abrir', {'relogio': moment, 'senha': password})
         openings.append(('publicada', first))
         facts.append(read_facts(db))
         access_schemas.append(read_access_schema(access_db))
+        access_rows.append(read_access_rows(access_db))
         # Cópia do banco antes da candidata: é sobre ela que a publicada faz as sondas de referência (um gatilho ou uma coluna nova
         # criados pela candidata não chegam lá) e é com ela que a reversão é comparada.
         before_candidate = work / 'antes-da-candidata.sqlite3'
@@ -3448,6 +3644,7 @@ def homologar(dados, publicada, candidata, dia=None, hora=None, trabalho=None, o
         backups_dir = data / 'backups'
         backups_before = set(backups_dir.glob('*')) if backups_dir.is_dir() else set()
         before_tables = set(facts[-1]['contagens'])
+        create_user('candidata')
         second = child('candidata', 'abrir', {'relogio': moment, 'senha': password})
         new_backups = []
         for path in sorted((set(backups_dir.glob('*')) if backups_dir.is_dir() else set()) - backups_before):
@@ -3463,6 +3660,7 @@ def homologar(dados, publicada, candidata, dia=None, hora=None, trabalho=None, o
         openings.append(('candidata', second))
         facts.append(read_facts(db))
         access_schemas.append(read_access_schema(access_db))
+        access_rows.append(read_access_rows(access_db))
         cand_summary = second.get('resumo') if second.get('ok') else None
         probes, classes = plan_probes(facts[2], cand_summary, day)
         probes = probes + plan_write_probes(facts[2], day)
@@ -3491,10 +3689,11 @@ def homologar(dados, publicada, candidata, dia=None, hora=None, trabalho=None, o
         openings.append(('reversão', third))
         facts.append(read_facts(db))
         access_schemas.append(read_access_schema(access_db))
+        access_rows.append(read_access_rows(access_db))
         summaries = [r.get('resumo') if r.get('ok') else None for r in (first, second, third)]
         rules = [
             ('abertura', rule_opening(openings, facts)),
-            ('acesso', rule_access(openings, access_schemas)),
+            ('acesso', rule_access(openings, access_schemas, approved, access_rows, user_at, email_trees)),
             ('totais', rule_totals(*summaries, approved, answers)),
             ('lancamentos', rule_ledger(facts, labels, *summaries)),
             ('outros_dados', rule_other_data(facts, labels, approved, new_backups)),

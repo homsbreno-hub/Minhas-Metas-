@@ -9,6 +9,7 @@ from http.cookies import SimpleCookie
 from calculations import commission_divisor, shift_amounts, goal_totals
 from domain import Store
 from cloud_app import CloudApplication, SESSION_COOKIE
+from acesso_ficticio import criar_usuario, corpo
 
 CONFIG=json.loads((Path(__file__).parents[1]/'config.example.json').read_text())
 CONFIG.update(owner='Pessoa fictícia',seed=[],schedule=[])
@@ -85,7 +86,7 @@ class PrivacyTest(unittest.TestCase):
         Store(folder,copy.deepcopy(CONFIG));(folder/'config.json').write_text(json.dumps(CONFIG))
         salt=bytes(range(16));self.password='senha-apenas-ficticia-123'
         auth={'salt':salt.hex(),'iterations':600000,'password_hash':hashlib.pbkdf2_hmac('sha256',self.password.encode(),salt,600000).hex()}
-        (folder/'owner-auth.json').write_text(json.dumps(auth));self.app=CloudApplication(folder,'https://example.test')
+        (folder/'owner-auth.json').write_text(json.dumps(auth));criar_usuario(folder, auth);self.app=CloudApplication(folder,'https://example.test')
     def request(self,path,method='GET',payload=None,cookie=''):
         body=json.dumps(payload).encode() if payload is not None else b'';result={}
         env={'PATH_INFO':path,'REQUEST_METHOD':method,'HTTP_HOST':'example.test','wsgi.url_scheme':'https','HTTP_COOKIE':cookie,'wsgi.input':io.BytesIO(body),'CONTENT_LENGTH':str(len(body)),'HTTP_ORIGIN':'https://example.test','CONTENT_TYPE':'application/json','HTTP_X_META_REQUEST':'1','REMOTE_ADDR':'127.0.0.1'}
@@ -104,8 +105,8 @@ class PrivacyTest(unittest.TestCase):
         self.assertEqual(self.request('/api/propose','POST',{'kind':'payment'})['status'],401)
     def test_password_login_logout(self):
         self.assertNotIn(b'type="email"',self.request('/')['body'])
-        self.assertEqual(self.request('/entrar','POST',{'password':'senha-ficticia-errada'})['status'],400)
-        r=self.request('/entrar','POST',{'password':self.password});self.assertEqual(r['status'],200)
+        self.assertEqual(self.request('/entrar','POST',corpo('senha-ficticia-errada'))['status'],400)
+        r=self.request('/entrar','POST',corpo(self.password));self.assertEqual(r['status'],200)
         cookie=SimpleCookie();cookie.load(r['headers']['Set-Cookie']);header=SESSION_COOKIE+'='+cookie[SESSION_COOKIE].value
         data=self.request('/api/state',cookie=header);self.assertEqual(data['status'],200)
         self.assertEqual(json.loads(data['body'])['owner'],'Pessoa fictícia')
@@ -128,7 +129,7 @@ class PrivacyTest(unittest.TestCase):
             self.assertNotIn('cloud.css',page)
             self.assertNotIn('cloud.js',page)
             self.assertNotIn('comiss',page.lower())
-        r=self.request('/entrar','POST',{'password':self.password})
+        r=self.request('/entrar','POST',corpo(self.password))
         cookie=SimpleCookie();cookie.load(r['headers']['Set-Cookie']);header=SESSION_COOKIE+'='+cookie[SESSION_COOKIE].value
         for path in ['/tokens.css','/style.css','/cloud.css','/cloud.js']:
             with self.subTest(owner=path):self.assertEqual(self.request(path,cookie=header)['status'],200)

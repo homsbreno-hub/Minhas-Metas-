@@ -22,6 +22,7 @@ import server
 from cloud_app import CloudAgent, CloudApplication, SESSION_COOKIE
 from domain import Store
 from same_job_answer import answer
+from acesso_ficticio import criar_acesso, corpo
 
 CONFIG = json.loads((Path(__file__).parents[1] / 'config.example.json').read_text())
 CONFIG.update(owner='Pessoa fictícia', seed=[], schedule=[], monthly_goals={'2026-12': 300000})
@@ -422,11 +423,10 @@ class RouteCase(unittest.TestCase):
         (folder / 'config.json').write_text(json.dumps(CONFIG))
         self.password = 'senha-apenas-ficticia-123'
         salt = bytes(range(16))
-        (folder / 'owner-auth.json').write_text(json.dumps({'salt': salt.hex(), 'iterations': 600000,
-                                                            'password_hash': hashlib.pbkdf2_hmac('sha256', self.password.encode(), salt, 600000).hex()}))
+        criar_acesso(folder, senha=self.password)
         self.app = CloudApplication(folder, 'https://example.test')
         self.store = self.app.server.store
-        login = self.request('/entrar', {'password': self.password}, cookie='')
+        login = self.request('/entrar', corpo(self.password), cookie='')
         cookie = SimpleCookie()
         cookie.load(login['headers']['Set-Cookie'])
         self.cookie = SESSION_COOKIE + '=' + cookie[SESSION_COOKIE].value
@@ -1607,7 +1607,7 @@ class DayOpeningRouteTest(RouteCase):
             self.assertEqual([(m['role'], m['text'], m.get('opening')) for m in state['messages']], [('assistant', body['text'], True)])
             self.assertEqual(state['chat_options'], OPENING_BUTTONS)
             # Segundo aparelho: outra sessão da mesma conta, no mesmo dia.
-            login = self.request('/entrar', {'password': self.password}, cookie='')
+            login = self.request('/entrar', corpo(self.password), cookie='')
             other = SimpleCookie()
             other.load(login['headers']['Set-Cookie'])
             second = self.open_day(SESSION_COOKIE + '=' + other[SESSION_COOKIE].value)

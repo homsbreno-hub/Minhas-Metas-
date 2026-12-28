@@ -10,6 +10,7 @@ from unittest.mock import patch
 from domain import Store
 from general_goals import GeneralGoalError, add_months
 from monthly_goals import MonthlyGoalError
+from acesso_ficticio import criar_acesso, corpo
 
 CONFIG = json.loads((Path(__file__).parents[1] / 'config.example.json').read_text())
 CONFIG.update(owner='Pessoa fictícia', seed=[], schedule=[], monthly_goals={'2026-12': 50000})
@@ -394,8 +395,7 @@ class GeneralHttpTest(unittest.TestCase):
             (root / 'config.json').write_text(json.dumps(CONFIG))
             password = 'synthetic-general-test-only'
             salt = bytes(range(16))
-            (root / 'owner-auth.json').write_text(json.dumps({'salt': salt.hex(), 'iterations': 600000,
-                'password_hash': hashlib.pbkdf2_hmac('sha256', password.encode(), salt, 600000).hex()}))
+            criar_acesso(root, senha=password)
             app = CloudApplication(folder, 'https://example.test')
 
             def request(path, payload=None, cookie=''):
@@ -412,7 +412,7 @@ class GeneralHttpTest(unittest.TestCase):
 
             self.assertEqual(request('/api/general-goal', {'action': 'close'})['status'], 401)
             self.assertEqual(request('/general.js')['status'], 303)
-            login = request('/entrar', {'password': password})
+            login = request('/entrar', corpo(password))
             cookie = SimpleCookie()
             cookie.load(login['headers']['Set-Cookie'])
             header = SESSION_COOKIE + '=' + cookie[SESSION_COOKIE].value

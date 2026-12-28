@@ -47,6 +47,8 @@ HOJE = '2026-12-24'
 TURNOS = ('fixo', 'fixo-sem-vinculo', 'hora', 'pago-antes', 'pago-antes-agenda', 'hora-pago-parcial', 'hora-lancado-antes', 'projeto-aberto')
 ORIGIN = 'https://exemplo.test'
 SENHA_FICTICIA = 'senha-apenas-ficticia-123'
+EMAIL_FICTICIO = 'pessoa@exemplo.invalid'
+APELIDO_FICTICIO = 'Pessoa fictícia'
 
 
 def config_para(hoje):
@@ -269,6 +271,22 @@ def criar(codigo, dados, hoje=HOJE, turno='fixo', python=None):
     finally:
         shutil.rmtree(parcial, ignore_errors=True)
     return json.loads(feito.stdout.strip().splitlines()[-1])
+
+
+def criar_usuario(script, raiz, senha=SENHA_FICTICIA, email=EMAIL_FICTICIO, apelido=APELIDO_FICTICIO, final=None):
+    """Usuário 1 fictício pelo ``criar_usuario_dono.py`` dado (o do pacote extraído, em ``scripts/``, como na hospedagem), com as
+    respostas injetadas por chamada Python, sobre a hospedagem fictícia ``raiz`` (a pasta com ``data/``). Opcional: só para as
+    versões com entrada por e-mail (#80). ``final``: (e-mail, senha) da conferência de ponta a ponta, quando diferentes.
+    Devolve (código de saída, saída do script, só com dados fictícios)."""
+    import importlib.util
+    import io
+    spec = importlib.util.spec_from_file_location('criar_usuario_dono_ensaio', str(script))
+    modulo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(modulo)
+    saida = io.StringIO()
+    email_final, senha_final = final or (email, senha)
+    codigo = modulo.main(['--raiz', str(raiz)], entrada=[senha, email, email, apelido, email_final, senha_final], saida=saida)
+    return codigo, saida.getvalue()
 
 
 def main(argv=None):

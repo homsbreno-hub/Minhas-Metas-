@@ -10,6 +10,15 @@ O servidor precisa oferecer WSGI com HTTPS, sistema de arquivos persistente grav
 
 `setup_cloud.py` foi criado para a instalação inicial no PythonAnywhere e monta o domínio desse provedor. Para outro provedor, adaptar essa configuração em uma cópia revisada; não executá-lo sobre uma instalação existente. Não gerar outra senha nem invalidar sessões sem decisão do proprietário.
 
+## Instalação inicial (ambiente novo)
+
+Desde a 3.10.0 a entrada pede e-mail e senha. O `setup_cloud.py` grava só a senha (`data/owner-auth.json`); quem entra é o usuário 1 de `data/access.sqlite3`, e sem ele ninguém entra no painel. Numa instalação nova, numa reinstalação ou numa migração sem o `data/access.sqlite3`, depois do `setup_cloud.py`:
+
+1. **Reload** na aba Web. A primeira abertura cria `data/access.sqlite3`, ainda sem usuário.
+2. Gerar, enviar e extrair o pacote da versão instalada como no roteiro dela (`deploy/versao-3.10.0/ROTEIRO.md`, seções 2 e 3). O script do dono vem em `scripts/` do pacote, que confere o próprio sha256 e o do código do login contra o `manifest.json`. O script da pasta `deploy/` do repositório é recusado na pasta da hospedagem.
+3. No console **Bash**, na pasta do pacote extraído: `python3.13 scripts/criar_usuario_dono.py` (fora de `/home/Behoms/metas`, acrescente `--raiz <pasta da aplicação>`). Ele pede a senha gravada no `setup_cloud.py`, o e-mail duas vezes sem eco e o "como quer ser chamado", faz o backup do acesso e cria o usuário 1 com a mesma senha. Siga até "Conferência de ponta a ponta: ok".
+4. Entrar em `/entrar` com o e-mail e a senha.
+
 ## Backup e restauração
 
 Manter backup privado e separado do Git: SQLite pelo mecanismo de backup do próprio SQLite, configuração efetiva, anexos, recursos privados e arquivos de código. Guardar credenciais no mecanismo seguro do proprietário, separado do pacote de código. Não copiar apenas o arquivo SQLite durante escritas ativas, pois pode haver dados no WAL.
@@ -36,7 +45,7 @@ A primeira abertura cria as tabelas `entry_details` e `client_agreements`, com b
 
 1. Escolher um provedor compatível com WSGI, HTTPS e disco persistente; SQLite exige uma topologia que respeite seu bloqueio de arquivos.
 2. Implantar um commit específico do repositório em ambiente isolado.
-3. Em canal privado, transferir backup transacional e anexos/configurações necessários. Nunca enviá-los ao GitHub.
+3. Em canal privado, transferir backup transacional e anexos/configurações necessários, inclusive `data/access.sqlite3` (pelo backup do SQLite), que guarda o usuário do dono. Nunca enviá-los ao GitHub. Sem o `data/access.sqlite3`, criar o usuário 1 com `scripts/criar_usuario_dono.py` do pacote, como na "Instalação inicial", antes de mudar o endereço público.
 4. Configurar o novo `origin`, HTTPS e segredos pelo mecanismo seguro disponível. Revisar cookies e redirecionamentos.
 5. Comparar contagens e conteúdo das tabelas, totais por mês e estados de recebimento; testar acesso anônimo bloqueado e login do proprietário.
 6. Suspender escritas na origem durante a cópia final, repetir a comparação e só então mudar o endereço público. Manter a origem preservada até a aceitação.
@@ -68,6 +77,7 @@ Proteção para o caso de o cabeçalho poder ser forjado (ou de alguém usar mui
 - **Sessões abertas antes desta versão:** quem já está no painel ganha o cookie de aparelho no primeiro carregamento do painel ou do estado (`/` e `/api/state`), sem precisar entrar de novo.
 - **Sessão válida:** nunca passa pela senha, então nenhum bloqueio afeta quem já está no painel.
 - O que sobra: num aparelho que nunca entrou (ou com os cookies apagados, ou depois de "Sair e esquecer"), o limite global vale como para qualquer visitante. Como cada endereço só erra cinco vezes antes de ficar bloqueado por 15 minutos, chegar a 50 dentro de uma janela de 15 minutos exige errar de pelo menos dez endereços diferentes ao mesmo tempo (dez IPv4 ou dez redes IPv6 /56). Duas redes alternando (Wi-Fi e 4G) não chegam: a soma recomeça a cada janela. Quem tem dez ou mais (uma conexão IPv4 e IPv6 já conta como duas; provedores que entregam uma rede /48 dão 256 redes /56 a uma pessoa; Tor e servidores alugados dão muitos IPv4) pode manter o limite atingido enquanto continuar tentando. Nesse caso, entre pelo celular ou computador de sempre, que não é afetado. Numa operadora móvel que dá uma /64 por assinante, pessoas diferentes podem cair na mesma /56 e dividir a contagem por endereço; isso também só afeta aparelho que nunca entrou. Antes desta correção, cinco erros de qualquer pessoa bloqueavam o dono em todos os aparelhos.
+- Desde a 3.10.0 a entrada pede e-mail e senha, e os limites continuam os descritos acima: não há limite por e-mail (decisão do dono de 28/12/2026). Com ele, quem soubesse o e-mail do dono, de um único endereço, o manteria fora de qualquer aparelho novo enquanto insistisse. O limite por e-mail volta na #79, com o cadastro aberto.
 
 ### Como conferir na hospedagem qual endereço chega
 
