@@ -15,13 +15,16 @@
     <a class="identity identity-light-bg" href="/" aria-label="Minhas Metas, conhecer a plataforma"><img src="/lion-mark.webp" alt="" width="40" height="40"><span>minhas<span class="identity-light">metas</span><span class="brand-dot">.</span></span></a>
     <section class="login-card" aria-labelledby="login-title">
       <h1 id="login-title">Entre no seu painel</h1>
-      <p>Digite sua senha pessoal para continuar.</p>
+      <p>Digite seu e-mail e sua senha para continuar.</p>
       <form id="owner-login">
+        <label for="owner-email">Seu e-mail</label>
+        <input id="owner-email" name="email" type="email" inputmode="email" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" required maxlength="254">
         <label for="owner-password">Sua senha</label>
-        <input type="password" id="owner-password" autocomplete="current-password" required minlength="12" maxlength="512">
+        <input type="password" id="owner-password" name="password" autocomplete="current-password" required minlength="12" maxlength="512">
         <p id="login-error" role="alert" hidden></p>
         <button class="primary-button login-submit" type="submit">Acessar meu painel <span aria-hidden="true">→</span></button>
       </form>
+      <p class="login-help">Perdeu o acesso? Fale com o suporte.</p>
     </section>
     <a class="text-link login-back" href="/">Conhecer a plataforma</a>
   </main>

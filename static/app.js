@@ -63,7 +63,7 @@ async function apiOnce(path,data){
  try{r=await fetch(path,opts);}catch{throw Error(sending?uncertain:'Sem conexão com o servidor. Confira a internet e recarregue o painel.');}
  let result;
  try{result=await r.json();}catch{throw Error(sending?uncertain:'O servidor retornou uma resposta inesperada. Tente carregar o painel novamente.');}
- if(r.status===401){window.location.replace('/entrar');throw Error('Sua sessão terminou. Entre novamente com sua senha.');}
+ if(r.status===401){window.location.replace('/entrar');throw Error('Sua sessão terminou. Entre novamente com seu e-mail e sua senha.');}
  if(!r.ok){const error=Error(result.error||'Não foi possível concluir.');error.status=r.status;if(result.question)error.question=result.question;throw error;}
  return result;
 }

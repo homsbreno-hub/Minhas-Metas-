@@ -5,7 +5,7 @@
  * Em WebKit e Chrome, celular (390 px, "Sair" em "Empresas e ajustes") e computador (1440 px, "Sair" no cabeçalho):
  * - com a sessão válida, "Sair" encerra a sessão e leva à apresentação, como antes, e mantém o aparelho conhecido;
  * - com a sessão já vencida no servidor, "Sair" leva à tela de senha, limpa o cookie e não mostra "Não foi possível sair";
- * - depois de sair, a senha correta entra de novo;
+ * - depois de sair, e-mail e senha corretos entram de novo;
  * - "Sair e esquecer este aparelho", no fim de "Empresas e ajustes" (também no celular, onde display-mode.css reordena as
  *   seções), pede confirmação, sai e apaga o cookie do aparelho.
  */
@@ -14,7 +14,7 @@ const {spawn,execFileSync}=require('node:child_process');
 const fs=require('node:fs'),path=require('node:path'),readline=require('node:readline');
 const assert=require('node:assert/strict');
 const root=path.resolve(__dirname,'../..');
-const PASSWORD='senha-apenas-ficticia-123';
+const PASSWORD='senha-apenas-ficticia-123',EMAIL='pessoa@exemplo.invalid';  // fictícios
 const output=process.env.SAIDA_QA_OUTPUT||'/tmp/minhas-metas-saida-qa';  // capturas do bloco "Este aparelho", para conferir a olho
 fs.mkdirSync(output,{recursive:true});
 
@@ -35,8 +35,10 @@ class Threaded(ThreadingMixIn,WSGIServer):
 config=json.loads(Path(${JSON.stringify(path.join(root,'config.example.json'))}).read_text());config.update(owner='Pessoa fictícia',seed=[],schedule=[])
 folder=Path(tempfile.mkdtemp(prefix='metas-saida-'))
 Store(folder,copy.deepcopy(config));(folder/'config.json').write_text(json.dumps(config))
-salt=bytes(range(16));password=${JSON.stringify(PASSWORD)}
-(folder/'owner-auth.json').write_text(json.dumps({'salt':salt.hex(),'iterations':600000,'password_hash':hashlib.pbkdf2_hmac('sha256',password.encode(),salt,600000).hex()}))
+# owner-auth.json e o usuário 1 fictícios (issue #80), pelo mesmo helper dos testes Python.
+sys.path.insert(0,${JSON.stringify(path.join(root,'tests'))})
+import acesso_ficticio
+acesso_ficticio.criar_acesso(folder,${JSON.stringify(EMAIL)},${JSON.stringify(PASSWORD)})
 holder={}
 # O WebKit não guarda cookie Secure (nem com o prefixo __Host-) em http://127.0.0.1. Só neste teste, o nome e o Secure
 # são trocados na ida e na volta; os atributos verdadeiros do cookie são conferidos em tests/test_login_limit.py.
@@ -82,6 +84,7 @@ const cases=[['webkit',390,844],['webkit',1440,900],['chromium',360,780],['chrom
     const deviceCookie=async()=>(await context.cookies(origin)).find(cookie=>cookie.name==='metas-local-device');
     const enter=async()=>{
      await page.goto(origin+'/entrar');
+     await page.locator('#owner-email').fill(EMAIL);
      await page.locator('#owner-password').fill(PASSWORD);
      await page.locator('.login-submit').click();
      await page.waitForURL(origin+'/');
@@ -111,11 +114,12 @@ const cases=[['webkit',390,844],['webkit',1440,900],['chromium',360,780],['chrom
     expireSessions(folder);
     await exit();
     await page.waitForURL(origin+'/entrar',{timeout:5000});
-    assert(await page.locator('#owner-password').isVisible(),`${label}: a tela de senha deveria aparecer`);
+    assert(await page.locator('#owner-email').isVisible()&&await page.locator('#owner-password').isVisible(),`${label}: a tela de e-mail e senha deveria aparecer`);
     assert.equal(await session(),undefined,`${label}: o cookie vencido deveria ser limpo`);
     assert.deepEqual(toasts.filter(text=>/sair/i.test(text)),[],`${label}: não deveria aparecer "Não foi possível sair"`);
 
-    // 3. A senha correta entra de novo.
+    // 3. E-mail e senha corretos entram de novo.
+    await page.locator('#owner-email').fill(EMAIL);
     await page.locator('#owner-password').fill(PASSWORD);
     await page.locator('.login-submit').click();
     await page.waitForURL(origin+'/');
