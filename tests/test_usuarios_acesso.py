@@ -8,6 +8,7 @@ import copy
 import hashlib
 import io
 import json
+import re
 import sqlite3
 import tempfile
 import time
@@ -468,7 +469,11 @@ class HttpLoginTest(HttpCase):
                       'autocomplete="current-password"', 'Digite seu e-mail e sua senha para continuar.', 'Perdeu o acesso? Fale com o suporte.'):
             self.assertIn(piece, html)
         self.assertLess(html.index('owner-email'), html.index('owner-password'))
-        self.assertNotIn('<script>', html)
+        # Sem script inline, com ou sem atributos (a CSP bloquearia, mas a página não pode depender só dela), sem estilo nem
+        # evento em atributo (mesma conferência de test_landing.py).
+        self.assertIsNone(re.search(r'<script(?![^>]*\bsrc=)', html), 'sem script inline')
+        self.assertIsNone(re.search(r'<[^>]*\son[a-z]+\s*=', html, re.I), 'sem evento em atributo')
+        self.assertNotIn(' style=', html)
 
     def test_get_root_links_an_old_device(self):
         cookie = self.login()
