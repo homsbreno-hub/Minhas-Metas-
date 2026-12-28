@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from domain import Store, TZ
+from acesso_ficticio import criar_acesso, corpo
 
 CONFIG = json.loads((Path(__file__).parents[1] / 'config.example.json').read_text())
 CONFIG.update(owner='Pessoa fictícia', seed=[], schedule=[], monthly_goals={})
@@ -92,8 +93,7 @@ class CloudMessagesTest(unittest.TestCase):
             (root / 'config.json').write_text(json.dumps(CONFIG))
             password = 'synthetic-messages-test-only'
             salt = bytes(range(16))
-            (root / 'owner-auth.json').write_text(json.dumps({'salt': salt.hex(), 'iterations': 600000,
-                'password_hash': hashlib.pbkdf2_hmac('sha256', password.encode(), salt, 600000).hex()}))
+            criar_acesso(root, senha=password)
             app = CloudApplication(folder, 'https://example.test')
 
             def request(path, payload=None, cookie='', remote='203.0.113.5', raw=None, length=None):
@@ -112,17 +112,19 @@ class CloudMessagesTest(unittest.TestCase):
             def error(response):
                 return json.loads(response['body'])['error']
 
-            wrong = request('/entrar', {'password': 'senha-errada-ficticia'}, remote='198.51.100.9')
+            wrong = request('/entrar', corpo('senha-errada-ficticia'), remote='198.51.100.9')
             self.assertEqual(wrong['status'], 400)
-            self.assertIn('Confira sua senha', error(wrong))
+            self.assertIn('E-mail ou senha não conferem', error(wrong))
             self.assertNotIn('Set-Cookie', wrong['headers'])
+            # As outras quatro falhas vêm com outro e-mail fictício: o bloqueio conferido aqui é o do endereço. Com o
+            # mesmo e-mail, o limite por e-mail (#80) também bloquearia a entrada certa de outro endereço logo abaixo.
             for _ in range(4):
-                request('/entrar', {'password': 'senha-errada-ficticia'}, remote='198.51.100.9')
-            self.assertIn('Aguarde 15 minutos', error(request('/entrar', {'password': password}, remote='198.51.100.9')))
+                request('/entrar', corpo('senha-errada-ficticia', 'outra@exemplo.invalid'), remote='198.51.100.9')
+            self.assertIn('Aguarde 15 minutos', error(request('/entrar', corpo(password), remote='198.51.100.9')))
             self.assertEqual(request('/entrar', raw=b'{not json')['status'], 400)
             self.assertIn('Confira os dados', error(request('/entrar', raw=b'{not json')))
-            self.assertEqual(request('/entrar', {'password': password}, length='abc')['status'], 400)
-            login = request('/entrar', {'password': password})
+            self.assertEqual(request('/entrar', corpo(password), length='abc')['status'], 400)
+            login = request('/entrar', corpo(password))
             self.assertEqual(login['status'], 200)
             cookie = SimpleCookie()
             cookie.load(login['headers']['Set-Cookie'])

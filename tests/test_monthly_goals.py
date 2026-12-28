@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from domain import Store, TZ
 from monthly_goals import MonthlyGoalError
+from acesso_ficticio import criar_acesso, corpo
 
 CONFIG = json.loads((Path(__file__).parents[1] / 'config.example.json').read_text())
 CONFIG.update(owner='Pessoa fictícia', seed=[], schedule=[], monthly_goals={'2026-11': 40000})
@@ -143,7 +144,7 @@ class MonthlyHttpTest(unittest.TestCase):
             root=Path(folder);Store(folder,copy.deepcopy(CONFIG))
             (root/'config.json').write_text(json.dumps(CONFIG))
             password='synthetic-monthly-test-only';salt=bytes(range(16))
-            (root/'owner-auth.json').write_text(json.dumps({'salt':salt.hex(),'iterations':600000,'password_hash':hashlib.pbkdf2_hmac('sha256',password.encode(),salt,600000).hex()}))
+            criar_acesso(root, senha=password)
             app=CloudApplication(folder,'https://example.test')
             def request(path,payload=None,cookie=''):
                 body=json.dumps(payload).encode() if payload is not None else b'';result={}
@@ -151,7 +152,7 @@ class MonthlyHttpTest(unittest.TestCase):
                 def start(status,headers):result.update(status=int(status.split()[0]),headers=dict(headers))
                 result['body']=b''.join(app(env,start));return result
             self.assertEqual(request('/api/monthly-goal',{'action':'close'})['status'],401)
-            login=request('/entrar',{'password':password});cookie=SimpleCookie();cookie.load(login['headers']['Set-Cookie']);header=SESSION_COOKIE+'='+cookie[SESSION_COOKIE].value
+            login=request('/entrar',corpo(password));cookie=SimpleCookie();cookie.load(login['headers']['Set-Cookie']);header=SESSION_COOKIE+'='+cookie[SESSION_COOKIE].value
             asset=request('/monthly.js',cookie=header);self.assertEqual(asset['status'],200);self.assertIn(b'function openMonthlyClose',asset['body'])
             result=request('/api/monthly-goal',{'action':'create','month':'2026-12','amount':'500','request_key':'http-new-dec'},header)
             self.assertEqual(result['status'],200);state=json.loads(result['body'])['state'];self.assertEqual(state['monthly_target_cents'],50000)

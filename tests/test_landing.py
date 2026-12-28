@@ -15,6 +15,7 @@ from pathlib import Path
 
 from cloud_app import CloudApplication, PUBLIC_ASSETS, SESSION_COOKIE
 from domain import Store
+from acesso_ficticio import criar_usuario, corpo
 
 ROOT = Path(__file__).parents[1]
 CONFIG = json.loads((ROOT / 'config.example.json').read_text())
@@ -46,7 +47,7 @@ class LandingTest(unittest.TestCase):
         Store(folder, copy.deepcopy(CONFIG));(folder / 'config.json').write_text(json.dumps(CONFIG))
         salt = bytes(range(16));self.password = 'senha-apenas-ficticia-123'
         auth = {'salt': salt.hex(), 'iterations': 600000, 'password_hash': hashlib.pbkdf2_hmac('sha256', self.password.encode(), salt, 600000).hex()}
-        (folder / 'owner-auth.json').write_text(json.dumps(auth));self.app = CloudApplication(folder, 'https://example.test')
+        (folder / 'owner-auth.json').write_text(json.dumps(auth));criar_usuario(folder, auth);self.app = CloudApplication(folder, 'https://example.test')
 
     def request(self, path, method='GET', payload=None, cookie=''):
         body = json.dumps(payload).encode() if payload is not None else b'';result = {}
@@ -132,7 +133,7 @@ class LandingTest(unittest.TestCase):
         self.assertIn('href="/"', html)
         for term in FORBIDDEN:
             with self.subTest(term=term):self.assertNotIn(term, plain(html))
-        r = self.request('/entrar', 'POST', {'password': self.password});self.assertEqual(r['status'], 200)
+        r = self.request('/entrar', 'POST', corpo(self.password));self.assertEqual(r['status'], 200)
         cookie = SimpleCookie();cookie.load(r['headers']['Set-Cookie']);header = SESSION_COOKIE + '=' + cookie[SESSION_COOKIE].value
         self.assertEqual(self.request('/entrar', cookie=header)['headers']['Location'], '/')
         panel = self.request('/', cookie=header)['body'].decode()

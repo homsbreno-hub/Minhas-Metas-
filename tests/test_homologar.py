@@ -884,7 +884,7 @@ Store.apply = _h_apply_disco
                 ('sem-tentativas', [('cloud_app.py', "CREATE TABLE IF NOT EXISTS checking(id TEXT PRIMARY KEY,bucket TEXT NOT NULL,started REAL NOT NULL);",
                                      "CREATE TABLE IF NOT EXISTS checking(id TEXT PRIMARY KEY,bucket TEXT NOT NULL,started REAL NOT NULL);DROP TABLE IF EXISTS attempts;")],
                  'o dono não conseguiu entrar com a senha certa'),
-                ('senha-errada', [('cloud_app.py', "        return hmac.compare_digest(digest,self.credentials['password_hash'])", "        return True")],
+                ('senha-errada', [('access_users.py', "    return bool(target) and matches", "    return True")],
                  'entrou com a senha errada'),
                 ('painel-aberto', [('cloud_app.py', "PUBLIC_ASSETS={'/landing.css'",
                                     "PUBLIC_ASSETS={'/app.js':('app.js','text/javascript; charset=utf-8'),'/landing.css'")],
@@ -896,7 +896,7 @@ Store.apply = _h_apply_disco
                 self.assertIn('candidata: ' + expected, self.lines(report, 'acesso'))
 
     def test_state_without_session_fails(self):
-        approved, report, _ = self.run_check(self.candidate('aberta', cloud='\nCloudAuth.valid = lambda self, token, now=None: True\n'))
+        approved, report, _ = self.run_check(self.candidate('aberta', cloud="\nCloudAuth.session_user = lambda self, token, now=None: {'id': 1, 'preferred_name': 'Pessoa'}\n"))
         self.assertFalse(approved)
         self.assertFalse(self.rule(report, 'acesso')['aprovada'])
         self.assertIn('candidata: /api/state sem sessão respondeu 200 COM dados', self.lines(report, 'acesso'))

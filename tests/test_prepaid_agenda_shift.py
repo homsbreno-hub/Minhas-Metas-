@@ -12,6 +12,7 @@ from unittest.mock import patch
 from cloud_app import CloudApplication, SESSION_COOKIE
 from domain import Store, money
 from same_job_answer import answer, command, legacy_fixed_shift, question
+from acesso_ficticio import criar_acesso, corpo
 
 CONFIG = json.loads((Path(__file__).parents[1] / 'config.example.json').read_text())
 CONFIG.update(owner='Pessoa fictícia', seed=[], schedule=[], monthly_goals={'2026-12': 50000})
@@ -810,12 +811,11 @@ class EarlyPaymentHttpTest(Scenario):
         (root / 'config.json').write_text(json.dumps(CONFIG))
         password = 'senha-ficticia-apenas-teste'
         salt = bytes(range(16))
-        (root / 'owner-auth.json').write_text(json.dumps({'salt': salt.hex(), 'iterations': 600000,
-            'password_hash': hashlib.pbkdf2_hmac('sha256', password.encode(), salt, 600000).hex()}))
+        criar_acesso(root, senha=password)
         self.app = CloudApplication(root, 'https://example.test')
         self.store = self.app.server.store
         self.cookie = ''
-        login = self.http('/entrar', {'password': password})
+        login = self.http('/entrar', corpo(password))
         cookie = SimpleCookie()
         cookie.load(login['headers']['Set-Cookie'])
         self.cookie = SESSION_COOKIE + '=' + cookie[SESSION_COOKIE].value

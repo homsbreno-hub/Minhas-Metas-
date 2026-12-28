@@ -1,7 +1,8 @@
-"""Entrada com senha na hospedagem: cálculo da senha fora da transação de escrita, corrida entre tentativas e bloqueio de duração fixa."""
+"""Entrada com e-mail e senha na hospedagem: cálculo da senha fora da transação de escrita, corrida entre tentativas e bloqueio de duração fixa."""
 import copy
 import hashlib
 import io
+import itertools
 import json
 import sqlite3
 import tempfile
@@ -16,6 +17,7 @@ from unittest.mock import patch
 import cloud_app
 from cloud_app import CloudApplication, CloudAuth, SESSION_COOKIE
 from domain import Store
+from acesso_ficticio import EMAIL, criar_usuario
 
 CONFIG = json.loads((Path(__file__).parents[1] / 'config.example.json').read_text())
 CONFIG.update(owner='Pessoa fictícia', seed=[], schedule=[], monthly_goals={'2026-12': 50000})
@@ -24,7 +26,7 @@ WRONG = 'senha-errada-ficticia'
 SALT = bytes(range(16))
 ADDRESS = '198.51.100.7'
 OTHER_ADDRESS = '203.0.113.20'
-WRONG_MESSAGE = 'Não foi possível entrar. Confira sua senha.'
+WRONG_MESSAGE = 'E-mail ou senha não conferem.'
 BLOCKED_MESSAGE = 'Muitas tentativas. Aguarde 15 minutos antes de tentar novamente.'
 BUSY_MESSAGE = 'Há muitas tentativas de entrada ao mesmo tempo. Aguarde alguns segundos e tente novamente.'
 REAL_PBKDF2 = hashlib.pbkdf2_hmac
@@ -33,6 +35,27 @@ REAL_PBKDF2 = hashlib.pbkdf2_hmac
 def quick_hash(name, password, salt, iterations, dklen=None):
     """Substituto barato do PBKDF2 para os testes que fazem dezenas de tentativas."""
     return hashlib.sha256(salt + password).digest()
+
+
+# As falhas destes testes vêm de visitantes, cada uma com um e-mail fictício diferente: assim os limites por endereço,
+# por aparelho e global continuam conferidos como antes da #80. O limite por e-mail tem testes próprios em
+# tests/test_usuarios_acesso.py. A senha certa vai sempre com o e-mail do usuário 1.
+_VISITORS = itertools.count()
+_USED_EMAILS = {EMAIL}
+
+
+def visitor_email():
+    email = 'visitante-%d@exemplo.invalid' % next(_VISITORS)
+    _USED_EMAILS.add(email)
+    return email
+
+
+def email_for(password, email=None):
+    return email if email is not None else EMAIL if password == PASSWORD else visitor_email()
+
+
+def email_buckets():
+    return [hashlib.sha256((SALT.hex() + 'email:' + email).encode()).hexdigest() for email in sorted(_USED_EMAILS)]
 
 
 def credentials(compute=quick_hash):
@@ -52,6 +75,7 @@ class LoginCase(unittest.TestCase):
         hashing.start()
         self.addCleanup(hashing.stop)
         self.auth = CloudAuth(self.folder, credentials(self.compute))
+        criar_usuario(self.folder, credentials(self.compute))
 
     def observed_hash(self, name, password, salt, iterations, dklen=None):
         self.hashed.append(password.decode())
@@ -59,9 +83,9 @@ class LoginCase(unittest.TestCase):
             self.during_hash(password.decode())
         return self.compute(name, password, salt, iterations, dklen)
 
-    def attempt(self, password, now, remote=ADDRESS):
+    def attempt(self, password, now, remote=ADDRESS, email=None):
         try:
-            return 'ok', self.auth.login(password, remote, now)
+            return 'ok', self.auth.login(email_for(password, email), password, remote, now)
         except ValueError as error:
             return 'recusado', str(error)
 
@@ -83,7 +107,9 @@ class LoginCase(unittest.TestCase):
     def attempts(self):
         """Contagens por endereço ou aparelho; a soma de todos os endereços fica em global_attempts()."""
         with closing(sqlite3.connect(self.auth.path)) as db:
-            return db.execute('SELECT count,expires FROM attempts WHERE bucket<>? ORDER BY expires', (cloud_app.GLOBAL_BUCKET,)).fetchall()
+            emails = email_buckets()
+            return db.execute('SELECT count,expires FROM attempts WHERE bucket<>? AND bucket NOT IN (%s) ORDER BY expires' % ','.join('?' * len(emails)),
+                              (cloud_app.GLOBAL_BUCKET, *emails)).fetchall()
 
     def global_attempts(self):
         with closing(sqlite3.connect(self.auth.path)) as db:
@@ -174,7 +200,7 @@ class RealCostHashTest(LoginCase):
 class SimultaneousAttemptsTest(LoginCase):
     def test_burst_of_simultaneous_wrong_passwords_stops_at_the_fifth(self):
         results = self.burst(8)
-        self.assertEqual(sorted(results), [('recusado', BUSY_MESSAGE)] * 3 + [('recusado', WRONG_MESSAGE)] * 5)
+        self.assertEqual(sorted(results), sorted([('recusado', BUSY_MESSAGE)] * 3 + [('recusado', WRONG_MESSAGE)] * 5))
         self.assertEqual(self.attempts(), [(5, 900.0)])
         self.assertEqual(self.attempt(PASSWORD, 1), ('recusado', BLOCKED_MESSAGE))
         self.assertEqual(self.sessions(), 0)
@@ -183,7 +209,7 @@ class SimultaneousAttemptsTest(LoginCase):
         """Antes, as 16 calculavam o PBKDF2 para só 5 serem avaliadas: custo de CPU sem limite por endereço."""
         results = self.burst(16)
         self.assertEqual(len(self.hashed), 5)
-        self.assertEqual(sorted(results), [('recusado', BUSY_MESSAGE)] * 11 + [('recusado', WRONG_MESSAGE)] * 5)
+        self.assertEqual(sorted(results), sorted([('recusado', BUSY_MESSAGE)] * 11 + [('recusado', WRONG_MESSAGE)] * 5))
         self.assertEqual((self.attempts(), self.sessions(), self.checking()), ([(5, 900.0)], 0, 0))
         self.assertEqual(self.attempt(PASSWORD, 1), ('recusado', BLOCKED_MESSAGE))
         self.assertEqual(len(self.hashed), 5)
@@ -217,7 +243,7 @@ class SimultaneousAttemptsTest(LoginCase):
             raise RuntimeError('falha simulada no cálculo')
         self.during_hash = broken
         with self.assertRaisesRegex(RuntimeError, 'falha simulada'):
-            self.auth.login(WRONG, OTHER_ADDRESS, 8)
+            self.auth.login(visitor_email(), WRONG, OTHER_ADDRESS, 8)
         self.assertEqual(self.checking(), 0)
 
     def test_slots_left_by_a_worker_that_died_expire(self):
@@ -349,7 +375,7 @@ class MessagesTest(LoginCase):
 
     def test_wrong_blocked_and_correct_answers_keep_their_messages(self):
         for index in range(5):
-            self.assertEqual(self.attempt(WRONG, index), ('recusado', 'Não foi possível entrar. Confira sua senha.'))
+            self.assertEqual(self.attempt(WRONG, index), ('recusado', 'E-mail ou senha não conferem.'))
         self.assertEqual(self.attempt(WRONG, 6), ('recusado', 'Muitas tentativas. Aguarde 15 minutos antes de tentar novamente.'))
         self.assertEqual(self.attempt(PASSWORD, 7), ('recusado', 'Muitas tentativas. Aguarde 15 minutos antes de tentar novamente.'))
         status, token = self.attempt(PASSWORD, 904)
@@ -366,8 +392,8 @@ class HttpLoginCase(LoginCase):
         self.app = CloudApplication(self.folder, 'https://example.test')
         self.auth = self.app.auth
 
-    def enter(self, password, remote=ADDRESS, **headers):
-        body = json.dumps({'password': password}).encode()
+    def enter(self, password, remote=ADDRESS, email=None, **headers):
+        body = json.dumps({'email': email_for(password, email), 'password': password}).encode()
         result = {}
         env = {'PATH_INFO': '/entrar', 'REQUEST_METHOD': 'POST', 'HTTP_HOST': 'example.test', 'wsgi.url_scheme': 'https',
                'HTTP_COOKIE': '', 'wsgi.input': io.BytesIO(body), 'CONTENT_LENGTH': str(len(body)),
@@ -385,7 +411,7 @@ class HttpLoginCase(LoginCase):
 class HttpBurstTest(HttpLoginCase):
     def test_http_burst_gets_a_clear_answer_and_no_session(self):
         answers = self.burst(12, attempt=lambda: (lambda r: (r['status'], r['body'].get('error'), 'Set-Cookie' in r['headers']))(self.enter(WRONG)))
-        self.assertEqual(sorted(answers), [(400, BUSY_MESSAGE, False)] * 7 + [(400, WRONG_MESSAGE, False)] * 5)
+        self.assertEqual(sorted(answers), sorted([(400, BUSY_MESSAGE, False)] * 7 + [(400, WRONG_MESSAGE, False)] * 5))
         self.assertEqual((len(self.hashed), self.sessions(), self.checking()), (5, 0, 0))
         blocked = self.enter(PASSWORD)
         self.assertEqual((blocked['status'], blocked['body']), (400, {'error': BLOCKED_MESSAGE}))
@@ -672,22 +698,22 @@ class BehindBalancerTest(HttpLoginCase):
         entered = self.enter_from(PASSWORD, OWNER_REAL)
         both = '%s=%s; %s=%s' % (SESSION_COOKIE, cookie_value(entered, SESSION_COOKIE)[0], DEVICE_COOKIE, cookie_value(entered, DEVICE_COOKIE)[0])
         checked, forgotten, answers = threading.Event(), threading.Event(), {}
-        original = self.auth.valid
+        original = self.auth.session_user
 
-        def valid(token, now=None):
+        def session_user(token, now=None):
             result = original(token, now)
             if threading.current_thread().name == 'aba-b':
                 checked.set()
                 forgotten.wait(5)
             return result
-        self.auth.valid = valid
+        self.auth.session_user = session_user
         tab_b = threading.Thread(name='aba-b', target=lambda: answers.setdefault('b', self.request('GET', '/api/state', both)))
         tab_b.start()
         self.assertTrue(checked.wait(5))
         answers['a'] = self.request('POST', '/sair-e-esquecer', both)
         forgotten.set()
         tab_b.join(10)
-        self.auth.valid = original
+        self.auth.session_user = original
         self.assertEqual(answers['a']['status'], 200)
         self.assertEqual(answers['b']['status'], 200)
         self.assertEqual([cookie for cookie in answers['b']['cookies'] if cookie.startswith(DEVICE_COOKIE)], [])
@@ -865,7 +891,8 @@ class OlderAccessBaseTest(unittest.TestCase):
             db.execute("INSERT INTO devices VALUES('antigo',1e12)")
         with patch.object(cloud_app.hashlib, 'pbkdf2_hmac', quick_hash):
             auth = CloudAuth(folder, credentials())
-            token, device = auth.enter(PASSWORD, ADDRESS, now=10.0)
+            criar_usuario(folder, credentials())
+            token, device = auth.enter(EMAIL, PASSWORD, ADDRESS, now=10.0)
             with closing(sqlite3.connect(auth.path)) as db:
                 self.assertIn('session', [row[1] for row in db.execute('PRAGMA table_info(devices)')])
                 self.assertEqual(db.execute('SELECT COUNT(*) FROM devices').fetchone()[0], 2)
