@@ -34,7 +34,7 @@ class VisitorTest(unittest.TestCase):
         Store(folder, copy.deepcopy(CONFIG));(folder / 'config.json').write_text(json.dumps(CONFIG))
         salt = bytes(range(16))
         auth = {'salt': salt.hex(), 'iterations': 600000, 'password_hash': hashlib.pbkdf2_hmac('sha256', b'senha-apenas-ficticia', salt, 600000).hex()}
-        (folder / 'owner-auth.json').write_text(json.dumps(auth));criar_usuario(folder, auth);self.app = CloudApplication(folder, 'https://example.test')
+        (folder / 'owner-auth.json').write_text(json.dumps(auth));criar_usuario(folder, auth, senha='senha-apenas-ficticia');self.app = CloudApplication(folder, 'https://example.test')
 
     def request(self, path, method='GET', payload=None):
         body = json.dumps(payload).encode() if payload is not None else b'';result = {}

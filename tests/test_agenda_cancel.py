@@ -113,7 +113,7 @@ class AgendaCancellationHttpTest(unittest.TestCase):
         self.password = 'senha-ficticia-apenas-teste'
         salt = bytes(range(16))
         auth = {'salt':salt.hex(),'iterations':600000,'password_hash':hashlib.pbkdf2_hmac('sha256',self.password.encode(),salt,600000).hex()}
-        (folder/'owner-auth.json').write_text(json.dumps(auth));criar_usuario(folder, auth)
+        (folder/'owner-auth.json').write_text(json.dumps(auth));criar_usuario(folder, auth, senha=self.password)
         self.app = CloudApplication(folder,'https://example.test')
         login = self.request('/entrar',corpo(self.password))
         cookie = SimpleCookie();cookie.load(login['headers']['Set-Cookie'])

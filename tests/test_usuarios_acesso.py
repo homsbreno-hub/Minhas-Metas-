@@ -90,6 +90,7 @@ class AccessCase(unittest.TestCase):
         self.addCleanup(hashing.stop)
         self.credentials = criar_acesso(self.folder, compute=quick_hash)
         self.auth = CloudAuth(self.folder, self.credentials)
+        del self.hashed[:]  # o script do dono confere a senha atual e faz a conferência de ponta a ponta
 
     def observed_hash(self, name, password, salt, iterations, dklen=None):
         self.hashed.append((password.decode(), salt.hex()))

@@ -75,7 +75,8 @@ class LoginCase(unittest.TestCase):
         hashing.start()
         self.addCleanup(hashing.stop)
         self.auth = CloudAuth(self.folder, credentials(self.compute))
-        criar_usuario(self.folder, credentials(self.compute))
+        criar_usuario(self.folder, credentials(self.compute), senha=PASSWORD)
+        del self.hashed[:]  # o script do dono confere a senha atual e faz a conferência de ponta a ponta
 
     def observed_hash(self, name, password, salt, iterations, dklen=None):
         self.hashed.append(password.decode())
@@ -891,7 +892,7 @@ class OlderAccessBaseTest(unittest.TestCase):
             db.execute("INSERT INTO devices VALUES('antigo',1e12)")
         with patch.object(cloud_app.hashlib, 'pbkdf2_hmac', quick_hash):
             auth = CloudAuth(folder, credentials())
-            criar_usuario(folder, credentials())
+            criar_usuario(folder, credentials(), senha=PASSWORD)
             token, device = auth.enter(EMAIL, PASSWORD, ADDRESS, now=10.0)
             with closing(sqlite3.connect(auth.path)) as db:
                 self.assertIn('session', [row[1] for row in db.execute('PRAGMA table_info(devices)')])
