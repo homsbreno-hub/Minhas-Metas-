@@ -3,6 +3,8 @@
  *   NODE_PATH="$HOME/Library/Caches/metas-browser/node_modules" node tests/browser/login-saida.cjs
  * Base, senha e pasta temporárias e fictícias; o servidor escuta só em 127.0.0.1. Nenhum dado real.
  * Em WebKit e Chrome, celular (390 px, "Sair" em "Empresas e ajustes") e computador (1440 px, "Sair" no cabeçalho):
+ * - o cabeçalho mostra o "como quer ser chamado" do usuário (users.preferred_name, diferente de config.json['owner']) ao
+ *   entrar e depois de uma ação que devolve o estado (meta mensal pelo diálogo da tela);
  * - o diálogo "Sair da sua conta?" diz que, para voltar, é preciso entrar com o e-mail e a senha (3.10.0);
  * - com a sessão válida, "Sair" encerra a sessão e leva à apresentação, como antes, e mantém o aparelho conhecido;
  * - com a sessão já vencida no servidor, "Sair" leva à tela de senha, limpa o cookie e não mostra "Não foi possível sair";
@@ -16,6 +18,8 @@ const fs=require('node:fs'),path=require('node:path'),readline=require('node:rea
 const assert=require('node:assert/strict');
 const root=path.resolve(__dirname,'../..');
 const PASSWORD='senha-apenas-ficticia-123',EMAIL='pessoa@exemplo.invalid';  // fictícios
+// O apelido do usuário 1 é diferente do nome de config.json: o cabeçalho tem de mostrar o do usuário (issue #80).
+const CONFIG_OWNER='Pessoa fictícia',NICKNAME='Apelido de teste';
 const output=process.env.SAIDA_QA_OUTPUT||'/tmp/minhas-metas-saida-qa';  // capturas do bloco "Este aparelho", para conferir a olho
 fs.mkdirSync(output,{recursive:true});
 
@@ -33,13 +37,13 @@ class Quiet(WSGIRequestHandler):
 class Threaded(ThreadingMixIn,WSGIServer):
     daemon_threads=True
     request_queue_size=64
-config=json.loads(Path(${JSON.stringify(path.join(root,'config.example.json'))}).read_text());config.update(owner='Pessoa fictícia',seed=[],schedule=[])
+config=json.loads(Path(${JSON.stringify(path.join(root,'config.example.json'))}).read_text());config.update(owner=${JSON.stringify(CONFIG_OWNER)},seed=[],schedule=[])
 folder=Path(tempfile.mkdtemp(prefix='metas-saida-'))
 Store(folder,copy.deepcopy(config));(folder/'config.json').write_text(json.dumps(config))
 # owner-auth.json e o usuário 1 fictícios (issue #80), pelo mesmo helper dos testes Python.
 sys.path.insert(0,${JSON.stringify(path.join(root,'tests'))})
 import acesso_ficticio
-acesso_ficticio.criar_acesso(folder,${JSON.stringify(EMAIL)},${JSON.stringify(PASSWORD)})
+acesso_ficticio.criar_acesso(folder,${JSON.stringify(EMAIL)},${JSON.stringify(PASSWORD)},${JSON.stringify(NICKNAME)})
 holder={}
 # O WebKit não guarda cookie Secure (nem com o prefixo __Host-) em http://127.0.0.1. Só neste teste, o nome e o Secure
 # são trocados na ida e na volta; os atributos verdadeiros do cookie são conferidos em tests/test_login_limit.py.
@@ -103,8 +107,24 @@ const cases=[['webkit',390,844],['webkit',1440,900],['chromium',360,780],['chrom
      await page.locator('#mobile-confirm-dialog .mobile-confirm-yes').click();
     };
 
-    // 1. Sessão válida: sai e vai para a apresentação.
+    // 0. Cabeçalho com o apelido de users.preferred_name, ao entrar e depois de uma ação que devolve o estado inteiro (a meta
+    // mensal, pelo diálogo da tela: a resposta traz 'state' e a tela o troca).
     await enter();
+    const greeting=()=>page.evaluate(()=>({brand:document.getElementById('brand-owner').textContent,greeting:document.getElementById('greeting')?.textContent||''}));
+    assert.deepEqual(await greeting(),{brand:NICKNAME+'!',greeting:'Vamos juntos, '+NICKNAME+'.'},`${label}: cabeçalho ao entrar`);
+    const month=await page.evaluate(()=>(state.monthly_available_months||[])[0]);
+    assert(month,`${label}: nenhum mês disponível para a meta mensal`);
+    await page.evaluate(month=>openMonthlyGoal(month),month);
+    await page.locator('#monthly-goal-amount').fill(String(1000+width)+',00');
+    const answered=page.waitForResponse(response=>response.url()===origin+'/api/monthly-goal');
+    await page.locator('#monthly-goal-form [type=submit]').click();
+    const body=await (await answered).json();
+    assert.equal(body.state?.owner,NICKNAME,`${label}: o estado devolvido pela ação traz o apelido`);
+    await page.waitForFunction(()=>!document.getElementById('monthly-goal-dialog').open);
+    assert.deepEqual(await greeting(),{brand:NICKNAME+'!',greeting:'Vamos juntos, '+NICKNAME+'.'},`${label}: cabeçalho depois da ação`);
+    assert(!(await page.locator('.topbar').innerText()).includes(CONFIG_OWNER),`${label}: o nome de config.json não aparece no cabeçalho`);
+
+    // 1. Sessão válida: sai e vai para a apresentação.
     await exit();
     await page.waitForURL(origin+'/');
     await page.waitForSelector('.site-header');
@@ -152,7 +172,7 @@ const cases=[['webkit',390,844],['webkit',1440,900],['chromium',360,780],['chrom
     assert.equal(await session(),undefined,`${label}: esquecer também encerra a sessão`);
     assert.equal(await deviceCookie(),undefined,`${label}: o cookie do aparelho deveria sair`);
     assert.deepEqual(errors,[],`${label}: erros de script`);
-    results.push({engine,width,botaoEsquecer:{altura:Math.round(size.height),fonte:size.font},checks:['sair com sessão válida','sair com sessão vencida','entrar de novo','sair e esquecer']});
+    results.push({engine,width,botaoEsquecer:{altura:Math.round(size.height),fonte:size.font},checks:['apelido no cabeçalho','sair com sessão válida','sair com sessão vencida','entrar de novo','sair e esquecer']});
    }finally{await browser.close();}
   }
   console.log(JSON.stringify({cases:results.length,results}));
