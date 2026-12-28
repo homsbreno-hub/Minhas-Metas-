@@ -100,6 +100,44 @@ def tree_bytes(name):
     raise FileNotFoundError(f'{name} não existe na árvore nem em nenhum commit publicado')
 
 
+def version_commit(version):
+    """Commit registrado em deploy/versao-<version>/publicacao.json, ou None enquanto a versão não foi publicada."""
+    record = REPO / 'deploy' / f'versao-{version}' / 'publicacao.json'
+    return json.loads(record.read_text()).get('commit') if record.is_file() else None
+
+
+def version_bytes(version, name):
+    """Conteúdo de ``name`` no código da versão: do commit publicado dela, quando já publicada; senão, da árvore (tree_bytes).
+
+    Depois da publicação, o código da raiz segue adiante e pode carregar módulos que a lista da versão não tem (a 3.10.0, #80,
+    traz access_users.py, importado por cloud_app.py). O ensaio de uma versão publicada monta o pacote dela com o código dela,
+    como já fazem os testes da 3.6.0 (tests/versao_360.py)."""
+    commit = version_commit(version)
+    if commit is None:
+        return tree_bytes(name)
+    return subprocess.run(['git', '-C', str(REPO), 'show', f'{commit}:{name}'], check=True, capture_output=True).stdout
+
+
+def version_modules(version):
+    """Módulos carregados a partir de wsgi.py no código da versão (imports lidos do código, sem executar)."""
+    commit = version_commit(version)
+    if commit is None:
+        local = {p.stem for p in REPO.glob('*.py')}
+    else:
+        listed = subprocess.run(['git', '-C', str(REPO), 'ls-tree', '--name-only', commit], check=True, capture_output=True, text=True).stdout
+        local = {name[:-3] for name in listed.splitlines() if name.endswith('.py')}
+    needed, queue = set(), ['wsgi']
+    while queue:
+        module = queue.pop()
+        if module in needed:
+            continue
+        needed.add(module)
+        for node in ast.walk(ast.parse(version_bytes(version, module + '.py').decode())):
+            names = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module] if isinstance(node, ast.ImportFrom) and node.module else []
+            queue.extend(n.split('.')[0] for n in names if n.split('.')[0] in local)
+    return needed
+
+
 # main de 24/12/2026 com o pacote da 3.6.0 (PR #44) e a issue #30 (PR #50), antes da issue #29.
 MAIN_BEFORE_29 = 'fd4f749eea8fd0fdabac28575565e809ccc39b47'
 
@@ -287,7 +325,7 @@ def add_370(folder, sha360, package_360, record=True, change=None):
     """Commit da 3.7.0 por cima: código da raiz, scripts da 3.7.0 e o registro da 3.6.0."""
     for name in arquivos.FILES:
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
-        (folder / name).write_bytes(tree_bytes(name))
+        (folder / name).write_bytes(version_bytes('3.7.0', name))
     for source in arquivos.SCRIPT_SOURCES.values():
         (folder / source).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO / source, folder / source)
@@ -714,7 +752,7 @@ class PackageTest(unittest.TestCase):
             scripts = {n[len('scripts/'):]: package.read(n) for n in names if n.startswith('scripts/')}
         self.assertEqual(names, {'manifest.json'} | {'payload/' + n for n in arquivos.FILES} | {'scripts/' + n for n in arquivos.SCRIPTS})
         for name, content in payload.items():
-            self.assertEqual(content, tree_bytes(name), name)
+            self.assertEqual(content, version_bytes('3.7.0', name), name)
         for name, source in arquivos.SCRIPT_SOURCES.items():
             self.assertEqual(scripts[name], (REPO / source).read_bytes())
             self.assertEqual(self.manifest['scripts'][name], arquivos.sha256((REPO / source).read_bytes()))
@@ -724,7 +762,7 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(self.manifest['versao_anterior']['arquivos'], 43)
         self.assertEqual((self.manifest['versao_anterior']['versao'], self.manifest['versao_anterior']['commit']), ('3.6.0', self.sha360))
         # Alterados: o que o gerador calcula comparando com a 3.6.0, sem lista fixa (a 3.6.0 ainda pode receber o PR #47).
-        changed = sorted(n for n in arquivos.FILES if arquivos.sha256(tree_bytes(n)) != self.manifest['base_publicada'].get(n))
+        changed = sorted(n for n in arquivos.FILES if arquivos.sha256(version_bytes('3.7.0', n)) != self.manifest['base_publicada'].get(n))
         self.assertEqual(self.manifest['alterados'], changed)
         self.assertTrue(set(arquivos.NEW_FILES) <= set(changed))
 
@@ -759,20 +797,13 @@ class PackageTest(unittest.TestCase):
         self.assertIn('já tem earnings.py', str(stopped.exception))
 
     def test_list_covers_every_module_and_file_the_app_loads(self):
-        local = {p.stem for p in REPO.glob('*.py')}
-        needed, queue = set(), ['wsgi']
-        while queue:
-            module = queue.pop()
-            if module in needed:
-                continue
-            needed.add(module)
-            for node in ast.walk(ast.parse((REPO / (module + '.py')).read_text())):
-                names = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module] if isinstance(node, ast.ImportFrom) and node.module else []
-                queue.extend(n.split('.')[0] for n in names if n.split('.')[0] in local)
+        needed = version_modules('3.7.0')
         # Saíram depois da publicação (consulta pública, limpeza da #16): ficam na lista publicada, fora da árvore e do que o app carrega.
         removed = removed_after_publication(set(arquivos.FILES))
         self.assertLessEqual(removed, {'public_server.py', 'static/public.js', 'static/public.css'})
-        self.assertEqual({m + '.py' for m in needed}, set(arquivos.PYTHON_FILES) - removed)
+        # Os módulos vêm do código da versão (do commit publicado dela, quando já publicada): a lista não perde o que ela carrega.
+        published = version_commit('3.7.0') is not None
+        self.assertEqual({m + '.py' for m in needed}, set(arquivos.PYTHON_FILES) - (set() if published else removed))
         import cloud_app
         served = set(re.findall(r'"/[^"]+":\s*"([^"]+)"', re.search(r'allowed_files = \{[^}]+\}', (REPO / 'server.py').read_text())[0]))
         served |= {name for name, kind in cloud_app.PUBLIC_ASSETS.values()} | set(cloud_app.CLOUD_ASSETS.values())
