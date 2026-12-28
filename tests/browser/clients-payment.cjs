@@ -148,7 +148,7 @@ async function run(engine,width){
    assert.equal(await page.locator('#job-source').isVisible(),false,'projeto escolhe o cliente na lista');
    await page.locator('#job-client').selectOption({label:'Estudio Fixo'});
    assert.equal(plain(await page.locator('#job-client-pay').innerText()),'Valor fixo por entrega: R$ 1.500,00');
-   assert.equal(await page.locator('#job-value').inputValue(),'1500,00','valor combinado já preenchido');
+   assert.equal(await page.locator('#job-value').inputValue(),'1.500,00','valor combinado já preenchido, no formato brasileiro (issue #89)');
    assert.equal(await page.locator('#job-hours-field').isVisible(),false);
    assert.equal(plain(await page.locator('#job-label-text').innerText()),'Entrega');
    await page.locator('#job-label').fill('Etapa 1');await page.locator('#job-status').selectOption('pending');
@@ -192,6 +192,49 @@ async function run(engine,width){
    await page.locator('#job-value').fill('520,00');await page.locator('#job-label').fill('Turno com comissão');
   });
   assert.deepEqual([entry.source,entry.amount_cents,entry.income_category,entry.status],['RT166',52000,'freelance','received']);
+
+  // 3a. Issue #89: o valor é formatado no padrão brasileiro enquanto a pessoa digita, e o valor gravado é o mesmo de antes.
+  const posted=[];const onPost=r=>{if(r.method()==='POST')posted.push(r.postData()||'');};page.on('request',onPost);
+  entry=await launch('quick-receive',async()=>{
+   await page.locator('#job-client').selectOption({label:'RT166'});
+   const value=page.locator('#job-value'),caret=()=>value.evaluate(e=>e.selectionStart);
+   assert.equal(await value.getAttribute('inputmode'),'decimal','teclado numérico no celular');
+   await value.click();await value.pressSequentially('20000');
+   assert.equal(await value.inputValue(),'20.000','milhar enquanto digita');assert.equal(await caret(),6);
+   await page.locator('#job-label').click();
+   assert.equal(await value.inputValue(),'20.000,00','sair do campo completa os centavos');
+   // Editar no meio: cursor depois do 2, digita 5 e apaga; o cursor fica no lugar.
+   await value.evaluate(e=>{e.focus();e.setSelectionRange(1,1);});await page.keyboard.press('5');
+   assert.equal(await value.inputValue(),'250.000,00');assert.equal(await caret(),2);
+   await page.keyboard.press('Backspace');assert.equal(await value.inputValue(),'20.000,00');assert.equal(await caret(),1);
+   // Backspace logo depois do ponto do milhar apaga o dígito antes dele, sem travar.
+   await value.evaluate(e=>e.setSelectionRange(3,3));await page.keyboard.press('Backspace');
+   assert.equal(await value.inputValue(),'2.000,00');assert.equal(await caret(),1);
+   // Vírgula começa os centavos (no máximo dois); o ponto digitado vale como vírgula.
+   await value.fill('');await value.pressSequentially('1500,257');assert.equal(await value.inputValue(),'1.500,25');
+   await value.fill('');await value.pressSequentially('1500.5');assert.equal(await value.inputValue(),'1.500,5');
+   await page.locator('#job-label').click();assert.equal(await value.inputValue(),'1.500,50');
+   // Colar: os cinco formatos da issue sobre o campo todo selecionado.
+   for(const [text,shown] of [['20.000,00','20.000,00'],['20000','20.000,00'],['R$ 20.000','20.000,00'],['20000.50','20.000,50'],['20.000','20.000,00']]){
+    const got=await value.evaluate((e,t)=>{e.focus();e.select();const data=new DataTransfer();data.setData('text/plain',t);
+     e.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));return e.value;},text);
+    assert.equal(got,shown,'colar '+text);
+   }
+   // Outro dia de trabalho: o mesmo cliente e dia do lançamento anterior faria a pergunta "É o mesmo trabalho?".
+   await page.locator('#job-label').fill('Valor formatado');await page.locator('#job-work-date').fill('2026-12-20');
+  });
+  page.off('request',onPost);
+  assert.deepEqual([entry.source,entry.amount_cents,entry.status],['RT166',2000000,'received'],'gravado com os centavos certos');
+  const sent=posted.map(body=>{try{return JSON.parse(body);}catch{return null;}}).filter(body=>JSON.stringify(body||'').includes('Valor formatado'));
+  assert(sent.length>0,'o lançamento foi enviado');
+  assert(sent.some(body=>JSON.stringify(body).includes('"20.000,00"')),'vai o texto do campo, que o servidor lê como antes: '+JSON.stringify(sent));
+  // Simulação (começa em "0,00"): o primeiro dígito substitui o zero e a prévia acompanha a digitação.
+  await view(page,'analysis');const sim=page.locator('#simulation');
+  assert.equal(await sim.inputValue(),'0,00');await sim.click();await sim.evaluate(e=>e.setSelectionRange(e.value.length,e.value.length));
+  const simBefore=await page.evaluate(()=>simulationExtra());await sim.pressSequentially('1500');
+  assert.equal(await sim.inputValue(),'1.500');assert.equal(await page.evaluate(()=>simulationExtra()),simBefore+150000);
+  await page.locator('#year-pace').click();assert.equal(await sim.inputValue(),'1.500,00');
+  await page.locator('#simulation-shortcuts button',{hasText:'Zerar simulação'}).first().click();assert.equal(await sim.inputValue(),'0,00');
 
   // 3b. Issue #45: cliente cadastrado também mostra "Por hora" / "Valor fixo", com a forma do cadastro marcada. Trocar avisa
   // que muda a forma do cliente dali em diante; o cadastro muda antes do lançamento, que já segue a forma nova.

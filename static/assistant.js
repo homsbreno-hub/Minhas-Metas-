@@ -124,7 +124,9 @@ function renderCancelProposal(root,p){
 function editProposalInline(root,p,amounts){
  if(p.kind==='cancel_entry')return;
  if(root.querySelector('.proposal-editor'))return;const form=node('form','proposal-editor'),fields={};
- if(amounts.length||['tickets','payment','pending','scheduled','receive'].includes(p.kind)){const label=node('label','field',p.kind==='tickets'?'Comandas, uma por linha (R$)':'Valor (R$)'),input=node('textarea');input.rows=p.kind==='tickets'?Math.min(5,Math.max(2,amounts.length)):1;input.value=amounts.join('\n');input.inputMode='decimal';input.required=true;label.append(input);form.append(label);fields.amounts=input;
+ // Valores do cartão no formato brasileiro (issue #89). "original" compara com o texto mostrado: campo não mexido não vai no envio.
+ const asField=value=>{const cents=MetaPresentation.moneyCents(String(value??''));return value!==undefined&&value!==null&&String(value).trim()&&cents!==null?MetaPresentation.moneyField(cents):String(value??'');},shown={amounts:amounts.map(asField).join('\n'),fixed_amount:asField(p.fixed_amount)};
+ if(amounts.length||['tickets','payment','pending','scheduled','receive'].includes(p.kind)){const label=node('label','field',p.kind==='tickets'?'Comandas, uma por linha (R$)':'Valor (R$)'),input=node('textarea');input.rows=p.kind==='tickets'?Math.min(5,Math.max(2,amounts.length)):1;input.value=shown.amounts;if(p.kind==='tickets'){input.inputMode='decimal';if(input.dataset)input.dataset.moneyLines='';}else MetaPresentation.moneyInput(input);input.required=true;label.append(input);form.append(label);fields.amounts=input;
   // Cartão de recebimento: a linha do resultado acompanha o valor digitado.
   const live=root.querySelector('.proposal-result'),entry=p.kind==='receive'&&p.entry_id?state.ledger.find(r=>r.id===p.entry_id):null;
   if(live&&entry)input.addEventListener('input',()=>{live.textContent=receiveResult(entry,input.value.split(/\n/)[0].trim());});}
@@ -143,9 +145,9 @@ function editProposalInline(root,p,amounts){
   fields.source.addEventListener('input',()=>{if(chosen)return;fields.income_category.value=MetaPresentation.sourceCategory(fields.source.value,state);syncWorkDate();});}
  syncWorkDate();
  for(const [key,label]of[['start_time','Chegada'],['end_time','Saída'],['expected_end','Saída prevista']])if(p[key])fields[key]=centralField(form,label,'time',p[key]);
- if(p.kind==='start'){fields.workplace_id=centralField(form,'Trabalho do contador','select','');for(const place of state.workplaces.filter(MetaPresentation.usesCounter)){const option=node('option','',place.name);option.value=place.id;fields.workplace_id.append(option);}fields.workplace_id.value=p.workplace_id||'';fields.fixed_amount=centralField(form,'Valor fechado (R$), se pagar por trabalho','text',p.fixed_amount||'');}
+ if(p.kind==='start'){fields.workplace_id=centralField(form,'Trabalho do contador','select','');for(const place of state.workplaces.filter(MetaPresentation.usesCounter)){const option=node('option','',place.name);option.value=place.id;fields.workplace_id.append(option);}fields.workplace_id.value=p.workplace_id||'';fields.fixed_amount=MetaPresentation.moneyInput(centralField(form,'Valor fechado (R$), se pagar por trabalho','text',shown.fixed_amount));}
  // Só vai no envio o que difere do cartão: um campo que a pessoa não mexeu não sobrescreve o que o servidor guardou.
- const original=key=>key==='amounts'?amounts.join('\n'):key==='income_category'?MetaPresentation.incomeCategory(p):String(p[key]??'');
+ const original=key=>key in shown?shown[key]:key==='income_category'?MetaPresentation.incomeCategory(p):String(p[key]??'');
  const save=node('button','button primary','Salvar revisão');save.type='submit';const cancel=centralButton('Voltar sem editar',()=>form.remove());form.append(save,cancel);form.addEventListener('submit',async event=>{event.preventDefault();save.disabled=true;try{const changes={};for(const [key,input]of Object.entries(fields)){if(input.disabled||input.value===original(key))continue;if(key==='amounts')changes[key]=input.value.split(/\n/).map(s=>s.trim()).filter(Boolean);else if(input.value)changes[key]=input.value;}await api('/api/proposal-edit',{id:p.id,revision:p.revision||0,changes});await refresh();toast('Revisão salva. Confirme para registrar.');}catch(error){toast(error.message,true);save.disabled=false;}});root.append(form);form.querySelector('input,textarea,select')?.focus();
 }
 document.addEventListener('DOMContentLoaded',initializeAssistant);
