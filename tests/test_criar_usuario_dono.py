@@ -313,6 +313,21 @@ class PontaAPontaTest(Caso):
         self.assertEqual(len(ac.linhas(self.acesso, 'SELECT * FROM users')), 1)
         self.assertNotIn(ac.OUTRO_EMAIL, texto + ac.textos_gravados(self.data))
 
+    def test_ctrl_c_na_ponta_a_ponta_deixa_o_recibo_pendente(self):
+        def ate_a_ponta_a_ponta():
+            yield from ac.respostas()[:4]
+            raise KeyboardInterrupt
+        codigo, texto = self.rodar(ate_a_ponta_a_ponta())
+        self.assertEqual(codigo, 1, texto)
+        self.assertIn('o recibo ficou pendente', texto)
+        self.assertEqual(len(ac.linhas(self.acesso, 'SELECT * FROM users')), 1)  # gravado
+        [recibo] = ac.backups(self.data, 'recibo-usuarios-')
+        dados = json.loads(recibo.read_text())
+        self.assertEqual((dados['conferencia_estrutural'], dados['conferencia_ponta_a_ponta'], dados['owner_auth_inalterado']),
+                         ('pendente', 'pendente', None))
+        problemas = ac.carregar('arquivos.py').owner_receipt_problems(self.data, self.raiz, ac.EMAIL)[0]
+        self.assertTrue(any('pendente' in p for p in problemas), problemas)
+
     def test_senha_diferente_no_fim_reprova(self):
         codigo, texto = self.rodar(ac.respostas(final_senha='senha-errada-ficticia'))
         self.assertEqual(codigo, 1)

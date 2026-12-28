@@ -50,6 +50,7 @@ COMMIT_390 = os.environ.get('METAS_COMMIT_390') or PUBLISHED_390['commit']
 tree, code_tree, git, commit_all = d370.tree, d370.code_tree, d370.git, d370.commit_all
 EMAIL, SENHA, APELIDO = acesso_ficticio.EMAIL, acesso_ficticio.SENHA, acesso_ficticio.APELIDO
 FUTURE = 4.0e9
+SAME_MASK = 'pesoa@exemplo.invalid'  # outro e-mail com a máscara de EMAIL (p***@exemplo.invalid)
 SESSION_390, DEVICE_390 = 'sessao-ficticia-aberta-pela-390', 'aparelho-ficticio-gravado-pela-390'
 
 # Sobe a versão em ``code`` como no Reload e faz, como a tela da versão, a entrada (com access_users.py, {email, password};
@@ -487,8 +488,42 @@ class InstallTest(unittest.TestCase):
                 path.chmod(0o600)
                 path.write_text(json.dumps(dict(content, raiz='/home/Behoms/outra')))
 
+        def interrupted_correction():
+            # O dono corrige o e-mail para outro com a mesma máscara (p***@exemplo.invalid) e o console cai (Ctrl+C) depois
+            # do COMMIT, antes da conferência de ponta a ponta: o recibo ok antigo (do e-mail de antes) não vale mais.
+            self.ready()
+            time.sleep(0.01)
+            module = acesso_console.carregar('corrigir_email_dono.py', self.extracted / 'scripts')
+
+            def answers():
+                yield SENHA
+                yield SAME_MASK
+                yield SAME_MASK
+                raise KeyboardInterrupt
+            code, output = acesso_console.rodar(module, self.root, answers())
+            self.assertEqual(code, 1, output)
+            self.assertEqual(acesso_console.linhas(self.access, 'SELECT email FROM users'), [(SAME_MASK,)])
+
+        def same_mask_other_email():
+            self.ready()
+            with closing(sqlite3.connect(self.access)) as db, db:
+                db.execute('UPDATE users SET email=? WHERE id=1', (SAME_MASK,))
+
+        def receipt_without_fingerprint():
+            # Recibo gravado pelos scripts de antes da impressão do e-mail.
+            self.ready()
+            for path in acesso_console.backups(self.root / 'data', 'recibo-usuarios-'):
+                content = json.loads(path.read_text())
+                content.pop('email_impressao')
+                path.write_text(json.dumps(content))
+
+        self.assertEqual(arquivos.mask(SAME_MASK), arquivos.mask(EMAIL))
         for name, prepare, expected in (
                 ('sem script', no_script, 'o acesso não tem as tabelas da 3.10.0'),
+                ('correção interrompida antes da ponta a ponta', interrupted_correction, 'o recibo mais recente está pendente'),
+                ('e-mail trocado com a mesma máscara', same_mask_other_email,
+                 'a impressão do e-mail do recibo mais recente não é a do e-mail do usuário 1 gravado'),
+                ('recibo sem a impressão do e-mail', receipt_without_fingerprint, 'não tem a impressão do e-mail'),
                 ('hash diferente', other_hash, 'a senha do usuário 1 não é a de owner-auth.json'),
                 ('dois usuários', two_users, 'users tem 2 linha(s)'),
                 ('sem antes-usuarios', no_user_backup, 'falta o backup antes-usuarios-*.sqlite3 íntegro'),
@@ -497,6 +532,7 @@ class InstallTest(unittest.TestCase):
                 ('recibo de outra pasta', receipt_of_other_root, 'de outra pasta da aplicação')):
             with self.subTest(caso=name):
                 shutil.rmtree(self.root)
+                shutil.rmtree(self.backups, ignore_errors=True)  # um caso que instalou por engano não contamina os seguintes
                 shutil.copytree(self.golden, self.root, symlinks=True)
                 prepare()
                 before = tree(self.root)
@@ -636,6 +672,26 @@ elif point == "depois-do-ensaio":''')
         self.assertEqual(json.loads(done.stdout.splitlines()[0])['removidos'], ['access_users.py'])
         self.assertEqual(code_tree(self.root), self.code_390)
         self.assertEqual((arquivos.sha256(self.database.read_bytes()), arquivos.sha256(self.access.read_bytes())), hashes)
+
+    def test_restore_accepts_the_installer_access_backup(self):
+        # As mensagens do instalador e o ROTEIRO mandam usar <backup>/access.sqlite3 com restaurar_acesso.py: o sha256 dele
+        # está no SHA256SUMS da pasta do backup, e a restauração o aceita com a 3.9.0 no ar (depois de reverter.py).
+        self.ready()
+        backup = Path(self.install()['backup'])
+        saved = backup / instalar.ACCESS_BACKUP
+        saved_sha = arquivos.sha256(saved.read_bytes())
+        done = subprocess.run([sys.executable, '-I', str(backup / 'scripts' / 'reverter.py'), str(backup)], capture_output=True, text=True, timeout=600)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(code_tree(self.root), self.code_390)  # a 3.9.0 no ar, como o desenho manda
+        module = acesso_console.carregar('restaurar_acesso.py', self.extracted / 'scripts')
+        code, output = acesso_console.rodar(module, self.root, iter(['RESTAURAR']), str(saved))
+        self.assertEqual(code, 0, output)
+        self.assertIn('Restaurado e conferido', output)
+        self.assertEqual((backup / 'SHA256SUMS').read_text(), saved_sha + '  access.sqlite3\n')
+        self.assertEqual(oct((backup / 'SHA256SUMS').stat().st_mode & 0o777), '0o600')
+        self.assertEqual(acesso_console.esquema(self.access), acesso_console.esquema(saved))
+        self.assertIsNone(self.startup())
+        self.assertEqual(probe(self.root)['entrar'], 200)  # a 3.9.0 continua entrando com a senha
 
     def test_old_backup_folders_become_private(self):
         self.ready()

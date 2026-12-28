@@ -34,7 +34,10 @@ Passos, com parada em qualquer falha:
     tabelas antigas igual ao do backup, nenhuma sessão ou aparelho do backup sumido a não ser por vencimento, owner-auth.json
     com o mesmo sha256);
  8. conferência de ponta a ponta: e-mail e senha digitados de novo, pelo mesmo caminho do /entrar;
- 9. recibo em data/backups/recibo-usuarios-<UTC>.json (600): só números, caminhos e a máscara do e-mail.
+ 9. recibo em data/backups/recibo-usuarios-<UTC>.json (600): só números, caminhos, a máscara do e-mail e a impressão dele
+    (HMAC-SHA256 com o sal de owner-auth.json, que não revela o e-mail). O recibo nasce "pendente" ANTES do COMMIT do passo 6
+    e só é trocado pelo final depois das conferências 7 e 8: um Ctrl+C ou uma queda entre o COMMIT e a conferência de ponta a
+    ponta deixa o recibo mais recente pendente, e o instalador recusa a troca.
 
 Idempotente: rodar de novo com os mesmos dados não muda users e só liga as sessões e aparelhos surgidos depois; dados
 diferentes param sem gravar. Cada execução faz um backup novo, e nenhum código apaga backup (decisão do dono).
@@ -71,6 +74,9 @@ BACKUP_PREFIX = 'antes-usuarios-'
 RECEIPT_PREFIX = 'recibo-usuarios-'
 SUMS = 'SHA256SUMS'
 END_TO_END_OK = 'ok'
+# Recibo gravado ANTES do COMMIT: a gravação aconteceu (ou vai acontecer) e as conferências ainda não foram feitas. Só depois
+# delas ele é substituído pelo recibo final. O instalador recusa um recibo pendente.
+PENDING = 'pendente'
 
 
 class Parada(Exception):
@@ -623,6 +629,45 @@ def gravar_recibo(pasta, prefixo, recibo):
     return caminho
 
 
+def impressao_email(credencial, email):
+    """Impressão do e-mail para o recibo: HMAC-SHA256 do e-mail normalizado com o sal de owner-auth.json como chave (hex).
+    O instalador refaz a conta com o users.email gravado e o mesmo sal; o recibo não revela o e-mail (a máscara sozinha não
+    distingue pessoa@ de pesoa@)."""
+    return hmac.new(bytes.fromhex(credencial['salt']), email.encode('ascii'), hashlib.sha256).hexdigest()
+
+
+def gravar_recibo_pendente(pasta, prefixo, recibo, backup):
+    """Recibo com as conferências 'pendente', gravado dentro da transação, antes do COMMIT. Se não der para gravar, nada é
+    gravado no acesso (a transação é desfeita)."""
+    try:
+        return gravar_recibo(pasta, prefixo, dict(recibo, conferencia_estrutural=PENDING, conferencia_ponta_a_ponta=PENDING,
+                                                  owner_auth_inalterado=None, data_ponta_a_ponta_utc=None))
+    except OSError as erro:
+        raise Parada('Não consegui gravar o recibo em ' + str(pasta) + ' (' + str(erro.strerror or erro) + '). Nada foi alterado; '
+                     'o backup ficou em ' + str(backup) + '.') from None
+
+
+def concluir_recibo(caminho, recibo):
+    """Troca o recibo pendente pelo final, de uma vez (arquivo novo com 600 e os.replace)."""
+    temporario = caminho.with_name('.' + caminho.name + '.novo')
+    try:
+        try:
+            temporario.unlink()
+        except FileNotFoundError:
+            pass
+        arquivo_novo(temporario, (json.dumps(recibo, indent=2, ensure_ascii=False) + '\n').encode())
+        os.replace(str(temporario), str(caminho))
+    except BaseException as erro:
+        try:
+            temporario.unlink()
+        except OSError:
+            pass
+        if isinstance(erro, OSError):
+            raise Parada('Não consegui gravar o recibo final em ' + str(caminho) + ' (' + str(erro.strerror or erro) + '). Ele '
+                         'ficou pendente e o instalador recusa a troca: rode este script de novo.') from None
+        raise
+
+
 # --- Fluxo --------------------------------------------------------------------------------------------------------------
 
 def _passos(parser, argv, console, aqui=HERE):
@@ -655,26 +700,30 @@ def _passos(parser, argv, console, aqui=HERE):
                 if problemas:
                     raise Parada('A gravação não passou na conferência (' + '; '.join(problemas) + '). Nada foi alterado; o '
                                  'backup ficou em ' + str(backup) + '.')
+                recibo = {'versao': VERSION, 'script': 'criar_usuario_dono.py', 'data_utc': data_utc, 'raiz': str(raiz),
+                          'backup': str(backup), 'backup_sha256': sha_backup, 'usuario_criado': criado, 'usuarios': 1,
+                          'email_mascara': mascara(email), 'email_impressao': impressao_email(credencial, email),
+                          'sessoes_vigentes': abertos['sessions'], 'aparelhos_vigentes': abertos['devices'],
+                          'vinculos_novos_sessoes': sessoes, 'vinculos_novos_aparelhos': aparelhos}
+                # Antes do COMMIT: daqui em diante, o recibo mais recente é este, pendente, até as conferências terminarem.
+                caminho = gravar_recibo_pendente(pasta, RECEIPT_PREFIX, recibo, backup)
                 db.execute('COMMIT')
         console.dizer(('Usuário 1 criado.' if criado else 'Usuário 1 já estava gravado com estes dados: nada mudou em users.')
                       + ' Vínculos novos: %d sessão(ões), %d aparelho(s).' % (sessoes, aparelhos))
         estrutural = conferencia_estrutural(data, backup, au, credencial, sha_auth)
         console.dizer('Conferência estrutural: ' + ('ok' if not estrutural else 'REPROVADA (' + '; '.join(estrutural) + ')'))
-        with interrompido('O usuário ficou gravado; a conferência de ponta a ponta não foi feita e o instalador recusa a troca '
-                          'sem ela. Rode este script de novo para conferir.'):
+        with interrompido('O usuário ficou gravado; a conferência de ponta a ponta não foi feita, o recibo ficou pendente e o '
+                          'instalador recusa a troca sem ela. Rode este script de novo para conferir.'):
             try:
                 ok = not estrutural and ponta_a_ponta(console, au, acesso, credencial)
             except getpass.GetPassWarning:
-                raise Parada(SEM_ESCONDER + ' O usuário ficou gravado; a conferência de ponta a ponta não foi feita.') from None
-        recibo = {'versao': VERSION, 'script': 'criar_usuario_dono.py', 'data_utc': data_utc, 'raiz': str(raiz),
-                  'backup': str(backup), 'backup_sha256': sha_backup, 'usuario_criado': criado, 'usuarios': 1,
-                  'email_mascara': mascara(email), 'sessoes_vigentes': abertos['sessions'],
-                  'aparelhos_vigentes': abertos['devices'], 'vinculos_novos_sessoes': sessoes,
-                  'vinculos_novos_aparelhos': aparelhos, 'owner_auth_inalterado': sha256_arquivo(data / 'owner-auth.json') == sha_auth,
-                  'conferencia_estrutural': 'ok' if not estrutural else 'reprovada',
-                  'conferencia_ponta_a_ponta': END_TO_END_OK if ok else ('nao_feita' if estrutural else 'reprovada'),
-                  'data_ponta_a_ponta_utc': None if estrutural else carimbo()}
-        caminho = gravar_recibo(pasta, RECEIPT_PREFIX, recibo)
+                raise Parada(SEM_ESCONDER + ' O usuário ficou gravado; a conferência de ponta a ponta não foi feita e o recibo '
+                             'ficou pendente.') from None
+            recibo.update(owner_auth_inalterado=sha256_arquivo(data / 'owner-auth.json') == sha_auth,
+                          conferencia_estrutural='ok' if not estrutural else 'reprovada',
+                          conferencia_ponta_a_ponta=END_TO_END_OK if ok else ('nao_feita' if estrutural else 'reprovada'),
+                          data_ponta_a_ponta_utc=None if estrutural else carimbo())
+            concluir_recibo(caminho, recibo)
         if ok:
             console.dizer('Conferência de ponta a ponta: ok')
             console.dizer('Recibo: ' + str(caminho))

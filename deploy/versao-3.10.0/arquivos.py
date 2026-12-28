@@ -259,6 +259,7 @@ USER_BACKUP_PREFIX = 'antes-usuarios-'
 USER_RECEIPT_PREFIXES = ('recibo-usuarios-', 'recibo-correcao-email-')
 SUMS = 'SHA256SUMS'
 END_TO_END_OK = 'ok'
+PENDING = 'pendente'
 
 
 def access_objects(path):
@@ -296,6 +297,12 @@ def mask(email):
     """Máscara do e-mail (primeira letra, *** e o domínio), a mesma do recibo dos scripts de console."""
     local, domain = str(email).split('@', 1)
     return local[:1] + '***@' + domain
+
+
+def email_fingerprint(salt, email):
+    """Impressão do e-mail, a mesma do recibo dos scripts de console (``impressao_email``): HMAC-SHA256 do e-mail com o sal de
+    owner-auth.json (hex) como chave. Compara o recibo com users.email sem que o recibo revele o e-mail."""
+    return hmac.new(bytes.fromhex(str(salt)), str(email).encode('ascii'), hashlib.sha256).hexdigest()
 
 
 def owner_credentials(data):
@@ -377,8 +384,11 @@ def owner_receipt_problems(data, root, email):
 
     - pelo menos um ``antes-usuarios-*.sqlite3`` com o sha256 registrado em SHA256SUMS e PRAGMA integrity_check ok;
     - o recibo MAIS RECENTE dos scripts de console (``recibo-usuarios-*`` ou ``recibo-correcao-email-*``) da 3.10.0, desta
-      pasta da aplicação, com a conferência estrutural e a de ponta a ponta ok, owner-auth.json inalterado e a máscara do
-      e-mail igual à do usuário 1 gravado agora. Uma execução mais nova reprovada invalida uma antiga aprovada."""
+      pasta da aplicação, com a conferência estrutural e a de ponta a ponta ok, owner-auth.json inalterado, a máscara do
+      e-mail igual à do usuário 1 gravado agora e a impressão do e-mail (HMAC-SHA256 com o sal de owner-auth.json) igual à
+      do users.email gravado agora (a máscara sozinha não distingue pessoa@ de pesoa@). Uma execução mais nova reprovada ou
+      pendente (interrompida entre o COMMIT e a conferência de ponta a ponta) invalida uma antiga aprovada. Recibo sem a
+      impressão (dos scripts de antes dela) é recusado: basta rodar o script de novo."""
     folder = Path(data) / 'backups'
     problems, info = [], {'backup': None, 'recibo': None}
     backups = sorted(folder.glob(USER_BACKUP_PREFIX + '*.sqlite3')) if folder.is_dir() else []
@@ -407,13 +417,31 @@ def owner_receipt_problems(data, root, email):
         same_root = Path(str(latest.get('raiz'))).resolve() == Path(root).resolve()
     except (OSError, RuntimeError):
         same_root = False
+    pending = PENDING in (latest.get('conferencia_estrutural'), latest.get('conferencia_ponta_a_ponta'))
+    if pending:
+        problems.append('o recibo mais recente está pendente: a última execução do script parou depois de gravar e antes da '
+                        'conferência de ponta a ponta')
+    fingerprint = latest.get('email_impressao')
+    credentials, _ = owner_credentials(data)
+    if not isinstance(fingerprint, str) or len(fingerprint) != 64:
+        problems.append('o recibo mais recente não tem a impressão do e-mail (é de uma versão anterior do script): rode o script '
+                        'de novo para gravar um recibo novo')
+        same_email = None
+    else:
+        try:
+            same_email = (email is not None and credentials is not None
+                          and hmac.compare_digest(fingerprint, email_fingerprint(credentials['salt'], email)))
+        except (ValueError, TypeError, UnicodeError):
+            same_email = False
     checks = (
         (latest.get('versao') == VERSION, 'o recibo mais recente não é da ' + VERSION),
         (same_root, 'o recibo mais recente é de outra pasta da aplicação'),
-        (latest.get('conferencia_estrutural') == END_TO_END_OK, 'o recibo mais recente não tem a conferência estrutural ok'),
-        (latest.get('conferencia_ponta_a_ponta') == END_TO_END_OK, 'o recibo mais recente não tem a conferência de ponta a ponta ok'),
-        (latest.get('owner_auth_inalterado') is True, 'o recibo mais recente não confirma owner-auth.json inalterado'),
+        (pending or latest.get('conferencia_estrutural') == END_TO_END_OK, 'o recibo mais recente não tem a conferência estrutural ok'),
+        (pending or latest.get('conferencia_ponta_a_ponta') == END_TO_END_OK,
+         'o recibo mais recente não tem a conferência de ponta a ponta ok'),
+        (pending or latest.get('owner_auth_inalterado') is True, 'o recibo mais recente não confirma owner-auth.json inalterado'),
         (email is not None and latest.get('email_mascara') == mask(email), 'o e-mail do recibo mais recente não é o do usuário 1 gravado'),
+        (same_email is not False, 'a impressão do e-mail do recibo mais recente não é a do e-mail do usuário 1 gravado'),
     )
     problems += [message for ok, message in checks if not ok]
     return problems, info

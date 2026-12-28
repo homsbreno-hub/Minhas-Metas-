@@ -21,7 +21,10 @@ access_users.py conferido. Passos, com parada em qualquer falha:
     COMMIT, confere que só esse campo mudou: as outras colunas de users e as tabelas sessions, devices, attempts, checking,
     session_users e device_users ficam idênticas;
  5. conferência estrutural, só leitura, e conferência de ponta a ponta (e-mail novo e senha, pelo caminho do /entrar);
- 6. recibo em data/backups/recibo-correcao-email-<UTC>.json (600), só com números, caminhos e a máscara do e-mail novo.
+ 6. recibo em data/backups/recibo-correcao-email-<UTC>.json (600), só com números, caminhos, a máscara do e-mail novo e a
+    impressão dele (HMAC-SHA256 com o sal de owner-auth.json). Como no criar_usuario_dono.py, o recibo nasce "pendente"
+    ANTES do COMMIT do passo 4 e só vira o final depois do passo 5: um Ctrl+C entre o COMMIT e a conferência de ponta a ponta
+    deixa o recibo mais recente pendente, e o instalador não aceita o recibo antigo (de outro e-mail) no lugar dele.
 Nenhum código apaga backup. O e-mail completo (antigo ou novo) nunca é impresso.
 """
 import hashlib
@@ -118,25 +121,28 @@ def _passos(parser, argv, console, aqui=HERE):
                 if problemas:
                     raise Parada('A correção não passou na conferência (' + '; '.join(problemas) + '). Nada foi alterado; o '
                                  'backup ficou em ' + str(backup) + '.')
+                recibo = {'versao': base.VERSION, 'script': 'corrigir_email_dono.py', 'data_utc': data_utc, 'raiz': str(raiz),
+                          'backup': str(backup), 'backup_sha256': sha_backup, 'email_alterado': mudou, 'usuarios': 1,
+                          'email_mascara': base.mascara(email), 'email_impressao': base.impressao_email(credencial, email),
+                          'sessoes_vigentes': abertos['sessions'], 'aparelhos_vigentes': abertos['devices']}
+                # Antes do COMMIT: o recibo mais recente passa a ser este, pendente, e o antigo (do e-mail de antes) deixa de valer.
+                caminho = base.gravar_recibo_pendente(pasta, RECEIPT_PREFIX, recibo, backup)
                 db.execute('COMMIT')
         console.dizer('E-mail do usuário 1 ' + ('corrigido.' if mudou else 'já era esse: nada mudou.'))
         estrutural = conferencia(data, backup, au, credencial, sha_auth)
         console.dizer('Conferência estrutural: ' + ('ok' if not estrutural else 'REPROVADA (' + '; '.join(estrutural) + ')'))
-        with base.interrompido('O e-mail ficou corrigido; a conferência de ponta a ponta não foi feita. Rode este script de '
-                               'novo com o mesmo e-mail para conferir.'):
+        with base.interrompido('O e-mail ficou corrigido; a conferência de ponta a ponta não foi feita, o recibo ficou pendente '
+                               'e o instalador recusa a troca sem ela. Rode este script de novo com o mesmo e-mail para conferir.'):
             try:
                 ok = not estrutural and base.ponta_a_ponta(console, au, acesso, credencial)
             except base.getpass.GetPassWarning:
-                raise Parada(base.SEM_ESCONDER + ' O e-mail ficou corrigido; a conferência de ponta a ponta não foi feita.') from None
-        recibo = {'versao': base.VERSION, 'script': 'corrigir_email_dono.py', 'data_utc': data_utc, 'raiz': str(raiz),
-                  'backup': str(backup), 'backup_sha256': sha_backup, 'email_alterado': mudou, 'usuarios': 1,
-                  'email_mascara': base.mascara(email), 'sessoes_vigentes': abertos['sessions'],
-                  'aparelhos_vigentes': abertos['devices'],
-                  'owner_auth_inalterado': base.sha256_arquivo(data / 'owner-auth.json') == sha_auth,
-                  'conferencia_estrutural': 'ok' if not estrutural else 'reprovada',
-                  'conferencia_ponta_a_ponta': base.END_TO_END_OK if ok else ('nao_feita' if estrutural else 'reprovada'),
-                  'data_ponta_a_ponta_utc': None if estrutural else base.carimbo()}
-        caminho = base.gravar_recibo(pasta, RECEIPT_PREFIX, recibo)
+                raise Parada(base.SEM_ESCONDER + ' O e-mail ficou corrigido; a conferência de ponta a ponta não foi feita e o '
+                             'recibo ficou pendente.') from None
+            recibo.update(owner_auth_inalterado=base.sha256_arquivo(data / 'owner-auth.json') == sha_auth,
+                          conferencia_estrutural='ok' if not estrutural else 'reprovada',
+                          conferencia_ponta_a_ponta=base.END_TO_END_OK if ok else ('nao_feita' if estrutural else 'reprovada'),
+                          data_ponta_a_ponta_utc=None if estrutural else base.carimbo())
+            base.concluir_recibo(caminho, recibo)
         if ok:
             console.dizer('Conferência de ponta a ponta: ok')
             console.dizer('Recibo: ' + str(caminho))

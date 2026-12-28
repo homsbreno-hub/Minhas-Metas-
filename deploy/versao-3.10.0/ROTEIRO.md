@@ -111,7 +111,7 @@ O script exige um terminal de verdade (o console Bash) e para antes de pedir qua
 5. pergunta **como quer ser chamado**, com o nome de hoje como sugestão (Enter aceita);
 6. numa única transação: backup `data/backups/antes-usuarios-<UTC>.sqlite3` (600, pasta 700, conferido, sha256 em `SHA256SUMS`), as tabelas novas, o usuário 1 com o sal e o hash de `owner-auth.json` e os vínculos das sessões e aparelhos abertos;
 7. conferência estrutural e **conferência de ponta a ponta**: pede de novo e-mail e senha e faz o mesmo caminho do `/entrar`;
-8. recibo `data/backups/recibo-usuarios-<UTC>.json` (600), só com números, caminhos e a máscara.
+8. recibo `data/backups/recibo-usuarios-<UTC>.json` (600), só com números, caminhos, a máscara e a impressão do e-mail (HMAC-SHA256 com o sal de `owner-auth.json`, que não revela o e-mail). O recibo nasce **pendente** antes de gravar (passo 6) e só vira o final depois da conferência de ponta a ponta: se o console cair ou alguém apertar Ctrl+C no meio, o recibo mais recente fica pendente e o instalador recusa até o script rodar de novo.
 
 Só siga com **`Conferência de ponta a ponta: ok`**. Se reprovar:
 
@@ -132,10 +132,10 @@ Em ordem, o instalador:
 1. confere o pacote (lista com `access_users.py`, sha256 de cada arquivo e dos scripts, `.py` compilando neste Python) e a pasta `/home/Behoms/metas`, agora também com `data/access.sqlite3`;
 2. confere se o código no ar é o da 3.9.0 publicada (os 44 arquivos e `access_users.py` ausente). Se a 3.10.0 já estiver instalada, para sem mudar nada;
 3. confere se a base está no esquema da 3.9.0, que é o da 3.7.0;
-4. **TRAVA do acesso**, só lendo: `users` com exatamente o usuário 1, ativo, com o sal, as iterações e o hash de `owner-auth.json`; um `antes-usuarios-*.sqlite3` íntegro (sha256 do `SHA256SUMS` e `integrity_check`); e o recibo **mais recente** do `criar_usuario_dono.py` (ou do `corrigir_email_dono.py`) da 3.10.0, desta pasta, com a conferência estrutural e a de ponta a ponta ok e a máscara do e-mail gravado. Sem isso, para com "rode cd ~/deploy-3.10.0 && python3.13 scripts/criar_usuario_dono.py" e **nada muda**;
+4. **TRAVA do acesso**, só lendo: `users` com exatamente o usuário 1, ativo, com o sal, as iterações e o hash de `owner-auth.json`; um `antes-usuarios-*.sqlite3` íntegro (sha256 do `SHA256SUMS` e `integrity_check`); e o recibo **mais recente** do `criar_usuario_dono.py` (ou do `corrigir_email_dono.py`) da 3.10.0, desta pasta, com a conferência estrutural e a de ponta a ponta ok (pendente não vale), a máscara do e-mail gravado e a impressão do e-mail igual à do `users.email` gravado (recibo sem impressão, de um script antigo, é recusado). Sem isso, para com "rode cd ~/deploy-3.10.0 && python3.13 scripts/criar_usuario_dono.py" e **nada muda**;
 5. faz o backup do `metas.sqlite3` pela API do SQLite, conferido em todas as tabelas, e o do código atual;
 6. faz o **ensaio numa cópia**, com **acesso fictício**: `owner-auth.json` com senha gerada na hora e `access.sqlite3` no formato da 3.9.0 com uma sessão e um aparelho fictícios; o `criar_usuario_dono.main` do pacote cria o usuário fictício `pessoa@exemplo.invalid`; a versão nova sobe, entra com o e-mail (em maiúsculas e com espaços) e a senha, recusa a senha errada e o e-mail inexistente com a mesma mensagem, e a sessão e o aparelho fictícios continuam valendo; o `metas.sqlite3` da cópia fica com o esquema e o financeiro iguais. O hash da senha do dono e o acesso real não vão para a cópia, que sai no fim;
-7. grava `troca-iniciada.json` (a partir daqui a pasta do backup é permanente), faz o **backup do acesso** em `<backup>/access.sqlite3` (600, conferido), confere de novo o usuário 1 e **liga a ele as sessões e aparelhos abertos desde o passo b**; troca os 45 arquivos e confere cada sha256;
+7. grava `troca-iniciada.json` (a partir daqui a pasta do backup é permanente), faz o **backup do acesso** em `<backup>/access.sqlite3` (600, conferido, sha256 em `<backup>/SHA256SUMS`, o que o `restaurar_acesso.py` exige), confere de novo o usuário 1 e **liga a ele as sessões e aparelhos abertos desde o passo b**; troca os 45 arquivos e confere cada sha256;
 8. sobe a versão nova sobre a base real e confere: `metas.sqlite3` com esquema e financeiro iguais; no acesso, **só** esquema, acréscimos declarados, `users` igual ao da trava e todo vínculo no usuário 1; `owner-auth.json` com o mesmo sha256. Não compara as linhas de sessões, aparelhos e tentativas, que a 3.9.0 continua mudando até o Reload. Por fim, deixa as pastas de backup com 700 e os arquivos com 600, também as antigas.
 
 Se o passo 7 ou 8 falhar, o código da 3.9.0 volta sozinho; os vínculos gravados ficam (a 3.9.0 os ignora). Se o console fechar no passo 8, rode o **mesmo comando**: ele refaz a conferência final, inclusive a do acesso (`"conferencia_final_retomada": true`).
@@ -153,6 +153,9 @@ Se o passo 7 ou 8 falhar, o código da 3.9.0 volta sozinho; os vínculos gravado
 |---|---|
 | `O usuário do dono ainda não está pronto para a entrada com e-mail e senha (...)` | Rode o passo b até "Conferência de ponta a ponta: ok" e o instalador de novo. Nada mudou. |
 | `... o recibo mais recente não tem a conferência de ponta a ponta ok` | A última execução do script (ou da correção) reprovou. Rode de novo até ok. Nada mudou. |
+| `... o recibo mais recente está pendente` | A última execução do script (ou da correção) parou depois de gravar e antes da conferência de ponta a ponta (Ctrl+C ou console fechado). Rode o mesmo script de novo, com o e-mail gravado, até ok. Nada mudou. |
+| `... não tem a impressão do e-mail` | O recibo é de uma versão anterior do script. Rode `criar_usuario_dono.py` de novo (com os mesmos dados, `users` não muda) até ok. Nada mudou. |
+| `... a impressão do e-mail do recibo mais recente não é a do e-mail do usuário 1 gravado` | O e-mail em `users` não é o conferido pelo último script. Não siga. Avise quem cuida do código. Nada mudou. |
 | `... users tem 2 linha(s)` ou `a senha do usuário 1 não é a de owner-auth.json` | Não siga. Avise quem cuida do código. Nada mudou. |
 | `No ensaio, a abertura da base pela versão nova não passou nas conferências: ...` | Nada mudou; a pasta desta tentativa saiu. Avise quem cuida do código com a mensagem. |
 | `No acesso real, a conferência depois da troca não passou: ...` | O código da 3.9.0 voltou sozinho. **Não faça Reload** antes de falar com quem cuida do código. O acesso de antes da troca está em `<backup>/access.sqlite3`. |
@@ -209,7 +212,7 @@ Os 44 arquivos voltam ao conteúdo da 3.9.0, conferido pelo sha256 do backup, e 
 cd ~/deploy-3.10.0 && python3.13 scripts/restaurar_acesso.py /home/Behoms/metas/data/backups/antes-usuarios-<UTC>.sqlite3
 ```
 
-Ele confere o sha256 e a integridade do backup, guarda o acesso atual (`antes-restauracao-acesso-<UTC>.sqlite3`), pede a confirmação digitada `RESTAURAR` e mantém só as sessões e aparelhos que existem nos dois, com as tentativas vigentes. Saem as tabelas novas e o que foi aberto depois do backup. `metas.sqlite3`, `config.json` e `owner-auth.json` não são tocados.
+O backup pode ser um `antes-usuarios-<UTC>.sqlite3` de `data/backups` ou o `<backup>/access.sqlite3` do instalador (o sha256 dele fica em `<backup>/SHA256SUMS`). Ele confere o sha256 e a integridade do backup, guarda o acesso atual (`antes-restauracao-acesso-<UTC>.sqlite3`), pede a confirmação digitada `RESTAURAR` e mantém só as sessões e aparelhos que existem nos dois, com as tentativas vigentes. Saem as tabelas novas e o que foi aberto depois do backup. `metas.sqlite3`, `config.json` e `owner-auth.json` não são tocados.
 
 ## 6. Depois de aceito
 
@@ -226,7 +229,7 @@ Registre a publicação em `deploy/versao-3.10.0/publicacao.json` (sem números 
 - abre outra sessão "da 3.9.0" entre o instalador e o Reload e confere que ela vale no código novo; entra com e-mail e senha e recusa só a senha;
 - reverte (`access_users.py` removido, bancos intactos, código igual ao da 3.9.0), entra na 3.9.0 só com a senha, com a sessão aberta pela 3.10.0 valendo, e reinstala depois de rodar o script de novo.
 
-Cobre também as recusas da trava (sem script, hash diferente, dois usuários, sem `antes-usuarios-*` ou adulterado, ponta a ponta reprovada, recibo de outra pasta), o tráfego da 3.9.0 entre a troca e a conferência final, um problema real no acesso depois da troca (com a volta do código), o ensaio que não deixa cópia, a versão que aceitaria senha errada, a retomada depois do console fechado, a volta pelo `reverter.py` guardado no backup e as permissões das pastas antigas.
+Cobre também as recusas da trava (sem script, hash diferente, dois usuários, sem `antes-usuarios-*` ou adulterado, ponta a ponta reprovada, recibo de outra pasta, correção interrompida antes da ponta a ponta, e-mail trocado com a mesma máscara e recibo sem a impressão do e-mail), a restauração pelo `<backup>/access.sqlite3` do instalador com a 3.9.0 de volta, o tráfego da 3.9.0 entre a troca e a conferência final, um problema real no acesso depois da troca (com a volta do código), o ensaio que não deixa cópia, a versão que aceitaria senha errada, a retomada depois do console fechado, a volta pelo `reverter.py` guardado no backup e as permissões das pastas antigas.
 
 `tests/homologacao/ensaio.py` (CI) roda o verificador como na hospedagem sobre o pacote extraído, confere que o instalador sem o script é recusado sem mudar nada, roda o script do pacote extraído, instala, reverte (a publicada volta a entrar com a senha) e reinstala. `tests/test_homologar.py` (`EmailAccessTest`) confere a sequência publicada, candidata, publicada sobre o mesmo acesso.
 

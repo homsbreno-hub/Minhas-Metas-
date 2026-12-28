@@ -15,8 +15,9 @@ instalador NÃO cria usuário, só confere e liga os vínculos que faltam. Ordem
  3. confere se a base está no esquema da 3.9.0, que é o da 3.7.0;
  4. TRAVA do acesso, só leitura: users com exatamente o usuário 1, ativo, com o sal, as iterações e o hash de owner-auth.json;
     um data/backups/antes-usuarios-*.sqlite3 íntegro (sha256 do SHA256SUMS e integrity_check); e o recibo mais recente do
-    criar_usuario_dono.py (ou do corrigir_email_dono.py) com a conferência estrutural e a de ponta a ponta ok, desta pasta e
-    com a máscara do e-mail gravado. Sem isso, para e manda rodar scripts/criar_usuario_dono.py. Nada foi alterado;
+    criar_usuario_dono.py (ou do corrigir_email_dono.py) com a conferência estrutural e a de ponta a ponta ok (pendente não
+    vale), desta pasta, com a máscara do e-mail gravado e a impressão dele (HMAC-SHA256 com o sal de owner-auth.json) igual à
+    do users.email. Sem isso, para e manda rodar scripts/criar_usuario_dono.py. Nada foi alterado;
  5. com as gravações no banco suspensas só durante a cópia: backup do SQLite pela API de backup, PRAGMA integrity_check e
     a cópia comparada com o banco em TODAS as tabelas (linhas e conteúdo), além do esquema e do resumo financeiro;
  6. backup do código atual (todos os .py da raiz e static/) conferido pelo sha256 de cada um e uma cópia de reverter.py (com
@@ -28,7 +29,8 @@ instalador NÃO cria usuário, só confere e liga os vínculos que faltam. Ordem
     continuam valendo como do usuário 1; o esquema inteiro e as tabelas financeiras ficam idênticos e nenhum backup aparece
     além dos do script. O hash da senha do dono e o access real não vão para a cópia, que sai no fim;
  8. grava o marcador ``instalacao-em-andamento.json`` e ``troca-iniciada.json`` (desta linha em diante a pasta do backup é
-    permanente); backup de data/access.sqlite3 em ``<backup>/access.sqlite3`` (API de backup, 600, conferido); confere de
+    permanente); backup de data/access.sqlite3 em ``<backup>/access.sqlite3`` (API de backup, 600, conferido, sha256 em
+    ``<backup>/SHA256SUMS``, que restaurar_acesso.py exige); confere de
     novo o usuário 1 e liga a ele as sessões e aparelhos vigentes sem vínculo (INSERT OR IGNORE, uma transação); troca só os
     arquivos do manifesto (gravação atômica) e confere os sha256;
  9. a aplicação nova sobe uma vez sobre a base real; as conferências do ensaio são refeitas no metas.sqlite3 e, no acesso,
@@ -66,7 +68,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from arquivos import (FILES, LEFT_BEHIND, NEW_FILES, OWNER_ID, PREVIOUS, REVERT_SCRIPTS, SCHEMA_MARKS, SCRIPTS, VERSION,  # noqa: E402
+from arquivos import (FILES, LEFT_BEHIND, NEW_FILES, OWNER_ID, PREVIOUS, REVERT_SCRIPTS, SCHEMA_MARKS, SCRIPTS, SUMS, VERSION,  # noqa: E402
                       access_objects, access_problems, auxiliary_counts, content_summary, financial_summary, opening_problems,
                       owner_credentials, owner_receipt_problems, owner_user, safe_path, schema_370_problems, schema_summary, sha256,
                       unlinked, users_digest, wrong_links)
@@ -566,7 +568,23 @@ def access_backup(access, target):
     different = sorted(table for table in set(content) | set(copied) if content.get(table) != copied.get(table))
     if different:
         raise InstallError('O backup do acesso não corresponde ao banco atual (tabelas: ' + ', '.join(different) + ').')
+    # O sha256 vai para o SHA256SUMS da pasta do backup, no formato que scripts/restaurar_acesso.py confere
+    # (``<sha256>  access.sqlite3``): sem ele, a restauração recusaria justamente este backup.
+    register_sha256(target)
     return len(content)
+
+
+def register_sha256(path):
+    """Acrescenta ``<sha256>  <nome>`` ao SHA256SUMS (600) da pasta de ``path``, como os scripts de console. Devolve o sha256."""
+    digest = sha256(path.read_bytes())
+    sums = path.parent / SUMS
+    descriptor = os.open(str(sums), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(descriptor, 'a') as out:
+        out.write(digest + '  ' + path.name + '\n')
+        out.flush()
+        os.fsync(out.fileno())
+    sums.chmod(0o600)
+    return digest
 
 
 def owner_ready(root, credentials):

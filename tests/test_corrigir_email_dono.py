@@ -198,6 +198,70 @@ class RecusaTest(Caso):
         self.assertEqual(ac.sha256_arquivo(self.acesso), antes)
 
 
+def ate_a_ponta_a_ponta(email=NOVO):
+    """Respostas até o e-mail novo repetido; na pergunta seguinte (a conferência de ponta a ponta, depois do COMMIT), Ctrl+C."""
+    yield ac.SENHA
+    yield email
+    yield email
+    raise KeyboardInterrupt
+
+
+class TravaDoInstaladorTest(Caso):
+    """O recibo que o instalador (deploy/versao-3.10.0/arquivos.py, owner_receipt_problems) aceita. ERRADO e NOVO têm a mesma
+    máscara (p***@exemplo.invalid): só a impressão do e-mail e o recibo pendente os separam."""
+
+    def setUp(self):
+        super().setUp()
+        self.arquivos = ac.carregar('arquivos.py')
+
+    def trava(self):
+        return self.arquivos.owner_receipt_problems(self.data, self.raiz, self.email()[0][0])[0]
+
+    def test_ctrl_c_entre_o_commit_e_a_ponta_a_ponta_deixa_o_recibo_pendente(self):
+        self.assertEqual(self.trava(), [])  # controle: o recibo do criar_usuario_dono, com o e-mail gravado hoje
+        self.assertEqual(self.arquivos.mask(ERRADO), self.arquivos.mask(NOVO))
+        codigo, texto = self.rodar(ate_a_ponta_a_ponta())
+        self.assertEqual(codigo, 1, texto)
+        self.assertIn('O e-mail ficou corrigido; a conferência de ponta a ponta não foi feita, o recibo ficou pendente', texto)
+        self.assertEqual(self.email(), [(NOVO,)])  # o COMMIT aconteceu
+        recibos = ac.backups(self.data, 'recibo-correcao-email-')
+        self.assertEqual(len(recibos), 1)
+        dados = json.loads(recibos[0].read_text())
+        self.assertEqual((dados['conferencia_estrutural'], dados['conferencia_ponta_a_ponta']), ('pendente', 'pendente'))
+        problemas = self.trava()
+        self.assertTrue(any('pendente' in p for p in problemas), problemas)
+        # Rodar de novo com o mesmo e-mail confere e libera.
+        codigo, texto = self.rodar(respostas())
+        self.assertEqual(codigo, 0, texto)
+        self.assertEqual(self.trava(), [])
+
+    def test_email_trocado_com_a_mesma_mascara_e_recusado_pela_impressao(self):
+        with sqlite3.connect(self.acesso) as db:
+            db.execute('UPDATE users SET email=? WHERE id=1', (NOVO,))
+        problemas = self.trava()
+        self.assertIn('a impressão do e-mail do recibo mais recente não é a do e-mail do usuário 1 gravado', problemas)
+
+    def test_recibo_sem_impressao_e_recusado_com_mensagem_clara(self):
+        [recibo] = ac.backups(self.data, 'recibo-usuarios-')
+        dados = json.loads(recibo.read_text())
+        dados.pop('email_impressao')
+        recibo.write_text(json.dumps(dados))
+        problemas = self.trava()
+        self.assertTrue(any('não tem a impressão do e-mail' in p and 'rode o script de novo' in p for p in problemas), problemas)
+
+    def test_impressao_e_o_hmac_com_o_sal_e_nao_revela_o_email(self):
+        self.assertEqual(self.rodar(respostas())[0], 0)
+        [recibo] = ac.backups(self.data, 'recibo-correcao-email-')
+        dados = json.loads(recibo.read_text())
+        sal = bytes.fromhex(json.loads((self.data / 'owner-auth.json').read_text())['salt'])
+        import hmac
+        self.assertEqual(dados['email_impressao'], hmac.new(sal, NOVO.encode(), hashlib.sha256).hexdigest())
+        self.assertEqual(dados['email_impressao'], self.arquivos.email_fingerprint(sal.hex(), NOVO))
+        self.assertEqual((dados['conferencia_estrutural'], dados['conferencia_ponta_a_ponta']), ('ok', 'ok'))
+        self.assertEqual([p.name for p in ac.backups(self.data) if p.name.startswith('.')], [])  # sem temporário do recibo
+        self.assertNotIn('pessoa.certa', ac.textos_gravados(self.data))
+
+
 class PacoteTest(Caso):
     def test_roda_do_pacote(self):
         pacote = ac.pacote_extraido(self.tmp / 'deploy-3.10.0')
