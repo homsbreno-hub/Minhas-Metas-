@@ -542,5 +542,29 @@ class GreetingTest(HttpCase):
         self.assertEqual(self.request('/api/state', cookie=cookie)['body']['owner'], APELIDO)
 
 
+
+class NoEmailLimitDocsTest(unittest.TestCase):
+    """Decisão do dono de 28/12/2026: sem limite por e-mail na 3.10.0 (volta na #79). Nenhum documento pode dizer que a
+    entrada ou a homologação bloqueiam o e-mail; docs/homologacao.md diz o que a regra `acesso` confere no lugar."""
+
+    ROOT = Path(__file__).resolve().parents[1]
+    DOCS = ('README.md', 'HOSPEDAGEM.md', 'CHANGELOG.md', 'docs/homologacao.md', 'deploy/versao-3.10.0/ROTEIRO.md',
+            'deploy/versao-3.10.0/mudancas_aprovadas.json')
+    OLD = re.compile(r'bloqueiam o e-mail|bloqueia o e-mail|e-mail bloqueado|falhas por e-mail|mesmo e-mail bloqueiam|'
+                     r'limite do e-mail', re.IGNORECASE)
+
+    def test_no_document_describes_an_email_limit(self):
+        for name in self.DOCS:
+            with self.subTest(arquivo=name):
+                found = [line[:120] for line in (self.ROOT / name).read_text().splitlines() if self.OLD.search(line)]
+                self.assertEqual(found, [], name)
+
+    def test_homologation_doc_describes_the_absence(self):
+        row = next(line for line in (self.ROOT / 'docs/homologacao.md').read_text().splitlines() if line.startswith('| `acesso` |'))
+        for expected in ('não há limite por e-mail', 'de um ou de vários endereços', 'abaixo do global',
+                         'isento do global cheio', '#79'):
+            self.assertIn(expected, row)
+
+
 if __name__ == '__main__':
     unittest.main()
