@@ -9,6 +9,7 @@
  * levando ao formulário. Em todos os tamanhos, nos dois navegadores, a senha errada mostra a mensagem, marca os dois campos
  * (aria-invalid e aria-describedby), põe o foco na senha e o botão "Acessar meu painel" continua na primeira dobra, com os
  * rótulos e a mensagem visíveis (as tentativas do endereço local são zeradas antes de cada caso, para não chegar ao limite).
+ * Em 667x375 e 320x568, também com as mensagens de duas linhas: o bloqueio depois de cinco erros e o servidor indisponível.
  */
 const {webkit,chromium}=require('playwright');
 const {spawn,spawnSync}=require('node:child_process');
@@ -19,6 +20,8 @@ const output=process.env.LANDING_QA_OUTPUT||'/tmp/minhas-metas-landing-qa';
 const acesso={email:'pessoa@exemplo.invalid'};  // o mesmo de tests/acesso_ficticio.py; e-mail fictício
 fs.mkdirSync(output,{recursive:true});
 const MESSAGE='A assinatura ainda não está aberta. Em breve.';
+const BLOCKED='Muitas tentativas. Aguarde 15 minutos antes de tentar novamente.';
+const UNAVAILABLE='O servidor está indisponível. Aguarde e tente entrar novamente.';
 // Etiquetas curtas (selos e marcadores) podem ter 12 px; o texto de leitura precisa de 14 px.
 // A captura de tela do Playwright no WebKit injeta um estilo próprio, que a CSP (corretamente) recusa. Só os avisos
 // emitidos durante a captura são descartados; qualquer outro bloqueio da CSP continua reprovando o teste.
@@ -247,13 +250,34 @@ async function loginFold(page,label,withError){
      await loginFold(page,label,true);
      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),`${label}: /entrar sem rolagem lateral depois do erro`);
      if(engine==='webkit'&&(width===667||width===320))await shoot({path:path.join(output,`entrar-${width}x${height}-erro.png`)});
+     if((width===667&&height===375)||(width===320&&height===568)){
+      // Mensagens de duas linhas: o bloqueio depois de cinco erros e o servidor indisponível (503). O botão continua na
+      // primeira dobra, com os rótulos e a mensagem visíveis.
+      const submitWrong=async()=>{
+       await page.locator('#owner-password').fill('senha-ficticia-errada');
+       const answered=page.waitForResponse(r=>r.url()===origin+'/entrar'&&r.request().method()==='POST');
+       await page.locator('.login-submit').click();await answered;
+       await page.waitForFunction(()=>!document.querySelector('.login-submit').disabled);
+      };
+      for(let i=0;i<5;i++)await submitWrong();
+      assert.equal(await page.locator('#login-error').textContent(),BLOCKED,`${label}: mensagem do bloqueio`);
+      await loginFold(page,label+' (bloqueio)',true);
+      resetAttempts(folder);
+      await page.route(origin+'/entrar',route=>route.request().method()==='POST'?route.fulfill({status:503,contentType:'application/json',body:'{}'}):route.continue());
+      await submitWrong();
+      assert.equal(await page.locator('#login-error').textContent(),UNAVAILABLE,`${label}: mensagem do servidor indisponível`);
+      await loginFold(page,label+' (503)',true);
+      await page.unroute(origin+'/entrar');
+      if(engine==='webkit')await shoot({path:path.join(output,`entrar-${width}x${height}-503.png`)});
+     }
     }
     await page.locator('a.login-back').click();
     await page.waitForURL(origin+'/');
     {
      // A recusa da senha errada é esperada: o 400 e, no Chrome, o corpo dessa resposta abandonado ao sair da página.
-     errors.splice(0,errors.length,...errors.filter(text=>!/400|Bad Request/.test(text)));
-     failed.splice(0,failed.length,...failed.filter(text=>!/^(400 |POST ).*\/entrar( net::ERR_ABORTED)?$/.test(text)));
+     // Nos casos de duas linhas, também o 503 simulado do servidor indisponível.
+     errors.splice(0,errors.length,...errors.filter(text=>!/400|503|Bad Request|Service Unavailable/.test(text)));
+     failed.splice(0,failed.length,...failed.filter(text=>!/^(400 |503 |POST ).*\/entrar( net::ERR_ABORTED)?$/.test(text)));
     }
     assert.deepEqual(errors,[],`${label}: erros de script ou da CSP`);
     assert.deepEqual(failed,[],`${label}: requisições com falha`);
