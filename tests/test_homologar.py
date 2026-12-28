@@ -553,7 +553,7 @@ class MutationTest(Base):
         """Arquivo de mudanças desta árvore (``changes``) com as herdadas e as entradas de esquema dadas (tipo, objeto). Entram também
         as declarações da migração da versão (a candidata a faz de verdade; entre versões, herdadas da publicada, que já a fez)."""
         data = json.loads(Path(self.changes).read_text())
-        data['mudancas'] = [m for m in data['mudancas'] if m.get('herdada') or m['tipo'].startswith('esquema.')] + [
+        data['mudancas'] = [m for m in data['mudancas'] if m.get('herdada') or m['tipo'].startswith(('esquema.', 'acesso.'))] + [
             {'id': f'teste-{i}', 'tipo': kind, 'regra': 'outros_dados', 'objeto': obj, 'decisao': '#29 (teste)', 'o_que_muda': 'Teste.'}
             for i, (kind, obj) in enumerate(entries)]
         path = self.tmp / ('mudancas-' + hashlib.sha256(json.dumps(entries).encode()).hexdigest()[:10] + '.json')
@@ -925,6 +925,73 @@ Store.apply = _h_apply_disco
         self.assertFalse(approved)
         self.assertIn('candidata: não subiu (tempo esgotado (4 s))', self.lines(report, 'abertura'))
         self.assertLess(time.monotonic() - started, 60)
+
+
+@full_run
+class EmailAccessTest(Base):
+    """Entrada com e-mail e senha (#80, 3.10.0): a publicada entra com {password}, a candidata com {email, password}; o usuário
+    fictício nasce no acesso da cópia (data/ compartilhado) depois das aberturas da publicada; a rule_access aceita só os
+    objetos declarados e confere que nenhuma sessão ou aparelho vigente some na sequência publicada, candidata, publicada."""
+
+    def setUp(self):
+        if not (REPO / 'access_users.py').is_file():
+            self.skipTest('a entrada com e-mail (#80) não está nesta árvore')
+
+    def without_access(self):
+        """As mudanças desta árvore sem as declarações do acesso (acesso.*)."""
+        data = json.loads(Path(self.changes).read_text())
+        data['mudancas'] = [m for m in data['mudancas'] if not m['tipo'].startswith('acesso.')]
+        path = self.tmp / 'mudancas-sem-acesso.json'
+        path.write_text(json.dumps(data))
+        return path
+
+    def test_published_candidate_published_on_the_same_access_loses_nothing(self):
+        approved, report, text = self.run_check(self.current)
+        self.assert_only(report)
+        lines = self.lines(report, 'acesso')
+        self.assertIn('1 com e-mail: só a senha recusada, mensagem única, e-mail com maiúsculas e espaços, limite por e-mail e isenção '
+                      'do aparelho conhecido', lines)
+        self.assertIn('usuário fictício (pessoa@exemplo.invalid) criado no acesso da cópia depois de 1 abertura(s), para candidata', lines)
+        self.assertIn('banco de acesso: 0 objeto(s) removido(s), 0 alterado(s), 0 novo(s) não declarado(s)', lines)
+        self.assertIn('e 4 declarado(s) entre as aberturas', lines)
+        self.assertIn('sessões e aparelhos vigentes que sumiram entre as aberturas: 0', lines)
+        for change in ('80-acesso-tabela-users', '80-acesso-tabela-session-users', '80-acesso-tabela-device-users',
+                       '80-acesso-indice-session-users-user', '80-entrada-com-email'):
+            self.assertGreaterEqual(report['mudancas_aprovadas'].get(change, 0), 1, change)
+        self.assertNotIn('senha-apenas-ficticia', text)
+
+    def test_access_changes_pass_only_when_declared(self):
+        _, report, _ = self.run_check(self.current, mudancas=[self.without_access()])
+        self.assertFalse(self.rule(report, 'acesso')['aprovada'])
+        lines = self.lines(report, 'acesso')
+        self.assertIn('candidata: entrada com e-mail sem a mudança declarada (acesso.entrada_com_email)', lines)
+        self.assertIn('4 novo(s) não declarado(s)', lines)
+        # Uma tabela a mais no acesso, além das declaradas, também reprova.
+        extra = self.candidate('acesso-tabela-extra', replace=[('access_users.py', '    "CREATE INDEX IF NOT EXISTS session_users_user ON session_users(user_id)",',
+                                                                 '    "CREATE INDEX IF NOT EXISTS session_users_user ON session_users(user_id)",\n'
+                                                                 '    "CREATE TABLE IF NOT EXISTS extra_acesso(x)",')])
+        _, report, _ = self.run_check(extra)
+        self.assertFalse(self.rule(report, 'acesso')['aprovada'])
+        self.assertIn('1 novo(s) não declarado(s)', self.lines(report, 'acesso'))
+
+    def test_email_rules_and_lost_sessions_fail(self):
+        for name, mutation, expected in (
+                ('sem-limite-do-email', dict(replace=[('cloud_app.py', 'if not known:buckets=[(bucket,LOGIN_ATTEMPTS),(email_bucket,LOGIN_ATTEMPTS),',
+                                                       'if not known:buckets=[(bucket,LOGIN_ATTEMPTS),')]),
+                 'candidata: cinco erros com o mesmo e-mail, de endereços diferentes, não bloquearam o e-mail'),
+                ('so-a-senha', dict(replace=[('cloud_app.py', 'email=access_users.normalize_email(email)',
+                                              "email=access_users.normalize_email(email) or 'pessoa@exemplo.invalid'")]),
+                 'candidata: entrou só com a senha, sem o e-mail'),
+                ('apaga-sessao', dict(wsgi='\nimport sqlite3 as _ts\n_a = _ts.connect(str(DATA / "access.sqlite3"))\n'
+                                           '_a.execute("DELETE FROM sessions")\n_a.commit()\n_a.close()\n'),
+                 'sessões e aparelhos vigentes que sumiram entre as aberturas: ')):
+            with self.subTest(mutacao=name):
+                approved, report, _ = self.run_check(self.candidate('acesso-' + name, **mutation))
+                self.assertFalse(approved)
+                self.assertFalse(self.rule(report, 'acesso')['aprovada'])
+                self.assertIn(expected, self.lines(report, 'acesso'))
+                if name == 'apaga-sessao':
+                    self.assertNotIn('sumiram entre as aberturas: 0', self.lines(report, 'acesso'))
 
 
 @full_run
