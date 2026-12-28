@@ -3,6 +3,7 @@
  *   NODE_PATH="$HOME/Library/Caches/metas-browser/node_modules" node tests/browser/login-saida.cjs
  * Base, senha e pasta temporárias e fictícias; o servidor escuta só em 127.0.0.1. Nenhum dado real.
  * Em WebKit e Chrome, celular (390 px, "Sair" em "Empresas e ajustes") e computador (1440 px, "Sair" no cabeçalho):
+ * - o diálogo "Sair da sua conta?" diz que, para voltar, é preciso entrar com o e-mail e a senha (3.10.0);
  * - com a sessão válida, "Sair" encerra a sessão e leva à apresentação, como antes, e mantém o aparelho conhecido;
  * - com a sessão já vencida no servidor, "Sair" leva à tela de senha, limpa o cookie e não mostra "Não foi possível sair";
  * - depois de sair, e-mail e senha corretos entram de novo;
@@ -97,6 +98,8 @@ const cases=[['webkit',390,844],['webkit',1440,900],['chromium',360,780],['chrom
      if(mobile&&await page.locator('.view-nav [data-open-view="settings"]').isVisible())await page.locator('.view-nav [data-open-view="settings"]').click();
      const button=mobile?page.locator('#mobile-account button:not([id])',{hasText:'Sair'}):page.locator('.top-actions>button:not([id])',{hasText:'Sair'});
      await button.click();
+     // Desde a 3.10.0 a entrada pede e-mail e senha: o diálogo de sair diz isso, como os outros textos novos.
+     assert.equal(await page.locator('#mobile-confirm-dialog p').textContent(),'Para voltar ao painel será preciso entrar de novo com seu e-mail e sua senha.',`${label}: texto do diálogo "Sair da sua conta?"`);
      await page.locator('#mobile-confirm-dialog .mobile-confirm-yes').click();
     };
 

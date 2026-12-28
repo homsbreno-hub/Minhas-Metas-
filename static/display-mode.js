@@ -296,7 +296,7 @@
  const isExit=button=>button===exitButton||(!button.id&&button.parentElement?.classList.contains('top-actions')&&button.textContent.trim()==='Sair');
  document.addEventListener('click',event=>{
   const button=event.target.closest?.('button');if(!button||button===passing)return;
-  const copy=isExit(button)?{title:'Sair da sua conta?',text:'Para voltar ao painel será preciso entrar de novo com sua senha.',yes:'Sair',no:'Continuar no painel'}
+  const copy=isExit(button)?{title:'Sair da sua conta?',text:'Para voltar ao painel será preciso entrar de novo com seu e-mail e sua senha.',yes:'Sair',no:'Continuar no painel'}
    :button.parentElement?.classList.contains('proposal-actions')&&button.textContent.trim()==='Descartar'?{title:'Descartar esta proposta?',text:'A sugestão do assistente sai da lista e nada é registrado nas suas metas.',yes:'Descartar proposta',no:'Manter proposta'}:null;
   if(!copy)return;
   event.preventDefault();event.stopImmediatePropagation();ask(button,copy);

@@ -7,7 +7,7 @@ A 3.10.0 **parte da 3.9.0 publicada** (commit `3fc7bf4`, registrado em `deploy/v
 - **`data/metas.sqlite3` não muda:** nenhuma migração, tabela, coluna, índice, gatilho ou marca nova, nenhum backup automático ao abrir.
 - **`data/access.sqlite3` ganha só acréscimos:** as tabelas `users`, `session_users` e `device_users` e o índice `session_users_user`, mais a linha do usuário 1. As quatro tabelas da 3.9.0 (`sessions`, `attempts`, `checking`, `devices`) não mudam de esquema. Quem grava é o `scripts/criar_usuario_dono.py`, rodado pelo dono **antes** do instalador, com a 3.9.0 no ar. O instalador não cria usuário: confere e liga os vínculos que faltam.
 - **`data/owner-auth.json` e `data/config.json` não mudam.** O usuário 1 copia o mesmo sal, as mesmas iterações e o mesmo hash de `owner-auth.json`: a senha é a mesma de hoje.
-- **Código:** muda 6 arquivos (`access_users.py`, novo, `cloud_app.py`, `static/app.js`, `static/entrar.html`, `static/landing.css` e `static/login.js`). A lista do pacote é a da 3.9.0 mais `access_users.py` (`NEW_FILES`); nenhum arquivo sai (`LEFT_BEHIND` vazio). Os três arquivos da consulta pública que a 3.9.0 deixou na hospedagem continuam lá, sem uso, e nada desta versão os toca.
+- **Código:** muda 7 arquivos (`access_users.py`, novo, `cloud_app.py`, `static/app.js`, `static/display-mode.js`, `static/entrar.html`, `static/landing.css` e `static/login.js`). A lista do pacote é a da 3.9.0 mais `access_users.py` (`NEW_FILES`); nenhum arquivo sai (`LEFT_BEHIND` vazio). Os três arquivos da consulta pública que a 3.9.0 deixou na hospedagem continuam lá, sem uso, e nada desta versão os toca.
 - **Reversão:** só do código. `reverter.py` devolve os 44 arquivos da 3.9.0 e remove `access_users.py`. A 3.9.0 ignora as tabelas novas do acesso e entra com a mesma senha.
 
 ## Decisões do dono que valem aqui (28/12/2026)
@@ -52,7 +52,7 @@ Confira na saída:
 - `"arquivos": 45`;
 - `"deixados_na_hospedagem": []`;
 - `"versao_anterior"`: a 3.9.0, commit `3fc7bf42…`, 44 arquivos;
-- `"alterados"`: `access_users.py`, `cloud_app.py`, `static/app.js`, `static/entrar.html`, `static/landing.css` e `static/login.js`.
+- `"alterados"`: `access_users.py`, `cloud_app.py`, `static/app.js`, `static/display-mode.js`, `static/entrar.html`, `static/landing.css` e `static/login.js`.
 
 Rodar de novo gera exatamente o mesmo sha256.
 
