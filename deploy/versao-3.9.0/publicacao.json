@@ -36,7 +36,7 @@
   "left_files_not_served": "/public.js, /public.css, /static/public.js, /static/public.css e /lion.svg dão 303 para /entrar",
   "live_code_check": "static/index.html no ar com 'Salário a receber'",
   "error_log_after_reload": "sem erros novos (último registro de 12/12/2026)",
-  "personal_login_visual_validation": "pendente: dono confere os números, 'Salário a receber' e os 3 cartões de Análises",
+  "personal_login_visual_validation": "dono conferiu em 27/12/2026: números do painel iguais aos anotados, 'Salário a receber' com o mesmo valor de 'Felhen a receber' e os 3 cartões de Análises somando o total",
   "rollback": "python3.13 /home/Behoms/backups/antes-3.9.0-20261227T213322187523Z/scripts/reverter.py /home/Behoms/backups/antes-3.9.0-20261227T213322187523Z e depois Reload (volta o código da 3.8.0; o banco não muda)",
   "note": "deploy feito pelo responsável técnico pelo Chrome do dono, com autorização explícita dele"
 }
