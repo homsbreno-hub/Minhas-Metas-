@@ -79,7 +79,17 @@ function moneyText(id,value){
 }
 function percentage(n,d){return MetaPresentation.percentage(n,d);}
 function bars(receivedId,pendingId,received,pending,target){const r=percentage(received,target);$(receivedId).style.width=r+'%';$(pendingId).style.width=Math.min(100-r,percentage(pending,target))+'%';}
-async function refresh(){if(centralBusy)return;const epoch=centralEpoch;const next=await api('/api/state');if(centralBusy||epoch!==centralEpoch)return;state=next;render();syncCompanyOptions();if(!activeFilters){setDefaultFilters();activeFilters=readFilters();}await loadReport(activeFilters);if($('global-state-error'))$('global-state-error').hidden=true;}
+// Rei 2 (3.15.0): todo estado novo passa por ReiSync (rei-sync.js): descarta o mais velho, espera a ação em andamento, redesenha
+// por updateEverywhere, desenha o selo e avisa as outras abas. Sem o arquivo (falha ao carregar ou testes sem ele), o caminho de antes.
+function syncApply(next,origin='action'){if(typeof ReiSync!=='undefined')return ReiSync.apply(next,origin);if(!next)return 'ignored';state={...(state||{}),...next};delete state.__optimistic;updateEverywhere();return 'applied';}
+function syncRestore(snapshot){if(typeof ReiSync!=='undefined')return ReiSync.restore(snapshot);state=snapshot;updateEverywhere();return 'applied';}
+function syncFlush(){if(typeof ReiSync!=='undefined')ReiSync.flush();}
+// origin: quem pediu a releitura (ReiSync.ORIGINS). 'action' depois de uma escrita desta aba; 'poll', 'broadcast' e 'expiry' quando
+// a mudança veio de fora (sem frase de recebimento nem comemoração nesta aba).
+async function refresh(origin='action'){const epoch=centralEpoch;const next=await api('/api/state');
+ // Servidor sem generated_at: a leitura que começou antes de uma ação desta aba não sobrescreve o resultado dela (regra de antes).
+ if(!next.generated_at&&(centralBusy||epoch!==centralEpoch))return;
+ syncApply(next,origin);if(!activeFilters){setDefaultFilters();activeFilters=readFilters();await loadReport(activeFilters);}if($('global-state-error'))$('global-state-error').hidden=true;}
 function render(){
  const view=MetaPresentation.metrics(state);
  text('greeting','Vamos juntos, '+state.owner+'.');text('brand-owner',state.owner+'!');text('today',new Date(state.date+'T12:00:00').toLocaleDateString('pt-BR',{weekday:'long',day:'numeric',month:'long'}));
@@ -106,7 +116,7 @@ function simulate(){if(typeof simulateProduct==='function')simulateProduct();}
 const directRequestKeys=new Map();
 async function directAction(payload){if(centralBusy)throw Error('Aguarde a confirmação em andamento.');const before=centralSnapshot();centralBusy=true;centralEpoch++;try{const signature=JSON.stringify(payload);if(!directRequestKeys.has(signature))directRequestKeys.set(signature,crypto.randomUUID());const {id}=await api('/api/propose',{...payload,request_key:directRequestKeys.get(signature)});let result;try{result=await api('/api/apply',{id,revision:0});}catch(error){
  // Voltar (ou Esc) na pergunta "É o mesmo trabalho?": a proposta criada é descartada e não vira um cartão em Esperando você.
- if(error.cancelled||error.discard){directRequestKeys.delete(signature);try{await apiOnce('/api/discard',{id});}catch{}}throw error;}state={...state,...result.state};centralBusy=false;updateEverywhere();centralNotice(result.message,result,before);directRequestKeys.delete(signature);}finally{centralBusy=false;}}
+ if(error.cancelled||error.discard){directRequestKeys.delete(signature);try{await apiOnce('/api/discard',{id});}catch{}}throw error;}centralBusy=false;syncApply(result.state,'action');centralNotice(result.message,result,before);directRequestKeys.delete(signature);}finally{centralBusy=false;syncFlush();}}
 function renderDue(){renderCentral();}
 function renderLedger(rows){if(typeof renderCompactRecords==='function')renderCompactRecords(rows);}
 
@@ -349,11 +359,12 @@ async function sendChat(value,photos=[],sent=()=>{},fromField=false){
  if(busy||(!value&&!photos.length))return;busy=true;clearTimeout(assistantCloseTimer);$('send-chat').disabled=true;text('sending','');
  const typing=showTyping(),started=Date.now(),settle=()=>new Promise(resolve=>setTimeout(resolve,Math.max(0,TYPING_MIN_MS-(Date.now()-started))));
  const sig=MetaPresentation.chatSignature(value,photos.map(a=>a.id),state?.messages);if(chatRetry?.sig!==sig)chatRetry={sig,key:crypto.randomUUID()};
- try{const result=await api('/api/chat',{text:value,photo_ids:photos.map(a=>a.id),request_key:chatRetry.key});chatRetry=null;await settle();typing?.remove();sent();await refresh();$('messages').scrollTop=$('messages').scrollHeight;
+ // P12 (Rei 2): o estado que volta com a resposta do chat entra pela mesma fila (ReiSync); servidor sem state, releitura.
+ try{const result=await api('/api/chat',{text:value,photo_ids:photos.map(a=>a.id),request_key:chatRetry.key});chatRetry=null;await settle();typing?.remove();sent();if(result.state)syncApply(result.state,'chat');else await refresh('chat');$('messages').scrollTop=$('messages').scrollHeight;
   // "Só vim conferir": a pessoa lê o agradecimento e o painel fecha sozinho, a não ser que ela faça outra coisa no chat antes
   // (novo envio, abrir ou fechar o painel cancelam o temporizador; se a conversa mudou, ele também não fecha).
   if(result.close){const mark=chatMark();assistantCloseTimer=setTimeout(()=>{if(assistantOpen&&!busy&&chatMark()===mark)toggleAssistant(false);},1800);}
- }catch(err){await settle();typing?.remove();toast(err.message,true);await refresh().catch(()=>{});}finally{typing?.remove();busy=false;$('send-chat').disabled=false;text('sending','');
+ }catch(err){await settle();typing?.remove();toast(err.message,true);await refresh('chat').catch(()=>{});}finally{typing?.remove();busy=false;syncFlush();$('send-chat').disabled=false;text('sending','');
   if(fromField&&assistantOpen&&!document.querySelector('dialog[open]'))$('message-input').focus({preventScroll:true});}
 }
 $('chat-form').addEventListener('submit',e=>{e.preventDefault();const input=$('message-input');sendChat(input.value.trim(),attached,()=>{input.value='';attached=[];renderAttachments();},true);});
@@ -368,20 +379,26 @@ async function openDay(){
   const opening=await api('/api/day-open',{});dayOpeningDate=day;
   // O estado do painel é lido depois da resposta: se a pessoa abriu o chat enquanto esperava, ele não é fechado na cara dela.
   const chat=!assistantOpen?'closed':assistantRestored?'restored':'user',plan=MetaPresentation.dayOpeningPlan(opening,document.documentElement.dataset.displayMode,chat);if(!plan.show)return;
-  await refresh();
+  await refresh('day');
   if(plan.openChat){
    if(assistantOpen)$('messages').scrollTop=$('messages').scrollHeight;
    else{const active=document.activeElement;toggleAssistant(true,false);if(active&&active!==document.body&&active.matches?.('input,textarea,select')&&!$('assistant-panel').contains(active))active.focus({preventScroll:true});}  // quem estava digitando em outro campo continua nele
   }else{if(assistantOpen)toggleAssistant(false,false);if(typeof showOpeningTeaser==='function')showOpeningTeaser(plan.teaser,plan.teaserMs);}
-  if(typeof showReiBadge==='function')showReiBadge();  // #88: só com first:true (plan.show) e só com o chat fechado
+  // Rei 2: o selo do Rei sai daqui. Ele é desenhado pelo ReiSync a cada estado, com o número de state.rei.waiting.
  }catch{}finally{dayOpeningBusy=false;}
 }
 refresh().then(openDay).catch(e=>{showSyncError(e.message);toast('Não consegui carregar o painel. '+e.message,true);$('due-list').replaceChildren(node('p','muted-note','Não foi possível carregar suas confirmações.'),centralButton('Tentar carregar novamente',()=>refresh().catch(error=>toast(error.message,true))));text('due-count','Conexão indisponível');});
-const panelIdle=()=>!!state&&!busy&&!centralBusy&&!filterDirty&&!document.querySelector('dialog[open]');
-setInterval(()=>{if(panelIdle())refresh().then(openDay).catch(()=>{});},60000);
-// Aba que voltou do segundo plano (celular) ou do histórico: atualiza na hora e, se o dia virou, pede a abertura do novo dia.
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&panelIdle())refresh().then(openDay).catch(()=>{});});
-window.addEventListener('pageshow',event=>{if(event.persisted&&panelIdle())refresh().then(openDay).catch(()=>{});});
+// Rei 2 (tempo real): a consulta de versão do ReiSync (a cada 8 s com a aba visível, na hora ao voltar para a aba, ao receber foco
+// ou ao voltar pelo histórico) e o aviso das outras abas trazem o que mudou, também com um diálogo aberto (o diálogo não é
+// redesenhado). A atualização completa de 1 minuto fica só para o servidor sem /api/version (ou sem o rei-sync.js).
+const versionLive=()=>typeof ReiSync!=='undefined'&&ReiSync.versionLive();
+setInterval(()=>{if(state&&!busy&&!versionLive())refresh('poll').then(openDay).catch(()=>{});},60000);
+if(typeof ReiSync!=='undefined')ReiSync.start();
+else{
+ // Sem o rei-sync.js: aba que voltou do segundo plano (celular) ou do histórico atualiza na hora; se o dia virou, abre o novo dia.
+ document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&state&&!busy)refresh('poll').then(openDay).catch(()=>{});});
+ window.addEventListener('pageshow',event=>{if(event.persisted&&state&&!busy)refresh('poll').then(openDay).catch(()=>{});});
+}
 // Selo de pendências (#59): no celular de menos de 360 px, o número e o resto do texto ficam em partes separadas, para a tela mostrar
 // só o número com um ícone (display-mode.css). O texto do selo não muda (quem o escreve continua lendo e gravando textContent), e o
 // texto completo fica também no aria-label e no title. Nas telas maiores o selo continua com um único texto, como antes.

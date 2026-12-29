@@ -256,8 +256,11 @@ test('abertura do dia e pedida de novo quando a data do painel muda, sem repetir
  assert(app.includes('MetaPresentation.dayOpeningDue(dayOpeningDate,state)'));
  assert.equal(/dayOpeningAsked/.test(app),false,'o controle é por data, não um booleano por carregamento');
  assert(app.includes("api('/api/day-open',{});dayOpeningDate=day;"),'a data só é marcada depois da resposta: uma falha é tentada de novo');
- assert(app.includes('setInterval(()=>{if(panelIdle())refresh().then(openDay).catch(()=>{});},60000);'),'a atualização periódica também pede a abertura');
- assert(app.includes("document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&panelIdle())refresh().then(openDay)"));
+ // Rei 2 (3.15.0): a atualização periódica completa fica para o servidor sem /api/version; a consulta de versão e a volta para a
+ // aba são do ReiSync, que chama openDay quando a data ou o mês mudam (tests/test_rei2_sync.cjs).
+ assert(app.includes("setInterval(()=>{if(state&&!busy&&!versionLive())refresh('poll').then(openDay).catch(()=>{});},60000);"),'a atualização periódica também pede a abertura');
+ assert(app.includes("document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&state&&!busy)refresh('poll').then(openDay)"),'sem o rei-sync.js, a volta para a aba atualiza');
+ assert(app.includes('ReiSync.start()'));
 });
 test('abertura do dia no celular nao fecha o chat que a propria pessoa abriu',()=>{
  const first={ok:true,first:true,greeting:'Bom dia, Pessoa fictícia!'};

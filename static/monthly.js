@@ -46,7 +46,7 @@ function openMonthlyClose(cycle){
 async function submitMonthly(event,prefix){
  event.preventDefault();const button=event.submitter,error=$(prefix+'-error');button.disabled=true;error.hidden=true;
  const payload={...monthlyContext};if(payload.action!=='close'){payload.month=$('monthly-goal-month').value;payload.amount=$('monthly-goal-amount').value;}
- try{const result=await api('/api/monthly-goal',payload);state={...state,...result.state};updateEverywhere();$(prefix+'-dialog').close();toast(payload.action==='close'?'Meta encerrada por você. Histórico e programado preservados.':'Meta confirmada. Seus recebimentos permanecem iguais.');}
+ try{const result=await api('/api/monthly-goal',payload);syncApply(result.state,'action');$(prefix+'-dialog').close();toast(payload.action==='close'?'Meta encerrada por você. Histórico e programado preservados.':'Meta confirmada. Seus recebimentos permanecem iguais.');}
  catch(e){error.textContent=e.message;error.hidden=false;}
  finally{button.disabled=false;}
 }
@@ -73,11 +73,13 @@ function renderMonthlyClosing(){
 
 // Refresh across São Paulo midnight even if the page stays open. The server
 // remains authoritative; an open confirmation is never submitted automatically.
+// Rei 2: com um diálogo aberto também (os dados mudam, o diálogo não); com uma ação em andamento, o ReiSync guarda o estado novo
+// e aplica quando ela termina. Com /api/version, state.rei.next_expiry_at já agenda a meia-noite; este é o reforço.
 let monthlyRefreshPending=false,monthlyRefreshAttempt=0;
 if(typeof document!=='undefined')setInterval(()=>{
  if(typeof state==='undefined'||!state||typeof refresh!=='function')return;
  const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Sao_Paulo',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
  const part=k=>parts.find(p=>p.type===k).value,day=part('year')+'-'+part('month')+'-'+part('day');
- if(day===state.date||monthlyRefreshPending||Date.now()-monthlyRefreshAttempt<60000||busy||centralBusy||document.querySelector('dialog[open]'))return;
- monthlyRefreshPending=true;monthlyRefreshAttempt=Date.now();refresh().catch(()=>{}).finally(()=>monthlyRefreshPending=false);
+ if(day===state.date||monthlyRefreshPending||Date.now()-monthlyRefreshAttempt<60000||busy)return;
+ monthlyRefreshPending=true;monthlyRefreshAttempt=Date.now();refresh('expiry').catch(()=>{}).finally(()=>monthlyRefreshPending=false);
 },1000);
