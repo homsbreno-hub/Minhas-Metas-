@@ -8,7 +8,7 @@ function initializeAnalysis(){
  // The chart is drawn for the current layout: redraw it when the person switches between phone and computer.
  new MutationObserver(records=>{if(records.some(record=>record.oldValue!==document.documentElement.dataset.displayMode)&&state&&$('evolution-chart'))renderEvolution();}).observe(document.documentElement,{attributes:true,attributeFilter:['data-display-mode'],attributeOldValue:true});
 }
-function simulationExtra(){const n=centralMoney($('simulation').value);return Number.isFinite(n)&&n>=0?n:0;}
+function simulationExtra(){const raw=$('simulation').value,loose=MetaPresentation.moneyCentsLoose(raw),n=loose===null?centralMoney(raw):loose;return Number.isFinite(n)&&n>=0?n:0;}
 function simulateProduct(){
  if(!state||!$('simulation-advanced'))return;const insights=MetaInsights.analyze(state),extra=simulationExtra(),value=MetaInsights.simulate(state,extra,insights);
  text('sim-total',cash(value.total_cents));text('sim-gap',cash(value.gap_cents));const root=$('simulation-advanced');root.replaceChildren();for(const [label,textValue]of[['Cobertura no cenário',value.percent.toFixed(1).replace('.',',')+'%'],['Novo ritmo diário',cash(value.pace_cents)],['Trabalhos para o objetivo',value.turns_remaining===null?'Sem amostra':String(value.turns_remaining)]]){const card=node('div','simulation-stat');card.append(node('span','',label),node('strong','',textValue));root.append(card);}const invalid=!Number.isFinite(centralMoney($('simulation').value));$('simulation-error').hidden=!invalid;if(invalid)text('simulation-error','Informe um valor numérico válido. O cenário acima considera zero adicional.');

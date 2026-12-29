@@ -161,3 +161,9 @@ test('moneyLiteral: só texto com o ponto da pessoa',()=>{
  for(const t of ['1.5','20000.','1.234.56','1234.567'])assert.equal(p.moneyLiteral(t),true,t);
  for(const t of ['','20.000','1.500,00','20,5','1.234.567','0,'])assert.equal(p.moneyLiteral(t),false,t);
 });
+test('simulação lê o campo como ele fica ao sair (#89, revisão de valores)',()=>{
+ // O total da simulação usava centralMoney, que lê "4.4," como 44,00, enquanto o campo, ao sair, mostra 4,40.
+ for(const t of ['4.4,','7589.18,','20.000','1.500,00','0,00'])assert.equal(p.moneyCentsLoose(t),p.moneyCentsLoose(p.moneyBlur(t)),t);
+ const src=require('node:fs').readFileSync(path.join(__dirname,'..','static','analysis.js'),'utf8');
+ assert.match(src,/function simulationExtra\(\)\{[^}]*moneyCentsLoose/,'simulationExtra lê pelo moneyCentsLoose');
+});
