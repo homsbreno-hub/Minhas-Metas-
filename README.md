@@ -4,12 +4,12 @@ Aplicação pessoal de metas: Python 3.13, WSGI, SQLite e HTML/CSS/JavaScript.
 
 ## Estado em 29/12/2026
 
-No ar no PythonAnywhere: **versão 3.11.0** (merge `ac92db0`, PR #95), publicada em 29/12/2026 às 03h30 sobre a 3.10.1 (merge `721d32e`). Projetos contam na meta do mês a partir de janeiro de 2027 (#91, fatia A); salário nunca conta e a meta geral não muda. Sem migração; o acesso não mudou. Registro: `deploy/versao-3.11.0/publicacao.json`.
+No ar no PythonAnywhere: **versão 3.12.0** (merge `dca2de7`, PR #96), publicada em 29/12/2026 às 04h59 sobre a 3.11.0 (merge `ac92db0`). O chat vira o Rei (#88, Rei 1: nome, bolhas, selo "1", bom dia contando só o recebido) e a página pública perde o "Cansado de deixar…" (#94). Sem migração; o acesso não mudou. Registro: `deploy/versao-3.12.0/publicacao.json`.
 
 - Homologação na hospedagem aprovada (10 de 10; a avaliação do navegador em Node ficou sem verificação na hospedagem, sem o Node, e passou no CI); página pública 200, `/entrar` 200, API sem sessão 401, `/health` ok e nenhum erro novo no log depois do Reload. Conferência visual do dono pendente.
-- Para voltar: `reverter.py` da pasta `/home/Behoms/backups/antes-3.11.0-20261229T063011815635Z` e Reload (volta o código da 3.10.1).
-- Antes, no mesmo dia: 3.10.1 (merge `721d32e`, PR #93), às 01h21, valores em reais formatados enquanto se digita (#89); registro `deploy/versao-3.10.1/publicacao.json`.
-- Em preparação: 3.12.0 (#88, Rei 1), sobre a 3.11.0.
+- Para voltar: `reverter.py` da pasta `/home/Behoms/backups/antes-3.12.0-20261229T075853232889Z` e Reload (volta o código da 3.11.0).
+- Antes, no mesmo dia: 3.10.1 (merge `721d32e`, PR #93) às 01h21, valores formatados (#89); 3.11.0 (merge `ac92db0`, PR #95) às 03h30, projetos na meta do mês desde jan/2027 (#91). Registros em `deploy/versao-3.10.1/` e `deploy/versao-3.11.0/`.
+- Em preparação: 3.13.0 (#49 nova estética da área de quem usa e #94 nova landing), sobre a 3.12.0.
 
 ## Estado em 28/12/2026
 

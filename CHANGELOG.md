@@ -2,7 +2,7 @@
 
 ## 3.13.0 (em preparação)
 
-Em preparação, sobre a Rei 1 (3.12.0) ainda não publicada; o pacote de deploy será feito depois, sobre a Rei 1 publicada. Nada publicado.
+Em preparação, sobre a 3.12.0 publicada (merge `dca2de7`, 29/12/2026). Nada publicado.
 
 - **#49 (parte 1) Nova estética da área de quem usa**, pelo esboço aprovado pelo dono em 29/12/2026 (`dist/marca/49/`). Mesmas abas, botões, informações e fluxos; só acabamento e textos.
   - **Tokens e CSS:** `static/tokens.css` ganha a borda e o fundo dourados, o HUD do herói (gradiente, textura de linhas, cartão translúcido, verde com brilho), a sombra e o raio dos blocos; o fundo vira creme (`#f4f1ea`; escuro `#07160f`). a estética fica numa seção nova no fim de `static/display-mode.css` (e não em `aesthetic.css`, como o esboço sugeria, para não mudar a lista de arquivos dos pacotes publicados nem a dos arquivos servidos), sempre sob `html[data-display-mode]`: blocos, herói em HUD com anel brilhante, pílulas "no bolso" e "a receber", "A receber agora" em creme e dourado, barras em 10 partes (só máscara), Rei em pílula escura com ponto "online", pendente em dourado, aba ativa com traço dourado e fundo sólido no celular.
@@ -18,9 +18,9 @@ Em preparação, sobre a Rei 1 (3.12.0) ainda não publicada; o pacote de deploy
   - **Telas da demonstração recapturadas** com a base fictícia de janeiro (`scripts/landing_demo/demo_state.py`, dia 14/01/2027): Início, Agenda e Registros (`#ledger`), 248 KB no total. O `capture.cjs` confere no Início recebido + programado, meta, percentual e o que falta; em Registros, o valor aguardando e que a soma dos meses dá o recebido.
   - **Testes:** `tests/test_landing.py` (rei.webp público, resto fechado, assinatura só no formato aprovado, abertura do Rei sem as marcações de valor) e `tests/browser/landing.cjs` (etiquetas de 12 px `.pill`, `.tag` e o selo).
 
-## 3.12.0 (em preparação)
+## 3.12.0 (publicada em 29/12/2026)
 
-Em preparação, sobre a 3.11.0 publicada (merge `ac92db0`, 29/12/2026). Pacote e roteiro em `deploy/versao-3.12.0/`; nada publicado. Antes de qualquer passo na hospedagem falta a confirmação específica do dono.
+Publicada em 29/12/2026 às 04h59 (horário de Brasília), sobre a 3.11.0 (merge `ac92db0`), pelo merge `dca2de7` (PR #96), pacote `minhas-metas-3.12.0-dca2de7.zip` (sha256 `f6b84995…`). Homologação na hospedagem aprovada (10 de 10; a avaliação do navegador em Node ficou sem verificação na hospedagem, sem o Node, e passou no CI), troca de 11 arquivos, financeiro e esquema iguais, sem migração, acesso só conferido. Conferência visual do dono pendente. Registro: `deploy/versao-3.12.0/publicacao.json`.
 
 - **#88 (Rei 1, bloco A) O chat vira o Rei.** Sem confetes, sem tela cheia e sem nada novo no banco (decisão do dono).
   - **Nome:** "Rei · parceiro de metas" no cabeçalho do chat (com o leão) e "Rei" nos botões de abrir, com "Abrir o Rei, parceiro de metas" para leitores de tela; as mensagens do chat são assinadas "Rei". No celular o botão do cabeçalho fica "Rei" (antes "Chat").
