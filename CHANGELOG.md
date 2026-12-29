@@ -1,5 +1,19 @@
 # Histórico de versões
 
+## 3.12.0 (em preparação)
+
+Em preparação, sobre a 3.10.0 publicada (commit `fc55c8e`). Pacote e roteiro em `deploy/versao-3.12.0/`; nada publicado. Antes de qualquer passo na hospedagem falta a confirmação específica do dono.
+
+- **#88 (Rei 1, bloco A) O chat vira o Rei.** Sem confetes, sem tela cheia e sem nada novo no banco (decisão do dono).
+  - **Nome:** "Rei · parceiro de metas" no cabeçalho do chat (com o leão) e "Rei" nos botões de abrir, com "Abrir o Rei, parceiro de metas" para leitores de tela; as mensagens do chat são assinadas "Rei". No celular o botão do cabeçalho fica "Rei" (antes "Chat").
+  - **Bolhas (só CSS):** quem usa à direita, em verde com texto branco (até 80% da largura); o Rei à esquerda, com borda. Texto de 15 px no celular e 16 px no computador, hora de 12 px e botões de resposta de 15 px com 44 px. Tokens novos em `static/tokens.css`, com par escuro e contraste medido (texto branco no verde 5,33 no claro e 6,46 no escuro; hora 5,01 e 5,31; "1" no dourado 8,21).
+  - **Selo "1":** depois de `POST /api/day-open` com `first:true`, no botão de abrir o chat visível, só com o chat fechado; some ao abrir. Fica só no navegador.
+  - **Digitação e foco:** uma bolha do Rei com três pontos (no mínimo 400 ms) no lugar de "Analisando…"; com movimento reduzido, os pontos ficam parados. O foco volta ao campo só quando o envio veio do campo.
+  - **Números honestos (correção de número exibido):** o bom dia mostra só o recebido da meta do mês (sem ela, da geral), com o previsto à parte; "no bolso" e "batida" só com o recebido na meta. As faixas da linha de incentivo ("quanto falta?" e incentivo) também passam a usar só o recebido. Linguagem neutra: "Valeu por conferir!".
+  - **Cartão de proposta:** "Descartar" passa a "Cancelar" (continua pedindo confirmação e só descarta a sugestão). O aviso do Desfazer diz "Desfeito. Ficou tudo como antes.".
+  - **Testes:** `ReiProgressIssue88Test` e `NeutralLanguageIssue88Test` (`tests/test_chat_rules.py`); navegador `rei-identity.cjs`, `rei-bubbles.cjs`, `rei-badge.cjs` e `chat-focus.cjs` ampliado (WebKit e Chrome, 390 e 1440 px, claro e escuro); `tests/test_deploy_3120.py`.
+- **Pacote:** a mesma lista de 45 arquivos da 3.10.0; mudam 10. Três scripts (instalação, reversão e a lista), no molde da 3.11.0 (#91): o instalador confere o acesso só lendo e ensaia com um acesso fictício.
+
 ## 3.10.0 (publicada em 28/12/2026)
 
 Publicada em 28/12/2026 às 17h15 (horário de Brasília), sobre a 3.9.0 (commit `3fc7bf4`), pelo commit `fc55c8e` (merge `6b791a5`, PR #87). Homologação na hospedagem aprovada (10 de 10), usuário 1 criado pelo dono no console com conferência de ponta a ponta ok, financeiro e esquema iguais, só os acréscimos declarados no acesso. O dono conferiu no aparelho de sempre e num aparelho novo. Registro: `deploy/versao-3.10.0/publicacao.json`.
