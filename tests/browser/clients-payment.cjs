@@ -210,9 +210,9 @@ async function run(engine,width){
    // Backspace logo depois do ponto do milhar apaga o dígito antes dele, sem travar.
    await value.evaluate(e=>e.setSelectionRange(3,3));await page.keyboard.press('Backspace');
    assert.equal(await value.inputValue(),'2.000,00');assert.equal(await caret(),1);
-   // Vírgula começa os centavos (no máximo dois); o ponto digitado vale como vírgula.
+   // Vírgula começa os centavos (no máximo dois); o ponto digitado segue a regra de colar ao sair (1 ou 2 dígitos: decimal).
    await value.fill('');await value.pressSequentially('1500,257');assert.equal(await value.inputValue(),'1.500,25');
-   await value.fill('');await value.pressSequentially('1500.5');assert.equal(await value.inputValue(),'1.500,5');
+   await value.fill('');await value.pressSequentially('1500.5');assert.equal(await value.inputValue(),'1500.5');
    await page.locator('#job-label').click();assert.equal(await value.inputValue(),'1.500,50');
    // Colar: os cinco formatos da issue sobre o campo todo selecionado.
    for(const [text,shown] of [['20.000,00','20.000,00'],['20000','20.000,00'],['R$ 20.000','20.000,00'],['20000.50','20.000,50'],['20.000','20.000,00']]){
@@ -309,6 +309,59 @@ async function run(engine,width){
   assert.equal(await page.locator('#place-submit').isVisible(),true);
   await page.screenshot({path:path.join(output,`${engine}-${width}-nome-longo.png`)});
   await page.locator('#place-dialog .close-dialog').click();
+
+  // 6. Revisão da #89: cada passo reprovava com o código do commit 2d03826.
+  const newFixedClient=async name=>{
+   await view(page,'settings');await page.locator('#new-place').click();
+   await page.locator('#place-dialog label.choice:has(input[name="place-category"][value="project"])').click();
+   await page.locator('#place-name').fill(name);
+   await page.locator('#place-dialog label.choice:has(input[name="place-mode"][value="fixed"])').click();
+   const amount=page.locator('#place-amount');await amount.click();return amount;
+  };
+  const savedCents=async name=>{await page.locator('#place-submit').click();await until(page,n=>state.workplaces.some(p=>p.name===n),name);await settle(page);
+   return page.evaluate(n=>state.workplaces.find(p=>p.name===n).amount_cents,name);};
+  const caretOf=locator=>locator.evaluate(e=>e.selectionStart);
+  // 6a. Ponto digitado tecla a tecla: "1.500,00" (o placeholder do campo) e "20.000" gravam os centavos de antes da #89.
+  let amount=await newFixedClient('Digitado Ponto');
+  assert.equal(await amount.getAttribute('placeholder'),'1.500,00');
+  await page.keyboard.type('1.500,00');assert.equal(await amount.inputValue(),'1.500,00','ponto digitado não vira vírgula');
+  assert.equal(await savedCents('Digitado Ponto'),150000,'1.500,00 digitado grava R$ 1.500,00');
+  amount=await newFixedClient('Digitado Milhar');await page.keyboard.type('20.000');
+  assert.equal(await savedCents('Digitado Milhar'),2000000,'20.000 digitado grava R$ 20.000,00');
+  amount=await newFixedClient('Digitado Decimal');await page.keyboard.type('20000.50');
+  await page.locator('#place-name').click();assert.equal(await amount.inputValue(),'20.000,50','ponto com 2 dígitos depois é decimal');
+  assert.equal(await savedCents('Digitado Decimal'),2000050);
+  // 6b. Desfazer e refazer: um passo de cada vez, o cursor fica onde estava.
+  amount=await newFixedClient('Desfazer Teste');await page.keyboard.type('20000');
+  assert.deepEqual([await amount.inputValue(),await caretOf(amount)],['20.000',6]);
+  await page.keyboard.press('ControlOrMeta+z');assert.deepEqual([await amount.inputValue(),await caretOf(amount)],['2.000',5],'Cmd/Ctrl+Z desfaz a última tecla');
+  await page.keyboard.press('ControlOrMeta+z');assert.deepEqual([await amount.inputValue(),await caretOf(amount)],['200',3]);
+  await page.keyboard.press('ControlOrMeta+Shift+z');assert.deepEqual([await amount.inputValue(),await caretOf(amount)],['2.000',5],'refazer');
+  await page.keyboard.press('ControlOrMeta+Shift+z');assert.deepEqual([await amount.inputValue(),await caretOf(amount)],['20.000',6]);
+  // 6c. Dígito no meio dos centavos completos: recusado, sem trocar o valor nem mover o cursor.
+  await page.keyboard.type(',05');assert.equal(await amount.inputValue(),'20.000,05');
+  await amount.evaluate(e=>e.setSelectionRange(7,7));await page.keyboard.press('7');
+  assert.deepEqual([await amount.inputValue(),await caretOf(amount)],['20.000,05',7],'o 5 não some');
+  // 6d. Backspace logo depois da vírgula descarta os centavos, sem multiplicar o valor por 100.
+  await page.keyboard.press('Backspace');assert.deepEqual([await amount.inputValue(),await caretOf(amount)],['20.000',6]);
+  assert.equal(await savedCents('Desfazer Teste'),2000000,'grava R$ 20.000,00, não R$ 2.000.000,00');
+  // 6e. Colar só dígitos num campo que já tem valor: a simulação ("0,00") conta como vazia e o que não cabe substitui o campo.
+  const paste=(locator,text,at)=>locator.evaluate((e,[t,at])=>{e.focus();const p=at==='end'?e.value.length:at;e.setSelectionRange(p,p);const data=new DataTransfer();data.setData('text/plain',t);
+   e.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));return e.value;},[text,at]);
+  await view(page,'analysis');const simulation=page.locator('#simulation');const base=await page.evaluate(()=>simulationExtra());
+  assert.equal(await simulation.inputValue(),'0,00');
+  assert.equal(await paste(simulation,'1500','end'),'1.500,00','cursor no fim');assert.equal(await page.evaluate(()=>simulationExtra()),base+150000);
+  await page.locator('#simulation-shortcuts button',{hasText:'Zerar simulação'}).first().click();
+  assert.equal(await paste(simulation,'1500',0),'1.500,00','cursor no início');assert.equal(await page.evaluate(()=>simulationExtra()),base+150000);
+  assert.equal(await paste(simulation,'4500','end'),'4.500,00','centavos completos: o colado substitui');assert.equal(await page.evaluate(()=>simulationExtra()),base+450000);
+  await page.locator('#simulation-shortcuts button',{hasText:'Zerar simulação'}).first().click();
+  // 6f. Meta geral, "mesmo valor para todos os meses": os meses ficam com o valor completo, como o campo de origem.
+  await page.evaluate(()=>openGeneralGoal());await page.evaluate(()=>{$('general-goal-monthly').open=true;});
+  const all=page.locator('#general-goal-monthly-all');await all.click();await page.keyboard.type('3000,5');await page.locator('#general-goal-amount').click();
+  assert.equal(await all.inputValue(),'3.000,50');
+  const months=await page.locator('#general-goal-monthly-list input').evaluateAll(list=>list.map(i=>i.value));
+  assert(months.length>0&&months.every(v=>v==='3.000,50'),'meses: '+JSON.stringify(months));
+  await page.evaluate(()=>$('general-goal-dialog').close());
 
   assert.deepEqual(errors,[],'sem erros de script');
   assert.deepEqual([...hosts],[new URL(server.origin).host],'só o servidor local recebeu pedidos');

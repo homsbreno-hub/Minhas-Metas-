@@ -35,20 +35,36 @@
   const moneyBlurLines=text=>String(text??'').split('\n').map(line=>line.trim()?moneyBlur(line):line).join('\n');
   const significant=text=>String(text??'').replace(/[^\d,]/g,'');
   // Enquanto a pessoa digita: só dígitos e uma vírgula, até 2 centavos, milhar com ponto. text e caret são o campo já
-  // com a tecla aplicada; info traz o inputType e o data do evento e o texto de antes (previous). O cursor fica depois do
-  // mesmo dígito (ou vírgula) em que estava, sem pular para o fim ao editar no meio.
+  // com a tecla aplicada; info traz o inputType e o data do evento, o texto de antes (previous) e se o campo está no modo
+  // do ponto digitado (literal). O cursor fica depois do mesmo dígito (ou vírgula) em que estava, sem pular para o fim ao
+  // editar no meio. O resultado diz se o campo segue no modo do ponto digitado (literal).
+  // Ponto digitado (revisão da #89): não vira vírgula na hora. Sem vírgula no campo, o campo passa a guardar o texto como
+  // a pessoa digita (os pontos do milhar automático saem, o ponto dela fica) e, ao sair do campo, vale a mesma regra de
+  // colar e do servidor: ponto seguido de exatamente 3 dígitos é milhar ("1.500,00", "20.000", "1.234.567"), de 1 ou 2 é
+  // decimal ("20000.50"). Assim as mesmas teclas dão os mesmos centavos de antes da #89. Com vírgula no campo, o ponto
+  // digitado é ignorado (antes, os pontos eram descartados quando havia vírgula). O modo acaba quando o campo fica sem ponto.
   const moneyTyping=(text,caret,info={})=>{
     let raw=String(text??'');caret=caret===null||caret===undefined?raw.length:Math.max(0,Math.min(raw.length,caret));
-    const inputType=info.inputType||'',data=info.data;
+    const inputType=info.inputType||'',data=info.data,previous=info.previous===undefined||info.previous===null?null:String(info.previous);
+    if(info.literal&&raw.includes('.'))return {value:raw,caret,literal:true};
+    if(inputType==='insertText'&&data==='.'&&caret>0&&raw[caret-1]==='.'&&!raw.includes(',')){
+      let value='',position=0;
+      for(let i=0;i<raw.length;i++){if(raw[i]==='.'&&i!==caret-1)continue;if(i<caret)position++;value+=raw[i];}
+      return {value,caret:position,literal:true};
+    }
     // Campo com "0,00" (a simulação começa assim): o primeiro dígito substitui o zero, em vez de sumir depois dos centavos.
-    if(inputType==='insertText'&&/^\d$/.test(data||'')&&info.previous==='0,00'&&raw.length===5)return {value:data,caret:1};
-    // Apagar só o ponto do milhar não muda nada: apaga o dígito ao lado, como a pessoa espera.
-    if(inputType.startsWith('deleteContent')&&info.previous!==undefined&&info.previous!==null&&significant(info.previous)===significant(raw)&&info.previous!==raw){
+    if(inputType==='insertText'&&/^\d$/.test(data||'')&&previous==='0,00'&&raw.length===5)return {value:data,caret:1};
+    // Apagar só o ponto do milhar não muda nada: apaga o dígito ao lado, como a pessoa espera. No modo do ponto digitado,
+    // o ponto apagado é o da pessoa e sai sozinho.
+    if(inputType.startsWith('deleteContent')&&!info.literal&&previous!==null&&significant(previous)===significant(raw)&&previous!==raw){
       if(inputType==='deleteContentForward'){for(let i=caret;i<raw.length;i++)if(/\d/.test(raw[i])){raw=raw.slice(0,i)+raw.slice(i+1);break;}}
       else for(let i=caret-1;i>=0;i--)if(/\d/.test(raw[i])){raw=raw.slice(0,i)+raw.slice(i+1);caret=i;break;}
     }
-    // Vírgula ou ponto digitados agora: começam os centavos, se ainda não houver vírgula. Alguns teclados de celular só têm ponto.
-    const typedAt=inputType==='insertText'&&(data===','||data==='.')&&caret>0?caret-1:-1;
+    // Apagar a vírgula com centavos à direita descarta os centavos ("20.000,00" vira "20.000"), em vez de juntá-los à parte
+    // inteira (o que multiplicaria o valor por 100). A parte apagada é contínua e o cursor fica no começo dela.
+    if(inputType.startsWith('deleteContent')&&previous!==null&&previous.includes(',')&&!raw.includes(','))raw=raw.slice(0,caret);
+    // Vírgula digitada agora: começa os centavos, se ainda não houver vírgula.
+    const typedAt=inputType==='insertText'&&data===','&&caret>0?caret-1:-1;
     let comma=-1;for(let i=0;i<raw.length;i++)if(raw[i]===','&&i!==typedAt){comma=i;break;}
     if(comma<0&&typedAt>=0)comma=typedAt;
     let int=[],dec=[],seen=false;
@@ -56,6 +72,9 @@
       if(i===comma){seen=true;continue;}
       if(/\d/.test(raw[i]))(seen?dec:int).push({ch:raw[i],at:i});
     }
+    // Centavos já completos: o dígito digitado é recusado em qualquer posição (no fim ou no meio), e o campo e o cursor
+    // ficam como estavam, em vez de trocar um centavo em silêncio ("10,05" com 7 depois da vírgula não vira "10,70").
+    if(dec.length>2&&inputType==='insertText'&&previous!==null&&typeof data==='string'&&data.length===1)return {value:previous,caret:Math.max(0,caret-1)};
     dec=dec.slice(0,2);
     while(int.length>1&&int[0].ch==='0')int.shift();
     if(seen&&!int.length)int=[{ch:'0',at:comma-0.5}];
@@ -64,42 +83,86 @@
     let position=0,count=0;if(before>0)for(let i=0;i<value.length;i++)if(value[i]!=='.'&&++count===before){position=i+1;break;}
     return {value,caret:position};
   };
+  // Só dígitos colados num campo que já tem texto (start e end: a seleção). Devolve o texto que substitui o campo inteiro,
+  // ou null para o colar seguir como digitação. O campo com "0,00" (simulação) conta como vazio; quando os dígitos não
+  // cabem (cairiam depois dos centavos completos), o campo passa a ter o valor colado, em vez de engolir os dígitos.
+  const moneyPasteDigits=(value,start,end,text)=>{
+    const digits=String(text??'').trim(),current=String(value??'');if(!/^\d+$/.test(digits))return null;
+    if(current.trim()==='0,00')return moneyPaste(digits);
+    const s=start??current.length,e=end??current.length,combined=current.slice(0,s)+digits+current.slice(e),comma=combined.indexOf(',');
+    return comma>=0&&combined.slice(comma+1).replace(/\D/g,'').length>2?moneyPaste(digits):null;
+  };
+  // Texto com o ponto digitado pela pessoa (modo do ponto, ver moneyTyping): tem ponto e não é um valor já formatado.
+  const moneyLiteral=value=>{const t=String(value??'');return t.includes('.')&&!/^\d{1,3}(?:\.\d{3})*(?:,\d{0,2})?$/.test(t);};
   // Marca um campo criado pelo código como campo de valor em reais.
   const moneyInput=input=>{if(input.dataset)input.dataset.money='';input.inputMode='decimal';input.autocomplete='off';return input;};
   if(typeof document!=='undefined'&&document.addEventListener){
     const isMoney=el=>!!(el&&el.matches&&el.matches('input[data-money],textarea[data-money]'));
-    const previous=new WeakMap(),rawPaste=new WeakSet();
+    const previous=new WeakMap(),rawPaste=new WeakSet(),literal=new WeakSet(),history=new WeakMap();
+    const caretOf=el=>{try{return el.selectionStart??el.value.length;}catch(_){return el.value.length;}};
     const place=(el,value,caret)=>{if(value!==el.value)el.value=value;if(document.activeElement===el&&caret!==undefined)try{el.setSelectionRange(caret,caret);}catch(_){}};
-    document.addEventListener('focusin',e=>{const el=e.target;if(isMoney(el)){if(!el.getAttribute('inputmode'))el.setAttribute('inputmode','decimal');if(!el.getAttribute('autocomplete'))el.setAttribute('autocomplete','off');}},true);
-    document.addEventListener('beforeinput',e=>{if(isMoney(e.target))previous.set(e.target,e.target.value);},true);
+    // Desfazer e refazer próprios (Cmd/Ctrl+Z, Cmd/Ctrl+Shift+Z, Ctrl+Y e o desfazer do sistema): a formatação reescreve o
+    // campo por código, o que apaga a pilha do navegador. Cada mudança guarda o texto e o cursor de antes e de depois; um
+    // texto posto por outro código (abrir outro registro) não bate com o "depois" guardado e limpa a pilha.
+    const stacks=el=>{let h=history.get(el);if(!h){h={undo:[],redo:[]};history.set(el,h);}return h;};
+    const record=(el,before,beforeCaret,after,afterCaret)=>{if(before===undefined||before===null||before===after)return;const h=stacks(el);h.undo.push({before,beforeCaret,after,afterCaret});if(h.undo.length>200)h.undo.shift();h.redo=[];};
+    const travel=(el,kind)=>{
+      const h=stacks(el),from=kind==='undo'?h.undo:h.redo,to=kind==='undo'?h.redo:h.undo,step=from.pop();if(!step)return;
+      const expected=kind==='undo'?step.after:step.before;if(el.value!==expected){h.undo=[];h.redo=[];return;}
+      to.push(step);const value=kind==='undo'?step.before:step.after,caret=kind==='undo'?step.beforeCaret:step.afterCaret;
+      place(el,value,Math.min(caret??value.length,value.length));
+      if(moneyLiteral(value))literal.add(el);else literal.delete(el);
+      el.dispatchEvent(new Event('input',{bubbles:true}));
+    };
+    document.addEventListener('focusin',e=>{const el=e.target;if(isMoney(el)){if(!el.getAttribute('inputmode'))el.setAttribute('inputmode','decimal');if(!el.getAttribute('autocomplete'))el.setAttribute('autocomplete','off');if(moneyLiteral(el.value))literal.add(el);else literal.delete(el);}},true);
+    document.addEventListener('keydown',e=>{
+      const el=e.target;if(!isMoney(el)||el.readOnly||e.altKey||!(e.metaKey||e.ctrlKey))return;const key=String(e.key||'').toLowerCase();
+      const kind=key==='z'?(e.shiftKey?'redo':'undo'):key==='y'&&e.ctrlKey&&!e.metaKey?'redo':null;
+      if(kind){e.preventDefault();travel(el,kind);}
+    },true);
+    document.addEventListener('beforeinput',e=>{
+      const el=e.target;if(!isMoney(el))return;
+      if(e.inputType==='historyUndo'||e.inputType==='historyRedo'){if(!el.readOnly){e.preventDefault();travel(el,e.inputType==='historyUndo'?'undo':'redo');}return;}
+      previous.set(el,{value:el.value,caret:caretOf(el)});
+    },true);
     // Colar um valor com ponto, vírgula ou "R$" sobre o campo vazio (ou todo selecionado) põe o valor formatado. Só dígitos
-    // seguem como digitação. Texto que não é valor fica como foi colado.
+    // seguem como digitação quando cabem (moneyPasteDigits). Texto que não é valor fica como foi colado.
     document.addEventListener('paste',e=>{
       const el=e.target;if(!isMoney(el)||el.readOnly)return;
-      const text=(e.clipboardData||window.clipboardData)?.getData('text')??'',formatted=moneyPaste(text);
-      const rest=el.value.slice(0,el.selectionStart??0)+el.value.slice(el.selectionEnd??el.value.length);
+      const text=(e.clipboardData||window.clipboardData)?.getData('text')??'',start=el.selectionStart??0,end=el.selectionEnd??el.value.length;
+      const rest=el.value.slice(0,start)+el.value.slice(end);
+      let formatted=moneyPaste(text);
       if(formatted===null){rawPaste.add(el);return;}
-      if(/^\s*\d+\s*$/.test(text)&&rest)return;
-      e.preventDefault();place(el,formatted,formatted.length);el.dispatchEvent(new Event('input',{bubbles:true}));
+      if(/^\s*\d+\s*$/.test(text)&&rest){formatted=moneyPasteDigits(el.value,start,end,text);if(formatted===null)return;}
+      e.preventDefault();const before=el.value,beforeCaret=caretOf(el);
+      place(el,formatted,formatted.length);literal.delete(el);record(el,before,beforeCaret,el.value,formatted.length);
+      el.dispatchEvent(new Event('input',{bubbles:true}));
     },true);
-    document.addEventListener('input',e=>{
-      const el=e.target;if(!isMoney(el)||el.readOnly)return;
-      const before=previous.get(el);previous.delete(el);
-      if(e.inputType==='insertFromPaste'&&rawPaste.has(el)){rawPaste.delete(el);return;}
+    const format=(e,el,before)=>{
+      if(e.inputType==='insertFromPaste'&&rawPaste.has(el)){rawPaste.delete(el);if(moneyLiteral(el.value))literal.add(el);return;}
       rawPaste.delete(el);
       // Preenchimento de uma vez (preenchimento automático, arrastar, ferramentas que colam o texto inteiro): como colar.
       const whole=typeof e.data==='string'&&e.data.length>1?e.data:['insertFromDrop','insertReplacementText'].includes(e.inputType)?el.value:null;
-      if(whole!==null&&!/^\s*\d+\s*$/.test(whole)){const formatted=moneyPaste(whole);if(formatted!==null&&el.value.trim()===whole.trim()){place(el,formatted,formatted.length);return;}if(formatted===null&&el.value.trim()===whole.trim())return;}
-      if(!e.isTrusted&&!e.inputType)return;
-      const result=moneyTyping(el.value,el.selectionStart,{inputType:e.inputType,data:e.data,previous:before});
+      if(whole!==null&&!/^\s*\d+\s*$/.test(whole)){const formatted=moneyPaste(whole);if(formatted!==null&&el.value.trim()===whole.trim()){literal.delete(el);place(el,formatted,formatted.length);return;}if(formatted===null&&el.value.trim()===whole.trim()){if(moneyLiteral(el.value))literal.add(el);return;}}
+      const result=moneyTyping(el.value,el.selectionStart,{inputType:e.inputType,data:e.data,previous:before?before.value:undefined,literal:literal.has(el)});
+      if(result.literal)literal.add(el);else literal.delete(el);
       if(result.value!==el.value)place(el,result.value,result.caret);
+    };
+    document.addEventListener('input',e=>{
+      const el=e.target;if(!isMoney(el)||el.readOnly)return;
+      const before=previous.get(el);previous.delete(el);
+      if(!e.isTrusted&&!e.inputType)return;
+      if(e.inputType==='historyUndo'||e.inputType==='historyRedo'){if(moneyLiteral(el.value))literal.add(el);else literal.delete(el);return;}
+      format(e,el,before);
+      if(before)record(el,before.value,before.caret,el.value,caretOf(el));
     },true);
+    const blur=el=>{const before=el.value;place(el,moneyBlur(el.value));if(el.value!==before){literal.delete(el);record(el,before,before.length,el.value,el.value.length);}};
     document.addEventListener('focusout',e=>{
       const el=e.target;if(!el||!el.matches||el.readOnly)return;
-      if(isMoney(el))place(el,moneyBlur(el.value));else if(el.matches('textarea[data-money-lines]'))place(el,moneyBlurLines(el.value));
+      if(isMoney(el))blur(el);else if(el.matches('textarea[data-money-lines]'))place(el,moneyBlurLines(el.value));
     },true);
     // Enter num campo envia sem sair dele: o formulário recebe o valor completo, como ao sair do campo.
-    document.addEventListener('submit',e=>{const form=e.target;if(!form||!form.querySelectorAll)return;for(const el of form.querySelectorAll('input[data-money],textarea[data-money]'))if(!el.readOnly)place(el,moneyBlur(el.value));for(const el of form.querySelectorAll('textarea[data-money-lines]'))place(el,moneyBlurLines(el.value));},true);
+    document.addEventListener('submit',e=>{const form=e.target;if(!form||!form.querySelectorAll)return;for(const el of form.querySelectorAll('input[data-money],textarea[data-money]'))if(!el.readOnly)blur(el);for(const el of form.querySelectorAll('textarea[data-money-lines]'))place(el,moneyBlurLines(el.value));},true);
   }
   const isFixedIncome=source=>String(source).trim().toLowerCase()==='felhen';
   const incomeCategory=entry=>{
@@ -344,7 +407,7 @@
     if(noMonth.active_count>0)parts.push(cash(noMonth.mapped_cents)+' em '+noMonth.active_count+' lançamento(s) sem data nenhuma ficam fora de qualquer período.');
     return parts;
   };
-  const api={moneyField,moneyCentsLoose,moneyPaste,moneyBlur,moneyBlurLines,moneyTyping,moneyInput,undatedMonth,reportNotes,isoAddDays,agreementDueDate,agreementLabel,durationLabel,hourlyRateLabel,earningsCaption,clientCategory,clientPayLabel,usesCounter,hoursMinutes,hoursLabel,hourlyCents,moneyCents,placeKey,sourceCategory,isFixedIncome,incomeCategory,isFreelance,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,agendaAwaitsShift,agendaPlace,jobPayMode,shiftConflict,agendaHourly,agendaUsesShift,agendaAwaitsPayment,agendaShiftLabel,agendaListed,shiftJob,shiftJobCents,cancelProposalView,quickReplies,dayOpeningPlan,dayOpeningDue,chatSignature,guidedSummary,recalculate,report};
+  const api={moneyField,moneyCentsLoose,moneyPaste,moneyBlur,moneyBlurLines,moneyTyping,moneyPasteDigits,moneyLiteral,moneyInput,undatedMonth,reportNotes,isoAddDays,agreementDueDate,agreementLabel,durationLabel,hourlyRateLabel,earningsCaption,clientCategory,clientPayLabel,usesCounter,hoursMinutes,hoursLabel,hourlyCents,moneyCents,placeKey,sourceCategory,isFixedIncome,incomeCategory,isFreelance,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,agendaAwaitsShift,agendaPlace,jobPayMode,shiftConflict,agendaHourly,agendaUsesShift,agendaAwaitsPayment,agendaShiftLabel,agendaListed,shiftJob,shiftJobCents,cancelProposalView,quickReplies,dayOpeningPlan,dayOpeningDue,chatSignature,guidedSummary,recalculate,report};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   else root.MetaPresentation=Object.freeze(api);
 })(typeof window!=='undefined'?window:this);

@@ -5,11 +5,12 @@ const {spawnSync}=require('node:child_process');
 const p=require('../static/presentation.js');
 
 // Digita o texto tecla a tecla no fim do campo, como o navegador faria, passando cada estado por moneyTyping.
-function typeKeys(start,keys,caret=start.length){
+// O modo do ponto digitado (literal) passa de uma tecla para a seguinte, como o campo guarda no navegador.
+function typeKeys(start,keys,caret=start.length,literal=false){
  let value=start;
  for(const key of keys){
-  const next=value.slice(0,caret)+key+value.slice(caret),r=p.moneyTyping(next,caret+1,{inputType:'insertText',data:key,previous:value});
-  value=r.value;caret=r.caret;
+  const next=value.slice(0,caret)+key+value.slice(caret),r=p.moneyTyping(next,caret+1,{inputType:'insertText',data:key,previous:value,literal});
+  value=r.value;caret=r.caret;literal=!!r.literal;
  }
  return {value,caret};
 }
@@ -28,10 +29,9 @@ test('digitar 20000 mostra 20.000 e sair do campo completa 20.000,00',()=>{
  assert.equal(p.moneyBlur(value),'20.000,00');
 });
 
-test('vírgula começa os centavos, no máximo dois; ponto digitado vira vírgula',()=>{
+test('vírgula começa os centavos, no máximo dois',()=>{
  assert.deepEqual(typeKeys('',[...'1500,5']),{value:'1.500,5',caret:7});
  assert.deepEqual(typeKeys('',[...'1500,555']),{value:'1.500,55',caret:8});
- assert.deepEqual(typeKeys('',[...'1500.25']),{value:'1.500,25',caret:8});
  assert.equal(typeKeys('',[...'1500,2,5']).value,'1.500,25','segunda vírgula é ignorada');
  assert.equal(typeKeys('',[...'1500,2.5']).value,'1.500,25','ponto depois da vírgula é ignorado');
  assert.deepEqual(typeKeys('',[',']),{value:'0,',caret:2});
@@ -50,8 +50,8 @@ test('editar no meio: o cursor fica depois do dígito digitado',()=>{
  let r=typeKeys('1.500,00',['2'],1);assert.deepEqual(r,{value:'12.500,00',caret:2});
  // "12.500,00" com o cursor antes da vírgula: digitar 7 dá "125.007,00", cursor antes da vírgula.
  r=typeKeys('12.500,00',['7'],6);assert.deepEqual(r,{value:'125.007,00',caret:7});
- // Cursor nos centavos: o dígito novo entra e o excedente sai.
- r=typeKeys('1.500,00',['9'],7);assert.deepEqual(r,{value:'1.500,09',caret:8});
+ // Cursor nos centavos já completos: o dígito é recusado, como no fim (revisão da #89).
+ r=typeKeys('1.500,00',['9'],7);assert.deepEqual(r,{value:'1.500,00',caret:7});
  // Vírgula digitada no meio quando já existe uma: ignorada, o cursor não pula.
  r=typeKeys('1.500,00',[','],1);assert.deepEqual(r,{value:'1.500,00',caret:1});
 });
@@ -64,7 +64,7 @@ test('apagar: dígito antes e depois do cursor, e o ponto do milhar apaga o díg
  // Cursor logo antes do ponto: Delete apaga o dígito depois dele ("20|.000" vira "2.0|00": o cursor segue depois de "20").
  assert.deepEqual(del('20.000',2),{value:'2.000',caret:3});
  assert.deepEqual(del('12.345,67',1),{value:'1.345,67',caret:1});
- assert.deepEqual(backspace('1.500,00',6),{value:'150.000',caret:5},'apagar a vírgula junta os centavos à parte inteira');
+ assert.deepEqual(backspace('1.500,00',6),{value:'1.500',caret:5},'apagar a vírgula descarta os centavos');
  assert.deepEqual(backspace('5',1),{value:'',caret:0});
 });
 
@@ -109,4 +109,55 @@ test('valor enviado: o servidor (domain.money) lê o texto formatado com os mesm
  assert.equal(run.status,0,run.stderr);const out=JSON.parse(run.stdout);
  assert.deepEqual(out.formatted,out.today);assert.deepEqual(out.formatted,positive);
  assert.deepEqual(out.pasted,[2000000,2000000,2000000,2000050,2000000]);
+});
+
+// Revisão da #89. Cada teste abaixo reprovava com o código do commit 2d03826.
+// Centavos que as mesmas teclas davam antes da #89: o campo guardava o texto digitado e moneyCents (igual a domain.money) lia.
+const typedCents=keys=>p.moneyCents(p.moneyBlur(typeKeys('',[...keys]).value));
+
+test('ponto digitado tecla a tecla segue a regra de colar: 3 dígitos depois dele é milhar, 1 ou 2 é decimal',()=>{
+ // "1.500,00" é o placeholder do cliente de projeto: gravava 150 centavos (R$ 1,50) em vez de 150000.
+ for(const [keys,cents] of [['1.500,00',150000],['20.000',2000000],['1.234.567',123456700],['1.500,50',150050],['3.000,00',300000],['20000.50',2000050],['1500.25',150025],['20.5',2050],['1.5',150],['1500,2.5',150025],['20,5.',2050]]){
+  assert.equal(typedCents(keys),cents,keys);
+  // Antes da #89 o campo não formatava: as mesmas teclas davam o texto digitado, lido por moneyCents.
+  assert.equal(typedCents(keys),p.moneyCents(keys.endsWith('.')?keys.slice(0,-1):keys),keys+' igual a antes da #89');
+ }
+ assert.deepEqual(typeKeys('',[...'1.500,00']),{value:'1.500,00',caret:8});
+ assert.equal(p.moneyBlur(typeKeys('',[...'20000.50']).value),'20.000,50');
+ assert.equal(p.moneyBlur(typeKeys('',[...'20.000']).value),'20.000,00');
+ // Simulação ("0,00"): digitar 20.000 dá vinte mil.
+ assert.equal(p.moneyCents(p.moneyBlur(typeKeys('0,00',[...'20.000'],4).value)),2000000);
+ // Ponto num valor já formatado: os pontos do milhar automático saem e o dele fica (20.000 + ".50" = 20000.50).
+ assert.deepEqual(typeKeys('20.000',['.']),{value:'20000.',caret:6});
+ // Inválido como antes ("1234.567"): fica como foi digitado, para a validação acusar.
+ assert.equal(p.moneyBlur(typeKeys('',[...'1234.567']).value),'1234.567');
+ // Apagar o ponto digitado volta ao milhar automático.
+ const r=p.moneyTyping('20000',5,{inputType:'deleteContentBackward',previous:'20000.',literal:true});
+ assert.deepEqual([r.value,!!r.literal],['20.000',false]);
+});
+
+test('colar só dígitos num campo com valor: "0,00" conta como vazio e o que não cabe substitui o campo',()=>{
+ assert.equal(p.moneyPasteDigits('0,00',4,4,'1500'),'1.500,00','cursor no fim da simulação');
+ assert.equal(p.moneyPasteDigits('0,00',0,0,'1500'),'1.500,00','cursor no início da simulação');
+ assert.equal(p.moneyPasteDigits('3,00',4,4,'4500'),'4.500,00','centavos completos: o colado substitui');
+ assert.equal(p.moneyPasteDigits('10,0',4,4,'5'),null,'cabe nos centavos: segue como digitação');
+ assert.equal(p.moneyPasteDigits('3,00',0,0,'45'),null,'na parte inteira: segue como digitação');
+ assert.equal(p.moneyPasteDigits('20.000',6,6,'5'),null);
+ assert.equal(p.moneyPasteDigits('3,00',4,4,'abc'),null);
+});
+
+test('dígito no meio dos centavos completos é recusado; apagar a vírgula descarta os centavos',()=>{
+ assert.deepEqual(typeKeys('10,05',['7'],3),{value:'10,05',caret:3});
+ assert.deepEqual(typeKeys('10,05',['7'],4),{value:'10,05',caret:4});
+ assert.deepEqual(typeKeys('10,05',['7']),{value:'10,05',caret:5});
+ assert.deepEqual(typeKeys('10,5',['7'],3),{value:'10,75',caret:4},'com espaço nos centavos, entra');
+ assert.deepEqual(backspace('20.000,00',7),{value:'20.000',caret:6});
+ assert.deepEqual(del('20.000,00',6),{value:'20.000',caret:6});
+ assert.deepEqual(backspace('20.000,',7),{value:'20.000',caret:6});
+ assert.equal(p.moneyCents(p.moneyBlur(backspace('20.000,00',7).value)),2000000,'o valor não é multiplicado por 100');
+});
+
+test('moneyLiteral: só texto com o ponto da pessoa',()=>{
+ for(const t of ['1.5','20000.','1.234.56','1234.567'])assert.equal(p.moneyLiteral(t),true,t);
+ for(const t of ['','20.000','1.500,00','20,5','1.234.567','0,'])assert.equal(p.moneyLiteral(t),false,t);
 });

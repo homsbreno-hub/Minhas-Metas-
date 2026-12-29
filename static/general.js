@@ -77,7 +77,9 @@ function initializeGeneralGoals(){
  $('general-goal-form').addEventListener('input',renderGeneralPreview);
  // Dados alterados são uma nova solicitação: a chave antiga só vale para o envio idêntico.
  $('general-goal-form').addEventListener('input',()=>{if(generalContext)generalContext.request_key=crypto.randomUUID();});
- $('general-goal-monthly-all').addEventListener('input',()=>{for(const input of document.querySelectorAll('#general-goal-monthly-list input'))input.value=$('general-goal-monthly-all').value;renderGeneralPlan();});
+ // Os meses recebem o valor já completo ("3.000,5" vira "3.000,50"; "3000" vira "3.000,00"), como o campo de origem fica
+ // ao sair dele: os meses não passam pelo foco e não seriam completados (revisão da #89). O valor lido é o mesmo.
+ $('general-goal-monthly-all').addEventListener('input',()=>{const value=MetaPresentation.moneyBlur($('general-goal-monthly-all').value);for(const input of document.querySelectorAll('#general-goal-monthly-list input'))input.value=value;renderGeneralPlan();});
  $('general-goal-form').addEventListener('submit',e=>submitGeneral(e,'general-goal'));
  $('general-goal-skip').addEventListener('click',()=>submitGeneral(null,'general-goal',false));
  $('general-goal-back').addEventListener('click',()=>showGeneralStep(null));
