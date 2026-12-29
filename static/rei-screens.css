@@ -1,0 +1,33 @@
+/* Telas cheias do Rei 2 (3.15.0): mês não batido e "Lembretes do Rei" nos Ajustes (static/rei-screens.js).
+ * Tons neutros e verdes dos tokens, nos dois temas; nada de vermelho nem de cor de alerta. O seletor por id vence a folha de
+ * diálogo do celular (dialog:not(.celebration-dialog), experience.css), que abriria a tela como gaveta. */
+#rei-missed-dialog{position:fixed;inset:0;width:100vw;height:100dvh;max-width:100vw;max-height:100dvh;margin:0;padding:0;border:0;border-radius:0;box-shadow:none;box-sizing:border-box;background:var(--color-background);color:var(--color-text);overflow-x:hidden;overflow-y:auto}
+#rei-missed-dialog::backdrop{background:var(--color-background,#f4f1ea);backdrop-filter:none}
+#rei-missed-dialog .rei-screen-body{box-sizing:border-box;width:min(560px,100%);min-height:100%;margin:0 auto;padding:max(40px,env(safe-area-inset-top)) 24px max(40px,env(safe-area-inset-bottom));display:flex;flex-direction:column;justify-content:center;gap:16px}
+#rei-missed-dialog .rei-screen-mark{width:64px;height:64px;border-radius:50%;object-fit:cover;background:var(--color-surface-soft);border:1px solid var(--color-line)}
+#rei-missed-dialog .rei-screen-eyebrow{color:var(--color-received-text);font-size:12px;font-weight:700;letter-spacing:2px}
+#rei-missed-dialog .rei-screen-numbers{background:var(--color-surface);border:1px solid var(--color-line);border-radius:var(--radius-card);padding:20px}
+#rei-missed-dialog .rei-screen-label,#rei-missed-dialog .rei-screen-target{margin:0;font-size:15px;line-height:1.5;color:var(--color-muted)}
+#rei-missed-dialog .rei-screen-value{display:block;margin:4px 0 8px;font-size:clamp(36px,9vw,52px);line-height:1.1;font-weight:800;color:var(--color-text);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#rei-missed-dialog .rei-screen-phrase{margin:0;font-size:clamp(20px,4.6vw,24px);line-height:1.4;font-weight:600;color:var(--color-text)}
+#rei-missed-dialog .rei-screen-buttons{display:flex;gap:12px;flex-wrap:wrap;margin-top:8px}
+#rei-missed-dialog .rei-screen-buttons .button{min-height:48px;padding:12px 20px;font-size:16px;font-weight:700}
+#rei-missed-dialog :focus-visible{outline:3px solid var(--color-focus);outline-offset:3px}
+@media(max-width:600px){#rei-missed-dialog .rei-screen-body{padding-left:16px;padding-right:16px}#rei-missed-dialog .rei-screen-buttons{flex-direction:column;align-items:stretch}#rei-missed-dialog .rei-screen-buttons .button{width:100%}}
+/* Entrada suave só sem movimento reduzido (do sistema ou do ajuste "Reduzir animações"). */
+@media(prefers-reduced-motion:no-preference){html:not([data-reduced-motion="true"]) #rei-missed-dialog[open] .rei-screen-body{animation:rei-screen-in .24s ease-out}}
+@keyframes rei-screen-in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+
+/* Lembretes do Rei, dentro de "Aparência e acompanhamento". */
+.rei-reminders{flex-basis:100%;margin:8px 0 0;padding:12px 0 0;border:0;border-top:1px solid var(--color-line-subtle);min-width:0}
+.rei-reminders[hidden]{display:none}
+.rei-reminders legend{padding:0;margin-bottom:4px;font-size:14px;font-weight:700;color:var(--color-text)}
+.rei-reminder-option{display:flex;align-items:flex-start;gap:10px;min-height:44px;padding:8px 10px;cursor:pointer}
+.rei-reminder-option input{width:18px;height:18px;margin:2px 0 0;flex-shrink:0;accent-color:var(--color-action)}
+.rei-reminder-text{display:flex;flex-direction:column;gap:2px;min-width:0}
+.rei-reminder-label{font-size:13px;color:var(--color-text)}
+.rei-reminder-hint{font-size:12px;line-height:1.4;color:var(--color-muted)}
+.rei-reminders-status{margin:4px 10px 0;font-size:12px;color:var(--color-muted);min-height:1em}
+html[data-display-mode="mobile"] .rei-reminder-option{min-height:48px;padding:8px 0;gap:12px}
+html[data-display-mode="mobile"] .rei-reminder-option input{width:24px;height:24px}
+html[data-display-mode="mobile"] .rei-reminder-label{font-size:16px}
