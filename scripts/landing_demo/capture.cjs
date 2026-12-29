@@ -26,7 +26,7 @@ const fs=require('node:fs'),path=require('node:path'),http=require('node:http');
 
 const root=path.resolve(__dirname,'../..');
 const outputDir=path.join(root,'static','demo');
-const DAY=process.env.DEMO_DATE||'2026-12-18';
+const DAY=process.env.DEMO_DATE||'2027-01-14';
 const DRY=process.env.DEMO_DRY_RUN==='1';
 const MAX_TOTAL_BYTES=400*1024;
 
@@ -41,15 +41,19 @@ const PRIVATE_FILE=process.env.LANDING_PRIVATE_TERMS||path.join(__dirname,'termo
 const FORBIDDEN=readTerms(path.join(__dirname,'termos-proibidos.txt'));
 if(fs.existsSync(PRIVATE_FILE))FORBIDDEN.push(...readTerms(PRIVATE_FILE));
 else console.warn(`Aviso: ${PRIVATE_FILE} não existe; valores reais do proprietário não foram conferidos.`);
+// Assinatura aprovada pelo dono para a apresentação (#94): a única forma em que "Homs" pode aparecer na página pública.
+// Na página, as duas partes ficam em marcações próprias (<span>designed by</span> <strong>Homs AI</strong>).
+const SIGNATURE=/designed by(?:\s*<[^>]+>)*\s*homs ai/g;
 function assertClean(where,text){
- const found=FORBIDDEN.filter(term=>normalize(text).includes(term));
+ const clean=normalize(text).replace(SIGNATURE,'');
+ const found=FORBIDDEN.filter(term=>clean.includes(term));
  if(found.length)throw Error(`Termo proibido em ${where}: ${found.join(', ')}`);
 }
 
 const SHOTS=[
  {file:'inicio.webp',view:'home',selector:'main .hero.command-room'},
  {file:'agenda.webp',view:'agenda',selector:'#upcoming-jobs',panel:true},
- {file:'registros.webp',view:'records',selector:'#income-report'},
+ {file:'registros.webp',view:'records',selector:'#ledger',panel:true},
 ];
 // Só o que não faz parte do cartão fotografado: navegação fixa, botão de modo e avisos flutuantes. Em Registros, o formulário de filtros.
 const CAPTURE_CSS=`.view-nav,#display-mode-toggle,#opening-teaser,#toast,#assistant-fab{display:none!important}
@@ -115,6 +119,7 @@ function toWebp(png,target){
     const label=document.createElement('span');label.className='demo-label';label.textContent='Exemplo com dados fictícios';
     label.style.top=Math.max(top,12)+'px';label.style.left=left+'px';element.append(label);
    });
+   await page.evaluate(()=>{for(const el of document.querySelectorAll('body *')){const s=getComputedStyle(el);if((s.position==='fixed'||s.position==='sticky')&&!el.closest('.demo-label'))el.style.setProperty('display','none','important');}});
    await target.scrollIntoViewIfNeeded();
    const text=(await target.innerText()).replace(/[\u00a0\u202f]/g,' ');
    assertClean(`captura ${shot.file}`,text);
@@ -129,8 +134,13 @@ function toWebp(png,target){
   // Os números que o painel calculou e que a landing precisa repetir sem alteração.
   const percent=(Math.round(state.mapped_cents*1000/state.goal_cents)/10).toLocaleString('pt-BR',{minimumFractionDigits:1})+'%';
   const numbers=[brl(state.mapped_cents),brl(state.goal_cents),brl(state.received_cents),brl(state.pending_cents),percent];
-  for(const value of numbers)if(!texts['inicio.webp'].includes(value))throw Error(`A captura do Início não mostra ${value}; confira a base fictícia.`);
-  if(!texts['registros.webp'].includes(brl(state.received_cents)))throw Error('A captura de Registros não mostra o total recebido.');
+  // O Início (#49) mostra recebido + programado, a meta, o percentual e o que falta; recebido e programado separados ficam
+  // em "Detalhes da meta", fechado na foto. O recebido separado é conferido na captura de Registros.
+  for(const value of [brl(state.mapped_cents),brl(state.goal_cents),percent,brl(state.gap_cents)])if(!texts['inicio.webp'].includes(value))throw Error(`A captura do Início não mostra ${value}; confira a base fictícia.`);
+  // Registros (#ledger) mostra o que aguarda e o recebido mês a mês: a soma dos meses tem de dar o recebido da meta geral.
+  if(!texts['registros.webp'].includes('Aguardando · '+brl(state.pending_cents)))throw Error('A captura de Registros não mostra o valor aguardando.');
+  const months=[...texts['registros.webp'].matchAll(/\d{4} · R\$ ([\d.]+,\d{2}) ·/g)].reduce((sum,m)=>sum+Number(m[1].replace(/\./g,'').replace(',','')),0);
+  if(months!==state.received_cents)throw Error(`Os meses de Registros somam ${brl(months)}; o recebido é ${brl(state.received_cents)}.`);
   for(const page of ['landing.html','entrar.html']){
    const html=fs.readFileSync(path.join(root,'static',page),'utf8');
    assertClean(`static/${page}`,html);
