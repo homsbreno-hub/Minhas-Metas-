@@ -247,6 +247,17 @@ class VerbTypoTest(unittest.TestCase):
         for text in ('fatal', 'fatalidade', 'recebimento', 'recebi 250', 'agenda', 'falta', 'recibo', 'recebo', 'duzentoss', '25O'):
             self.assertEqual(lang.verb_typo(n(text)), n(text), text)
 
+    def test_fix_verb_typos_keeps_original_and_normalized_aligned(self):
+        text = 'Recbi 250 da Clínica Sol; agnda dia 5'
+        fixed, norm = lang.fix_verb_typos(text, n(text))
+        self.assertEqual(fixed, 'recebi 250 da Clínica Sol; agenda dia 5')
+        self.assertEqual(norm, n(fixed))
+        self.assertEqual(len(fixed), len(norm))
+        start = norm.index('clinica sol')
+        self.assertEqual(fixed[start:start + 11], 'Clínica Sol')
+        self.assertEqual(lang.fix_verb_typos('Clínica Sol', n('Clínica Sol')), ('Clínica Sol', 'clinica sol'))
+        self.assertEqual(lang.fix_verb_typos('abc', 'ab'), ('abc', 'ab'))  # desalinhados: não mexe
+
 
 if __name__ == '__main__':
     unittest.main()

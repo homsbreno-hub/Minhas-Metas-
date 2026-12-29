@@ -362,3 +362,21 @@ def verb_typo(norm):
     o texto. Só a palavra inteira; sem busca aproximada (nem de números). A troca pode mudar o comprimento: quem usa
     índices aplica antes de medir."""
     return _VERB_TYPO_RE.sub(lambda m: VERB_TYPOS[m.group(1)], str(norm or ""))
+
+
+def fix_verb_typos(text, norm):
+    """``verb_typo`` aplicado ao mesmo tempo no texto original e no normalizado (acréscimo ao contrato, para a S1b).
+
+    ``chat_rules`` usa os índices de ``norm`` para recortar nomes do texto original (``_display``); como a troca muda o
+    comprimento, os dois precisam mudar juntos. ``norm`` precisa ser ``chat_rules._norm(text)`` (mesmo comprimento).
+    Devolve ``(texto, norm)`` corrigidos; sem erro da tabela, devolve os dois sem mudança."""
+    text, norm = str(text or ""), str(norm or "")
+    if len(text) != len(norm):
+        return text, norm
+    out_text, out_norm, last = [], [], 0
+    for m in _VERB_TYPO_RE.finditer(norm):
+        fixed = VERB_TYPOS[m.group(1)]
+        out_text += [text[last:m.start()], fixed]
+        out_norm += [norm[last:m.start()], fixed]
+        last = m.end()
+    return "".join(out_text) + text[last:], "".join(out_norm) + norm[last:]
