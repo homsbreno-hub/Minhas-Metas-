@@ -105,7 +105,7 @@ function renderGeneralPreview(){
  if(draft.problem){box.append(node('p','muted-note',draft.problem));return;}
  box.append(node('strong','','De '+fullDate(draft.start)+' até '+fullDate(draft.deadline)));
  const days=MetaPresentation.inclusiveDays(draft.deadline,draft.start),length=draft.exact?draft.exact+(draft.exact===1?' mês':' meses'):days+' dias';
- box.append(node('p','',draft.cents>0?goalLabel(draft.cents)+' em '+length+(draft.exact?' · ≈ '+cash(Math.round(draft.cents/draft.exact))+' por mês':' · ≈ '+cash(Math.round(draft.cents/days))+' por dia'):'Duração: '+length+'. Informe o valor para ver o ritmo.'));
+ box.append(node('p','',draft.cents>0?goalLabel(draft.cents)+' em '+length+(draft.exact?' · cerca de '+cash(Math.round(draft.cents/draft.exact))+' por mês':' · cerca de '+cash(Math.round(draft.cents/days))+' por dia'):'Duração: '+length+'. Informe o valor para ver o ritmo.'));
 }
 function renderGeneralPlan(draft=generalDraft()){
  // Uma linha por mês do período; o que já foi digitado é mantido quando o período muda.

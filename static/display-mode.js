@@ -80,7 +80,7 @@
  }
  function compactPending(){
   const badge=document.getElementById('pending-badge');if(!badge)return;
-  if(mode==='mobile'){const text=badge.textContent;const count=/^(\d+) esperando/.exec(text);if(count){pendingLabel=text;badge.textContent=count[1]+' pendentes';}}
+  if(mode==='mobile'){const text=badge.textContent;const count=/^(\d+) esperando/.exec(text);if(count){pendingLabel=text;badge.textContent=count[1]+(count[1]==='1'?' pendente':' pendentes');}}
   else if(pendingLabel!==null){badge.textContent=pendingLabel;pendingLabel=null;}
  }
  /* Phone only: the fifth tab gets a short label so every tab fits on one line; the full name stays for screen readers. */
