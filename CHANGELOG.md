@@ -1,5 +1,18 @@
 # Histórico de versões
 
+## 3.11.0 (em preparação)
+
+Em preparação, sobre a 3.10.0 publicada (commit `fc55c8e`). Pacote e roteiro em `deploy/versao-3.11.0/`; nada publicado. Antes de qualquer passo na hospedagem falta a confirmação específica do dono. Precisa estar no ar antes do encerramento da meta de janeiro de 2027 (ver o roteiro).
+
+- **#91 (fatia A) Projetos na meta do mês a partir de janeiro de 2027.** Decisão do dono: a partir do mês avaliado 2027-01, projetos e freelances contam na meta do mês; salário nunca conta; a meta geral não muda.
+  - **Regra:** `counts_in_monthly(tipo, mês avaliado)` com a constante única `PROJETOS_NA_META_DO_MES_DESDE = '2027-01'` em `calculations.py`, e a mesma em `static/presentation.js` (`countsInMonthly`), com teste de paridade. O corte é pelo mês da meta, nunca pela data de hoje: dezembro de 2026 e os meses anteriores ficam só com freelance, também abertos ou encerrados em janeiro, e o retrato de uma meta encerrada não é recalculado. O mês de cada valor segue o critério de sempre (recebido pela data do recebimento, programado pela data prevista): um projeto trabalhado em dezembro e recebido ou previsto em janeiro conta em janeiro.
+  - **Onde vale:** Início (topo do estado), ciclos mensais e encerramento (`monthly_goals.py`, pela mesma `goal_totals`), recálculo do navegador, fechamento do mês anterior e "Primeiro mês batido" nas Análises. **Sem mudança nesta versão:** a média por trabalho, os turnos que faltam, as estimativas da agenda e o recorde (pergunta 13 da #91).
+  - **Textos datados** (painel e chat): até dezembro de 2026, os de hoje; a partir de janeiro, "Meta do mês (projetos e freelances)" no título, no diálogo e no histórico da meta do mês, no planejamento da meta geral, na relação com a meta geral, na nota do lançamento de projeto, no "quanto falta?" do chat e na simulação (projeto reduz a distância do mês só a partir de janeiro; salário nunca). Regra do prompt da IA (`server.py`), `AGENTS.md`, `README.md` e `docs/revisor.md` com a regra datada.
+  - **Banco:** nada muda (sem migração; o acesso também não muda).
+  - **Homologação:** tipo novo `meta.mensal_projetos_desde` em `scripts/homologar.py`, com a recontagem independente e a avaliação do navegador em Node (recálculo e Análises); mutações que reprovam em `tests/test_homologar_meta_mensal.py`.
+  - **Testes:** `tests/test_meta_mensal_projetos.py` e `tests/test_meta_mensal_projetos.cjs` (bordas 31/12 e 01/01, encerramento de dezembro feito em janeiro, recebido em janeiro de trabalho de dezembro, data prevista de dezembro remarcada para janeiro, paridade Python x JS e chat), `tests/test_deploy_3110.py` (pacote, instalação sobre a 3.10.0, reversão e reinstalação).
+- **Pacote:** a mesma lista de 45 arquivos da 3.10.0; mudam 10. Três scripts (instalação, reversão e a lista). O instalador é o da 3.10.0 sem o script do dono e sem gravar no acesso: confere o usuário 1 só lendo e ensaia com um acesso fictício no formato da 3.10.0.
+
 ## 3.10.0 (publicada em 28/12/2026)
 
 Publicada em 28/12/2026 às 17h15 (horário de Brasília), sobre a 3.9.0 (commit `3fc7bf4`), pelo commit `fc55c8e` (merge `6b791a5`, PR #87). Homologação na hospedagem aprovada (10 de 10), usuário 1 criado pelo dono no console com conferência de ponta a ponta ok, financeiro e esquema iguais, só os acréscimos declarados no acesso. O dono conferiu no aparelho de sempre e num aparelho novo. Registro: `deploy/versao-3.10.0/publicacao.json`.
