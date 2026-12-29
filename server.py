@@ -27,6 +27,7 @@ from operations import ActionValidationError, place_key
 from calculations import income_category
 from ai_agent import AnswerRefused, LocalAgent, SCHEMA, checked_answer, memory, photo_paths
 import chat_rules
+import rei_events
 import xlsx
 
 ROOT = Path(__file__).resolve().parent
@@ -310,7 +311,7 @@ class Handler(BaseHTTPRequestHandler):
                 row = db.execute("SELECT * FROM photos WHERE id=?", (path.rsplit("/", 1)[-1],)).fetchone()
             if row:
                 return self.respond((store.folder / "photos" / row["filename"]).read_bytes(), content_type=row["mime"])
-        allowed_files = {"/monthly.js": "monthly.js", "/general.js": "general.js", "/display-mode.js": "display-mode.js", "/display-mode.css": "display-mode.css", "/": "index.html", "/style.css": "style.css", "/tokens.css": "tokens.css", "/presentation.js": "presentation.js", "/app.js": "app.js", "/central.js":"central.js", "/experience.js":"experience.js", "/experience.css":"experience.css", "/insights.js":"insights.js", "/work.js":"work.js", "/analysis.js":"analysis.js", "/assistant.js":"assistant.js", "/emotion.js":"emotion.js", "/earnings.js":"earnings.js", "/earnings.css":"earnings.css", "/lion-real.png": "lion-real.png", "/rei.webp": "rei.webp"}
+        allowed_files = {"/monthly.js": "monthly.js", "/general.js": "general.js", "/display-mode.js": "display-mode.js", "/display-mode.css": "display-mode.css", "/": "index.html", "/style.css": "style.css", "/tokens.css": "tokens.css", "/presentation.js": "presentation.js", "/app.js": "app.js", "/central.js":"central.js", "/experience.js":"experience.js", "/experience.css":"experience.css", "/insights.js":"insights.js", "/work.js":"work.js", "/analysis.js":"analysis.js", "/assistant.js":"assistant.js", "/emotion.js":"emotion.js", "/earnings.js":"earnings.js", "/earnings.css":"earnings.css", "/lion-real.png": "lion-real.png", "/rei.webp": "rei.webp", "/celebration.js": "celebration.js", "/vendor/canvas-confetti-1.9.4.js": "vendor/canvas-confetti-1.9.4.js", "/vendor/canvas-confetti-LICENSE.txt": "vendor/canvas-confetti-LICENSE.txt"}
         if path in allowed_files:
             file = ROOT / "static" / allowed_files[path]
             return self.respond(file.read_bytes(), content_type=mimetypes.guess_type(file.name)[0] or "application/octet-stream")
@@ -383,6 +384,17 @@ class Handler(BaseHTTPRequestHandler):
             body["close"] = True
         return self.respond(body)
 
+    def celebration(self, store, before, state):
+        """Meta do mês batida nesta escrita (#88, bloco B): ``{"celebrate": ...}`` só para quem gravou a marca. A escrita já foi
+        confirmada; uma falha ao gravar a marca (banco ocupado) não pode transformar o sucesso em erro: fica sem comemoração."""
+        if before is None:
+            return {}
+        try:
+            found = rei_events.celebrate(store, before, state, datetime.now(TZ).isoformat())
+        except sqlite3.Error:
+            return {}
+        return {"celebrate": found} if found else {}
+
     def route_post(self, path, a):
         store = self.server.store
         if path == "/api/monthly-goal":
@@ -398,11 +410,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond({"error":str(error)},400)
             return self.respond({**result, "state":store.snapshot()})
         if path == "/api/action":
+            # Meta do mês batida (#88, bloco B): o recebido do mês antes e depois da escrita, no mesmo dia avaliado.
+            day = today()
+            before = rei_events.watch_action(store, a, day)
             try:
                 result = store.command(a)
             except ActionValidationError as error:
                 return self.respond({"error":str(error)},400)
-            return self.respond({**result, "state":store.snapshot()})
+            state = store.snapshot(day) if before else store.snapshot()
+            return self.respond({**result, "state":state, **self.celebration(store, before, state)})
         if path == "/api/report":
             return self.respond(store.report(a))
         if path == "/api/earnings":
@@ -429,10 +445,14 @@ class Handler(BaseHTTPRequestHandler):
             with store.connection() as db:
                 version=db.execute('SELECT revision FROM proposal_versions WHERE proposal_id=?',(a['id'],)).fetchone()
             if version and version['revision'] and 'revision' not in a: raise ValueError('Esta proposta foi revisada. Atualize e confira antes de confirmar.')
+            day = today()
+            before = rei_events.watch(store, day)
             message = store.apply(a["id"], a.get("amounts"),a.get('revision'),same_job=a.get('same_job'),same_job_entry=a.get('same_job_entry'),same_job_token=a.get('same_job_token'))
             with store.connection() as db:
                 event = db.execute("SELECT id,undo_until FROM action_events WHERE request_key=?", (a["id"],)).fetchone()
-            return self.respond({"message":message, "state":store.snapshot(), **({"event_id":event["id"],"undo_until":event["undo_until"]} if event else {})})
+            state = store.snapshot(day)
+            return self.respond({"message":message, "state":state, **({"event_id":event["id"],"undo_until":event["undo_until"]} if event else {}),
+                                 **self.celebration(store, before, state)})
         if path == "/api/discard":
             store.discard(a["id"])
             return self.respond({"ok": True})

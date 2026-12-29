@@ -121,3 +121,19 @@ html[data-display-mode="mobile"] #messages .message{font-size:15px}
 /* "Rei · parceiro de metas" numa linha só no celular estreito (menos de 360 px): o cabeçalho do chat não cresce e o aviso com
    "Desfazer" continua cabendo acima do campo com o teclado aberto. */
 @media(max-width:359px){.chat-header>div{min-width:0}#chat-title{font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+/* Meta do mês batida (#88, bloco B, 3.15.0): tela cheia, primeiro o que a pessoa fez (recebido e meta), depois a frase e
+   [Continuar]. Fundo verde profundo nos dois temas; contraste sobre ele: branco 15,5:1, texto claro 10,4:1, dourado 8,2:1 e o texto do
+   botão sobre o dourado 8,2:1 (o leão ao fundo, com opacidade, fica atrás e é escuro). O confete é um canvas
+   por cima, sem receber toques; com movimento reduzido ele nem existe. */
+.celebration-month{display:flex;flex-direction:column;align-items:flex-start}
+.celebration-month[hidden]{display:none}
+.celebration-month .eyebrow{color:var(--color-achievement);font-size:12px;letter-spacing:3px}
+.celebration-month-label{margin:22px 0 0;font-size:16px;font-weight:700;color:var(--color-inverse)}
+.celebration-content .celebration-month-value{font-size:clamp(44px,9vw,96px);font-weight:800;letter-spacing:-2px;line-height:1.05;margin:6px 0 10px;color:var(--color-inverse);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.celebration-content .celebration-month-target{margin:0;font-size:16px;line-height:1.5;color:var(--color-inverse-muted)}
+.celebration-content .celebration-month-phrase{margin:28px 0 0;font-size:clamp(26px,4.4vw,46px);line-height:1.2;color:var(--color-achievement);overflow-wrap:anywhere}
+.month-celebration .celebration-buttons #skip-celebration{background:var(--color-achievement);border-color:var(--color-achievement);color:var(--color-forest-deep);min-width:200px;min-height:48px;font-size:16px}
+#celebration-confetti{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:2}
+@media(max-width:600px){.celebration-month-label,.celebration-content .celebration-month-target{font-size:15px}.celebration-content .celebration-month-phrase{font-size:26px}.month-celebration .celebration-buttons #skip-celebration{font-size:16px;min-width:0}}
+@media(prefers-reduced-motion:reduce){#celebration-confetti{display:none}}
+html[data-reduced-motion="true"] #celebration-confetti{display:none}
