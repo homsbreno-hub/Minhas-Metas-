@@ -531,9 +531,9 @@ html[data-display-mode="mobile"][data-notice-in-chat="true"] body.assistant-open
 /* Teclado aberto no celular (viewport baixo): a nota do chat fica em uma linha, para o campo e o botão Enviar caberem na tela. */
 /* Issue #30: Início do computador (esboço aprovado em 24/12/2026). Na primeira tela, a meta geral à esquerda e, empilhados à direita, "A receber agora", a meta do mês e "Próximos agendados"; o restante segue abaixo como antes. display-mode.js monta o bloco só no painel do dono no computador: o celular e a consulta pública não mudam. */
 html[data-display-mode="desktop"] .desktop-home{max-width:1392px;margin:var(--space-1) auto var(--space-6);display:grid;grid-template-columns:minmax(0,1.5fr) minmax(340px,1fr);gap:var(--space-4);align-items:stretch}
-html[data-display-mode="desktop"] .desktop-home>.command-room{margin:0;max-width:none;min-width:0;align-items:center}
+html[data-display-mode="desktop"] .desktop-home-main>.command-room{margin:0;max-width:none;min-width:0;align-items:center}
 /* Na coluna mais estreita o leão fica mais discreto atrás dos números. */
-html[data-display-mode="desktop"] .desktop-home>.command-room>.hero-lion{width:42%;opacity:.3}
+html[data-display-mode="desktop"] .desktop-home-main>.command-room>.hero-lion{width:42%;opacity:.3}
 html[data-display-mode="desktop"] .desktop-home .command-numbers>.goal-relationship{display:block;max-width:470px;margin-top:var(--space-2);font-size:12px;line-height:1.6;color:var(--color-inverse-muted)}
 /* Com pagamento vencido, a próxima ação sai do herói: "A receber agora", ao lado, faz o papel dela. Sem pagamento vencido o cartão some e a próxima ação continua no herói, como antes (outras confirmações, ou "Tudo em dia"); display-mode.js liga has-due. A barra do mês vai para o cartão da meta do mês. */
 html[data-display-mode="desktop"] .desktop-home.has-due .command-room .next-step{display:none}
@@ -579,7 +579,7 @@ html[data-display-mode="desktop"] .mobile-upcoming-list span,html[data-display-m
 html[data-display-mode="desktop"] .mobile-upcoming-list small{color:var(--color-estimated-text)}
 /* Coluna da meta geral estreita (tela até 1279 px, ou chat aberto ao lado a partir de 1200 px): anel e valor menores, para caberem sem cortar. */
 @media(max-width:1279px){
-html[data-display-mode="desktop"] .desktop-home>.command-room{padding:28px}
+html[data-display-mode="desktop"] .desktop-home-main>.command-room{padding:28px}
 html[data-display-mode="desktop"] .desktop-home .command-progress{gap:20px}
 html[data-display-mode="desktop"] .desktop-home .goal-ring{flex-basis:140px;width:140px;height:140px}
 html[data-display-mode="desktop"] .desktop-home .goal-ring strong{font-size:24px}
@@ -588,7 +588,7 @@ html[data-display-mode="desktop"] .desktop-home .command-room h1#hero-guaranteed
 html[data-display-mode="desktop"] .desktop-home-side .mobile-upcoming-list>li{padding:6px 0}
 }
 @media(min-width:1200px){
-html[data-display-mode="desktop"] body.assistant-open .desktop-home>.command-room{padding:28px}
+html[data-display-mode="desktop"] body.assistant-open .desktop-home-main>.command-room{padding:28px}
 html[data-display-mode="desktop"] body.assistant-open .desktop-home .goal-ring strong{font-size:24px}
 html[data-display-mode="desktop"] body.assistant-open .desktop-home .goal-ring span{font-size:12px}
 html[data-display-mode="desktop"] body.assistant-open .desktop-home .command-room h1#hero-guaranteed{font-size:46px;letter-spacing:-1.5px}
@@ -601,8 +601,8 @@ html[data-display-mode="desktop"] body.assistant-open .desktop-home .command-roo
  * alta) os respiros diminuem, cada coluna fica com a própria altura e, de 1280 px em diante, cada agendado ocupa uma linha. */
 @media(max-height:819px),(max-width:1279px) and (max-height:849px){
 html[data-display-mode="desktop"] .desktop-home{align-items:start;margin-top:0}
-html[data-display-mode="desktop"] .desktop-home>.command-room{padding:20px 32px}
-html[data-display-mode="desktop"] body.assistant-open .desktop-home>.command-room{padding:20px 28px}
+html[data-display-mode="desktop"] .desktop-home-main>.command-room{padding:20px 32px}
+html[data-display-mode="desktop"] body.assistant-open .desktop-home-main>.command-room{padding:20px 28px}
 html[data-display-mode="desktop"] .desktop-home .command-room p#context-phrase{margin:6px 0 8px}
 html[data-display-mode="desktop"] .desktop-home .command-progress{gap:24px}
 html[data-display-mode="desktop"] .desktop-home .goal-ring{flex-basis:136px;width:136px;height:136px}
@@ -639,7 +639,7 @@ html[data-display-mode="desktop"] .mobile-upcoming-list small{grid-column:1/-1;g
  * que passar segue rolando. Para isso o anel, o valor, os respiros e as entrelinhas do herói diminuem (também com o chat aberto). */
 @media(max-width:1279px) and (max-height:739px){
 html[data-display-mode="desktop"] .desktop-home{gap:var(--space-3)}
-html[data-display-mode="desktop"] .desktop-home>.command-room,html[data-display-mode="desktop"] body.assistant-open .desktop-home>.command-room{padding:16px 24px}
+html[data-display-mode="desktop"] .desktop-home-main>.command-room,html[data-display-mode="desktop"] body.assistant-open .desktop-home-main>.command-room{padding:16px 24px}
 html[data-display-mode="desktop"] .desktop-home .command-room p#context-phrase{margin:4px 0 6px}
 html[data-display-mode="desktop"] .desktop-home .command-progress{gap:16px}
 html[data-display-mode="desktop"] .desktop-home .goal-ring{flex-basis:112px;width:112px;height:112px}
@@ -700,3 +700,104 @@ html[data-display-mode="mobile"] body:not(.public-access) .top-actions #pending-
 /* Leão do cabeçalho: não encolhe, nem no celular (abaixo de 360 px ele ficava achatado) nem no computador com nome longo do dono (a
  * marca encolhe para o nome caber, e a imagem ficava com 29 a 50 px de largura por 52 de altura). */
 html[data-display-mode="mobile"] .topbar .brand>img,html[data-display-mode="desktop"] .topbar .brand>img{flex-shrink:0}
+/* ===== Issue #49: nova estética da área de quem usa (esboço aprovado pelo dono em 29/12/2026, dist/marca/49/ESBOCO-49.md).
+ * Só acabamento: nenhum bloco, botão ou informação muda de lugar (o Início do computador junta a meta do mês ao herói por
+ * display-mode.js, com marcadores). Cada regra aponta para html[data-display-mode], como o resto do modo celular/computador,
+ * e não há @media(max-width) aqui (adaptLegacyMedia não a veria). Cores só dos tokens do app: verde, dourado e creme.
+ * Fica no fim deste arquivo (e não num arquivo novo, como o esboço sugeria) para não mudar a lista de arquivos dos pacotes já
+ * publicados nem a lista de arquivos servidos; vem depois das regras acima e ganha delas pela ordem ou pelo prefixo html[...]. ===== */
+
+/* Cartões em bloco (conceito 2) */
+html[data-display-mode] main .panel:not(.confirmation-center),html[data-display-mode] main .metric,html[data-display-mode] main .mobile-home-fold{border-radius:var(--radius-bento);border:1px solid var(--color-line-subtle);box-shadow:var(--shadow-bento)}
+html[data-display-mode] main .panel .eyebrow,html[data-display-mode] main .metric-label{letter-spacing:.08em}
+html[data-display-mode] main .pill{font-variant-numeric:tabular-nums}
+html[data-display-mode] main strong,html[data-display-mode] main b{font-variant-numeric:tabular-nums}
+
+/* Herói em HUD (conceito 4): gradiente verde-floresta, textura de linhas e anel com brilho (conceito 1) */
+html[data-display-mode] .command-room{background:var(--hud-texture),var(--hud-bg);border-radius:var(--radius-hero);box-shadow:var(--shadow-bento)}
+html[data-display-mode] .command-room>.hero-lion{opacity:.18;mix-blend-mode:luminosity}
+html[data-theme="dark"][data-display-mode] .command-room{box-shadow:inset 0 0 0 1px var(--hud-line),0 0 0 1px var(--color-gold-line)}
+html[data-display-mode] .goal-ring .ring-track{stroke:var(--hud-line);opacity:1}
+html[data-display-mode] .goal-ring .ring-received{stroke:var(--hud-received);stroke-linecap:round;filter:drop-shadow(0 0 5px rgb(79 213 154 / 60%))}
+html[data-display-mode] .goal-ring .ring-confirmed{stroke:var(--color-confirmed-on-dark)}
+html[data-display-mode] .command-room h1#hero-guaranteed{text-shadow:0 0 28px rgb(79 213 154 / 22%);font-variant-numeric:tabular-nums}
+html[data-display-mode] .command-room .hero-breakdown{display:flex;flex-wrap:wrap;gap:8px}
+html[data-display-mode] .command-room .hero-breakdown>span{display:inline-flex;align-items:center;gap:4px;min-height:32px;padding:4px 12px;border:1px solid var(--hud-line);border-radius:var(--radius-pill);background:var(--hud-card)}
+html[data-display-mode] .command-room #hero-action-plan:not(:empty){padding:10px 14px;border:1px solid var(--hud-line);border-radius:12px;background:var(--hud-card)}
+html[data-display-mode] .command-room .goal-countdown{border-color:rgb(233 180 76 / 28%)}
+
+/* A receber agora: bloco creme e dourado */
+html[data-display-mode] #mobile-due{background:linear-gradient(180deg,var(--color-gold-soft),var(--color-surface));border-color:var(--color-gold-line)}
+
+/* Barras de meta em 10 partes: o desenho é o mesmo (recebido em verde, programado em azul); só a máscara divide a trilha. */
+html[data-display-mode] main .track{height:10px;border-radius:0;background:var(--color-track);-webkit-mask:repeating-linear-gradient(90deg,#000 0 calc(10% - 4px),transparent calc(10% - 4px) 10%);mask:repeating-linear-gradient(90deg,#000 0 calc(10% - 4px),transparent calc(10% - 4px) 10%)}
+html[data-display-mode] main .track .bar{border-radius:0}
+
+/* Próximos agendados: linhas com faixa lateral */
+html[data-display-mode] .mobile-upcoming-list>li{padding-left:12px;box-shadow:inset 3px 0 0 var(--color-confirmed)}
+
+/* Topo: Rei em pílula escura com ponto "online"; pendente em dourado */
+html[data-display-mode] .top-actions #open-assistant{display:inline-flex;align-items:center;gap:6px;color:var(--color-inverse);background:var(--color-forest);border-color:var(--color-forest)}
+html[data-display-mode] .top-actions #open-assistant::before{content:"";flex:0 0 auto;width:8px;height:8px;border-radius:50%;background:var(--hud-received);box-shadow:var(--hud-glow)}
+html[data-theme="dark"][data-display-mode] .top-actions #open-assistant{background:var(--color-forest-deep);border-color:var(--hud-line)}
+html[data-display-mode] .top-actions #pending-badge{color:var(--color-gold-text);background:var(--color-gold-soft);border:1px solid var(--color-gold-line);border-radius:var(--radius-pill)}
+html[data-display-mode] .topbar .brand img{border-radius:50%;box-shadow:0 0 0 2px var(--color-gold-line)}
+
+/* Barra de abas: fundo sólido, traço dourado na aba ativa */
+html[data-display-mode="mobile"] .view-nav{background:var(--color-surface);-webkit-backdrop-filter:none;backdrop-filter:none}
+html[data-display-mode="mobile"] .view-nav button.active{box-shadow:inset 0 3px 0 var(--color-achievement)}
+html[data-display-mode="desktop"] .view-nav button.active:not(.earnings-tab){color:var(--color-inverse);background:var(--color-forest);box-shadow:inset 0 -2px 0 var(--color-achievement)}
+html[data-display-mode="desktop"] .earnings-tab:not(.active){color:var(--color-gold-text);background:var(--color-gold-soft);border-color:var(--color-gold-line)}
+
+/* Início no computador (#49, pedido do dono): sem vão embaixo do herói. Coluna da esquerda: herói e meta do mês com o ritmo;
+ * da direita: A receber agora, Meta do mês e Próximos agendados. As duas colunas terminam juntas e os três números ocupam a
+ * largura toda logo abaixo. */
+html[data-display-mode="desktop"] .desktop-home{align-items:stretch;row-gap:var(--space-4)}
+html[data-display-mode="desktop"] .desktop-home-main{display:flex;flex-direction:column;gap:var(--space-3);min-width:0}
+html[data-display-mode="desktop"] .desktop-home-main>.command-room{flex:0 0 auto;margin:0;max-width:none;min-width:0}
+html[data-display-mode="desktop"] .desktop-home-main>.monthly-panel{flex:1 1 auto;margin:0;columns:2;column-gap:var(--space-6)}
+html[data-display-mode="desktop"] .desktop-home-main>.monthly-panel>*{break-inside:avoid}
+html[data-display-mode="desktop"] .desktop-home-main>.monthly-panel>.section-title{column-span:all}
+html[data-display-mode="desktop"] .desktop-home-main>.monthly-panel>.insight-strip{margin-top:0}
+html[data-display-mode="desktop"] .desktop-home-side>.overall-panel{flex:1 1 auto;margin:0}
+html[data-display-mode="desktop"] .desktop-home>.metrics{grid-column:1/-1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--space-4);margin:0}
+/* Herói do computador mais compacto e alinhado ao topo (correção 22 do esboço), para as duas colunas terminarem perto uma da outra. */
+@media(min-height:850px),(min-width:1280px) and (min-height:820px){
+html[data-display-mode="desktop"] .desktop-home-main>.command-room{align-items:center;padding:24px 28px}
+html[data-display-mode="desktop"] .desktop-home .command-progress{align-items:flex-start;margin-top:12px}
+html[data-display-mode="desktop"] .desktop-home .command-room p#context-phrase{margin:6px 0 4px}
+html[data-display-mode="desktop"] .desktop-home .command-room h1#hero-guaranteed{margin:2px 0}
+html[data-display-mode="desktop"] .desktop-home .command-goal{margin-top:4px;gap:2px}
+html[data-display-mode="desktop"] .desktop-home .goal-countdown{margin:10px 0 8px;padding:8px 0}
+html[data-display-mode="desktop"] .desktop-home .command-room p#hero-action-plan{margin:10px 0 0}
+html[data-display-mode="desktop"] .desktop-home .command-numbers>.goal-relationship{margin-top:var(--space-2)}
+}
+/* Coluna da direita: blocos com mais respiro, como no esboço. Só em janela alta: na baixa tudo precisa caber na primeira tela (#30). */
+html[data-display-mode="desktop"] #mobile-upcoming{align-content:start}
+@media(min-height:850px),(min-width:1280px) and (min-height:820px){
+html[data-display-mode="desktop"] .desktop-home-side>.panel{padding:var(--space-5)}
+html[data-display-mode="desktop"] .desktop-home-side .mobile-due-total{font-size:32px}
+html[data-display-mode="desktop"] .desktop-home-side .mobile-upcoming-list>li{padding:10px 0 10px 14px}
+}
+/* Tela larga sem o chat ao lado: herói maior (anel de 176 px, valor de 56 px), como no esboço. */
+@media(min-width:1366px) and (min-height:820px){
+html[data-display-mode="desktop"] body:not(.assistant-open) .desktop-home .goal-ring{flex-basis:176px;width:176px;height:176px}
+html[data-display-mode="desktop"] body:not(.assistant-open) .desktop-home .goal-ring strong{font-size:30px}
+html[data-display-mode="desktop"] body:not(.assistant-open) .desktop-home .command-room h1#hero-guaranteed{font-size:56px}
+html[data-display-mode="desktop"] body:not(.assistant-open) .desktop-home-main>.command-room{padding:32px}
+html[data-display-mode="desktop"] body:not(.assistant-open) .desktop-home .goal-countdown{margin:14px 0 10px;padding:12px 0}
+}
+/* Janela alta: quem estica para as colunas terminarem juntas é o herói (o leão ocupa a sobra), não a meta do mês. Em janela baixa o
+ * herói fica na própria altura, para caber inteiro na primeira tela (#30). */
+@media(min-height:850px),(min-width:1280px) and (min-height:820px){
+html[data-display-mode="desktop"] .desktop-home-main>.command-room{flex:1 1 auto}
+html[data-display-mode="desktop"] .desktop-home-main>.monthly-panel{flex:0 0 auto}
+}
+/* A meta geral na coluna da direita segue a regra da coluna: nenhum texto abaixo de 12 px. */
+html[data-display-mode="desktop"] .desktop-home-side>.overall-panel .eyebrow,html[data-display-mode="desktop"] .desktop-home-side>.overall-panel .legend,html[data-display-mode="desktop"] .desktop-home-side>.overall-panel .legend *,html[data-display-mode="desktop"] .desktop-home-side>.overall-panel small{font-size:12px}
+/* Janela baixa do computador: as pílulas e o cartão do plano no herói voltam a ser texto corrido, para o herói caber inteiro (#30). */
+@media(max-height:819px),(max-width:1279px) and (max-height:849px){
+html[data-display-mode="desktop"] .desktop-home .command-room .hero-breakdown{display:block}
+html[data-display-mode="desktop"] .desktop-home .command-room .hero-breakdown>span{display:inline;min-height:0;padding:0;border:0;background:none}
+html[data-display-mode="desktop"] .desktop-home .command-room #hero-action-plan:not(:empty){padding:0;border:0;background:none}
+}
