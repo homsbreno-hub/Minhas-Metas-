@@ -1,5 +1,15 @@
 # Histórico de versões
 
+## 3.13.0 (em preparação)
+
+Em preparação, sobre a Rei 1 (3.12.0) ainda não publicada; o pacote de deploy será feito depois, sobre a Rei 1 publicada. Nada publicado.
+
+- **#49 (parte 1) Nova estética da área de quem usa**, pelo esboço aprovado pelo dono em 29/12/2026 (`dist/marca/49/`). Mesmas abas, botões, informações e fluxos; só acabamento e textos.
+  - **Tokens e CSS:** `static/tokens.css` ganha a borda e o fundo dourados, o HUD do herói (gradiente, textura de linhas, cartão translúcido, verde com brilho), a sombra e o raio dos blocos; o fundo vira creme (`#f4f1ea`; escuro `#07160f`). a estética fica numa seção nova no fim de `static/display-mode.css` (e não em `aesthetic.css`, como o esboço sugeria, para não mudar a lista de arquivos dos pacotes publicados nem a dos arquivos servidos), sempre sob `html[data-display-mode]`: blocos, herói em HUD com anel brilhante, pílulas "no bolso" e "a receber", "A receber agora" em creme e dourado, barras em 10 partes (só máscara), Rei em pílula escura com ponto "online", pendente em dourado, aba ativa com traço dourado e fundo sólido no celular.
+  - **Início do computador sem vão (pedido do dono):** a meta do mês (com o ritmo) fica embaixo do herói, a meta geral fecha a coluna da direita, as duas colunas terminam juntas e os três números (no bolso, falta no mês, falta no geral) ocupam a largura toda logo abaixo. Os blocos mudam de lugar por `display-mode.js`, com marcadores, e voltam na troca para o celular. Em janela baixa (#30) o herói continua cabendo inteiro na primeira tela.
+  - **Textos:** sem "≈" na tela: "faltam R$ X: uns N trabalhos na sua média de R$ Y", "cerca de R$ X" na estimativa da agenda e na criação da meta geral, "média de R$ X" na simulação; "1 pendente" no singular no celular.
+  - **Testes:** `tests/test_textos_49.py` (tela e chat sem "~", "≈" nem "p/"); `mobile-layout.cjs` passa a conferir o Início novo do computador (colunas terminando juntas, blocos a 16 px no máximo e os três números logo abaixo).
+
 ## 3.12.0 (em preparação)
 
 Em preparação, sobre a 3.11.0 publicada (merge `ac92db0`, 29/12/2026). Pacote e roteiro em `deploy/versao-3.12.0/`; nada publicado. Antes de qualquer passo na hospedagem falta a confirmação específica do dono.
