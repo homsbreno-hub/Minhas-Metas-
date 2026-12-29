@@ -134,7 +134,7 @@ em{font-family:Georgia,"Times New Roman",serif;font-style:italic;font-weight:400
 .laptop .goal-label{font-size:max(12px,calc(var(--u) * 12))}
 .laptop .goal-main{gap:calc(var(--u) * 8);margin-top:calc(var(--u) * 3)}
 .laptop .goal-card-value{font-size:calc(var(--u) * 26)}
-.laptop .goal-card-percent{font-size:calc(var(--u) * 16)}
+.laptop .goal-card-percent{font-size:max(12px,calc(var(--u) * 16))}
 .laptop .goal-of{font-size:max(12px,calc(var(--u) * 11.5));margin-top:calc(var(--u) * 2)}
 .laptop .bar{height:calc(var(--u) * 9);margin-top:calc(var(--u) * 10)}
 .laptop .split{grid-template-columns:repeat(3,minmax(0,1fr));gap:calc(var(--u) * 6);margin-top:calc(var(--u) * 10)}
