@@ -75,7 +75,7 @@ Os 17 testes Python e 10 JavaScript passaram com dados fictícios. As cinco abas
 
 ## Tipos de renda e metas
 
-Há três tipos de recebimento: Salário (`salary`), Projeto (`project`) e Freelance (`freelance`). Somente Freelance participa da meta mensal. As três categorias continuam na meta geral, respeitando as datas e o prazo já registrados, sem duplicar recebimentos.
+Há três tipos de recebimento: Salário (`salary`), Projeto (`project`) e Freelance (`freelance`). A meta mensal é datada pelo mês da meta (#91): até dezembro de 2026, só Freelance participa dela; a partir de janeiro de 2027, Projeto e Freelance. Salário nunca participa. O mês de cada valor segue o critério de sempre (recebido pela data do recebimento, programado pela data prevista): um projeto trabalhado em dezembro de 2026 e recebido em janeiro de 2027 conta em janeiro. O retrato de uma meta encerrada não é recalculado. As três categorias continuam na meta geral, respeitando as datas e o prazo já registrados, sem duplicar recebimentos.
 
 Os registros legados permanecem intactos. A leitura reconhece Felhen como salário e NetEasy como projeto, conforme regra confirmada pelo proprietário. Os demais registros legados conservam a classificação anterior de freelance; novas origens devem ter seu tipo escolhido no cadastro ou confirmado na proposta da IA. Uma classificação explícita de um novo registro é guardada em `meta`, sob `income_category:<id>`, na mesma transação do lançamento, sem mudar o esquema de `ledger`. Filtros e rótulos permitem distinguir os três tipos. Resumos de metas já encerradas continuam como retratos do momento do encerramento.
 

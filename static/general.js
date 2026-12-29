@@ -111,10 +111,13 @@ function renderGeneralPlan(draft=generalDraft()){
  const months=generalMonths(draft.start,draft.deadline).filter(m=>!Object.hasOwn(state.monthly_goals||{},m));
  if(list.dataset.months!==months.join(',')){
   const typed=Object.fromEntries([...list.querySelectorAll('input')].map(i=>[i.dataset.month,i.value]));list.replaceChildren();list.dataset.months=months.join(',');
+  // Textos datados do plano (#91), pelos meses dele: só freelances antes de jan/2027; projetos e freelances a partir dele.
+  const scope=MetaPresentation.monthlyRangeScope(months),summary=box.querySelector('summary');if(summary)summary.textContent=scope.plan;
+  const note=summary?.nextElementSibling;if(note)note.textContent='Preencha agora ou crie mês a mês depois. '+scope.counts;
   for(const month of months){const row=node('label','field monthly-plan-row',monthlyName(month)),input=document.createElement('input');input.inputMode='decimal';input.placeholder='Sem meta por enquanto';input.dataset.month=month;input.value=typed[month]??$('general-goal-monthly-all').value;row.append(input);list.append(row);}
  }
  let total=0,filled=0,invalid=0;for(const input of list.querySelectorAll('input')){if(!input.value.trim())continue;const cents=MetaPresentation.moneyCents(input.value);if(cents>0){total+=cents;filled++;}else invalid++;}
- text('general-goal-monthly-total',invalid?'Confira os valores mensais: use reais com até duas casas.':filled?filled+(filled===1?' mês planejado':' meses planejados')+' · '+cash(total)+' em freelances no período.':'Nenhuma meta mensal planejada por enquanto.');
+ text('general-goal-monthly-total',invalid?'Confira os valores mensais: use reais com até duas casas.':filled?filled+(filled===1?' mês planejado':' meses planejados')+' · '+cash(total)+' em '+MetaPresentation.monthlyRangeScope(months).what+' no período.':'Nenhuma meta mensal planejada por enquanto.');
 }
 function generalPlan(){
  const plan={};for(const input of document.querySelectorAll('#general-goal-monthly-list input'))if(input.value.trim())plan[input.dataset.month]=input.value.trim();
@@ -145,7 +148,9 @@ function showGeneralStep(next){
  const draft=generalDraft(),name=generalMonthName(next.month);
  heading.textContent=next.title;
  $('general-goal-next-summary').replaceChildren(node('strong','','Meta geral: '+goalLabel(draft.cents)+' · '+generalDate(draft.start)+' a '+generalDate(draft.deadline)),node('p','','Ela é salva junto com a meta de '+name+'. Para salvar só a meta geral, toque em Agora não.'));
- text('general-goal-next-label','Meta de freelances de '+generalMonthName(next.month,false)+' (R$)');
+ text('general-goal-next-label',(MetaPresentation.projectsInMonthly(next.month)?'Meta do mês (projetos e freelances) de ':'Meta de freelances de ')+generalMonthName(next.month,false)+' (R$)');
+ // Texto datado (#91): a nota logo abaixo do valor diz quem conta na meta desse mês.
+ const nextNote=$('general-goal-next-label').closest('label')?.nextElementSibling;if(nextNote)nextNote.textContent=(MetaPresentation.projectsInMonthly(next.month)?'Projetos e freelances contam na meta do mês; eles também somam na meta geral.':'Só freelances contam na meta mensal; eles também somam na meta geral.')+' Criar a meta não cria renda nem altera lançamentos.';
  text('general-goal-next-skip',generalSkipNote(next.month,state.date));
  text('general-goal-submit','Criar meta de '+name);
  $('general-goal-next-amount').focus();
@@ -173,7 +178,7 @@ async function submitGeneral(event,prefix,withMonth=true){
   if(!next){const step=generalNextStep(state,draft,plan,action);if(step){showGeneralStep(step);return;}}
   if(next&&withMonth){
    const amount=$('general-goal-next-amount').value.trim();
-   if(!(MetaPresentation.moneyCents(amount)>0)){fail('Informe a meta de freelances de '+generalMonthName(next.month)+' ou toque em Agora não.');$('general-goal-next-amount').focus();return;}
+   if(!(MetaPresentation.moneyCents(amount)>0)){fail((MetaPresentation.projectsInMonthly(next.month)?'Informe a meta do mês de ':'Informe a meta de freelances de ')+generalMonthName(next.month)+' ou toque em Agora não.');$('general-goal-next-amount').focus();return;}
    plan[next.month]=amount;
   }
   // Mesmas validações do planejamento mensal da meta geral: mês dentro do período, sem meta anterior, valor em reais.

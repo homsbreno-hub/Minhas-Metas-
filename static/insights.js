@@ -27,7 +27,8 @@
   const monthEstimate=estimates.filter(j=>j.in_month&&!j.already_mapped&&j.average_cents);
   const previousMonth=addDays(state.month+'-01',-1).slice(0,7);
   const monthRows=live.filter(r=>r.status==='received'&&r.received_on.slice(0,7)===previousMonth&&r.received_on<=state.date);
-  const monthFreelas=monthRows.filter(r=>MetaPresentation.isFreelance(r));
+  // O que conta na meta do mês anterior, pela regra do mês avaliado (#91): em jan/2027, dez/2026 continua só com freelance.
+  const monthFreelas=monthRows.filter(r=>MetaPresentation.countsInMonthly(MetaPresentation.incomeCategory(r),previousMonth));
   const best=worked.filter(r=>r.status==='received'&&r.received_on.slice(0,7)===previousMonth).sort((a,b)=>b.amount_cents-a.amount_cents)[0]||null;
   const weeks=new Set();for(const row of live){const date=row.work_on&&row.work_on<=state.date?row.work_on:row.status==='received'&&row.received_date_exact?row.received_on:null;if(date){const d=new Date(date+'T12:00:00Z'),dow=(d.getUTCDay()+6)%7;weeks.add(addDays(date,-dow));}}
   const todayWeek=addDays(state.date,-(new Date(state.date+'T12:00:00Z').getUTCDay()+6)%7);
@@ -49,9 +50,12 @@
  function achievements(state,insights){
   const received=state.ledger.filter(r=>r.status==='received'&&r.received_on>=state.goal_start&&r.received_on<=state.date);
   const months=[...new Set(received.map(r=>r.received_on.slice(0,7)))].sort();
-  const totals=months.map(month=>({month,total_cents:sum(received.filter(r=>MetaPresentation.isFreelance(r)&&r.received_on.slice(0,7)===month))}));
+  // Mês batido: o recebido que conta na meta de cada mês, pela regra do mês avaliado (#91; meses de 2026 só com freelance).
+  const totals=months.map(month=>({month,total_cents:sum(received.filter(r=>MetaPresentation.countsInMonthly(MetaPresentation.incomeCategory(r),month)&&r.received_on.slice(0,7)===month))}));
   const won=totals.filter(m=>state.monthly_goals?.[m.month]&&m.total_cents>=state.monthly_goals[m.month]);
-  const completed=totals.filter(m=>m.month<state.month),latest=completed[completed.length-1];
+  // O recorde continua só com freelance em todos os meses até a decisão do dono (pergunta 13 da #91): não compara bases diferentes.
+  const freelas=months.map(month=>({month,total_cents:sum(received.filter(r=>MetaPresentation.isFreelance(r)&&r.received_on.slice(0,7)===month))}));
+  const completed=freelas.filter(m=>m.month<state.month),latest=completed[completed.length-1];
   const record=completed.length>1&&latest.total_cents>Math.max(...completed.slice(0,-1).map(m=>m.total_cents));
   const best=insights.worked.filter(r=>r.status==='received').sort((a,b)=>b.amount_cents-a.amount_cents)[0]||null;
   let running=0,reached=null;for(const row of [...received].filter(r=>r.received_on<=state.deadline).sort((a,b)=>a.received_on.localeCompare(b.received_on))){running+=row.amount_cents;if(!reached&&running>=state.goal_cents)reached={date:row.received_on,exact:row.received_date_exact};}

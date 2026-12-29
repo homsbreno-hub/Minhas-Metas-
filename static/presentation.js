@@ -19,6 +19,21 @@
   // Mesma chave de local do servidor (operations.place_key): sem maiúsculas, acentos nem espaços extras.
   const placeKey=name=>String(name||'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().split(/\s+/).filter(Boolean).join(' ');
   const isFreelance=entry=>incomeCategory(entry)==='freelance';
+  // Decisão do dono (#91): a partir deste mês avaliado, projetos também contam na meta do mês; salário nunca. O corte é pelo mês
+  // avaliado (o da meta), nunca pela data de hoje. Mesma constante e mesma regra de calculations.py (teste de paridade).
+  const PROJETOS_NA_META_DO_MES_DESDE='2027-01';
+  const projectsInMonthly=month=>String(month||'').slice(0,7)>=PROJETOS_NA_META_DO_MES_DESDE;
+  const countsInMonthly=(category,month)=>category==='freelance'||(category==='project'&&projectsInMonthly(month));
+  // Textos datados da meta do mês (#91): meses antes do corte com os textos de sempre; a partir dele, projetos e freelances.
+  const monthlyScope=month=>projectsInMonthly(month)
+   ?{title:'Meta do mês (projetos e freelances)',what:'projetos e freelances',amount:'Meta do mês (projetos e freelances), em R$',counts:'Projetos e freelances contam na meta do mês.',plan:'Planejar as metas do mês (opcional)',general:'Salário entra apenas no objetivo geral.'}
+   :{title:'Meta de freelance',what:'freelances',amount:'Meta de freelances (R$)',counts:'Só freelances contam na meta mensal.',plan:'Planejar as metas mensais de freelance (opcional)',general:'Salário e projetos entram apenas no objetivo geral.'};
+  // Vários meses (o plano de uma meta geral): o texto de um lado só do corte, ou a frase que diz onde a regra muda.
+  const monthlyRangeScope=months=>{
+   const list=(months||[]).filter(Boolean),after=list.filter(projectsInMonthly).length;
+   if(!list.length||after===0||after===list.length)return monthlyScope(list[0]);
+   return {...monthlyScope(PROJETOS_NA_META_DO_MES_DESDE),title:'Meta do mês',what:'metas do mês',counts:'Até dezembro de 2026, só freelances contam na meta do mês; a partir de janeiro de 2027, projetos e freelances.'};
+  };
   // Tipo de renda que o painel supõe para uma origem digitada: o do lançamento ativo mais recente dessa empresa;
   // sem histórico, a regra fixa (Felhen salário, NetEasy projeto, os demais freelance).
   const sourceCategory=(source,state)=>{
@@ -210,8 +225,8 @@
     const rows=state.ledger,active=rows.filter(r=>['pending','scheduled'].includes(r.status));
     const received=rows.filter(r=>r.status==='received'&&r.received_on>=state.goal_start&&r.received_on<=state.date&&r.received_on<=state.deadline).reduce((s,r)=>s+r.amount_cents,0);
     const pending=active.filter(r=>r.due_on&&r.due_on>=state.goal_start&&r.due_on<=state.deadline).reduce((s,r)=>s+r.amount_cents,0);
-    const mr=rows.filter(r=>r.status==='received'&&r.received_on?.slice(0,7)===state.month&&r.received_on<=state.date&&isFreelance(r)).reduce((s,r)=>s+r.amount_cents,0);
-    const mp=active.filter(r=>r.due_on?.slice(0,7)===state.month&&isFreelance(r)).reduce((s,r)=>s+r.amount_cents,0);
+    const mr=rows.filter(r=>r.status==='received'&&r.received_on?.slice(0,7)===state.month&&r.received_on<=state.date&&countsInMonthly(incomeCategory(r),state.month)).reduce((s,r)=>s+r.amount_cents,0);
+    const mp=active.filter(r=>r.due_on?.slice(0,7)===state.month&&countsInMonthly(incomeCategory(r),state.month)).reduce((s,r)=>s+r.amount_cents,0);
     return {...state,received_cents:received,pending_cents:pending,mapped_cents:received+pending,gap_cents:Math.max(0,state.goal_cents-received-pending),cash_gap_cents:Math.max(0,state.goal_cents-received),monthly_received_cents:mr,monthly_pending_cents:mp,monthly_gap_cents:state.monthly_target_cents?Math.max(0,state.monthly_target_cents-mr-mp):null,due:active.filter(r=>r.due_on&&r.due_on<=state.date)};
   };
   // Mês conhecido (AAAA-MM) de um lançamento sem a data do critério: pelo recebimento, só o recebido tem (o do recebimento);
@@ -252,7 +267,7 @@
     if(noMonth.active_count>0)parts.push(cash(noMonth.mapped_cents)+' em '+noMonth.active_count+' lançamento(s) sem data nenhuma ficam fora de qualquer período.');
     return parts;
   };
-  const api={undatedMonth,reportNotes,isoAddDays,agreementDueDate,agreementLabel,durationLabel,hourlyRateLabel,earningsCaption,clientCategory,clientPayLabel,usesCounter,hoursMinutes,hoursLabel,hourlyCents,moneyCents,placeKey,sourceCategory,isFixedIncome,incomeCategory,isFreelance,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,agendaAwaitsShift,agendaPlace,jobPayMode,shiftConflict,agendaHourly,agendaUsesShift,agendaAwaitsPayment,agendaShiftLabel,agendaListed,shiftJob,shiftJobCents,cancelProposalView,quickReplies,dayOpeningPlan,dayOpeningDue,chatSignature,guidedSummary,recalculate,report};
+  const api={undatedMonth,reportNotes,isoAddDays,agreementDueDate,agreementLabel,durationLabel,hourlyRateLabel,earningsCaption,clientCategory,clientPayLabel,usesCounter,hoursMinutes,hoursLabel,hourlyCents,moneyCents,placeKey,sourceCategory,isFixedIncome,incomeCategory,isFreelance,PROJETOS_NA_META_DO_MES_DESDE,projectsInMonthly,countsInMonthly,monthlyScope,monthlyRangeScope,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,agendaAwaitsShift,agendaPlace,jobPayMode,shiftConflict,agendaHourly,agendaUsesShift,agendaAwaitsPayment,agendaShiftLabel,agendaListed,shiftJob,shiftJobCents,cancelProposalView,quickReplies,dayOpeningPlan,dayOpeningDue,chatSignature,guidedSummary,recalculate,report};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   else root.MetaPresentation=Object.freeze(api);
 })(typeof window!=='undefined'?window:this);

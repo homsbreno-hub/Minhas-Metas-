@@ -39,6 +39,23 @@ def is_freelance(entry):
     return income_category(entry) == 'freelance'
 
 
+# Decisão do dono (#91): a partir deste mês avaliado, projetos também contam na meta do mês. Antes dele, só freelance, como
+# sempre foi; salário nunca conta na mensal. O corte é pelo MÊS AVALIADO (o da meta), nunca pela data de hoje: dez/2026 fica
+# só com freelance para sempre, também quando é aberto ou encerrado em janeiro. Mesma constante em static/presentation.js
+# (PROJETOS_NA_META_DO_MES_DESDE), com teste de paridade.
+PROJETOS_NA_META_DO_MES_DESDE = '2027-01'
+
+
+def projects_in_monthly(month):
+    """O mês avaliado (AAAA-MM, ou uma data AAAA-MM-DD dele) já conta projetos na meta do mês."""
+    return str(month or '')[:7] >= PROJETOS_NA_META_DO_MES_DESDE
+
+
+def counts_in_monthly(category, month):
+    """O tipo de renda conta na meta do mês avaliado: freelance sempre; projeto a partir do corte; salário nunca."""
+    return category == 'freelance' or (category == 'project' and projects_in_monthly(month))
+
+
 def hours_minutes(value):
     """Horas trabalhadas escritas como 3:30, 3h30, 3h, 3,5 ou 3.5, em minutos inteiros (1 minuto a 24 horas).
 
@@ -71,11 +88,12 @@ def calendar_progress(start, deadline, day):
 
 
 def goal_totals(ledger, day, start, deadline, goal_cents, monthly_target_cents):
+    # Mês avaliado: o do dia pedido (no Início, o dia do painel; num ciclo ou no encerramento, o último dia do mês da meta).
     month = day[:7]
     received = sum(r["amount_cents"] for r in ledger if r["status"] == "received" and start <= r["received_on"] <= min(day, deadline))
     pending = sum(r["amount_cents"] for r in ledger if r["status"] in ("pending", "scheduled") and r["due_on"] and start <= r["due_on"] <= deadline)
-    monthly_received = sum(r["amount_cents"] for r in ledger if r["status"] == "received" and r["received_on"][:7] == month and r["received_on"] <= day and is_freelance(r))
-    monthly_pending = sum(r["amount_cents"] for r in ledger if r["status"] in ("pending", "scheduled") and r["due_on"] and r["due_on"][:7] == month and is_freelance(r))
+    monthly_received = sum(r["amount_cents"] for r in ledger if r["status"] == "received" and r["received_on"][:7] == month and r["received_on"] <= day and counts_in_monthly(income_category(r), month))
+    monthly_pending = sum(r["amount_cents"] for r in ledger if r["status"] in ("pending", "scheduled") and r["due_on"] and r["due_on"][:7] == month and counts_in_monthly(income_category(r), month))
     return {"received_cents": received, "pending_cents": pending, "mapped_cents": received + pending,
             "gap_cents": max(0, goal_cents - received - pending), "cash_gap_cents": max(0, goal_cents - received),
             "monthly_received_cents": monthly_received, "monthly_pending_cents": monthly_pending,
