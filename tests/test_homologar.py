@@ -933,17 +933,40 @@ class EmailAccessTest(Base):
     fictício nasce no acesso da cópia (data/ compartilhado) depois das aberturas da publicada; a rule_access aceita só os
     objetos declarados e confere que nenhuma sessão ou aparelho vigente some na sequência publicada, candidata, publicada."""
 
+    # O cenário da #80 é a 3.9.0 publicada (só senha) e a candidata com e-mail. Desde o registro da publicação da 3.10.0 (81f53d4),
+    # a publicada já entra com e-mail e já tem o acesso novo: sem fixar a 3.9.0, nada no acesso seria novo e os testes de
+    # "aceita só o declarado" não provariam nada (achado na revisão da 3.12.0).
+    PUBLISHED_39 = '3fc7bf420c9978dad22a705b96ab40ab374cadfb'
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.code_39 = cls.tmp / 'publicada-3.9.0'
+        versao_publicada.extract(cls.PUBLISHED_39, cls.code_39)
+
     def setUp(self):
         if not (REPO / 'access_users.py').is_file():
             self.skipTest('a entrada com e-mail (#80) não está nesta árvore')
 
-    def without_access(self):
-        """As mudanças desta árvore sem as declarações do acesso (acesso.*)."""
+    def run_check(self, candidate, **options):
+        options.setdefault('published', self.code_39)
+        options.setdefault('mudancas', [self.access_changes()])
+        return super().run_check(candidate, **options)
+
+    def access_changes(self, keep=True):
+        """As mudanças desta árvore com o acesso (acesso.*) como mudança nova, que é o que ele é diante da 3.9.0 (sem a marca
+        "herdada", que não conta como declaração); com ``keep`` falso, sem as declarações do acesso."""
         data = json.loads(Path(self.changes).read_text())
-        data['mudancas'] = [m for m in data['mudancas'] if not m['tipo'].startswith('acesso.')]
-        path = self.tmp / 'mudancas-sem-acesso.json'
+        access = lambda m: m['tipo'].startswith('acesso.')
+        data['mudancas'] = [{k: v for k, v in m.items() if k != 'herdada'} if access(m) else m
+                            for m in data['mudancas'] if keep or not access(m)]
+        path = self.tmp / ('mudancas-acesso-novo.json' if keep else 'mudancas-sem-acesso.json')
         path.write_text(json.dumps(data))
         return path
+
+    def without_access(self):
+        """As mudanças desta árvore sem as declarações do acesso (acesso.*)."""
+        return self.access_changes(keep=False)
 
     def test_published_candidate_published_on_the_same_access_loses_nothing(self):
         approved, report, text = self.run_check(self.current)

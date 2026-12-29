@@ -168,7 +168,7 @@ function placeReiBadge(animate){
  const label=host.getAttribute('aria-label')||host.textContent.trim();host.dataset.reiLabel=label;host.setAttribute('aria-label',label+', 1 mensagem nova');
  host.classList.add('has-rei-badge');host.append(badge);
 }
-function showReiBadge(){reiBadgeOn=true;placeReiBadge(true);}
+function showReiBadge(){if(assistantOpen){reiBadgeOn=false;return;}reiBadgeOn=true;placeReiBadge(true);}  // chat aberto: o bom dia já foi lido, o selo não volta
 function hideReiBadge(){reiBadgeOn=false;clearReiBadge();}
 // Mudou o tamanho ou o modo de exibição: o selo passa para o botão que ficou visível (sem repetir a animação).
 if(typeof window!=='undefined'&&typeof window.addEventListener==='function')window.addEventListener('resize',()=>{if(reiBadgeOn)requestAnimationFrame(()=>placeReiBadge(false));});

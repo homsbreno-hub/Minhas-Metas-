@@ -2517,13 +2517,21 @@ class ReiProgressIssue88Test(unittest.TestCase):
                 self.assertIn('R$ 1.000,00 a receber.', self.lines(state)['bom dia'])
 
     def test_received_600_forecast_500_target_1000_says_400_missing(self):
-        for kind, state in self.states(60000, 50000, 100000).items():
-            for point, text in self.lines(state).items():
-                with self.subTest(kind=kind, point=point):
-                    self.assertIn('faltam r$ 400,00', text.lower())
-                    self.assertNotRegex(text, self.PROMISES)
-            with self.subTest(kind=kind, point='previsto à parte'):
-                self.assertIn('R$ 500,00 a receber.', self.lines(state)['bom dia'])
+        # 60% já recebido: "no bolso" vale aqui ("Mais da metade já está no bolso: 60%"); o previsto nunca vira promessa. A
+        # variante da frase depende do dia e da contagem de lançamentos, então os dias 23 e 24 cobrem as duas.
+        promises = re.compile(r'garantid|bateu|coberta|batida', re.I)
+        for day in ('2026-12-23', '2026-12-24'):
+            for kind, state in self.states(60000, 50000, 100000).items():
+                state['date'] = day
+                for point, text in self.lines(state).items():
+                    with self.subTest(day=day, kind=kind, point=point):
+                        self.assertIn('faltam r$ 400,00', text.lower())
+                        self.assertNotRegex(text, promises)
+                        self.assertNotIn('1.100', text)  # recebido + previsto nunca aparece como progresso
+                with self.subTest(day=day, kind=kind, point='previsto à parte'):
+                    self.assertIn('R$ 500,00 a receber.', self.lines(state)['bom dia'])
+        self.assertEqual({chat_rules._incentive_line(dict(self.states(60000, 50000, 100000)['mensal'], date=d)).split(':')[0]
+                          for d in ('2026-12-23', '2026-12-24')}, {'Passou da metade', 'Mais da metade já está no bolso'})
 
     def test_good_morning_says_no_bolso_only_with_the_goal_received(self):
         for kind, state in self.states(100000, 20000, 100000).items():

@@ -67,6 +67,12 @@ const opened=page=>until(page,()=>typeof dayOpeningDate!=='undefined'&&dayOpenin
      }else{
       check(chatOpen,`${label}: no computador o chat abre sozinho na abertura`);
       check(await page.locator('.rei-badge').count()===0,`${label}: com o chat aberto não há selo`);
+      // A pessoa já leu o bom dia: fechar o chat e mudar o tamanho da janela não traz o "1" de volta (achado na revisão da #88).
+      await page.evaluate(()=>toggleAssistant(false,false));
+      await page.setViewportSize({width:1280,height:size.height});await page.waitForTimeout(300);
+      const reread=await page.evaluate(()=>({count:document.querySelectorAll('.rei-badge').length,on:reiBadgeOn,labels:[...document.querySelectorAll('#open-assistant,#assistant-fab,.mobile-assistant')].map(e=>e.getAttribute('aria-label'))}));
+      check(reread.count===0&&!reread.on&&reread.labels.every(l=>!/mensagem nova/.test(l||'')),`${label}: depois de lido, fechar e redimensionar não traz o selo ${JSON.stringify(reread)}`);
+      await page.setViewportSize({width:size.width,height:size.height});await page.waitForTimeout(100);
       // Com o chat fechado, o selo (pedido de novo pela página) vai para um único botão visível.
       await page.evaluate(()=>{toggleAssistant(false,false);showReiBadge();});
       const info=await badgeInfo(page);
