@@ -25,7 +25,7 @@ const UNAVAILABLE='O servidor está indisponível. Aguarde e tente entrar novame
 // Etiquetas curtas (selos e marcadores) podem ter 12 px; o texto de leitura precisa de 14 px.
 // A captura de tela do Playwright no WebKit injeta um estilo próprio, que a CSP (corretamente) recusa. Só os avisos
 // emitidos durante a captura são descartados; qualquer outro bloqueio da CSP continua reprovando o teste.
-const SMALL_LABELS='.state-tag,.fictional-tag,.soon-tag';
+const SMALL_LABELS='.soon-tag,.pill,.tag,.signature-pill';
 
 const SERVER=`
 import copy,hashlib,json,sys,tempfile,threading
