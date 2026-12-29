@@ -65,6 +65,8 @@ async function apiOnce(path,data){
  try{result=await r.json();}catch{throw Error(sending?uncertain:'O servidor retornou uma resposta inesperada. Tente carregar o painel novamente.');}
  if(r.status===401){window.location.replace('/entrar');throw Error('Sua sessão terminou. Entre novamente com seu e-mail e sua senha.');}
  if(!r.ok){const error=Error(result.error||'Não foi possível concluir.');error.status=r.status;if(result.question)error.question=result.question;throw error;}
+ // Meta do mês batida nesta escrita (#88, bloco B): o servidor decide; a tela abre quando o painel redesenhar com o estado novo.
+ if(sending&&result&&result.celebrate&&typeof queueCelebration==='function')queueCelebration(result.celebrate);
  return result;
 }
 function text(id,value){$(id).textContent=value;}

@@ -1,4 +1,4 @@
-let emotionReady=false,committedProgress=null,celebrationTimer,celebrationThreshold=0,receiptDay=null,visitRecorded=false,returningVisit=false,celebrationAudio=null,celebrationState=null;
+let emotionReady=false,committedProgress=null,celebrationTimer,celebrationThreshold=0,receiptDay=null,visitRecorded=false,returningVisit=false,celebrationAudio=null,celebrationState=null,pendingCelebration=null,celebrationOrigin=null,celebrationConfetti=null;
 function prefersReducedMotion(){return matchMedia('(prefers-reduced-motion: reduce)').matches||preference.get('motion')==='reduced';}
 function readPreferenceJSON(key,fallback){try{return JSON.parse(preference.get(key,JSON.stringify(fallback)));}catch{return fallback;}}
 function initializeEmotion(){
@@ -9,8 +9,8 @@ function initializeEmotion(){
  const sound=node('label','setting-toggle'),soundInput=node('input');soundInput.type='checkbox';soundInput.checked=preference.get('sound','off')==='on';soundInput.addEventListener('change',()=>{preference.set('sound',soundInput.checked?'on':'off');if(soundInput.checked)prepareAudio();});sound.append(soundInput,node('span','','Som nas conquistas · opcional'));settings.append(sound);
  settings.append(centralButton('Meta do mês',()=>openMonthlyGoal(state.month)),centralButton('Exportar registros',()=>$('export').click()));document.querySelector('.dashboard').append(settings);
  const achievements=node('section','panel achievements-panel');achievements.id='achievements';achievements.dataset.view='home';achievements.hidden=currentView!=='home';document.querySelector('.dashboard').append(achievements);
- document.body.append(template('<dialog id="celebration-dialog" class="celebration-dialog"><div class="celebration-scene"><img class="celebration-lion" src="/lion-real.png" alt="Leão real"><div id="celebration-particles" aria-hidden="true"></div><div class="celebration-content"><span class="eyebrow" id="celebration-eyebrow">UMA CONQUISTA REAL</span><h2 id="celebration-title"></h2><strong id="celebration-value"></strong><p id="celebration-description"></p><div id="celebration-detail"></div><div class="celebration-buttons"><button id="save-achievement" type="button" class="button">Salvar cartão como imagem</button><button id="skip-celebration" type="button" class="button">Voltar às metas</button></div><p id="achievement-export-status" role="status"></p><div id="achievement-export-preview"></div></div></div></dialog>'));
- $('skip-celebration').addEventListener('click',closeCelebration);$('celebration-dialog').addEventListener('close',()=>{clearTimeout(celebrationTimer);document.querySelector('.command-room')?.classList.remove('milestone-earned');});$('save-achievement').addEventListener('click',exportAchievement);
+ document.body.append(template('<dialog id="celebration-dialog" class="celebration-dialog"><div class="celebration-scene"><img class="celebration-lion" src="/lion-real.png" alt="Leão real"><div id="celebration-particles" aria-hidden="true"></div><div class="celebration-content"><section id="celebration-month" class="celebration-month" hidden><span class="eyebrow" id="celebration-month-eyebrow"></span><p class="celebration-month-label" id="celebration-month-label"></p><strong class="celebration-month-value" id="celebration-month-value"></strong><p class="celebration-month-target" id="celebration-month-target"></p><h2 class="celebration-month-phrase" id="celebration-month-phrase"></h2></section><span class="eyebrow" id="celebration-eyebrow">UMA CONQUISTA REAL</span><h2 id="celebration-title"></h2><strong id="celebration-value"></strong><p id="celebration-description"></p><div id="celebration-detail"></div><div class="celebration-buttons"><button id="save-achievement" type="button" class="button">Salvar cartão como imagem</button><button id="skip-celebration" type="button" class="button">Voltar às metas</button></div><p id="achievement-export-status" role="status"></p><div id="achievement-export-preview"></div></div></div></dialog>'));
+ $('skip-celebration').addEventListener('click',closeCelebration);$('celebration-dialog').addEventListener('close',()=>{clearTimeout(celebrationTimer);document.querySelector('.command-room')?.classList.remove('milestone-earned');endMonthCelebration();});$('save-achievement').addEventListener('click',exportAchievement);
  document.addEventListener('keydown',event=>{if(event.key==='Escape'&&assistantOpen&&!document.querySelector('dialog[open]'))toggleAssistant(false);});document.addEventListener('pointerdown',()=>{if(preference.get('sound','off')==='on')prepareAudio();},{once:true});
  if(!$('global-state-error')){const error=node('div','global-state-error');error.id='global-state-error';error.hidden=true;error.setAttribute('role','alert');document.querySelector('main').prepend(error);}
  if(!state)for(const section of document.querySelectorAll('main section[data-view]')){section.setAttribute('aria-busy','true');section.prepend(node('div','loading-placeholder','Carregando seus dados…'));}
@@ -19,6 +19,34 @@ function initializeEmotion(){
 function prepareAudio(){try{if(!celebrationAudio)celebrationAudio=new (window.AudioContext||window.webkitAudioContext)();if(celebrationAudio.state==='suspended')celebrationAudio.resume().catch(()=>{});}catch{}}
 function playAchievementSound(){if(preference.get('sound','off')!=='on'||!celebrationAudio||celebrationAudio.state!=='running')return;try{const ctx=celebrationAudio,gain=ctx.createGain();gain.gain.setValueAtTime(.035,ctx.currentTime);gain.gain.exponentialRampToValueAtTime(.001,ctx.currentTime+.7);gain.connect(ctx.destination);for(const [frequency,offset]of[[440,0],[659.25,.14]]){const tone=ctx.createOscillator();tone.type='sine';tone.frequency.value=frequency;tone.connect(gain);tone.start(ctx.currentTime+offset);tone.stop(ctx.currentTime+.7);}}catch{}}
 function closeCelebration(){clearTimeout(celebrationTimer);$('celebration-dialog').close();}
+// A resposta de /api/apply ou /api/action trouxe `celebrate` (app.js): a tela abre no próximo desenho, já com o estado novo.
+function queueCelebration(celebrate){if(celebrate&&celebrate.kind==='month'){pendingCelebration=celebrate;const active=document.activeElement;celebrationOrigin=active&&active!==document.body?active:null;}}
+function celebrationParts(month){for(const id of ['celebration-eyebrow','celebration-title','celebration-value','celebration-description','celebration-detail'])$(id).hidden=month;$('celebration-month').hidden=!month;$('celebration-dialog').classList.toggle('month-celebration',month);$('skip-celebration').textContent=month?'Continuar':'Voltar às metas';}
+// Tela cheia da meta do mês batida: primeiro o recebido e a meta (números do servidor), depois a frase e [Continuar]. Fica aberta
+// até a pessoa fechar (Continuar ou Esc), sem tempo; o confete (duas rajadas) só sem movimento reduzido.
+function showMonthCelebration(celebrate){
+ clearTimeout(celebrationTimer);const dialog=$('celebration-dialog'),view=MetaCelebration.view(celebrate,state.owner);
+ celebrationState={...structuredClone(state),kind:'month',celebrate};celebrationThreshold=0;
+ dialog.classList.remove('grand-achievement');celebrationParts(true);
+ text('celebration-month-eyebrow',view.eyebrow);text('celebration-month-label',view.label);text('celebration-month-value',view.value);text('celebration-month-target',view.target);text('celebration-month-phrase',view.phrase);
+ dialog.setAttribute('aria-labelledby','celebration-month-eyebrow celebration-month-phrase');
+ $('save-achievement').hidden=true;$('achievement-export-preview').replaceChildren();text('achievement-export-status','');$('celebration-particles').replaceChildren();
+ if(!dialog.open)dialog.showModal();$('skip-celebration').focus();document.querySelector('.command-room')?.classList.add('milestone-earned');playAchievementSound();
+ stopConfetti();
+ if(!prefersReducedMotion()){const canvas=document.createElement('canvas');canvas.id='celebration-confetti';canvas.setAttribute('aria-hidden','true');dialog.querySelector('.celebration-scene').append(canvas);
+  MetaCelebration.burst(canvas,false).then(fire=>{if(canvas.isConnected)celebrationConfetti=fire;else fire?.reset?.();}).catch(()=>canvas.remove());}
+}
+function stopConfetti(){try{celebrationConfetti?.reset?.();}catch{}celebrationConfetti=null;document.getElementById('celebration-confetti')?.remove();}
+// Ao fechar: o confete para e o foco volta ao botão de onde veio a confirmação. Se ele saiu da tela (o cartão confirmado some),
+// vai para o campo do chat aberto ou para o título de "Esperando você", nunca para outro botão de ação.
+function endMonthCelebration(){
+ const dialog=$('celebration-dialog');stopConfetti();dialog.removeAttribute('aria-labelledby');
+ if(celebrationState?.kind!=='month'){celebrationParts(false);return;}
+ celebrationParts(false);celebrationState=null;const origin=celebrationOrigin;celebrationOrigin=null;
+ const visible=element=>element&&element.isConnected&&element.getClientRects().length>0&&!element.disabled;
+ const target=[origin,typeof assistantOpen!=='undefined'&&assistantOpen?$('message-input'):null,$('central-title')].find(visible)||null;
+ setTimeout(()=>target?.focus?.(),0);
+}
 function renderEmotion(){
  if(!emotionReady||!state||!productInsights)return;
  if(!visitRecorded){const previous=preference.get('last-visit');returningVisit=previous&&MetaInsights.day(state.date)-MetaInsights.day(previous)>3;preference.set('last-visit',state.date);visitRecorded=true;}
@@ -27,11 +55,15 @@ function renderEmotion(){
  renderAchievements(awards);for(const section of document.querySelectorAll('main section'))section.setAttribute('aria-busy',String(centralBusy&&section.id==='due-section'));
  if(centralBusy)return;
  const key=state.goal_start+':'+state.deadline;let highest=null;for(const mark of awards.milestones){const id='milestone:'+key+':'+mark.percent;if(!mark.earned)preference.set(id,'unseen');else if(preference.get(id)!=='seen'){highest=mark.percent;preference.set(id,'seen');}}
- const monthWon=state.monthly_target_cents&&state.monthly_received_cents>=state.monthly_target_cents,monthKey='month-won:'+state.month;if(!monthWon)preference.set(monthKey,'unseen');
- if($('celebration-dialog').open&&state.received_cents<celebrationThreshold)closeCelebration();
- if($('celebration-dialog').open&&celebrationState?.kind==='month'&&!monthWon)closeCelebration();
- if(highest){if(monthWon)preference.set(monthKey,'seen');showCelebration(highest===100?'goal':'milestone',highest,awards);}
- else if(monthWon&&preference.get(monthKey)!=='seen'){preference.set(monthKey,'seen');showCelebration('month',100,awards);}
+ // Meta do mês batida (#88, bloco B): só quando o servidor mandou `celebrate` na resposta da escrita que a bateu com valor
+ // recebido. O marco da meta geral alcançado no mesmo recebimento fica marcado como visto (no laço acima) e não abre por cima.
+ const celebrate=pendingCelebration;pendingCelebration=null;
+ if($('celebration-dialog').open&&celebrationState?.kind!=='month'&&state.received_cents<celebrationThreshold)closeCelebration();
+ // "Desfazer" com a tela aberta: o recebido do mês voltou para baixo da meta comemorada, então a tela fecha (a marca fica no servidor).
+ const shown=celebrationState?.kind==='month'?celebrationState.celebrate:null;
+ if($('celebration-dialog').open&&shown&&shown.month===state.month&&state.monthly_received_cents<shown.target_cents)closeCelebration();
+ if(celebrate&&celebrate.month===state.month)showMonthCelebration(celebrate);
+ else if(highest&&!($('celebration-dialog').open&&celebrationState?.kind==='month'))showCelebration(highest===100?'goal':'milestone',highest,awards);
  committedProgress={received_cents:state.received_cents,monthly_received_cents:state.monthly_received_cents,month:state.month};
 }
 function renderAchievements(awards){
@@ -41,7 +73,7 @@ function renderAchievements(awards){
  const marks=node('div','milestone-steps');for(const mark of awards.milestones){const label=node('span',mark.earned?'milestone-step earned':'milestone-step',mark.percent+'% no bolso');marks.append(label);}root.append(marks);if(awards.reached)root.append(centralButton('Rever a conquista de '+goalName(state.goal_cents),()=>showCelebration('goal',100,awards)));
 }
 function showCelebration(kind,percent,awards){
- clearTimeout(celebrationTimer);const goal=kind==='goal',month=kind==='month';celebrationState=structuredClone(state);celebrationState.awards=awards;celebrationState.kind=kind;celebrationState.percent=percent;celebrationThreshold=month?0:state.goal_cents*percent/100;
+ clearTimeout(celebrationTimer);celebrationParts(false);stopConfetti();const goal=kind==='goal',month=kind==='month';celebrationState=structuredClone(state);celebrationState.awards=awards;celebrationState.kind=kind;celebrationState.percent=percent;celebrationThreshold=month?0:state.goal_cents*percent/100;
  const dialog=$('celebration-dialog');dialog.classList.toggle('grand-achievement',goal);text('celebration-eyebrow',goal?'O OBJETIVO VIROU CONQUISTA':month?'UM MÊS CONQUISTADO':'UM MARCO NO BOLSO');text('celebration-title',goal?'Você chegou, '+state.owner+'.':month?MetaInsights.monthName(state.month)+' é seu, '+state.owner+'.':percent+'% recebidos, '+state.owner+'.');
  const finalValue=month?state.monthly_received_cents:state.received_cents;const number=$('celebration-value');number.textContent=cash(finalValue);if(!prefersReducedMotion()){const started=performance.now(),from=month?committedProgress?.monthly_received_cents||0:committedProgress?.received_cents||0;function count(now){if(!dialog.open)return;const fraction=Math.min(1,(now-started)/1800);number.textContent=cash(Math.round(from+(finalValue-from)*(1-Math.pow(1-fraction,3))));if(fraction<1)requestAnimationFrame(count);}requestAnimationFrame(count);}
  text('celebration-description',goal?goalName(state.goal_cents)+' alcançados em entradas recebidas. Cada fonte e cada trabalho fazem parte deste resultado.':month?'Meta mensal batida com dinheiro recebido. O próximo mês será uma decisão sua.':'Uma parte maior do objetivo já virou dinheiro recebido.');

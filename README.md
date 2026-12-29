@@ -4,12 +4,12 @@ Aplicação pessoal de metas: Python 3.13, WSGI, SQLite e HTML/CSS/JavaScript.
 
 ## Estado em 29/12/2026
 
-No ar no PythonAnywhere: **versão 3.13.0** (merge `ddd210e`, PR #97), publicada em 29/12/2026 às 08h43 sobre a 3.12.0 (merge `dca2de7`). Nova estética da área de quem usa (#49, parte 1), nova landing (#94) e ícone de conversa no botão do Rei (#88). Sem migração; o acesso não mudou; único arquivo novo `static/rei.webp`. Registro: `deploy/versao-3.13.0/publicacao.json`.
+No ar no PythonAnywhere: **versão 3.13.1** (merge `c0d5af5`, PR #98), publicada em 29/12/2026 às 12h16 sobre a 3.13.0 (merge `ddd210e`). Ajustes da landing pedidos pelo dono (#94): primeira dobra em uma tela, notebook no estilo MacBook e leão sem o anel dourado (também no cabeçalho do painel). Sem migração; o acesso não mudou; os mesmos 46 arquivos, 3 alterados e nenhum novo. Registro: `deploy/versao-3.13.1/publicacao.json`.
 
-- Homologação na hospedagem aprovada (10 de 10); página pública 200, `/entrar` 200, `/rei.webp` 200, API sem sessão 401, `/health` ok e nenhum erro novo no log depois do Reload. Conferência do dono no app pendente.
-- Para voltar: `reverter.py` da pasta `/home/Behoms/backups/antes-3.13.0-20261229T114218063020Z` e Reload (volta o código da 3.12.0 e remove o `static/rei.webp`).
-- Antes, no mesmo dia: 3.10.1 (merge `721d32e`, PR #93) às 01h21, valores formatados (#89); 3.11.0 (merge `ac92db0`, PR #95) às 03h30, projetos na meta do mês desde jan/2027 (#91); 3.12.0 (merge `dca2de7`, PR #96) às 04h59, o chat vira o Rei (#88). Registros em `deploy/versao-3.10.1/`, `deploy/versao-3.11.0/` e `deploy/versao-3.12.0/`.
-- Em preparação: 3.13.1 (#94, ajustes da landing pedidos pelo dono, prioridade antes do Histórico: primeira dobra em uma tela, notebook no estilo MacBook e leão sem o anel dourado), sobre a 3.13.0. Pacote e roteiro em `deploy/versao-3.13.1/` (os mesmos 46 arquivos, 3 alterados); nada publicado.
+- Homologação na hospedagem aprovada (10 de 10); página pública 200, `/entrar` 200, API sem sessão 401, `/health` ok, landing e `display-mode.css` no ar iguais ao commit e nenhum erro novo no log depois do Reload. Conferência do dono no app pendente.
+- Para voltar: `reverter.py` da pasta `/home/Behoms/backups/antes-3.13.1-20261229T151434984966Z` e Reload (volta o código da 3.13.0; os bancos não mudam).
+- Antes, no mesmo dia: 3.10.1 (merge `721d32e`, PR #93) às 01h21, valores formatados (#89); 3.11.0 (merge `ac92db0`, PR #95) às 03h30, projetos na meta do mês desde jan/2027 (#91); 3.12.0 (merge `dca2de7`, PR #96) às 04h59, o chat vira o Rei (#88); 3.13.0 (merge `ddd210e`, PR #97) às 08h43, nova estética da área de quem usa (#49, parte 1), nova landing (#94) e o `static/rei.webp` novo. Registros em `deploy/versao-3.10.1/` a `deploy/versao-3.13.0/`.
+- Em preparação: 3.14.0 (#88, bloco B do Rei: confetes e tela cheia de meta do mês batida), sobre a 3.13.1. Pacote e roteiro em `deploy/versao-3.14.0/` (50 arquivos: os 46 da 3.13.1, 7 alterados, e 4 novos); única escrita nova no banco, só pelo uso do app, a marca `rei_celebrated:` em `meta`; nada publicado. O Histórico (#76) ficou em espera e não entra.
 
 ## Estado em 28/12/2026
 

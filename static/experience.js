@@ -5,7 +5,9 @@ let currentView='home',experienceReady=false,productInsights=null,assistantOpen=
 let assistantRestored=false,assistantCloseTimer;
 const preference={get(key,fallback=null){try{return localStorage.getItem('meta-ui:'+key)??fallback;}catch{return fallback;}},set(key,value){try{localStorage.setItem('meta-ui:'+key,String(value));}catch{}}};
 function template(markup){const holder=document.createElement('template');holder.innerHTML=markup;return holder.content;}
-function presentToast(){const dialogs=[...document.querySelectorAll('dialog[open]')];const parent=dialogs[dialogs.length-1]||document.body;if($('toast').parentElement!==parent)parent.append($('toast'));}
+// Na tela cheia de conquista, o aviso (com "Desfazer") entra no fluxo do conteúdo, depois de [Continuar], e não flutua por cima
+// da frase nem do botão (revisão da 3.14.0: em 320x568 um toque em [Continuar] caía em "Desfazer").
+function presentToast(){const dialogs=[...document.querySelectorAll('dialog[open]')],top=dialogs[dialogs.length-1];const parent=top?(top.id==='celebration-dialog'&&top.querySelector('.celebration-content'))||top:document.body;if($('toast').parentElement!==parent)parent.append($('toast'));}
 function showView(view){
  currentView=view;document.body.dataset.view=view;
  for(const element of document.querySelectorAll('[data-view]'))element.hidden=!element.dataset.view.split(' ').includes(view);
