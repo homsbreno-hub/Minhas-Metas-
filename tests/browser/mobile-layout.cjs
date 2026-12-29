@@ -511,7 +511,7 @@ const desktopHomeChecks=async(page,check,label,width)=>{
   const fits=()=>{const number=drawn(percent),sum=total&&visible(total)?drawn(total):null;return drawn(amount).right<=heroBox.right-pad+.5&&number.left>=ring.left&&number.right<=ring.right&&(!sum||sum.right<=box(pay).left-8&&sum.right<=box(one('#mobile-due')).right+.5);};
   const swap=(element,text)=>{const before=element?.textContent;if(element)element.textContent=text;return ()=>{if(element)element.textContent=before;};};
   const usual=fits(),undo=[swap(amount,'R$ 123.456,78'),swap(percent,'100,0%'),swap(total,'R$ 123.456,78')],large=fits();undo.forEach(back=>back());
-  return {heroIn:wrap.contains(hero)&&hero.parentElement===wrap,sideRight:sideBox.left>=heroBox.right,level:Math.abs(sideBox.top-heroBox.top),
+  return {heroIn:hero.parentElement?.classList.contains('desktop-home-main')&&hero.parentElement.parentElement===wrap,sideRight:sideBox.left>=heroBox.right,level:Math.abs(sideBox.top-heroBox.top),
    stacked:blocks.every(Boolean)&&blocks.every(block=>block.parentElement===side)&&blocks.slice(1).every((block,index)=>box(block).top>=box(blocks[index]).bottom),
    firstScreen:blocks.concat([hero]).filter(visible).every(block=>within(box(block),screen)),
    facts:facts.filter(selector=>!(visible(one(selector))&&within(box(one(selector)),heroBox)&&within(box(one(selector)),screen))),
@@ -529,7 +529,11 @@ const desktopHomeChecks=async(page,check,label,width)=>{
    month:{title:text('#desktop-month h2'),inside:one('#desktop-month').contains(one('#hero-sprint-gap'))&&one('#desktop-month').contains(one('#hero-month-received')),gap:text('#hero-sprint-gap'),bar:visible(one('#desktop-month .track')),
     legend:text('#desktop-month-legend'),cash:text('#month-cash'),pending:text('#month-pending')},
    upcoming:{title:text('#mobile-upcoming h2'),items:[...document.querySelectorAll('#mobile-upcoming li>span')].map(span=>span.textContent),agenda:text('#mobile-upcoming>.button'),level:Math.abs(box(one('#mobile-upcoming>.button')).top-box(one('#mobile-upcoming h2')).top)<=24},
-   below:!!(wrap.compareDocumentPosition(one('#month-closing'))&Node.DOCUMENT_POSITION_FOLLOWING)&&box(one('.dashboard')).top>=Math.max(heroBox.bottom,sideBox.bottom)&&one('.dashboard').contains(one('.monthly-panel'))&&visible(one('#month-cash')),
+   // #49 (owner, 29/12/2026): the month goal panel under the hero, the overall goal panel closing the right column, both columns ending
+   // together (no gap) and the three numbers across the full width right under them; the histories and the rest below, as before.
+   below:!!(wrap.compareDocumentPosition(one('#month-closing'))&Node.DOCUMENT_POSITION_FOLLOWING)&&box(one('.dashboard')).top>=box(wrap).bottom&&one('.desktop-home-main').contains(one('.monthly-panel'))&&box(one('.monthly-panel')).top>=heroBox.bottom&&side.contains(one('.overall-panel'))&&visible(one('#month-cash')),
+   even:(()=>{const main=box(one('.desktop-home-main')),metrics=one('#desktop-home>.metrics');const stack=[...one('.desktop-home-main').children,...side.children].filter(visible);const gaps=[];for(const list of [[...one('.desktop-home-main').children],[...side.children]]){const shown=list.filter(visible);for(let i=1;i<shown.length;i++)gaps.push(Math.round(box(shown[i]).top-box(shown[i-1]).bottom));}
+    return {ends:Math.abs(main.bottom-sideBox.bottom)<=1||getComputedStyle(wrap).gridTemplateColumns.split(' ').length===1,gaps,metrics:!!metrics&&visible(metrics)&&Math.round(box(metrics).top-Math.max(main.bottom,sideBox.bottom))<=16&&Math.abs(box(metrics).width-box(wrap).width)<=1,blocks:stack.length};})(),
    small:[...side.querySelectorAll('*')].filter(e=>visible(e)&&[...e.childNodes].some(n=>n.nodeType===3&&n.textContent.trim().length>1)&&parseFloat(getComputedStyle(e).fontSize)<12).map(e=>e.textContent.trim().slice(0,30)),
    page:document.documentElement.scrollWidth,screen:innerWidth};
  });
@@ -555,7 +559,8 @@ const desktopHomeChecks=async(page,check,label,width)=>{
  check(follows['month-cash']&&follows['month-pending'],`${label}: the month card must follow received and to receive when only those amounts change (${JSON.stringify(follows)})`);
  const expected=await page.evaluate(()=>{const active=job=>!['cancelled','worked'].includes(job.state);return [...state.schedule.filter(job=>job.date>=state.date&&active(job)).map(job=>({date:job.date,time:job.start_time||'',place:job.place||'Local a definir'})),...state.ledger.filter(row=>['pending','scheduled'].includes(row.status)&&row.work_on&&row.work_on>=state.date&&!state.schedule.some(job=>job.entry_id===row.id&&active(job))).map(row=>({date:row.work_on,time:'',place:row.source}))].sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time)).slice(0,3).map(job=>job.place);});
  check(home.upcoming.title==='Próximos agendados'&&home.upcoming.items.join(' | ')===expected.join(' | ')&&home.upcoming.items.length===3&&home.upcoming.agenda==='Ver agenda'&&home.upcoming.level,`${label}: "Próximos agendados" must list the next three jobs, with "Ver agenda" beside the title ("${home.upcoming.items.join(' | ')}", expected "${expected.join(' | ')}")`);
- check(home.below,`${label}: the histories, the month goal panel and the rest must stay below the first screen blocks`);
+ check(home.below,`${label}: the month goal panel under the hero, the overall goal panel on the right and the histories and the rest below`);
+ check(home.even.ends&&home.even.gaps.every(gap=>gap<=16)&&home.even.metrics,`${label}: no gap on the computer home (#49): both columns end together, blocks 16 px apart at most and the three numbers across the full width right below (${JSON.stringify(home.even)})`);
  check(home.small.length===0,`${label}: text under 12 px in the right column (${home.small.join(', ')})`);
  check(home.page<=home.screen+1,`${label}: horizontal scrolling (page ${home.page} px)`);
  // The two buttons only change the screen.
@@ -1189,7 +1194,7 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
   check(swapped.shift===(other==='mobile'?'details.mobile-shift-help':'p.muted-note'),`${label}: shift help after switching to ${other} is "${swapped.shift}"`);
   check(swapped.histories===(other==='mobile'?'mobile-fold-history>summary mobile-fold-history>month-closing':'main>desktop-home main>month-closing'),`${label}: histories after switching to ${other} are "${swapped.histories}"`);
   // Decisions of 24/12/2026 undo themselves too: blocks and folds of the phone home, "Sair" and the toggle, the chat label.
-  check(swapped.home===(other==='mobile'?'7|2|mobile-month-more mobile-month-more mobile-fold-achievements mobile-fold-summary mobile-fold-summary mobile-fold-summary':'2|0|monthly-panel monthly-panel dashboard dashboard dashboard dashboard'),`${label}: phone home after switching to ${other} is "${swapped.home}"`);
+  check(swapped.home===(other==='mobile'?'7|2|mobile-month-more mobile-month-more mobile-fold-achievements mobile-fold-summary mobile-fold-summary mobile-fold-summary':'2|0|monthly-panel monthly-panel dashboard desktop-home-side dashboard dashboard'),`${label}: phone home after switching to ${other} is "${swapped.home}"`);
   check(swapped.account===(other==='mobile'?'mobile-account mobile-account':'topbar top-actions'),`${label}: the toggle and "Sair" after switching to ${other} are in "${swapped.account}"`);
   check(swapped.chat==='Rei|Abrir o Rei, parceiro de metas',`${label}: chat button after switching to ${other} is "${swapped.chat}"`);
   check(swapped.tab===(other==='mobile'?'Ajustes|Empresas e ajustes':'Empresas e ajustes|'),`${label}: fifth tab after switching to ${other} is "${swapped.tab}"`);
