@@ -26,6 +26,7 @@ remarcar nunca comemoram. As outras rotas que mudam o recebido (edição de prop
 ficam para a Rei 2: limitação registrada no CHANGELOG.
 """
 import json
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 from calculations import counts_in_monthly, goal_totals
@@ -175,3 +176,31 @@ def celebrate(store, before, state, moment, request=None):
         return None
     return {'kind': 'month', 'month': month, 'target_cents': target, 'received_cents': received,
             'previous_target_cents': previous, 'again': again}
+
+
+# ---------------------------------------------------------------- Rei 2 (3.15.0): gancho de escrita das rotas
+# Contrato em docs/rei2/contratos.md, seção 1.5. STUB DA S0: ninguém chama ainda e nada muda. A S2 envolve as rotas que gravam;
+# a S4 (dona deste arquivo) preenche ``watch_route`` e ``RouteWatch.settle`` com a leitura de antes e a comemoração. As funções
+# acima (``watch``, ``watch_action``, ``celebrate``) continuam como estão: os testes da 3.14.0 dependem delas.
+ROUTES = ('/api/action', '/api/apply', '/api/proposal-edit', '/api/workplace-edit', '/api/client-agreement')
+
+
+@dataclass
+class RouteWatch:
+    """O que a rota observou. ``result`` é o ``celebrate`` da resposta (o mesmo formato de ``celebrate``), ou None."""
+    route: str
+    payload: dict = None
+    before: Watch = None
+    result: dict = None
+
+    def settle(self, store, state, request=None, moment=None):
+        """Depois da escrita, com o estado oficial de depois: grava a marca e guarda em ``result`` o que a tela mostra.
+        Nunca levanta ``sqlite3.Error`` (a escrita já foi confirmada). STUB: ``result`` fica None."""
+        self.result = None
+        return self.result
+
+
+@contextmanager
+def watch_route(store, route, payload=None, day=None):
+    """``with rei_events.watch_route(store, route, payload, today()) as w:`` em volta da escrita. STUB: não lê nada antes."""
+    yield RouteWatch(route=route, payload=payload if isinstance(payload, dict) else None)

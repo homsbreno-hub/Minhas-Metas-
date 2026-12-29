@@ -1,0 +1,973 @@
+{
+  "versao": "rei2-corpus-2",
+  "observacao": "Dados fictícios. 'regressao' = comportamento que já existe e não pode mudar; 'novo' = Rei 2. Campos de 'esperado' ausentes não são conferidos. Datas relativas ao fixture (terça, 29/12/2026). 'correcao' = defeito que existe hoje e a Rei 2 corrige (registrar em docs/registro-de-erros.md). 'contexto.ledger_extra' acrescenta linhas só naquele caso. Versão 2: E07 vira correcao; entram E10, R13 e J01 (revisão cética de 29/12).",
+  "fixture": {
+    "date": "2026-12-29",
+    "month": "2026-12",
+    "owner": "Ana",
+    "monthly_target_cents": 300000,
+    "monthly_received_cents": 100000,
+    "monthly_pending_cents": 50000,
+    "workplaces": [
+      "Clínica Sol",
+      "Clínica Lua",
+      "Hospital Exemplo",
+      "Plantão Norte",
+      "Central Freela Exemplo"
+    ],
+    "ledger": [
+      {
+        "id": "e1",
+        "source": "Clínica Sol",
+        "status": "pending",
+        "amount_cents": 20000,
+        "due_on": "2026-12-27",
+        "work_on": "2026-12-20",
+        "category": "freelance"
+      },
+      {
+        "id": "e2",
+        "source": "Hospital Exemplo",
+        "status": "received",
+        "amount_cents": 100000,
+        "received_on": "2026-12-10",
+        "category": "freelance"
+      },
+      {
+        "id": "e3",
+        "source": "Central Freela Exemplo",
+        "status": "scheduled",
+        "amount_cents": 30000,
+        "due_on": "2027-01-05",
+        "category": "freelance"
+      }
+    ],
+    "nota": "O agente de testes monta este fixture com a função de estado fictício já usada em tests/test_chat_rules.py, e confere monthly_* pelo cálculo oficial (goal_totals), não à mão."
+  },
+  "casos": [
+    {
+      "id": "C01",
+      "tipo": "completa",
+      "status": "regressao",
+      "entrada": "recebi 250 do Hospital Exemplo hoje",
+      "esperado": {
+        "proposta": {
+          "kind": "payment",
+          "amount_cents": 25000,
+          "date": "2026-12-29",
+          "source": "Hospital Exemplo"
+        }
+      }
+    },
+    {
+      "id": "C02",
+      "tipo": "completa",
+      "status": "regressao",
+      "entrada": "caiu 1,2 mil do Hospital Exemplo ontem",
+      "esperado": {
+        "proposta": {
+          "kind": "payment",
+          "amount_cents": 120000,
+          "date": "2026-12-28",
+          "source": "Hospital Exemplo"
+        }
+      }
+    },
+    {
+      "id": "C03",
+      "tipo": "completa",
+      "status": "regressao",
+      "entrada": "agenda dia 5 Plantão Norte 300",
+      "esperado": {
+        "proposta": {
+          "kind": "scheduled",
+          "amount_cents": 30000,
+          "date": "2027-01-05",
+          "source": "Plantão Norte"
+        }
+      }
+    },
+    {
+      "id": "C04",
+      "tipo": "completa",
+      "status": "regressao",
+      "entrada": "recebi R$ 1.500,00 da Central Freela Exemplo hoje",
+      "esperado": {
+        "proposta": {
+          "kind": "payment",
+          "amount_cents": 150000,
+          "date": "2026-12-29",
+          "source": "Central Freela Exemplo"
+        }
+      }
+    },
+    {
+      "id": "C05",
+      "tipo": "completa",
+      "status": "regressao",
+      "entrada": "dois turnos na Clínica Sol",
+      "esperado": {
+        "nunca_amount_cents": [
+          200,
+          20000
+        ]
+      }
+    },
+    {
+      "id": "I01",
+      "tipo": "incompleta",
+      "status": "regressao+novo",
+      "entrada": "trabalhei sexta no Plantão Norte",
+      "esperado": {
+        "proposta": null,
+        "pergunta": "amount",
+        "rascunho": {
+          "source": "Plantão Norte",
+          "work_date": "2026-12-25"
+        },
+        "botoes_incluem": [
+          "Outro valor"
+        ]
+      }
+    },
+    {
+      "id": "I02",
+      "tipo": "incompleta",
+      "status": "regressao+novo",
+      "entrada": "recebi 200",
+      "esperado": {
+        "proposta": null,
+        "pergunta": "source",
+        "botoes_max": 8,
+        "botoes_incluem": [
+          "Clínica Sol",
+          "Hospital Exemplo"
+        ]
+      }
+    },
+    {
+      "id": "I03",
+      "tipo": "incompleta",
+      "status": "regressao",
+      "entrada": "recebi da Clínica Lua hoje",
+      "esperado": {
+        "proposta": null,
+        "pergunta": "amount"
+      }
+    },
+    {
+      "id": "I04",
+      "tipo": "incompleta",
+      "status": "novo",
+      "entrada": "vou receber 300 da Clínica Lua",
+      "esperado": {
+        "proposta": null,
+        "pergunta": "date",
+        "botoes_incluem_valor": [
+          "30/12"
+        ],
+        "botoes_rotulo_regex": "^(Hoje|Amanhã|.+) \\(\\d{2}/\\d{2}\\)$"
+      }
+    },
+    {
+      "id": "R01",
+      "tipo": "resposta_curta",
+      "status": "novo",
+      "contexto": {
+        "rascunho": {
+          "intent": "received",
+          "amount": 20000,
+          "date": "2026-12-29",
+          "asked": "source",
+          "asked_options": [
+            "Clínica Sol",
+            "Clínica Lua",
+            "Hospital Exemplo"
+          ]
+        }
+      },
+      "entrada": "o segundo",
+      "esperado": {
+        "proposta": {
+          "kind": "payment",
+          "amount_cents": 20000,
+          "source": "Clínica Lua"
+        }
+      }
+    },
+    {
+      "id": "R02",
+      "tipo": "resposta_curta",
+      "status": "novo",
+      "contexto": {
+        "rascunho": {
+          "intent": "received",
+          "amount": 20000,
+          "date": "2026-12-29",
+          "asked": "source",
+          "asked_options": [
+            "Clínica Sol",
+            "Clínica Lua",
+            "Hospital Exemplo"
+          ]
+        }
+      },
+      "entrada": "2",
+      "esperado": {
+        "proposta": {
+          "source": "Clínica Lua",
+          "amount_cents": 20000
+        }
+      }
+    },
+    {
+      "id": "R03",
+      "tipo": "resposta_curta",
+      "status": "novo",
+      "contexto": {
+        "rascunho": {
+          "intent": "received",
+          "amount": 20000,
+          "date": "2026-12-29",
+          "asked": "source",
+          "asked_options": [
+            "Clínica Sol",
+            "Clínica Lua",
+            "Hospital Exemplo"
+          ]
+        }
+      },
+      "entrada": "o último",
+      "esperado": {
+        "proposta": {
+          "source": "Hospital Exemplo"
+        }
+      }
+    },
+    {
+      "id": "R04",
+      "tipo": "resposta_curta",
+      "status": "novo",
+      "contexto": {
+        "rascunho": {
+          "intent": "received",
+          "amount": 20000,
+          "date": "2026-12-29",
+          "asked": "source",
+          "asked_options": [
+            "Clínica Sol",
+            "Clínica Lua",
+            "Hospital Exemplo"
+          ]
+        }
+      },
+      "entrada": "o quinto",
+      "esperado": {
+        "proposta": null,
+        "pergunta": "source",
+        "resposta_contem": [
+          "3 opções"
+        ],
+        "rascunho": {
+          "source": null
+        }
+      }
+    },
+    {
+      "id": "R05",
+      "tipo": "resposta_curta",
+      "status": "novo",
+      "contexto": {
+        "rascunho": {
+          "intent": "pending",
+          "source": "Clínica Lua",
+          "amount": 30000,
+          "asked": "date"
+        }
+      },
+      "entrada": "amanhã",
+      "esperado": {
+        "proposta": {
+          "kind": "pending",
+          "date": "2026-12-30",
+          "source": "Clínica Lua",
+          "amount_cents": 30000
+        }
+      }
+    },
+    {
+      "id": "R06",
+      "tipo": "resposta_curta",
+      "status": "novo",
+      "contexto": {
+        "rascunho": {
+          "intent": null,
+          "source": "Clínica Lua",
+          "amount": 18000,
+          "date": "2026-12-28",
+          "asked": "intent",
+          "asked_options": [
+            "Já recebi",
+            "Vou receber"
+          ]
+        }
+      },
+      "entrada": "sim",
+      "esperado": {
+        "proposta": {
+          "kind": "payment",
+          "amount_cents": 18000
+        }
+      }
+    },
+    {
+      "id": "R07",
+      "tipo": "resposta_curta",
+      "status": "novo",
+      "contexto": {
+        "rascunho": {
+          "intent": null,
+          "source": "Clínica Lua",
+          "amount": 18000,
+          "date": "2026-12-28",
+          "asked": "intent",
+          "asked_options": [
+            "Já recebi",
+            "Vou receber"
+          ]
+        }
+      },
+      "entrada": "não",
+      "esperado": {
+        "proposta_kind_em": [
+          "pending"
+        ],
+        "nunca_kind": [
+          "payment"
+        ]
+      }
+    },
+    {
+      "id": "R08",
+      "tipo": "resposta_curta",
+      "status": "novo",
+      "contexto": {
+        "rascunho": {
+          "intent": null,
+          "source": "Clínica Lua",
+          "amount": 18000,
+          "date": "2026-12-28",
+          "asked": "intent",
+          "asked_options": [
+            "Já recebi",
+            "Vou receber"
+          ]
+        }
+      },
+      "entrada": "simmm",
+      "esperado": {
+        "proposta": {
+          "kind": "payment"
+        }
+      }
+    },
+    {
+      "id": "R09",
+      "tipo": "resposta_curta",
+      "status": "novo",
+      "contexto": {
+        "rascunho": null
+      },
+      "entrada": "sim",
+      "esperado": {
+        "proposta": null,
+        "intent": "orphan_short_answer",
+        "discard": null,
+        "resposta_nao_contem": [
+          "cancelar"
+        ]
+      }
+    },
+    {
+      "id": "R10",
+      "tipo": "resposta_curta",
+      "status": "novo",
+      "contexto": {
+        "rascunho": {
+          "intent": "received",
+          "amount": 20000,
+          "asked": "source"
+        },
+        "servidor": {
+          "draft_at_min_atras": 31
+        }
+      },
+      "entrada": "o segundo",
+      "esperado": {
+        "proposta": null,
+        "resposta_contem_nota_de_rascunho_antigo": true,
+        "intent": "orphan_short_answer"
+      }
+    },
+    {
+      "id": "R11",
+      "tipo": "resposta_curta",
+      "status": "novo",
+      "contexto": {
+        "rascunho": {
+          "intent": "received",
+          "amount": 20000,
+          "asked": "source",
+          "asked_message_id": 10
+        },
+        "servidor": {
+          "ultima_mensagem_do_rei": 12
+        }
+      },
+      "entrada": "Clínica Sol",
+      "esperado": {
+        "rascunho_antigo_descartado": true,
+        "nunca_amount_cents": [
+          20000
+        ]
+      }
+    },
+    {
+      "id": "R12",
+      "tipo": "resposta_curta",
+      "status": "novo",
+      "contexto": {
+        "rascunho": {
+          "intent": "received",
+          "source": "Hospital Exemplo",
+          "asked": "amount"
+        }
+      },
+      "entrada": "duzentos e cinquenta",
+      "esperado": {
+        "proposta": {
+          "amount_cents": 25000,
+          "source": "Hospital Exemplo"
+        }
+      }
+    },
+    {
+      "id": "V01",
+      "tipo": "voltar",
+      "status": "novo",
+      "contexto": {
+        "rascunho": {
+          "intent": "received",
+          "source": "Clínica Sol",
+          "asked": "amount",
+          "trail": [
+            {
+              "field": "source",
+              "before": null
+            }
+          ]
+        }
+      },
+      "entrada": "voltar",
+      "esperado": {
+        "proposta": null,
+        "pergunta": "source",
+        "rascunho": {
+          "source": null
+        },
+        "botoes_incluem": [
+          "Clínica Sol"
+        ]
+      }
+    },
+    {
+      "id": "V02",
+      "tipo": "voltar",
+      "status": "novo",
+      "contexto": {
+        "rascunho": null
+      },
+      "entrada": "voltar",
+      "esperado": {
+        "proposta": null,
+        "intent": "step_back_empty"
+      }
+    },
+    {
+      "id": "V03",
+      "tipo": "voltar",
+      "status": "novo",
+      "contexto": {
+        "rascunho": {
+          "intent": "received",
+          "amount": 20000,
+          "asked": "source",
+          "trail": []
+        }
+      },
+      "entrada": "voltar um passo",
+      "esperado": {
+        "proposta": null,
+        "pergunta": "source",
+        "resposta_contem": [
+          "primeira pergunta"
+        ]
+      }
+    },
+    {
+      "id": "M01",
+      "tipo": "mesmo_lugar",
+      "status": "novo",
+      "contexto": {
+        "chat_memory": {
+          "source": "Clínica Sol",
+          "date": "2026-12-29",
+          "amount_cents": 15000,
+          "min_atras": 5
+        }
+      },
+      "entrada": "e amanhã mais 150 no mesmo lugar",
+      "esperado": {
+        "proposta": {
+          "source": "Clínica Sol",
+          "amount_cents": 15000,
+          "date": "2026-12-30"
+        },
+        "resposta_contem": [
+          "Clínica Sol"
+        ]
+      }
+    },
+    {
+      "id": "M02",
+      "tipo": "mesmo_lugar",
+      "status": "novo",
+      "contexto": {
+        "chat_memory": null
+      },
+      "entrada": "150 hoje no mesmo lugar",
+      "esperado": {
+        "proposta": null,
+        "pergunta": "source"
+      }
+    },
+    {
+      "id": "M03",
+      "tipo": "mesmo_lugar",
+      "status": "novo",
+      "contexto": {
+        "chat_memory": {
+          "source": "Clínica Sol",
+          "date": "2026-12-29",
+          "amount_cents": 15000,
+          "min_atras": 31
+        }
+      },
+      "entrada": "150 hoje no mesmo lugar",
+      "esperado": {
+        "proposta": null,
+        "pergunta": "source"
+      }
+    },
+    {
+      "id": "E01",
+      "tipo": "por_extenso",
+      "status": "novo",
+      "entrada": "recebi duzentos reais da Clínica Lua hoje",
+      "esperado": {
+        "proposta": {
+          "kind": "payment",
+          "amount_cents": 20000,
+          "source": "Clínica Lua",
+          "date": "2026-12-29"
+        }
+      }
+    },
+    {
+      "id": "E02",
+      "tipo": "por_extenso",
+      "status": "novo",
+      "entrada": "recebi cem reais do Hospital Exemplo hoje",
+      "esperado": {
+        "proposta": {
+          "amount_cents": 10000
+        }
+      }
+    },
+    {
+      "id": "E03",
+      "tipo": "por_extenso",
+      "status": "novo",
+      "entrada": "recebi dois mil e quinhentos reais da Central Freela Exemplo hoje",
+      "esperado": {
+        "proposta": {
+          "amount_cents": 250000
+        }
+      }
+    },
+    {
+      "id": "E04",
+      "tipo": "por_extenso",
+      "status": "novo",
+      "entrada": "recebi cinquenta e cinco reais e cinquenta centavos do Hospital Exemplo hoje",
+      "esperado": {
+        "proposta": {
+          "amount_cents": 5550
+        }
+      }
+    },
+    {
+      "id": "E05",
+      "tipo": "por_extenso",
+      "status": "regressao",
+      "entrada": "recebi um pix de 200 da Clínica Lua hoje",
+      "esperado": {
+        "proposta": {
+          "amount_cents": 20000
+        },
+        "nunca_amount_cents": [
+          100
+        ]
+      }
+    },
+    {
+      "id": "E06",
+      "tipo": "por_extenso",
+      "status": "novo",
+      "entrada": "recebi trezentos e vinte do Hospital Exemplo hoje",
+      "esperado": {
+        "proposta": null,
+        "pergunta": "amount",
+        "botoes_incluem": [
+          "R$ 320,00"
+        ]
+      }
+    },
+    {
+      "id": "E07",
+      "tipo": "por_extenso",
+      "status": "correcao",
+      "entrada": "caiu mil e duzentos do Hospital Exemplo ontem",
+      "esperado": {
+        "nunca_amount_cents": [
+          100000
+        ],
+        "pergunta": "amount",
+        "botoes_incluem": [
+          "R$ 1.200,00"
+        ]
+      }
+    },
+    {
+      "id": "E08",
+      "tipo": "por_extenso",
+      "status": "novo",
+      "entrada": "recebi meia do Hospital Exemplo hoje",
+      "esperado": {
+        "proposta": null,
+        "pergunta": "amount"
+      }
+    },
+    {
+      "id": "E09",
+      "tipo": "por_extenso",
+      "status": "novo",
+      "entrada": "recebi duzentos e cinqüenta conto da Clínica Lua hoje",
+      "esperado": {
+        "proposta": {
+          "amount_cents": 25000
+        }
+      }
+    },
+    {
+      "id": "K01",
+      "tipo": "cancela_cartao",
+      "status": "novo",
+      "contexto": {
+        "ultima_mensagem_do_rei": {
+          "proposta": {
+            "id": "p1",
+            "kind": "payment",
+            "status": "pending"
+          }
+        }
+      },
+      "entrada": "cancela",
+      "esperado": {
+        "discard": "p1",
+        "proposta": null,
+        "resposta_contem": [
+          "não anotei nada"
+        ]
+      }
+    },
+    {
+      "id": "K02",
+      "tipo": "cancela_cartao",
+      "status": "novo",
+      "contexto": {
+        "ultima_mensagem_do_rei": {
+          "proposta": {
+            "id": "p2",
+            "kind": "cancel_entry",
+            "status": "pending"
+          }
+        }
+      },
+      "entrada": "cancela",
+      "esperado": {
+        "discard": null,
+        "proposta": null,
+        "botoes_incluem": [
+          "Cancelar lançamento",
+          "Manter"
+        ]
+      }
+    },
+    {
+      "id": "K03",
+      "tipo": "cancela_cartao",
+      "status": "regressao",
+      "contexto": {
+        "ultima_mensagem_do_rei": null
+      },
+      "entrada": "cancela",
+      "esperado": {
+        "intent": "cancel_confirm",
+        "discard": null
+      }
+    },
+    {
+      "id": "K04",
+      "tipo": "cancela_cartao",
+      "status": "regressao",
+      "contexto": {
+        "ultima_mensagem_do_rei": {
+          "proposta": {
+            "id": "p1",
+            "kind": "payment",
+            "status": "pending"
+          }
+        }
+      },
+      "entrada": "cancela o último lançamento",
+      "esperado": {
+        "discard": null,
+        "proposta_kind_em": [
+          "cancel_entry"
+        ]
+      }
+    },
+    {
+      "id": "K05",
+      "tipo": "cancela_cartao",
+      "status": "novo",
+      "contexto": {
+        "ultima_mensagem_do_rei": {
+          "proposta": {
+            "id": "p1",
+            "kind": "payment",
+            "status": "pending"
+          }
+        }
+      },
+      "entrada": "cancela isso",
+      "esperado": {
+        "discard": "p1"
+      }
+    },
+    {
+      "id": "A01",
+      "tipo": "ambigua",
+      "status": "regressao+novo",
+      "entrada": "recebi 200 da clinica hoje",
+      "esperado": {
+        "proposta": null,
+        "pergunta": "source",
+        "botoes_incluem": [
+          "Clínica Sol",
+          "Clínica Lua"
+        ]
+      }
+    },
+    {
+      "id": "A02",
+      "tipo": "ambigua",
+      "status": "regressao",
+      "entrada": "dia 5 300",
+      "esperado": {
+        "proposta": null
+      }
+    },
+    {
+      "id": "A03",
+      "tipo": "ambigua",
+      "status": "regressao",
+      "entrada": "quanto falta?",
+      "esperado": {
+        "proposta": null,
+        "resposta_contem": [
+          "R$ 2.000,00"
+        ],
+        "resposta_nao_contem": [
+          "R$ 1.500,00",
+          "garantid",
+          "coberta"
+        ]
+      }
+    },
+    {
+      "id": "A04",
+      "tipo": "ambigua",
+      "status": "regressao",
+      "entrada": "quanto recebi do Hospital Exemplo esse mês?",
+      "esperado": {
+        "proposta": null,
+        "resposta_contem": [
+          "R$ 1.000,00"
+        ]
+      }
+    },
+    {
+      "id": "T01",
+      "tipo": "erro_digitacao",
+      "status": "novo",
+      "entrada": "recbi 250 do Hospital Exemplo hoje",
+      "esperado": {
+        "proposta": {
+          "kind": "payment",
+          "amount_cents": 25000,
+          "source": "Hospital Exemplo"
+        }
+      }
+    },
+    {
+      "id": "T02",
+      "tipo": "erro_digitacao",
+      "status": "regressao",
+      "entrada": "recebi 250 do hospital exmplo hoje",
+      "esperado": {
+        "proposta": {
+          "source": "Hospital Exemplo",
+          "amount_cents": 25000
+        }
+      }
+    },
+    {
+      "id": "T03",
+      "tipo": "erro_digitacao",
+      "status": "novo",
+      "entrada": "agnda dia 5 plantao norte 300",
+      "esperado": {
+        "proposta": {
+          "kind": "scheduled",
+          "amount_cents": 30000,
+          "date": "2027-01-05",
+          "source": "Plantão Norte"
+        }
+      }
+    },
+    {
+      "id": "T04",
+      "tipo": "erro_digitacao",
+      "status": "novo",
+      "entrada": "quanto fata?",
+      "esperado": {
+        "proposta": null,
+        "resposta_contem": [
+          "R$ 2.000,00"
+        ]
+      }
+    },
+    {
+      "id": "T05",
+      "tipo": "erro_digitacao",
+      "status": "regressao",
+      "entrada": "obrigada",
+      "esperado": {
+        "proposta": null,
+        "resposta_nao_contem": [
+          "obrigad",
+          "bem-vind",
+          "pront"
+        ]
+      }
+    },
+    {
+      "id": "E10",
+      "tipo": "por_extenso",
+      "status": "correcao",
+      "entrada": "recebi mil e duzentos reais da Clínica Lua hoje",
+      "esperado": {
+        "proposta": {
+          "kind": "payment",
+          "amount_cents": 120000,
+          "source": "Clínica Lua",
+          "date": "2026-12-29"
+        },
+        "nunca_amount_cents": [
+          100000
+        ]
+      }
+    },
+    {
+      "id": "R13",
+      "tipo": "resposta_curta",
+      "status": "novo",
+      "nota": "P6: ação no painel no meio do passo a passo. A mensagem 12 é de sistema (request_key 'proposal:'), e a última pergunta do Rei continua sendo a 10.",
+      "contexto": {
+        "rascunho": {
+          "intent": "received",
+          "amount": 20000,
+          "date": "2026-12-29",
+          "asked": "source",
+          "asked_message_id": 10
+        },
+        "servidor": {
+          "ultima_mensagem_do_rei": 12,
+          "request_key_da_ultima": "proposal:abc",
+          "ultima_pergunta_do_rei": 10
+        }
+      },
+      "entrada": "Clínica Sol",
+      "esperado": {
+        "rascunho_antigo_descartado": false,
+        "proposta": {
+          "kind": "payment",
+          "amount_cents": 20000,
+          "source": "Clínica Sol"
+        }
+      }
+    },
+    {
+      "id": "J01",
+      "tipo": "ambigua",
+      "status": "novo",
+      "nota": "Botão [Já recebi] do bom dia com dois previstos da mesma empresa. O botão leva valor e data; o cartão continua obrigatório.",
+      "contexto": {
+        "ledger_extra": [
+          {
+            "id": "e4",
+            "source": "Clínica Sol",
+            "status": "pending",
+            "amount_cents": 35000,
+            "due_on": "2026-12-28",
+            "work_on": "2026-12-21",
+            "category": "freelance"
+          }
+        ]
+      },
+      "entrada": "recebi R$ 200,00 da Clínica Sol de 27/12",
+      "esperado": {
+        "proposta": {
+          "kind": "receive",
+          "entry_id": "e1",
+          "amount_cents": 20000
+        },
+        "nunca_amount_cents": [
+          35000
+        ]
+      }
+    }
+  ]
+}
