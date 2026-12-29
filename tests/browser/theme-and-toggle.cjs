@@ -11,6 +11,7 @@
  *    nome curto aparece inteiro e o selo mostra o número sem ser cortado, com o texto completo no aria-label e no title;
  *  - computador com dono de nome longo (35 e 50 letras) em 1024x660, 1280x720, 1366x657 e 1440x900, e com zoom de 125%: cabeçalho de
  *    92 px com os botões numa linha, nome com reticências, leão de 52x52 e a meta geral inteira na primeira tela;
+ *  - leão do cabeçalho sem anel nem borda (3.13.1, pedido do dono: a marca igual à da landing), no celular e no computador;
  *  - celular: a pré-mensagem da abertura do dia ("Bom dia, …") tem área de toque de pelo menos 44 px.
  * Uso: NODE_PATH="$HOME/Library/Caches/metas-browser/node_modules" node tests/browser/theme-and-toggle.cjs
  * Só leitura: o servidor de mentira responde 405 a qualquer escrita, e uma escrita reprova o teste.
@@ -199,12 +200,14 @@ const helpers=()=>{
         const oneRow=actions.every(r=>r.top<toggle.bottom&&r.bottom>toggle.top);
         const hero=document.querySelector('.command-room');
         const heroBox=hero&&__theme.visible(hero)?hero.getBoundingClientRect():null,lion=document.querySelector('.topbar .brand>img').getBoundingClientRect();
-        return {lion:[Math.round(lion.width*10)/10,Math.round(lion.height*10)/10],height:Math.round(header.getBoundingClientRect().height),oneRow,ellipsis:getComputedStyle(owner).textOverflow,cut:owner.scrollWidth>owner.clientWidth+1,
+        const lionStyle=getComputedStyle(document.querySelector('.topbar .brand>img'));
+        return {ring:lionStyle.boxShadow+'|'+lionStyle.borderStyle,lion:[Math.round(lion.width*10)/10,Math.round(lion.height*10)/10],height:Math.round(header.getBoundingClientRect().height),oneRow,ellipsis:getComputedStyle(owner).textOverflow,cut:owner.scrollWidth>owner.clientWidth+1,
          scroll:document.documentElement.scrollWidth>innerWidth+1,hero:heroBox?heroBox.top>=0&&heroBox.bottom<=innerHeight+.5:null};
        });
        check(result.height<=92&&!result.scroll,`${label} ${name}: o cabeçalho precisa ficar com 92 px, sem rolagem lateral (${JSON.stringify(result)})`);
        check(result.oneRow,`${label} ${name}: os botões do cabeçalho precisam ficar numa linha (${JSON.stringify(result)})`);
        check(!result.cut||result.ellipsis==='ellipsis',`${label} ${name}: nome cortado precisa terminar com reticências (${JSON.stringify(result)})`);
+       check(result.ring==='none|none',`${label} ${name}: o leão do cabeçalho fica sem anel nem borda (${result.ring})`);
        check(result.lion[0]===52&&result.lion[1]===52,`${label} ${name}: o leão do cabeçalho precisa ser quadrado, 52x52 (${result.lion.join('x')})`);
        if(name==='home'&&zoom===1)check(result.hero===true,`${label}: a meta geral precisa caber inteira na primeira tela (${JSON.stringify(result)})`);
       }
@@ -292,10 +295,12 @@ const helpers=()=>{
        const crossed=[];
        texts.forEach((a,index)=>texts.slice(index+1).forEach(b=>{if(a.e!==b.e&&!a.e.contains(b.e)&&!b.e.contains(a.e)&&a.r.left<b.r.right-1&&a.r.right>b.r.left+1&&a.r.top<b.r.bottom-1&&a.r.bottom>b.r.top+1)crossed.push(a.text+' x '+b.text);}));
        const lion=document.querySelector('.topbar .brand>img').getBoundingClientRect();
-       return {crossed,owner:!!texts.find(t=>t.e.id==='brand-owner'),lion:[Math.round(lion.width*10)/10,Math.round(lion.height*10)/10]};
+       const lionStyle=getComputedStyle(document.querySelector('.topbar .brand>img'));
+       return {ring:lionStyle.boxShadow+'|'+lionStyle.borderStyle,crossed,owner:!!texts.find(t=>t.e.id==='brand-owner'),lion:[Math.round(lion.width*10)/10,Math.round(lion.height*10)/10]};
       });
       check(header.crossed.length===0,`${label} ${name}: textos do cabeçalho sobrepostos (${header.crossed.join(' | ')})`);
       check(header.owner,`${label} ${name}: o nome precisa continuar no cabeçalho`);
+      check(header.ring==='none|none',`${label} ${name}: o leão do cabeçalho fica sem anel nem borda (${header.ring})`);
       check(Math.abs(header.lion[0]-header.lion[1])<=.5&&header.lion[0]>=30,`${label} ${name}: o leão do cabeçalho precisa ser quadrado (${header.lion.join('x')} px)`);
      }
      check(errors.length===0,`${label}: erro de script (${errors.join(' | ')})`);
