@@ -1,4 +1,4 @@
-/* Tela de meta do mês batida e confetes (#88, bloco B do Rei; 3.15.0).
+/* Tela de meta do mês batida e confetes (#88, bloco B do Rei; 3.14.0).
  * O servidor decide se comemora (rei_events.py) e manda os números oficiais em `celebrate`; aqui ficam só os textos (catálogo
  * de frases, neutro de gênero, com gírias leves de elogio) e o confete. Os números aparecem antes da frase: primeiro o que a
  * pessoa fez, depois a mensagem. O canvas-confetti (ISC, static/vendor/) só é carregado quando há o que comemorar e nunca

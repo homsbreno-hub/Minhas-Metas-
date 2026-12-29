@@ -1,4 +1,4 @@
-"""Meta do mês batida (#88, bloco B do Rei; 3.15.0): quando o servidor comemora.
+"""Meta do mês batida (#88, bloco B do Rei; 3.14.0): quando o servidor comemora.
 
 Pelas rotas de verdade (servidor da prévia numa porta livre, base temporária, dia fixo em 20/12/2026, dados fictícios):
 - só a escrita que confirma um recebimento do mês e leva o recebido de abaixo da meta para a meta ou acima comemora;
@@ -290,7 +290,7 @@ class ConcurrencyTest(CelebrationCase):
 
 
 class RetryTest(CelebrationCase):
-    """Revisão da 3.15.0: a resposta da primeira confirmação se perde e a pessoa repete o mesmo pedido."""
+    """Revisão da 3.14.0: a resposta da primeira confirmação se perde e a pessoa repete o mesmo pedido."""
     def test_repeated_receive_with_the_same_request_key_gets_the_same_celebration(self):
         self.launch('payment', 60000, '2026-12-05')
         pending, _ = self.launch('pending', 50000, '2026-12-22')
@@ -331,7 +331,7 @@ class RetryTest(CelebrationCase):
 
 
 class MidnightTest(CelebrationCase):
-    """Revisão da 3.15.0: o dia vira entre a leitura de antes (server.today) e a escrita (domain.today), em Brasília."""
+    """Revisão da 3.14.0: o dia vira entre a leitura de antes (server.today) e a escrita (domain.today), em Brasília."""
     def test_response_brings_the_new_day_and_the_new_month_goal_celebrates(self):
         self.launch('payment', 90000, '2026-12-05')
         pending, _ = self.launch('pending', 20000, '2026-12-18')

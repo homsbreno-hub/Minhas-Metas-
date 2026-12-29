@@ -100,17 +100,10 @@ def tree_bytes(name):
     raise FileNotFoundError(f'{name} não existe na árvore nem em nenhum commit publicado')
 
 
-# Versão ainda sem publicação sobre a qual uma versão seguinte já está sendo feita: o código dela é o do commit em que o branch
-# seguinte partiu, não a árvore (que já traz a versão seguinte). A 3.15.0 (#88, bloco B) parte da 3.13.0 do branch
-# feat/49-94-design (96ee503). O publicacao.json da versão, quando existir, prevalece; com ele esta entrada deixa de valer.
-UNPUBLISHED_BASES = {'3.13.0': '96ee5038e37277a541868cfa7d7e79be5155de4d'}
-
-
 def version_commit(version):
-    """Commit registrado em deploy/versao-<version>/publicacao.json; sem ele, o commit base de UNPUBLISHED_BASES; ou None
-    enquanto a versão não foi publicada (o código dela é o da árvore)."""
+    """Commit registrado em deploy/versao-<version>/publicacao.json, ou None enquanto a versão não foi publicada."""
     record = REPO / 'deploy' / f'versao-{version}' / 'publicacao.json'
-    return json.loads(record.read_text()).get('commit') if record.is_file() else UNPUBLISHED_BASES.get(version)
+    return json.loads(record.read_text()).get('commit') if record.is_file() else None
 
 
 def version_bytes(version, name):

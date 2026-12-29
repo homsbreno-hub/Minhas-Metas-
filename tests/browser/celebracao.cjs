@@ -1,4 +1,4 @@
-/* #88, bloco B (3.15.0): tela cheia de meta do mês batida e confetes. Com o servidor de verdade (relógio fixo em 20/12/2026,
+/* #88, bloco B (3.14.0): tela cheia de meta do mês batida e confetes. Com o servidor de verdade (relógio fixo em 20/12/2026,
  * base temporária, agente por regras, só dados fictícios):
  *  - meta do mês de R$ 8.000,00, R$ 7.000,00 já recebidos e R$ 1.000,00 a receber; "Recebi" em "Esperando você" (ou o cartão
  *    do chat) bate a meta do mês e, no mesmo recebimento, o marco de 25% da meta geral (R$ 30.000,00): abre UMA tela, a do mês;
@@ -9,7 +9,7 @@
  *    ou título de "Esperando você"), nunca para outro botão de ação; o marco geral não abre depois;
  *  - contraste de 4,5:1 ou mais em todos os textos da tela; sem rolagem lateral; recarregar não comemora de novo;
  *  - previsto (lançar um a receber que passaria a meta somado ao recebido) não abre nada.
- *  - o aviso com "Desfazer" nunca cobre a frase, os números nem [Continuar]; em 320x568 (revisão da 3.15.0), tocar em
+ *  - o aviso com "Desfazer" nunca cobre a frase, os números nem [Continuar]; em 320x568 (revisão da 3.14.0), tocar em
  *    [Continuar] fecha a tela sem desfazer o recebimento.
  * WebKit e Chrome, celular de 390 px e computador de 1440 px, temas claro e escuro, e o celular pequeno de 320x568. Capturas em CELEBRACAO_CAPTURAS (padrão:
  * pasta temporária), para conferir a olho.
@@ -103,6 +103,11 @@ const painted=page=>page.evaluate(()=>{const c=document.getElementById('celebrat
      const info=await dialogInfo(page);
      const notice=await noticeClear(page);
      check((!notice.shown||notice.inDialog)&&notice.covered.length===0&&notice.points.every(x=>x==='ok'),`${label}: o aviso não cobre a tela ${JSON.stringify(notice)}`);
+     if(!viaChat){
+      // Aviso do "Recebi" com o recebido do mês na meta: "Meta de dezembro batida.", não "Faltam R$ 0,00 para fechar dezembro.".
+      const toast=(await page.evaluate(()=>document.querySelector('#toast span')?.textContent||'')).replace(/\s/g,' ');
+      check(toast==='R$ 1.000,00 confirmado. Meta de dezembro batida.',`${label}: aviso "${toast}"`);
+     }
      summary[label]={via:viaChat?'chat':'Esperando você',frase:info.parts['celebration-month-phrase'].text,pixels};
      const celebrate=answers.find(a=>a&&a.celebrate)?.celebrate;
      check(celebrate&&celebrate.received_cents===800000&&celebrate.target_cents===800000,`${label}: resposta do servidor ${JSON.stringify(celebrate)}`);

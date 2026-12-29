@@ -1,4 +1,4 @@
-"""Comemoração da meta do mês batida (#88, bloco B do Rei; versão 3.15.0).
+"""Comemoração da meta do mês batida (#88, bloco B do Rei; versão 3.14.0).
 
 Regra (decisões do dono de 28 e 29/12/2026):
 - só comemora quando uma escrita que confirma um RECEBIMENTO do mês faz a meta do mês passar de não batida para batida,

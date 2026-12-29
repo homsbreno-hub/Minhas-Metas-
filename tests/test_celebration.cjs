@@ -1,4 +1,4 @@
-/* Meta do mês batida (#88, bloco B; 3.15.0): textos da tela e confete (static/celebration.js), sem navegador.
+/* Meta do mês batida (#88, bloco B; 3.14.0): textos da tela e confete (static/celebration.js), sem navegador.
  * Os números vêm do servidor (`celebrate`); aqui conferimos o catálogo (neutro, com as gírias pedidas pelo dono), a escolha
  * pela evolução da meta, a ordem da tela (números antes da frase) e que o confete só carrega a biblioteca sem movimento
  * reduzido, com duas rajadas nas cores da marca. Só dados fictícios.
