@@ -1,15 +1,15 @@
 """Lista explícita do pacote 3.11.0 e regras comuns aos scripts de publicação. Só biblioteca padrão (Python 3.9+).
 
-A 3.11.0 (#91, fatia A: projetos na meta do mês a partir de jan/2027) parte da 3.10.0 publicada (commit fc55c8e) e NÃO muda
+A 3.11.0 (#91, fatia A: projetos na meta do mês a partir de jan/2027) parte da 3.10.1 publicada (merge 721d32e, 29/12/2026) e NÃO muda
 nenhum dado: nenhuma migração em data/metas.sqlite3 (esquema da 3.7.0, com ``entry_details``, ``client_agreements`` e a marca
-``schema_trabalhos``) e nenhuma mudança em data/access.sqlite3, que já tem as tabelas da 3.10.0 e o usuário 1. As conferências
+``schema_trabalhos``) e nenhuma mudança em data/access.sqlite3, que já tem as tabelas da 3.10.0 e o usuário 1 (a 3.10.1 não mexeu no acesso). As conferências
 daqui exigem exatamente isso: depois da abertura pela 3.11.0, o esquema inteiro idêntico, as tabelas financeiras idênticas,
 nenhum arquivo novo em ``data/backups`` e o acesso sem nenhuma diferença de esquema, de usuário ou de vínculo.
 
-A lista é a mesma da 3.10.0 (``NEW_FILES`` e ``LEFT_BEHIND`` vazios); mudam só arquivos dela. A reversão é só do código. As
+A lista é a mesma da 3.10.1, que é a da 3.10.0 (``NEW_FILES`` e ``LEFT_BEHIND`` vazios); mudam só arquivos dela. A reversão é só do código. As
 funções do acesso vêm da 3.10.0 sem mudança: o instalador as usa só para conferir (nada é gravado no acesso).
 ``tests/test_deploy_3110.py`` exige que a lista cubra todo módulo carregado a partir de ``wsgi.py`` e todo arquivo que o
-servidor entrega, e que seja exatamente a lista da 3.10.0 publicada.
+servidor entrega, e que seja exatamente a lista da 3.10.1 publicada.
 """
 import hashlib
 import hmac
@@ -18,9 +18,9 @@ import sqlite3
 from pathlib import Path, PurePosixPath
 
 VERSION = '3.11.0'
-PREVIOUS = '3.10.0'
+PREVIOUS = '3.10.1'
 
-# Código que a aplicação carrega na hospedagem: o mesmo da 3.10.0. Ferramentas de instalação inicial
+# Código que a aplicação carrega na hospedagem: o mesmo da 3.10.1 (e da 3.10.0). Ferramentas de instalação inicial
 # (setup_cloud.py, configure_ai.py), recursos privados, dados, configuração, segredos, testes e CI ficam de fora de propósito.
 PYTHON_FILES = (
     'wsgi.py', 'cloud_app.py', 'server.py', 'domain.py', 'operations.py', 'calculations.py',
@@ -35,8 +35,8 @@ STATIC_FILES = tuple('static/' + name for name in (
     'demo/agenda.webp', 'demo/inicio.webp', 'demo/registros.webp',
 ))
 FILES = PYTHON_FILES + STATIC_FILES
-NEW_FILES = ()  # nenhum arquivo novo em relação à 3.10.0: a reversão não remove nada
-LEFT_BEHIND = ()  # nenhum arquivo da 3.10.0 fica de fora
+NEW_FILES = ()  # nenhum arquivo novo em relação à 3.10.1: a reversão não remove nada
+LEFT_BEHIND = ()  # nenhum arquivo da 3.10.1 fica de fora
 # Scripts que vão no pacote (pasta scripts/ do zip) e de onde vêm no repositório: só instalação e reversão. Sem migração e
 # sem mudança no acesso, não há script de console. O instalador recusa um pacote com qualquer script fora desta lista.
 SCRIPT_SOURCES = {
@@ -61,7 +61,7 @@ PREVIOUS_TABLES = {
 }
 FINANCIAL_TABLES = ('ledger', 'entry_versions', 'job_dates', 'payment_checks', 'shifts', 'tickets', 'shift_settlements',
                     'ticket_cancellations', 'workplaces', 'entry_terms') + tuple(PREVIOUS_TABLES)
-# Marcas das migrações que a base no ar (3.10.0, no esquema da 3.7.0) já tem: a da 3.5.0 e a da 3.7.0.
+# Marcas das migrações que a base no ar (3.10.1, no esquema da 3.7.0) já tem: a da 3.5.0 e a da 3.7.0.
 SCHEMA_MARKS = ('schema_clientes', 'schema_trabalhos')
 
 
@@ -144,8 +144,8 @@ def schema_summary(path):
 
 
 def schema_370_problems(schema):
-    """O que impede instalar sobre esta base: ela precisa estar no esquema da 3.7.0, que é o da 3.10.0 publicada (nem a 3.8.0,
-    nem a 3.9.0, nem a 3.10.0 tiveram migração): o da 3.5.0, com clientes migrados, mais as tabelas e a marca da migração da 3.7.0. Lista vazia quando está
+    """O que impede instalar sobre esta base: ela precisa estar no esquema da 3.7.0, que é o da 3.10.1 publicada (nem a 3.8.0,
+    nem a 3.9.0, nem a 3.10.0, nem a 3.10.1 tiveram migração): o da 3.5.0, com clientes migrados, mais as tabelas e a marca da migração da 3.7.0. Lista vazia quando está
     certo."""
     problems = []
     if not schema['workplaces_category']:

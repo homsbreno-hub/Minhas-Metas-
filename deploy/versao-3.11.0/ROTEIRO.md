@@ -2,11 +2,11 @@
 
 Publica no PythonAnywhere a versão 3.11.0: **projetos na meta do mês a partir de janeiro de 2027** (#91, fatia A). Nada desta versão foi publicado. Antes de qualquer passo na hospedagem falta a confirmação específica do dono (`AGENTS.md`, "Preservação de dados e regras").
 
-A 3.11.0 **parte da 3.10.0 publicada** (commit `fc55c8e`, registrado em `deploy/versao-3.10.0/publicacao.json`).
+A 3.11.0 **parte da 3.10.1 publicada** (merge `721d32e`, 29/12/2026, registrado em `deploy/versao-3.10.1/publicacao.json`). As mudanças de tela da 3.10.1 (#89, valores formatados) já estão no ar e são a base.
 
 - **Nenhum dado muda:** nem `data/metas.sqlite3` (sem migração), nem `data/access.sqlite3`, nem `data/owner-auth.json`, nem `data/config.json`.
-- **Código:** a mesma lista de 45 arquivos da 3.10.0 (`NEW_FILES` e `LEFT_BEHIND` vazios). Mudam `calculations.py`, `chat_rules.py`, `server.py` (regra do prompt da IA), `static/presentation.js`, `static/insights.js`, `static/app.js`, `static/monthly.js`, `static/general.js`, `static/experience.js` e `static/work.js`.
-- **Reversão:** só do código. `reverter.py` devolve os 45 arquivos da 3.10.0.
+- **Código:** a mesma lista de 45 arquivos da 3.10.1, que é a da 3.10.0 (`NEW_FILES` e `LEFT_BEHIND` vazios). Mudam 11 em relação à 3.10.1: `calculations.py`, `chat_rules.py`, `server.py` (regra do prompt da IA), `static/presentation.js`, `static/insights.js`, `static/app.js`, `static/monthly.js`, `static/general.js`, `static/experience.js`, `static/work.js` e `static/landing.html` (página pública sem a regra da meta do mês).
+- **Reversão:** só do código. `reverter.py` devolve os 45 arquivos da 3.10.1.
 
 ## Decisões do dono que valem aqui (#91)
 
@@ -20,11 +20,11 @@ A 3.11.0 **parte da 3.10.0 publicada** (commit `fc55c8e`, registrado em `deploy/
 
 A 3.11.0 pode entrar depois de 01/01/2027 sem gravar nada errado: janeiro aberto é recalculado ao vivo. **Ela precisa estar no ar antes do encerramento de janeiro** (o "Encerrar meta" aparece a partir de 31/01/2027, e o retrato gravado não é corrigido depois). Se em 29/01/2027 ela não estiver publicada, avisar o dono para **não encerrar janeiro** até a publicação.
 
-**Janela de reversão:** depois que janeiro for encerrado com a 3.11.0, o retrato dele já tem projetos; voltar para a 3.10.0 continua possível (ela só exibe o retrato), mas os números de janeiro ao vivo voltariam a ser só de freelances. Reverter depois disso só com decisão do dono.
+**Janela de reversão:** depois que janeiro for encerrado com a 3.11.0, o retrato dele já tem projetos; voltar para a 3.10.1 continua possível (ela só exibe o retrato), mas os números de janeiro ao vivo voltariam a ser só de freelances. Reverter depois disso só com decisão do dono.
 
 ## 1. Pré-requisitos
 
-1. **3.10.0 publicada**, com o registro em `deploy/versao-3.10.0/publicacao.json` (commit `fc55c8e47c675bdcb26d12123588cfc3ef98cb23`) no commit da 3.11.0. Sem esse registro, o gerador para.
+1. **3.10.1 publicada**, com o registro em `deploy/versao-3.10.1/publicacao.json` (commit `721d32ed1893782d6ed9dd1fb8281c542eefa46b`, pacote sha256 `e95bddc8…`) no commit da 3.11.0. Sem esse registro, o gerador para.
 2. **PR da #91 (fatia A) mesclado**, com **CI verde** ("Testes" e "Homologação" com o rótulo `deploy`) no commit que vai ser publicado.
 3. Pelo menos 10 MB livres e uma janela de 15 minutos sem uso do painel e sem contador aberto.
 4. **Anotar os números de antes:** Recebido, Programado, quanto falta, a meta do mês e "Esperando você".
@@ -33,10 +33,10 @@ A 3.11.0 pode entrar depois de 01/01/2027 sem gravar nada errado: janeiro aberto
 
 ```sh
 git switch main && git pull
-python3 deploy/versao-3.11.0/gerar_pacote.py --commit HEAD --commit-3100 fc55c8e --saida dist
+python3 deploy/versao-3.11.0/gerar_pacote.py --commit HEAD --commit-3101 721d32e --saida dist
 ```
 
-Confira na saída: `minhas-metas-3.11.0-<commit>.zip` e o `sha256`; `"arquivos": 45`; `"deixados_na_hospedagem": []`; `"versao_anterior"`: a 3.10.0, commit `fc55c8e4…`, 45 arquivos; `"alterados"`: os 10 arquivos acima. Rodar de novo gera o mesmo sha256. O pacote leva três scripts (`arquivos.py`, `instalar.py`, `reverter.py`) e o `manifest.json`; nenhum banco, configuração, senha, chave, teste ou `.github/`.
+Confira na saída: `minhas-metas-3.11.0-<commit>.zip` e o `sha256`; `"arquivos": 45`; `"deixados_na_hospedagem": []`; `"versao_anterior"`: a 3.10.1, commit `721d32ed…`, 45 arquivos; `"alterados"`: os 11 arquivos acima. Rodar de novo gera o mesmo sha256. O pacote leva três scripts (`arquivos.py`, `instalar.py`, `reverter.py`) e o `manifest.json`; nenhum banco, configuração, senha, chave, teste ou `.github/`.
 
 Guarde do **mesmo commit** `scripts/homologar.py` e `deploy/versao-3.11.0/mudancas_aprovadas.json`, com o sha256 de cada um: `git show <commit>:<arquivo> | shasum -a 256`.
 
@@ -65,7 +65,7 @@ Todas precisam terminar em `RESULTADO: APROVADO` (saída 0). Em dezembro, a muda
 python3.13 scripts/instalar.py minhas-metas-3.11.0-YYYYYYY.zip
 ```
 
-O instalador confere o código no ar (3.10.0), o esquema, o usuário 1 do acesso (só leitura), faz o backup do banco, do código e do acesso, ensaia numa cópia com acesso fictício e troca só os arquivos. Ele imprime o comando de volta. Depois, **Reload** na aba Web.
+O instalador confere o código no ar (3.10.1), o esquema, o usuário 1 do acesso (só leitura), faz o backup do banco, do código e do acesso, ensaia numa cópia com acesso fictício e troca só os arquivos. Ele imprime o comando de volta. Depois, **Reload** na aba Web.
 
 Conferir no aparelho do dono: entrar com e-mail e senha. Depois, conforme o mês do painel:
 

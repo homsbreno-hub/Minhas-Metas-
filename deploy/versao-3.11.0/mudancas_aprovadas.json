@@ -1,6 +1,6 @@
 {
   "versao": "3.11.0",
-  "explicacao": "A 3.11.0 (#91, fatia A) não muda o banco: nenhuma migração, tabela, coluna, índice, gatilho ou marca nova. Muda só a conta da meta do mês a partir do mês avaliado 2027-01 (primeira entrada). As demais são o comportamento da versão publicada (3.10.0) e das anteriores, marcadas \"herdada\" com a versão que trouxe cada uma: não contam como mudança, mas ligam a conferência exata delas também na candidata. Qualquer outra diferença reprova. Ver docs/homologacao.md.",
+  "explicacao": "A 3.11.0 (#91, fatia A) não muda o banco: nenhuma migração, tabela, coluna, índice, gatilho ou marca nova. Muda só a conta da meta do mês a partir do mês avaliado 2027-01 (primeira entrada). As demais são o comportamento da versão publicada (3.10.1, que herdou as da 3.10.0) e das anteriores, marcadas \"herdada\" com a versão que trouxe cada uma: não contam como mudança, mas ligam a conferência exata delas também na candidata. Qualquer outra diferença reprova. Ver docs/homologacao.md.",
   "mudancas": [
     {
       "id": "91-projetos-na-meta-do-mes",
