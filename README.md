@@ -9,7 +9,7 @@ No ar no PythonAnywhere: **versão 3.12.0** (merge `dca2de7`, PR #96), publicada
 - Homologação na hospedagem aprovada (10 de 10; a avaliação do navegador em Node ficou sem verificação na hospedagem, sem o Node, e passou no CI); página pública 200, `/entrar` 200, API sem sessão 401, `/health` ok e nenhum erro novo no log depois do Reload. Conferência visual do dono pendente.
 - Para voltar: `reverter.py` da pasta `/home/Behoms/backups/antes-3.12.0-20261229T075853232889Z` e Reload (volta o código da 3.11.0).
 - Antes, no mesmo dia: 3.10.1 (merge `721d32e`, PR #93) às 01h21, valores formatados (#89); 3.11.0 (merge `ac92db0`, PR #95) às 03h30, projetos na meta do mês desde jan/2027 (#91). Registros em `deploy/versao-3.10.1/` e `deploy/versao-3.11.0/`.
-- Em preparação: 3.13.0 (#49 nova estética da área de quem usa e #94 nova landing), sobre a 3.12.0.
+- Em preparação: 3.13.0 (#49 nova estética da área de quem usa e #94 nova landing), sobre a 3.12.0. Pacote e roteiro em `deploy/versao-3.13.0/` (46 arquivos, com o `static/rei.webp` novo); nada publicado.
 
 ## Estado em 28/12/2026
 

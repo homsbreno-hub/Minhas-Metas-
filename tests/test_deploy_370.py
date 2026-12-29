@@ -14,7 +14,6 @@ As classes que precisam do código da 3.7.0 (issue #29: earnings.py na raiz) sã
 feat/meus-trabalhos-e-ganhos mescladas. A conferência de que o código da 3.6.0 abre a base migrada roda sempre: a migração
 é refeita com o mesmo SQL de earnings.py (e, com a #29 presente, o teste confere que o SQL é o mesmo).
 """
-from pendentes_pacote import NOVOS_313
 import ast
 import importlib
 import io
@@ -117,6 +116,51 @@ def version_bytes(version, name):
     if commit is None:
         return tree_bytes(name)
     return subprocess.run(['git', '-C', str(REPO), 'show', f'{commit}:{name}'], check=True, capture_output=True).stdout
+
+
+def version_static(version):
+    """Arquivos de static/ no código da versão (nomes relativos a static/): os do commit publicado dela, quando já publicada;
+    senão, os da árvore. Assim a lista de uma versão publicada é conferida com o que ela tinha, e um arquivo novo de uma versão
+    seguinte (a 3.13.0 traz static/rei.webp) não entra na conta das anteriores."""
+    commit = version_commit(version)
+    if commit is None:
+        return {str(p.relative_to(REPO / 'static')) for p in (REPO / 'static').rglob('*') if p.is_file()}
+    listed = subprocess.run(['git', '-C', str(REPO), 'ls-tree', '-r', '--name-only', commit, '--', 'static'],
+                            check=True, capture_output=True, text=True).stdout
+    return {name[len('static/'):] for name in listed.splitlines()}
+
+
+def version_served(version):
+    """Arquivos de static/ que o código da versão entrega: ``allowed_files`` de server.py, ``PUBLIC_ASSETS`` e ``CLOUD_ASSETS``
+    de cloud_app.py (lidos do código, sem executar) e as três páginas. Do commit publicado, quando já publicada."""
+    server = version_bytes(version, 'server.py').decode()
+    served = set(re.findall(r'"/[^"]+":\s*"([^"]+)"', re.search(r'allowed_files = \{[^}]+\}', server)[0]))
+    found = {}
+    for node in ast.parse(version_bytes(version, 'cloud_app.py').decode()).body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and getattr(node.targets[0], 'id', None) in ('PUBLIC_ASSETS', 'CLOUD_ASSETS'):
+            found[node.targets[0].id] = ast.literal_eval(node.value)
+    served |= {name for name, kind in found['PUBLIC_ASSETS'].values()} | set(found['CLOUD_ASSETS'].values())
+    return served | {'landing.html', 'entrar.html', 'index.html'}
+
+
+# Arquivos de static/ da consulta pública, entregues pelo public_server.py (nas listas até a 3.8.0), não pelo server.py nem pelo
+# cloud_app.py.
+PUBLIC_CONSULT_STATIC = frozenset({'public.js', 'public.css'})
+
+
+def assert_static_of_version(test, version, static_files, removed=frozenset()):
+    """A parte de static/ da lista de uma versão é exatamente o que o código dela tem em static/, e todo arquivo dela é
+    entregue (pelo server.py ou pelo cloud_app.py; a consulta pública, pelo public_server.py). Lido do commit publicado da
+    versão (``version_static`` e ``version_served``), não da árvore: um arquivo novo de uma versão seguinte não pede exceção.
+    ``removed`` (os que saíram da árvore depois da publicação) só conta enquanto a versão não tem registro de publicação.
+    Devolve (existentes, entregues), para conferências próprias da versão."""
+    existing, served = version_static(version), version_served(version)
+    listed = {name[len('static/'):] for name in static_files}
+    if version_commit(version) is None:
+        listed -= {name[len('static/'):] for name in removed if name.startswith('static/')}
+    test.assertEqual(existing, listed)  # nada em static/ fora do pacote e nada listado sem arquivo
+    test.assertLessEqual(existing - served, PUBLIC_CONSULT_STATIC)  # todo arquivo listado é entregue
+    return existing, served
 
 
 def version_modules(version):
@@ -805,13 +849,7 @@ class PackageTest(unittest.TestCase):
         # Os módulos vêm do código da versão (do commit publicado dela, quando já publicada): a lista não perde o que ela carrega.
         published = version_commit('3.7.0') is not None
         self.assertEqual({m + '.py' for m in needed}, set(arquivos.PYTHON_FILES) - (set() if published else removed))
-        import cloud_app
-        served = set(re.findall(r'"/[^"]+":\s*"([^"]+)"', re.search(r'allowed_files = \{[^}]+\}', (REPO / 'server.py').read_text())[0]))
-        served |= {name for name, kind in cloud_app.PUBLIC_ASSETS.values()} | set(cloud_app.CLOUD_ASSETS.values())
-        served |= {'landing.html', 'entrar.html', 'index.html'}
-        served -= NOVOS_313  # novos da 3.13.0, ainda sem pacote (tests/pendentes_pacote.py)
-        existing = {str(p.relative_to(REPO / 'static')) for p in (REPO / 'static').rglob('*') if p.is_file()} - NOVOS_313
-        self.assertEqual({'static/' + n for n in served & existing}, set(arquivos.STATIC_FILES) - removed)
+        assert_static_of_version(self, '3.7.0', arquivos.STATIC_FILES, removed)
 
 
 @needs_29

@@ -23,7 +23,6 @@ from pathlib import Path
 import acesso_console
 import test_deploy_370 as d370  # o módulo, não as classes: classes de teste importadas rodariam de novo aqui
 import test_deploy_3100 as d3100
-from pendentes_pacote import NOVOS_313
 
 REPO = Path(__file__).resolve().parents[1]
 HERE = REPO / 'deploy' / 'versao-3.10.1'
@@ -85,8 +84,8 @@ class ListTest(unittest.TestCase):
         for name, source in arquivos.SCRIPT_SOURCES.items():
             self.assertEqual((REPO / source).name, name)
         self.assertEqual({m + '.py' for m in d370.version_modules('3.10.1')}, set(arquivos.PYTHON_FILES))
-        existing = {'static/' + str(p.relative_to(REPO / 'static')) for p in (REPO / 'static').rglob('*') if p.is_file()} - {'static/' + n for n in NOVOS_313}
-        self.assertEqual(existing, set(arquivos.STATIC_FILES))
+        existing, served = d370.assert_static_of_version(self, '3.10.1', arquivos.STATIC_FILES)
+        self.assertEqual(served, existing)  # nada entregue sem arquivo
 
     def test_approved_changes_are_only_the_inherited_ones(self):
         mine = json.loads((HERE / 'mudancas_aprovadas.json').read_text())

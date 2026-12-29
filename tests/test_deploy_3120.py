@@ -8,7 +8,6 @@ dos commits registrados em ``deploy/versao-x/publicacao.json``, com o mesmo sha2
 Só dados fictícios, nada de rede e nenhum acesso à hospedagem real. Os commits: ``METAS_COMMIT_3100``, ``METAS_COMMIT_3101``
 e ``METAS_COMMIT_3110`` ou os dos registros.
 """
-from pendentes_pacote import ALTERADOS_313, NOVOS_313
 import json
 import os
 import shutil
@@ -73,10 +72,14 @@ def make_repo_3110(folder):
 
 
 def add_3120(folder, sha3110, record=True):
-    """Commit da 3.12.0 por cima: código desta árvore, scripts da 3.12.0 e o registro da 3.11.0."""
-    for name in list(arquivos.FILES) + list(arquivos.SCRIPT_SOURCES.values()):
+    """Commit da 3.12.0 por cima: código da 3.12.0 (do commit publicado dela; da árvore antes da publicação), scripts da 3.12.0
+    e o registro da 3.11.0. Com o código publicado, as mudanças das versões seguintes não entram no pacote da 3.12.0."""
+    for name in arquivos.FILES:
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(REPO / name, folder / name)
+        (folder / name).write_bytes(d370.version_bytes('3.12.0', name))
+    for source in arquivos.SCRIPT_SOURCES.values():
+        (folder / source).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO / source, folder / source)
     if record:
         content = record if isinstance(record, dict) else {'version': '3.11.0', 'commit': sha3110, 'package_sha256': 'f' * 64}
         (folder / RECORD_3110).parent.mkdir(parents=True, exist_ok=True)
@@ -85,7 +88,7 @@ def add_3120(folder, sha3110, record=True):
 
 
 def changed_since_3110():
-    return sorted(n for n in arquivos.FILES if show(COMMIT_3110, n) != (REPO / n).read_bytes())
+    return sorted(n for n in arquivos.FILES if show(COMMIT_3110, n) != d370.version_bytes('3.12.0', n))
 
 
 class ListTest(unittest.TestCase):
@@ -102,8 +105,8 @@ class ListTest(unittest.TestCase):
 
     def test_list_covers_every_module_and_file_the_app_loads(self):
         self.assertEqual({m + '.py' for m in d370.version_modules('3.12.0')}, set(arquivos.PYTHON_FILES))
-        existing = {'static/' + str(p.relative_to(REPO / 'static')) for p in (REPO / 'static').rglob('*') if p.is_file()} - {'static/' + n for n in NOVOS_313}
-        self.assertEqual(existing, set(arquivos.STATIC_FILES))
+        existing, served = d370.assert_static_of_version(self, '3.12.0', arquivos.STATIC_FILES)
+        self.assertEqual(served, existing)  # nada entregue sem arquivo
 
     def test_approved_changes_only_inherit_every_entry_of_the_3110(self):
         mine = json.loads((HERE / 'mudancas_aprovadas.json').read_text())
@@ -145,11 +148,16 @@ class PackageTest(unittest.TestCase):
         self.assertEqual((self.manifest['versao_anterior']['versao'], self.manifest['versao_anterior']['arquivos']), ('3.11.0', 45))
         self.assertEqual(self.manifest['alterados'], changed_since_3110())
         # #88: só o chat e a tela dele; nenhum cálculo do servidor nem do navegador (calculations.py, presentation.js) muda.
-        # A 3.13.0 em preparação (sem pacote ainda) também altera arquivos desta árvore: ALTERADOS_313.
-        self.assertEqual(self.manifest['alterados'], sorted(ALTERADOS_313 | {'chat_rules.py', 'static/app.js', 'static/assistant.js', 'static/central.js',
+        # É a lista registrada na publicação (deploy/versao-3.12.0/publicacao.json).
+        self.assertEqual(self.manifest['alterados'], ['chat_rules.py', 'static/app.js', 'static/assistant.js', 'static/central.js',
                                                       'static/display-mode.js', 'static/experience.css', 'static/experience.js',
                                                       'static/index.html', 'static/landing.css', 'static/landing.html',
-                                                      'static/tokens.css'}))
+                                                      'static/tokens.css'])
+        if d370.version_commit('3.12.0') is not None:
+            record = json.loads((HERE / 'publicacao.json').read_text())
+            self.assertEqual(self.manifest['alterados'], record['files_changed_list'])
+            self.assertEqual({n: item['sha256'] for n, item in self.manifest['arquivos'].items()},
+                             {n: item['sha256'] for n, item in gerar_pacote.build(REPO, record['commit'], record['previous_commit'])[2]['arquivos'].items()})
 
     def test_the_published_packages_built_here_are_the_published_ones(self):
         for (name, data, _), record in ((package_3100(), PUBLISHED_3100), (package_3101(), PUBLISHED_3101), (package_3110(), PUBLISHED_3110)):

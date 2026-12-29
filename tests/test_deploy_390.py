@@ -11,7 +11,6 @@ acesso à hospedagem real.
 O commit da 3.8.0: ``METAS_COMMIT_380`` ou o registrado em ``deploy/versao-3.8.0/publicacao.json``. O CI busca o histórico
 inteiro do Git (fetch-depth 0).
 """
-from pendentes_pacote import NOVOS_313
 import ast
 import io
 import json
@@ -168,17 +167,11 @@ class ListTest(unittest.TestCase):
                 self.assertFalse(arquivos.safe_path(name))
 
     def test_list_covers_every_module_and_file_the_app_loads(self):
-        # Sem tolerância: a lista da 3.9.0 é exatamente o que o app carrega e serve nesta árvore.
+        # Sem tolerância: a lista da 3.9.0 é exatamente o que o app dela carrega e serve (do commit publicado dela).
         needed = app_modules()
         self.assertEqual({m + '.py' for m in needed}, set(arquivos.PYTHON_FILES))
-        import cloud_app
-        served = set(re.findall(r'"/[^"]+":\s*"([^"]+)"', re.search(r'allowed_files = \{[^}]+\}', (REPO / 'server.py').read_text())[0]))
-        served |= {name for name, kind in cloud_app.PUBLIC_ASSETS.values()} | set(cloud_app.CLOUD_ASSETS.values())
-        served |= {'landing.html', 'entrar.html', 'index.html'}
-        served -= NOVOS_313  # novos da 3.13.0, ainda sem pacote (tests/pendentes_pacote.py)
-        existing = {str(p.relative_to(REPO / 'static')) for p in (REPO / 'static').rglob('*') if p.is_file()} - NOVOS_313
-        self.assertEqual({'static/' + n for n in served}, set(arquivos.STATIC_FILES))  # nada listado sem arquivo
-        self.assertEqual({'static/' + n for n in existing}, set(arquivos.STATIC_FILES))  # nada em static/ fora do pacote
+        existing, served = d370.assert_static_of_version(self, '3.9.0', arquivos.STATIC_FILES)
+        self.assertEqual(served, existing)  # nada entregue sem arquivo
 
     def test_left_behind_are_neither_imported_nor_served_nor_referenced(self):
         # Decisão 1 do ROTEIRO: deixados na hospedagem, os três ficam sem uso. Nenhum módulo da 3.9.0 os importa (nem por
