@@ -60,8 +60,8 @@ function renderEmotion(){
  const key=state.goal_start+':'+state.deadline;let highest=null;for(const mark of awards.milestones){const id='milestone:'+key+':'+mark.percent;if(!mark.earned)preference.set(id,'unseen');else if(preference.get(id)!=='seen'){highest=mark.percent;preference.set(id,'seen');}}
  // Meta do mês batida (#88, bloco B): só quando o servidor mandou `celebrate` na resposta da escrita que a bateu com valor
  // recebido. O marco da meta geral alcançado no mesmo recebimento fica marcado como visto (no laço acima) e não abre por cima.
- // A comemoração pedida pela resposta desta aba espera o redesenho desta aba (um redesenho passivo não a consome).
- const celebrate=passive?null:pendingCelebration;if(!passive)pendingCelebration=null;
+ // pendingCelebration só existe na aba que fez a escrita (vem na resposta dela, app.js): a outra aba nunca comemora.
+ const celebrate=pendingCelebration;pendingCelebration=null;
  if($('celebration-dialog').open&&celebrationState?.kind!=='month'&&state.received_cents<celebrationThreshold)closeCelebration();
  // "Desfazer" com a tela aberta: o recebido do mês voltou para baixo da meta comemorada, então a tela fecha (a marca fica no servidor).
  const shown=celebrationState?.kind==='month'?celebrationState.celebrate:null;
