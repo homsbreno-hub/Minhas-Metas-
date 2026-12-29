@@ -48,7 +48,6 @@ em{font-family:Georgia,"Times New Roman",serif;font-style:italic;font-weight:400
 .hero{position:relative;isolation:isolate;background:var(--forest-deep);color:#fff;overflow:hidden}
 .hero:before{content:"";position:absolute;inset:0;z-index:-1;background:radial-gradient(ellipse at 78% 30%,rgb(24 122 80 / 32%),transparent 62%)}
 .hero-inner{max-width:calc(1144px + var(--gutter) * 2);margin:0 auto;padding:8px var(--gutter) 28px;display:grid;gap:20px}
-.pain-line{color:var(--gold);font-size:16px;font-weight:650;line-height:1.4;max-width:34em}
 .hero h1{font-size:34px;line-height:1.08;letter-spacing:-.035em;font-weight:700;margin-top:10px;max-width:15em}
 .hero h1 em{color:var(--gold);display:block;letter-spacing:-.02em}
 .hero-description{color:var(--on-dark);font-size:16px;line-height:1.5;margin-top:12px;max-width:34em}
@@ -214,7 +213,6 @@ em{font-family:Georgia,"Times New Roman",serif;font-style:italic;font-weight:400
  .header-inner{padding-block:18px}
  .hero-inner{grid-template-columns:1.1fr .9fr;align-items:center;gap:56px;padding-top:40px;padding-bottom:72px}
  .hero h1{font-size:clamp(46px,4vw,56px);max-width:13em}
- .pain-line{font-size:18px}
  .hero-description{font-size:18px}
  .goal-card{justify-self:end;padding:24px}
  .goal-card-value{font-size:36px}

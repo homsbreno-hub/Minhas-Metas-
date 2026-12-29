@@ -140,7 +140,7 @@ async function loginFold(page,label,withError){
     // Primeira dobra no celular em pé: chamada, subtítulo e botão principal; a partir de 640 px de altura, também o topo do
     // cartão de números (em 320x568 ele começa logo abaixo da dobra).
     if(mobile&&height>width&&width<=430){
-     const selectors=['.pain-line','#hero-title','.hero-description','.hero-actions .primary-button',...(height>=640?['.goal-card-value','.goal-card-percent']:[])];
+     const selectors=['#hero-title','.hero-description','.hero-actions .primary-button',...(height>=640?['.goal-card-value','.goal-card-percent']:[])];
      const fold=await page.evaluate(list=>Object.fromEntries(list.map(s=>[s,Math.round(document.querySelector(s).getBoundingClientRect().bottom)])),selectors);
      for(const [selector,bottom] of Object.entries(fold))assert(bottom<=height,`${label}: ${selector} fora da primeira dobra (${bottom} > ${height})`);
     }
