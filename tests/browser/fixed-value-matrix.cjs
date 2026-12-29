@@ -359,7 +359,7 @@ async function goBack(engine,width){
 const amounts=async run=>(await run.state()).ledger.filter(r=>r.status!=='cancelled').map(r=>[r.status,r.amount_cents]).sort();
 async function undoLast(page){
  await page.locator('#toast .undo-button').click();
- await until(page,()=>!centralBusy&&/desfeita/.test(document.getElementById('toast')?.textContent||''));
+ await until(page,()=>!centralBusy&&/Desfeito/.test(document.getElementById('toast')?.textContent||''));
 }
 async function partialThenShift(engine,width){
  // Parcial seguido de turno: R$ 60 recebidos + R$ 20 a receber; turno de R$ 110 pela tela com "Sim" no trabalho: 60 + 50 = 110 (nunca 130).

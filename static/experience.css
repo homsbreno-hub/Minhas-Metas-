@@ -118,3 +118,6 @@ html[data-display-mode="mobile"] #messages .message{font-size:15px}
 .rei-badge{position:absolute;top:-6px;right:-6px;min-width:18px;height:18px;padding:0 4px;box-sizing:border-box;border-radius:9px;background:var(--color-rei-badge-bg);color:var(--color-rei-badge-text);border:1px solid var(--color-rei-badge-text);font-size:11px;font-weight:700;line-height:16px;text-align:center;pointer-events:none;z-index:2}
 @media(prefers-reduced-motion:no-preference){.rei-badge-pop{animation:rei-badge-pop 240ms ease-out 1}}
 @keyframes rei-badge-pop{from{transform:scale(.6)}to{transform:scale(1)}}
+/* "Rei · parceiro de metas" numa linha só no celular estreito (menos de 360 px): o cabeçalho do chat não cresce e o aviso com
+   "Desfazer" continua cabendo acima do campo com o teclado aberto. */
+@media(max-width:359px){.chat-header>div{min-width:0}#chat-title{font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}

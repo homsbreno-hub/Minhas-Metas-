@@ -127,8 +127,10 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(self.manifest['base_publicada'], published)
         self.assertEqual((self.manifest['versao_anterior']['versao'], self.manifest['versao_anterior']['arquivos']), ('3.10.0', 45))
         self.assertEqual(self.manifest['alterados'], changed_since_3100())
-        self.assertIn('calculations.py', self.manifest['alterados'])
-        self.assertIn('static/presentation.js', self.manifest['alterados'])
+        # #88: só o chat e a tela dele; nenhum cálculo do servidor nem do navegador (calculations.py, presentation.js) muda.
+        self.assertEqual(self.manifest['alterados'], ['chat_rules.py', 'static/app.js', 'static/assistant.js', 'static/central.js',
+                                                      'static/display-mode.js', 'static/experience.css', 'static/experience.js',
+                                                      'static/index.html', 'static/landing.html', 'static/tokens.css'])
 
     def test_the_3100_package_built_here_is_the_published_one(self):
         name, data, _ = package_3100()
