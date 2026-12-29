@@ -1,8 +1,8 @@
 # Histórico de versões
 
-## 3.10.0 (em preparação)
+## 3.10.0 (publicada em 28/12/2026)
 
-Em preparação, sobre a 3.9.0 publicada (commit `3fc7bf4`). Pacote e roteiro em `deploy/versao-3.10.0/`; nada publicado. Antes de qualquer passo na hospedagem falta a confirmação específica do dono.
+Publicada em 28/12/2026 às 17h15 (horário de Brasília), sobre a 3.9.0 (commit `3fc7bf4`), pelo commit `fc55c8e` (merge `6b791a5`, PR #87). Homologação na hospedagem aprovada (10 de 10), usuário 1 criado pelo dono no console com conferência de ponta a ponta ok, financeiro e esquema iguais, só os acréscimos declarados no acesso. O dono conferiu no aparelho de sempre e num aparelho novo. Registro: `deploy/versao-3.10.0/publicacao.json`.
 
 - **#80 Entrar com e-mail e senha.** `/entrar` pede "Seu e-mail" e a senha (`static/entrar.html`, `static/login.js`), com "Digite seu e-mail e sua senha para continuar." e "Perdeu o acesso? Fale com o suporte.". A senha continua a mesma: o usuário 1 copia o sal, as iterações e o hash de `data/owner-auth.json`, que não muda.
   - **Mensagens:** "E-mail ou senha não conferem." para senha errada, e-mail inexistente, usuário bloqueado e formato inválido, com o PBKDF2 rodando sempre; "Sua sessão terminou. Entre novamente com seu e-mail e sua senha." e "Entre com seu e-mail e sua senha para acessar seus dados.".
