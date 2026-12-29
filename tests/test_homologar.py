@@ -462,10 +462,22 @@ class MonthlyCutTest(Base):
     """#91 (3.11.0), com o código de verdade: a candidata passa nas datas do esboço; o corte pela data de hoje e o corte ausente
     no navegador reprovam."""
 
+    COMMIT_3101 = '721d32ed1893782d6ed9dd1fb8281c542eefa46b'  # 3.10.1 publicada: sem projetos na meta do mês
+    COMMIT_3110 = 'ac92db012df6207e94c3d23c354ed6440efa21e3'  # 3.11.0: projetos na meta do mês desde 2027-01 (#91)
+
     def test_candidate_passes_on_both_sides_of_the_cut(self):
+        # O cenário da #91 é a 3.10.1 publicada e a candidata com o corte. Com a 3.11.0 publicada (29/12/2026), o corte é
+        # comportamento herdado e não "ocorre" como mudança: fixa a 3.10.1 e as mudanças da 3.11.0 como no commit dela.
+        published = self.tmp / 'publicada-3.10.1'
+        if not published.is_dir():
+            versao_publicada.extract(self.COMMIT_3101, published)
+        changes = self.tmp / 'mudancas-3.11.0.json'
+        changes.write_bytes(subprocess.run(['git', '-C', str(REPO), 'show', f'{self.COMMIT_3110}:deploy/versao-3.11.0/mudancas_aprovadas.json'],
+                                           capture_output=True, check=True).stdout)
         for day, hour in (('2026-12-31', '23:59'), ('2027-01-02', '12:00')):
             with self.subTest(dia=day):
-                approved, report, text = self.run_check(self.current, day, turno='janeiro', hora=hour)
+                approved, report, text = self.run_check(self.current, day, turno='janeiro', hora=hour, published=published,
+                                                        mudancas=[changes])
                 self.assert_only(report)
                 self.assertIn('recálculo do Início igual ao servidor: sim', self.lines(report, 'totais'))
         self.assertGreater(report['mudancas_aprovadas'].get('91-projetos-na-meta-do-mes', 0), 0)
