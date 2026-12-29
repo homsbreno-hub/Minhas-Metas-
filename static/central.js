@@ -83,7 +83,7 @@ function paymentControls(row,compact=false){
  if(row.status!=='received')root.append(centralButton('Confirmar recebimento com data',()=>openReceiptConfirmation(row)));
  if(!compact&&row.status!=='received'){
   root.append(centralButton('Outro valor',()=>{
-   const form=node('form','inline-confirm');const input=node('input');input.inputMode='decimal';input.required=true;input.value=(row.amount_cents/100).toFixed(2).replace('.',',');input.setAttribute('aria-label','Valor recebido de '+row.source);
+   const form=node('form','inline-confirm');const input=node('input');MetaPresentation.moneyInput(input);input.required=true;input.value=MetaPresentation.moneyField(row.amount_cents);input.setAttribute('aria-label','Valor recebido de '+row.source);
    const save=node('button','button primary','Confirmar valor');save.type='submit';form.append(input,save,centralButton('Voltar',()=>{form.remove();root.hidden=false;}));
    form.addEventListener('submit',e=>{e.preventDefault();if(centralMoney(input.value)<=0||!Number.isFinite(centralMoney(input.value))){input.setCustomValidity('Informe um valor positivo.');input.reportValidity();return;}command('receive',{amount:input.value});});input.addEventListener('input',()=>input.setCustomValidity(''));root.after(form);root.hidden=true;input.focus();input.select();
   }));
@@ -112,14 +112,14 @@ function openEntryNotes(row){
 }
 function openReceiptConfirmation(row){
  const fields=$('central-fields');fields.replaceChildren();text('central-dialog-title',row.source+' · confirmar recebimento');
- const amount=centralField(fields,'Valor recebido (R$)','text',(row.amount_cents/100).toFixed(2).replace('.',','),'central-amount');amount.inputMode='decimal';amount.required=true;
+ const amount=centralField(fields,'Valor recebido (R$)','text',MetaPresentation.moneyField(row.amount_cents),'central-amount');MetaPresentation.moneyInput(amount);amount.required=true;
  const date=centralField(fields,'Data em que recebeu','date',state.date,'central-date');date.required=true;date.max=state.date;
  const notes=entryNotesField(fields,row.notes||'');
  text('central-preview','Previsto para '+dateLabel(row.due_on)+'. Informe o dia em que o dinheiro entrou, mesmo se foi antecipado. A previsão original fica no histórico.');
  centralDialogAction=()=>centralCommand({action:'receive',id:row.id,revision:row.revision,amount:amount.value,date:date.value,notes:notes.value});text('central-submit','Confirmar recebimento');$('central-dialog').showModal();
 }
 function openPaymentEditor(row){
- const fields=$('central-fields');fields.replaceChildren();text('central-dialog-title',row.source+' · editar');const amount=centralField(fields,'Valor (R$)','text',(row.amount_cents/100).toFixed(2).replace('.',','),'central-amount');amount.inputMode='decimal';amount.required=true;
+ const fields=$('central-fields');fields.replaceChildren();text('central-dialog-title',row.source+' · editar');const amount=centralField(fields,'Valor (R$)','text',MetaPresentation.moneyField(row.amount_cents),'central-amount');MetaPresentation.moneyInput(amount);amount.required=true;
  const date=centralField(fields,row.status==='received'?'Data do recebimento':'Previsão de recebimento','date',row.status==='received'?(row.received_date_exact?row.received_on:''):row.due_on,'central-date');date.required=row.status!=='received'||row.received_date_exact;if(row.status==='received')date.max=state.date;
  const notes=entryNotesField(fields,row.notes||'');
  text('central-preview',row.status==='received'&&!row.received_date_exact?'A data importada era uma posição de referência. Ao salvar uma data, ela passa a ser o dia exato informado por você.':'A alteração será aplicada em todas as metas. O histórico fica preservado.');
@@ -165,7 +165,7 @@ function openAgendaEditor(job,complete=false){
  const launched=!!job.entry_id,radio={},pay=node('fieldset','choice-field');pay.append(node('legend','','Como paga?'));const choices=node('div','choice-row');
  for(const [value,label] of [['hourly','Por hora'],['fixed','Valor fixo']]){const wrap=node('label','choice'),input=node('input');input.type='radio';input.name='edit-mode';input.value=value;input.disabled=launched;input.addEventListener('change',()=>pickMode(value));wrap.append(input,node('span','',label));choices.append(wrap);radio[value]=input;}
  pay.append(choices);pay.hidden=complete;fields.append(pay);
- const rate=centralField(fields,'Valor da hora (R$)','text','','central-rate');rate.inputMode='decimal';
+ const rate=centralField(fields,'Valor da hora (R$)','text','','central-rate');MetaPresentation.moneyInput(rate);
  const date=centralField(fields,complete?'Previsão de recebimento':'Data do trabalho','date',complete?state.date:job.date,'central-date');date.required=true;
  // Issue #29: ao registrar os ganhos, a previsão vem do acordo do local (dia do trabalho + prazo habitual) e a pessoa confere.
  // Enquanto a pessoa não muda a data, trocar o local troca a sugestão. Sem prazo no acordo, continua o dia de hoje.
@@ -188,8 +188,8 @@ function openAgendaEditor(job,complete=false){
  const start=centralField(fields,'Chegada'+(complete?'':' (opcional)'),'time',job.start_time||'','central-start');
  const end=centralField(fields,'Saída','time','','central-end');end.closest('label').hidden=!complete;
  const payment=centralField(fields,'Previsão de recebimento (se houver valor combinado)','date',job.due_on||'','central-payment');payment.closest('label').hidden=complete;
- const amount=centralField(fields,'Valor combinado (R$)','text',job.agreed_cents?(job.agreed_cents/100).toFixed(2).replace('.',','):'','central-amount');amount.inputMode='decimal';
- const tickets=centralField(fields,'Total das comandas fechadas (R$)','text','','central-tickets');tickets.inputMode='decimal';
+ const amount=centralField(fields,'Valor combinado (R$)','text',job.agreed_cents?MetaPresentation.moneyField(job.agreed_cents):'','central-amount');MetaPresentation.moneyInput(amount);
+ const tickets=centralField(fields,'Total das comandas fechadas (R$)','text','','central-tickets');MetaPresentation.moneyInput(tickets);
  // Issue #29: ao registrar os ganhos, serviço ou projeto e duração (opcionais). Por hora, a duração é a chegada até a saída.
  const service=centralField(fields,'Serviço ou projeto (opcional)','text','','central-service');service.maxLength=100;service.closest('label').hidden=!complete;
  const duration=centralField(fields,'Duração do trabalho (opcional)','text','','central-duration');duration.inputMode='decimal';duration.placeholder='3:30 ou 3,5';
@@ -213,8 +213,8 @@ function openAgendaEditor(job,complete=false){
  }
  // Forma marcada: no cliente do trabalho, a do trabalho (jobPayMode); em outro cliente, a do cadastro dele.
  function chosenMode(){return radio.hourly.checked?'hourly':radio.fixed.checked?'fixed':'';}
- function resetMode(){const p=state.workplaces.find(r=>r.id===select.value),mode=select.value===job.workplace_id?MetaPresentation.jobPayMode(job,state):p?.mode;radio.hourly.checked=mode==='hourly';radio.fixed.checked=mode==='fixed';rate.value=mode==='hourly'&&p?.mode==='hourly'?(p.amount_cents/100).toFixed(2).replace('.',','):'';}
- function pickMode(mode){const p=state.workplaces.find(r=>r.id===select.value);radio.hourly.checked=mode==='hourly';radio.fixed.checked=mode==='fixed';rate.value=mode==='hourly'&&p?.mode==='hourly'?(p.amount_cents/100).toFixed(2).replace('.',','):'';preview();}
+ function resetMode(){const p=state.workplaces.find(r=>r.id===select.value),mode=select.value===job.workplace_id?MetaPresentation.jobPayMode(job,state):p?.mode;radio.hourly.checked=mode==='hourly';radio.fixed.checked=mode==='fixed';rate.value=mode==='hourly'&&p?.mode==='hourly'?MetaPresentation.moneyField(p.amount_cents):'';}
+ function pickMode(mode){const p=state.workplaces.find(r=>r.id===select.value);radio.hourly.checked=mode==='hourly';radio.fixed.checked=mode==='fixed';rate.value=mode==='hourly'&&p?.mode==='hourly'?MetaPresentation.moneyField(p.amount_cents):'';preview();}
  function termsChangeOf(){
   const p=state.workplaces.find(r=>r.id===select.value),mode=chosenMode();if(complete||launched||!p||!mode)return null;
   if(mode==='hourly')return mode!==p.mode||MetaPresentation.moneyCents(rate.value)!==p.amount_cents?{mode,amount:rate.value}:null;

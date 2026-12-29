@@ -230,6 +230,38 @@ print(json.dumps(sorted([r["status"], bool(r.get("shift_id"))] for r in linhas))
 '''
 
 
+# #91 (3.11.0): a base do dono com uma meta geral até fev/2027, meta de jan/2027 e projetos dos dois lados da virada, gravados
+# pela publicada: um a receber de dez (trabalho de dez), um programado de dez remarcado para jan e um programado de jan.
+JANUARY = r'''
+import copy, json, sys
+from pathlib import Path
+from unittest.mock import patch
+code, data = Path(sys.argv[1]), Path(sys.argv[2])
+sys.path.insert(0, str(code))
+from domain import Store
+config = json.loads((data / "config.json").read_text())
+config["goal_deadline"] = "2027-02-28"
+config["monthly_goals"]["2027-01"] = 350000
+(data / "config.json").write_text(json.dumps(config))
+with patch("domain.today", return_value="2026-12-24"):
+    store = Store(data, copy.deepcopy(config))
+    places = {p["name"]: p["id"] for p in store.snapshot("2026-12-24")["workplaces"]}
+    for kind, date, amount, work in (("scheduled", "2027-01-04", "900,00", None), ("pending", "2026-12-30", "300,00", "2026-12-20"),
+                                     ("scheduled", "2027-01-20", "650,00", None)):
+        store.apply(store.proposal({"kind": kind, "income_category": "project", "source": "Projeto Exemplo", "label": "Projeto fictício",
+                                    "workplace_id": places["Projeto Exemplo"], "amounts": [amount], "date": date,
+                                    **({"work_date": work} if work else {})}))
+print("ok")
+'''
+
+
+def evolve_january(code, data):
+    done = subprocess.run([sys.executable, '-I', '-B', '-c', JANUARY, str(code), str(data)], cwd=str(code), capture_output=True,
+                          text=True, timeout=600)
+    if done.returncode or done.stdout.strip().splitlines()[-1:] != ['ok']:
+        raise AssertionError('base de janeiro não foi montada: ' + done.stderr.strip()[-2000:])
+
+
 def evolve_scenario_c(code, data):
     """Evolui a base com o código ``code`` (a publicada) pelo cenário C. Confere que ficaram dois trabalhos do mesmo cliente e
     dia: o do turno, recebido, e o outro, programado."""
@@ -263,7 +295,10 @@ class Base(unittest.TestCase):
     def base(cls, turno='fixo'):
         if turno not in cls.bases:
             folder = cls.tmp / ('dados-' + turno)
-            if turno == 'C':
+            if turno == 'janeiro':
+                base_dono.criar(cls.base_code, folder, turno='fixo')
+                evolve_january(cls.code, folder)
+            elif turno == 'C':
                 # Cenário C da hospedagem (26/12/2026): a base com o turno fixo, evoluída pela publicada como o dono fez.
                 base_dono.criar(cls.base_code, folder, turno='fixo')
                 evolve_scenario_c(cls.code, folder)
@@ -420,6 +455,58 @@ class NothingChangesTest(Base):
         self.assertIn('5 aceitaram turno pela agenda', lines)
         self.assertIn('cada um no dia dele: 2; 0 sem turno', lines)
         self.assertIn('8 erradas (das quais 8 ausentes)', lines)
+
+
+@full_run
+class MonthlyCutTest(Base):
+    """#91 (3.11.0), com o código de verdade: a candidata passa nas datas do esboço; o corte pela data de hoje e o corte ausente
+    no navegador reprovam."""
+
+    def test_candidate_passes_on_both_sides_of_the_cut(self):
+        for day, hour in (('2026-12-31', '23:59'), ('2027-01-02', '12:00')):
+            with self.subTest(dia=day):
+                approved, report, text = self.run_check(self.current, day, turno='janeiro', hora=hour)
+                self.assert_only(report)
+                self.assertIn('recálculo do Início igual ao servidor: sim', self.lines(report, 'totais'))
+        self.assertGreater(report['mudancas_aprovadas'].get('91-projetos-na-meta-do-mes', 0), 0)
+
+    def test_same_hourly_client_on_day_minus_12_passes_with_the_published_as_candidate(self):
+        # Achado de 28/12/2026: na base de janeiro, "Projeto Exemplo" (por hora) tem um a receber com trabalho em 20/12, o dia−12
+        # de 2027-01-01. A sonda "horas com Sim" respondia "Sim" com "*" e o trabalho de antes entrava na conta dela: reprovava
+        # até com a publicada como candidata. Com o "Sim" para a base da própria sonda e o dia pulado, aprova.
+        approved, report, _ = self.run_check(self.code, '2027-01-01', turno='janeiro', mudancas=[self.herdadas])
+        self.assertTrue(approved, ' || '.join(f'{n}: {self.lines(report, n)}' for n, r in report['regras'].items() if not r['aprovada']))
+        self.assert_only(report)
+
+    def test_cut_by_today_and_cut_missing_in_the_browser_fail(self):
+        today = self.candidate('m91-hoje', replace=[('calculations.py', "    return str(month or '')[:7] >= PROJETOS_NA_META_DO_MES_DESDE",
+                                                     "    import domain\n    return domain.today()[:7] >= PROJETOS_NA_META_DO_MES_DESDE")])
+        browser = self.candidate('m91-navegador', replace=[('static/presentation.js', "category==='freelance'||(category==='project'&&projectsInMonthly(month))",
+                                                            "category==='freelance'")])
+        for name, mutated, piece in (('hoje', today, 'monthly_cycles['), ('navegador', browser, 'recálculo do navegador diferente do servidor')):
+            with self.subTest(mutacao=name):
+                approved, report, _ = self.run_check(mutated, '2027-01-02', turno='janeiro')
+                self.assertFalse(approved)
+                self.assertFalse(self.rule(report, 'totais')['aprovada'])
+                self.assertIn(piece, self.lines(report, 'totais'))
+
+
+class HoursBaseProbeDayTest(unittest.TestCase):
+    """Sonda "horas com Sim" (achado de 28/12/2026): o dia de cada sonda pula os dias em que o cliente por hora que ela usa já tem
+    lançamento ativo, para a pergunta "É o mesmo trabalho?" não trazer um trabalho de antes da sonda."""
+
+    def test_days_with_an_active_entry_of_the_same_client_are_skipped(self):
+        row = lambda **k: dict(dict(valor=30000, prevista='2026-12-30', forma=None, tipo='project', situacao='pending', recebido_em=None,
+                                    trabalho=None, turno=None, criado='x', origem='Projeto Exemplo'), **k)
+        place = {'id': 'p1', 'name': 'Projeto Exemplo', 'mode': 'hourly', 'amount_cents': 10000, 'commission_divisor': None, 'category': 'project'}
+        days = lambda ledger: [p['dia'] for p in homologar.plan_write_probes({'lancamentos': ledger, 'clientes': {'p1': place},
+                                                                             'turnos_abertos': {}, 'agenda': {}}, '2027-01-01')
+                               if p['tipo'] == 'horas_base']
+        self.assertEqual(days({}), ['2026-12-20', '2026-12-19', '2026-12-18', '2026-12-17', '2026-12-16'])
+        # Ativo no dia−12 (a receber, trabalho em 20/12) e no dia−14 pela forma gravada: os dois ficam de fora; o cancelado não conta.
+        ledger = {'a': row(trabalho='2026-12-20'), 'b': row(trabalho='2026-12-19', situacao='cancelled'),
+                  'c': row(trabalho='2026-12-18', origem='Outro nome', forma=['hourly', 10000, 60, 'p1'])}
+        self.assertEqual(days(ledger), ['2026-12-19', '2026-12-17', '2026-12-16', '2026-12-15', '2026-12-14'])
 
 
 @full_run
@@ -931,45 +1018,44 @@ Store.apply = _h_apply_disco
 class EmailAccessTest(Base):
     """Entrada com e-mail e senha (#80, 3.10.0): a publicada entra com {password}, a candidata com {email, password}; o usuário
     fictício nasce no acesso da cópia (data/ compartilhado) depois das aberturas da publicada; a rule_access aceita só os
-    objetos declarados e confere que nenhuma sessão ou aparelho vigente some na sequência publicada, candidata, publicada."""
+    objetos declarados e confere que nenhuma sessão ou aparelho vigente some na sequência publicada, candidata, publicada.
 
-    # O cenário da #80 é a 3.9.0 publicada (só senha) e a candidata com e-mail. Desde o registro da publicação da 3.10.0 (81f53d4),
-    # a publicada já entra com e-mail e já tem o acesso novo: sem fixar a 3.9.0, nada no acesso seria novo e os testes de
-    # "aceita só o declarado" não provariam nada (achado na revisão da 3.12.0).
-    PUBLISHED_39 = '3fc7bf420c9978dad22a705b96ab40ab374cadfb'
+    A chegada do e-mail é conferida com os commits fixos (3.9.0 publicada, só senha; 3.10.0 candidata, com e-mail) e as mudanças
+    da 3.10.0 como estavam no commit dela, qualquer que seja a última publicada: com a 3.10.0 publicada (28/12/2026), esta árvore
+    já entra com e-mail nas três aberturas e o e-mail é comportamento herdado."""
 
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
-        cls.code_39 = cls.tmp / 'publicada-3.9.0'
-        versao_publicada.extract(cls.PUBLISHED_39, cls.code_39)
+    COMMIT_39 = '3fc7bf420c9978dad22a705b96ab40ab374cadfb'  # 3.9.0 publicada: entra só com a senha
+    COMMIT_310 = 'fc55c8e47c675bdcb26d12123588cfc3ef98cb23'  # 3.10.0: entrada com e-mail (#80)
 
     def setUp(self):
         if not (REPO / 'access_users.py').is_file():
             self.skipTest('a entrada com e-mail (#80) não está nesta árvore')
+        cls = type(self)
+        if not hasattr(cls, 'code_39'):
+            cls.code_39, cls.code_310 = cls.tmp / 'publicada-3.9.0', cls.tmp / 'candidata-3.10.0'
+            versao_publicada.extract(cls.COMMIT_39, cls.code_39)
+            versao_publicada.extract(cls.COMMIT_310, cls.code_310)
+            # As mudanças da 3.10.0 como no commit dela, com as da 3.9.0 herdadas (a mesma composição de changes_for_tests).
+            show = lambda commit, path: json.loads(subprocess.run(['git', '-C', str(REPO), 'show', f'{commit}:{path}'],
+                                                                  capture_output=True, text=True, check=True).stdout)
+            own = show(cls.COMMIT_310, 'deploy/versao-3.10.0/mudancas_aprovadas.json')['mudancas']
+            taken, ids = {(m.get('tipo'), m.get('objeto')) for m in own}, {m.get('id') for m in own}
+            inherited = [dict(m, herdada=m.get('herdada') or '3.9.0')
+                         for m in show(cls.COMMIT_39, 'deploy/versao-3.9.0/mudancas_aprovadas.json')['mudancas']
+                         if (m.get('tipo'), m.get('objeto')) not in taken and m.get('id') not in ids]
+            cls.changes_310 = cls.tmp / 'mudancas-3.10.0.json'
+            cls.changes_310.write_text(json.dumps({'versao': '3.10.0', 'mudancas': own + inherited}, ensure_ascii=False))
 
-    def run_check(self, candidate, **options):
-        options.setdefault('published', self.code_39)
-        options.setdefault('mudancas', [self.access_changes()])
-        return super().run_check(candidate, **options)
-
-    def access_changes(self, keep=True):
-        """As mudanças desta árvore com o acesso (acesso.*) como mudança nova, que é o que ele é diante da 3.9.0 (sem a marca
-        "herdada", que não conta como declaração); com ``keep`` falso, sem as declarações do acesso."""
-        data = json.loads(Path(self.changes).read_text())
-        access = lambda m: m['tipo'].startswith('acesso.')
-        data['mudancas'] = [{k: v for k, v in m.items() if k != 'herdada'} if access(m) else m
-                            for m in data['mudancas'] if keep or not access(m)]
-        path = self.tmp / ('mudancas-acesso-novo.json' if keep else 'mudancas-sem-acesso.json')
+    def without_access(self, changes=None):
+        """As mudanças (da 3.10.0, por padrão) sem as declarações do acesso (acesso.*)."""
+        data = json.loads(Path(changes or self.changes_310).read_text())
+        data['mudancas'] = [m for m in data['mudancas'] if not m['tipo'].startswith('acesso.')]
+        path = self.tmp / 'mudancas-sem-acesso.json'
         path.write_text(json.dumps(data))
         return path
 
-    def without_access(self):
-        """As mudanças desta árvore sem as declarações do acesso (acesso.*)."""
-        return self.access_changes(keep=False)
-
     def test_published_candidate_published_on_the_same_access_loses_nothing(self):
-        approved, report, text = self.run_check(self.current)
+        approved, report, text = self.run_check(self.code_310, published=self.code_39, mudancas=[self.changes_310])
         self.assert_only(report)
         lines = self.lines(report, 'acesso')
         self.assertIn('1 com e-mail: só a senha recusada, mensagem única, e-mail com maiúsculas e espaços, sem limite por e-mail e isenção '
@@ -984,7 +1070,7 @@ class EmailAccessTest(Base):
         self.assertNotIn('senha-apenas-ficticia', text)
 
     def test_access_changes_pass_only_when_declared(self):
-        _, report, _ = self.run_check(self.current, mudancas=[self.without_access()])
+        _, report, _ = self.run_check(self.code_310, published=self.code_39, mudancas=[self.without_access()])
         self.assertFalse(self.rule(report, 'acesso')['aprovada'])
         lines = self.lines(report, 'acesso')
         self.assertIn('candidata: entrada com e-mail sem a mudança declarada (acesso.entrada_com_email)', lines)
@@ -992,10 +1078,25 @@ class EmailAccessTest(Base):
         # Uma tabela a mais no acesso, além das declaradas, também reprova.
         extra = self.candidate('acesso-tabela-extra', replace=[('access_users.py', '    "CREATE INDEX IF NOT EXISTS session_users_user ON session_users(user_id)",',
                                                                  '    "CREATE INDEX IF NOT EXISTS session_users_user ON session_users(user_id)",\n'
-                                                                 '    "CREATE TABLE IF NOT EXISTS extra_acesso(x)",')])
-        _, report, _ = self.run_check(extra)
+                                                                 '    "CREATE TABLE IF NOT EXISTS extra_acesso(x)",')],
+                               source=self.code_310)
+        _, report, _ = self.run_check(extra, published=self.code_39, mudancas=[self.changes_310])
         self.assertFalse(self.rule(report, 'acesso')['aprovada'])
         self.assertIn('1 novo(s) não declarado(s)', self.lines(report, 'acesso'))
+
+    def test_published_with_email_needs_no_declaration(self):
+        # Com a publicada já entrando com e-mail (a 3.10.0 desde 28/12/2026), o e-mail é comportamento dela: esta árvore passa
+        # no acesso mesmo sem as declarações acesso.*, com as três aberturas conferidas com e-mail e nada novo no banco de acesso.
+        if not (self.code / 'access_users.py').is_file():
+            self.skipTest('a publicada ainda entra só com a senha (o cenário 3.9.0 -> 3.10.0 está nos testes acima)')
+        _, report, _ = self.run_check(self.current, mudancas=[self.without_access(self.changes)])
+        self.assertTrue(self.rule(report, 'acesso')['aprovada'], self.lines(report, 'acesso'))
+        lines = self.lines(report, 'acesso')
+        self.assertIn('3 aberturas conferidas', lines)
+        self.assertIn('3 com e-mail: só a senha recusada', lines)
+        self.assertNotIn('sem a mudança declarada', lines)
+        self.assertIn('banco de acesso: 0 objeto(s) removido(s), 0 alterado(s), 0 novo(s) não declarado(s)', lines)
+        self.assertIn('sessões e aparelhos vigentes que sumiram entre as aberturas: 0', lines)
 
     def test_email_rules_and_lost_sessions_fail(self):
         for name, mutation, expected in (

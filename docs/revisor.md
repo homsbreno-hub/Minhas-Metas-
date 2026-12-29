@@ -22,7 +22,7 @@ Este manual é a memória fixa de qualquer agente ou pessoa que revisa código d
   - A forma de pagamento de um trabalho já lançado vem do próprio trabalho, não do cadastro atual do cliente.
 - **Lançamento existente não muda sozinho:** valor, data prevista (`due_on`), forma e tipo de renda só mudam por pedido explícito do dono. Reaproveitar um lançamento (turno, agenda, chat) preserva o que ele já tinha.
 - **Nada conta duas vezes:** o mesmo trabalho lançado pelo chat, pelo formulário, pela agenda ou pelo turno é um único lançamento.
-- **Metas:** a meta mensal conta só freelance. A meta geral conta tudo. Cada recebimento conta numa única meta geral.
+- **Metas:** a meta mensal é datada pelo mês da meta (#91): até dez/2026, só freelance; a partir de jan/2027, projetos e freelances; salário nunca. Dez/2026 continua só com freelance, também aberta ou encerrada em janeiro. A meta geral conta tudo. Cada recebimento conta numa única meta geral.
 - **RT166:** comissão por comanda pelo divisor do dia. Nunca é lançada por horas sem a comissão.
 - **Valores sem dia exato** (importados só com o mês) entram nos totais do período, com a opção "Incluir valores sem data exata" marcada (#29).
 - **Chat:** sempre um cartão para o dono confirmar antes de gravar. O chat nunca grava sozinho.

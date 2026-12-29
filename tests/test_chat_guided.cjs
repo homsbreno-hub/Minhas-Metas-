@@ -112,7 +112,7 @@ test('cartao do passo a passo: so os tres botoes, sem limite de tempo',async()=>
  buttons(root)[1].click();
  const form=flat(root).find(n=>n.tag==='form');assert(form,'Editar abre a revisão no próprio cartão');
  assert(sandbox.calls.edited>=3);
- assert.equal(flat(form).find(n=>n.tag==='textarea').value,'180.00');
+ assert.equal(flat(form).find(n=>n.tag==='textarea').value,'180,00');  // formato brasileiro na edição (issue #89); 18000 centavos como antes
 });
 test('cartao do passo a passo que quita um valor a receber usa o valor do lancamento na edicao',()=>{
  const row={id:'e1',source:'Bar Exemplo',amount_cents:25000,status:'pending',due_on:'2027-01-05',revision:0};
@@ -120,7 +120,7 @@ test('cartao do passo a passo que quita um valor a receber usa o valor do lancam
  const root=sandbox.renderStructuredProposal(proposal);
  assert.deepEqual(buttons(root).map(b=>b.textContent),['Confirmar lançamento','Editar','Desfazer']);
  buttons(root)[1].click();
- assert.equal(flat(root).find(n=>n.tag==='textarea').value,'250.00');
+ assert.equal(flat(root).find(n=>n.tag==='textarea').value,'250,00');  // issue #89: mesmo valor, formato brasileiro
 });
 test('cartao do passo a passo resolvido mostra so o resultado e os demais cartoes nao mudam',()=>{
  const sandbox=page({date:'2026-12-23',ledger:[{id:'e9',request_key:'g1',status:'received'}],workplaces:[],active_shift:null});

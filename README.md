@@ -2,6 +2,14 @@
 
 Aplicação pessoal de metas: Python 3.13, WSGI, SQLite e HTML/CSS/JavaScript.
 
+## Estado em 29/12/2026
+
+No ar no PythonAnywhere: **versão 3.10.1** (merge `721d32e`, PR #93), publicada em 29/12/2026 às 01h21 sobre a 3.10.0 (commit `fc55c8e`). Valores em reais formatados enquanto se digita (#89): só a tela muda; nenhum valor gravado, regra, banco ou acesso mudou. Registro: `deploy/versao-3.10.1/publicacao.json`.
+
+- Homologação na hospedagem aprovada (10 de 10); página pública 200, `/entrar` 200, API sem sessão 401, `/health` ok e nenhum erro novo no log depois do Reload. O dono conferiu que `20000` vira `20.000,00`.
+- Para voltar: `reverter.py` da pasta `/home/Behoms/backups/antes-3.10.1-20261229T042106586087Z` e Reload (volta o código da 3.10.0).
+- Em preparação: 3.11.0 (#91, projetos na meta do mês a partir de jan/2027), sobre a 3.10.1.
+
 ## Estado em 28/12/2026
 
 No ar no PythonAnywhere: **versão 3.10.0** (commit `fc55c8e`, merge `6b791a5`), publicada em 28/12/2026 às 17h15 sobre a 3.9.0 (commit `3fc7bf4`). Entrada com **e-mail e senha** (#80): o dono é o usuário 1, com a mesma senha de antes; o cadastro aberto continua desligado. O `access.sqlite3` ganhou só as tabelas `users`, `session_users` e `device_users` e um índice; `metas.sqlite3`, `config.json` e `owner-auth.json` não mudaram. Sem limite de tentativas por e-mail (volta na #79). Registro: `deploy/versao-3.10.0/publicacao.json`.
@@ -75,7 +83,7 @@ Os 17 testes Python e 10 JavaScript passaram com dados fictícios. As cinco abas
 
 ## Tipos de renda e metas
 
-Há três tipos de recebimento: Salário (`salary`), Projeto (`project`) e Freelance (`freelance`). Somente Freelance participa da meta mensal. As três categorias continuam na meta geral, respeitando as datas e o prazo já registrados, sem duplicar recebimentos.
+Há três tipos de recebimento: Salário (`salary`), Projeto (`project`) e Freelance (`freelance`). A meta mensal é datada pelo mês da meta (#91): até dezembro de 2026, só Freelance participa dela; a partir de janeiro de 2027, Projeto e Freelance. Salário nunca participa. O mês de cada valor segue o critério de sempre (recebido pela data do recebimento, programado pela data prevista): um projeto trabalhado em dezembro de 2026 e recebido em janeiro de 2027 conta em janeiro. O retrato de uma meta encerrada não é recalculado. As três categorias continuam na meta geral, respeitando as datas e o prazo já registrados, sem duplicar recebimentos.
 
 Os registros legados permanecem intactos. A leitura reconhece Felhen como salário e NetEasy como projeto, conforme regra confirmada pelo proprietário. Os demais registros legados conservam a classificação anterior de freelance; novas origens devem ter seu tipo escolhido no cadastro ou confirmado na proposta da IA. Uma classificação explícita de um novo registro é guardada em `meta`, sob `income_category:<id>`, na mesma transação do lançamento, sem mudar o esquema de `ledger`. Filtros e rótulos permitem distinguir os três tipos. Resumos de metas já encerradas continuam como retratos do momento do encerramento.
 

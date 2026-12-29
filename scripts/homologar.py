@@ -144,6 +144,7 @@ CHANGE_KINDS = {
     'texto.restante_sem_encadear': ('gravacao', 'restante de um restante fica com o nome dele, sem "Restante de Restante" (#63)'),
     'acesso.tabela_nova': ('acesso', 'tabela nova em data/access.sqlite3 (nome em "objeto"), criada antes da troca pelo script do dono (na cópia, pelo usuário fictício)'),
     'acesso.indice_novo': ('acesso', 'índice novo em data/access.sqlite3 (nome em "objeto")'),
+    'meta.mensal_projetos_desde': ('totais', 'meta do mês com projetos a partir do mês avaliado 2027-01 (#91): só monthly_* do topo e dos ciclos de 2027-01 em diante mudam, iguais à recontagem feita aqui; o navegador (recálculo e Análises, em Node) acompanha o servidor'),
     'acesso.entrada_com_email': ('acesso', 'entrada com e-mail e senha (#80): só a senha é recusada; mensagem única, e-mail com maiúsculas e espaços, sem limite por e-mail (volta na #79) e isenção do aparelho conhecido conferidos'),
 }
 # Usuário fictício que o verificador cria no acesso da cópia para as versões que entram com e-mail (com access_users.py).
@@ -685,7 +686,34 @@ def resumo(state):
     if ativo:
         turno = {k: ativo.get(k) for k in ("id", "workplace_id", "started_at", "fixed_cents", "rate_cents", "commission_divisor", "status", "expected_end_at")}
     return {"totais": totais, "esperando": sorted(r["id"] for r in state.get("due", [])), "lancamentos": lancamentos,
-            "agenda": agenda, "turno_aberto": turno}
+            "agenda": agenda, "turno_aberto": turno, "dia": state.get("date")}
+
+
+# Navegador (#91): recálculo do Início e Análises com a presentation.js e a insights.js DESTA versão, sobre o mesmo /api/state.
+# Só números e meses voltam; nenhum nome ou texto de lançamento.
+NAVEGADOR_JS = r"""
+const dir=process.argv[1],fs=require('fs');const p=require(dir+'/presentation.js');global.MetaPresentation=p;const ins=require(dir+'/insights.js');
+const s=JSON.parse(fs.readFileSync(0,'utf8')),r=p.recalculate(s),a=ins.analyze(s),c=ins.achievements(s,a);
+const mark=m=>m?m.month+':'+m.total_cents:null,out={'recalculo.monthly_received_cents':r.monthly_received_cents,'recalculo.monthly_pending_cents':r.monthly_pending_cents,
+ 'recalculo.monthly_gap_cents':r.monthly_gap_cents,'analises.average_cents':a.average_cents,'analises.sample_count':a.sample_count,'analises.turns_remaining':a.turns_remaining,
+ 'analises.month_estimate_cents':a.month_estimate_cents,'analises.closing.month':a.closing.month,'analises.closing.total_cents':a.closing.total_cents,
+ 'analises.closing.freelance_cents':a.closing.freelance_cents,'conquistas.first_month':mark(c.first_month),'conquistas.month_record':mark(c.month_record)};
+for(const [k,v] of Object.entries(a.received_by_category||{}))out['analises.recebido_por_tipo.'+k]=v;
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+def navegador(state):
+    """Avaliação em Node (#91). Sem Node ou sem os arquivos, {"sem_node": True}; com erro do script da versão, {"erro": True}."""
+    import subprocess as _sp
+    node, pasta = shutil.which("node"), tree / "static"
+    if not node or not (pasta / "presentation.js").is_file() or not (pasta / "insights.js").is_file():
+        return {"sem_node": True}
+    try:
+        feito = _sp.run([node, "-e", NAVEGADOR_JS, str(pasta)], input=json.dumps(state), capture_output=True, text=True, timeout=120)
+        return json.loads(feito.stdout) if feito.returncode == 0 else {"erro": True}
+    except (OSError, ValueError, _sp.TimeoutExpired):
+        return {"erro": True}
 
 
 def copiar_banco(origem, destino):
@@ -861,15 +889,18 @@ def abrir():
         raise SystemExit("/api/state respondeu " + str(status))
     state = json.loads(corpo)
     result["resumo"] = resumo(state)
+    result["resumo"]["navegador"] = navegador(state)
     result["resumo"]["totais"].update(relatorios(app, token, state))
     result["resumo"]["relatorio_esperado"] = getattr(relatorios, "esperado", {})
     result["resumo"]["ganhos"] = conferir_ganhos(app, token, state)
     result["resumo"]["tela"] = tela_registros(app, token)
 
 
-def responder_perguntas(app, token, proposta, status, corpo, reaproveitado, perguntas, revisao=0):
+def responder_perguntas(app, token, proposta, status, corpo, reaproveitado, perguntas, revisao=0, excluir=()):
     """Pergunta "É o mesmo trabalho?" (versões com a issue #58): responde como a tela, com a prova da pergunta (token). "Sim" só
-    para o lançamento que a tela reaproveita, escolhido entre os candidatos; para qualquer outro, "Não"."""
+    para o lançamento que a tela reaproveita, escolhido entre os candidatos; para qualquer outro, "Não". ``excluir``: lançamentos que
+    já existiam antes da sonda; quando o reaproveitado não aparece entre os candidatos, o "Sim" vai para o único candidato da
+    própria sonda, nunca para um lançamento de antes dela (do mesmo cliente e dia)."""
     while status == 400 and len(perguntas) < 3:
         try:
             pergunta = json.loads(corpo).get("question")
@@ -879,9 +910,10 @@ def responder_perguntas(app, token, proposta, status, corpo, reaproveitado, perg
             break
         linhas = pergunta.get("candidates") or [pergunta]
         candidatos = [c.get("entry_id") for c in linhas]
-        if reaproveitado and reaproveitado != "*" and reaproveitado not in candidatos and len(candidatos) == 1:
+        proprios = [c for c in candidatos if c not in excluir]
+        if reaproveitado and reaproveitado != "*" and reaproveitado not in candidatos and len(proprios) == 1:
             # O trabalho inteiro aparece por um lançamento só (a base da conta única do turno): "Sim" para ele.
-            reaproveitado = candidatos[0]
+            reaproveitado = proprios[0]
         if reaproveitado == "*":  # cenário: é o mesmo trabalho; "Sim" para o a receber ou programado, se houver, senão o primeiro
             escolhido = next((c.get("entry_id") for c in linhas if c.get("status") in ("pending", "scheduled")), candidatos[0] if candidatos else None)
         else:
@@ -1033,7 +1065,8 @@ def executar(app, token, sonda, dia):
             if status == 200:
                 proposta = json.loads(corpo)["id"]
                 status, corpo = pedir(app, "POST", "/api/apply", {"id": proposta, "revision": 0}, token)
-                status, corpo = responder_perguntas(app, token, proposta, status, corpo, "*", perguntas)
+                # "Sim" para a base desta sonda (alvo), nunca para um lançamento do mesmo cliente que já existia na base.
+                status, corpo = responder_perguntas(app, token, proposta, status, corpo, alvo, perguntas, excluir=ids)
             if status != 200:
                 return status, perguntas, extra
         soma = lambda: sum(r["amount_cents"] for r in json.loads(pedir(app, "GET", "/api/state", token=token)[1]).get("ledger", [])
@@ -1054,7 +1087,7 @@ def executar(app, token, sonda, dia):
                 if status == 200:
                     proposta = json.loads(corpo)["id"]
                     status, corpo = pedir(app, "POST", "/api/apply", {"id": proposta, "revision": 0}, token)
-                    status, corpo = responder_perguntas(app, token, proposta, status, corpo, "*", perguntas)
+                    status, corpo = responder_perguntas(app, token, proposta, status, corpo, alvo, perguntas, excluir=ids)
             if status != 200:
                 extra["horas_base"] = {"lancado": True, "base": alvo, "valor_hora": lugar["amount_cents"], "turno": status}
                 return status, perguntas, extra
@@ -2027,6 +2060,99 @@ def report_undated_moves(a, b, different):
     return accepted
 
 
+PROJECTS_IN_MONTHLY_FROM = '2027-01'   # #91: mês avaliado a partir do qual projetos contam na meta do mês (fixo aqui, de propósito)
+MONTHLY_KEYS = ('monthly_received_cents', 'monthly_pending_cents', 'monthly_gap_cents')
+
+
+def monthly_recount(summary):
+    """Recontagem independente (#91) da meta do mês nos meses a partir do corte, só com os lançamentos do resumo: recebido pelo
+    mês do recebimento (até o dia do painel e o fim do mês), programado pelo mês da data prevista; freelance e projeto, nunca
+    salário. Devolve {chave do resumo: valor esperado}; meses antes do corte não entram (eles não podem mudar)."""
+    totals, rows, day = summary['totais'], list((summary.get('lancamentos') or {}).values()), summary.get('dia') or ''
+    counted = [r for r in rows if r.get('tipo') in ('freelance', 'project')]
+
+    def sums(month, last):
+        received = sum(r['valor'] for r in counted if r.get('situacao') == 'received' and str(r.get('recebido_em') or '')[:7] == month
+                       and str(r.get('recebido_em')) <= last)
+        pending = sum(r['valor'] for r in counted if r.get('situacao') in ('pending', 'scheduled') and str(r.get('prevista') or '')[:7] == month)
+        return received, pending
+
+    expected = {}
+    month = str(totals.get('month') or '')
+    if month >= PROJECTS_IN_MONTHLY_FROM:
+        received, pending = sums(month, day)
+        target = totals.get('monthly_target_cents')
+        expected.update({'monthly_received_cents': received, 'monthly_pending_cents': pending,
+                         'monthly_gap_cents': max(0, target - received - pending) if target else None})
+    for i in range(totals.get('monthly_cycles.quantidade') or 0):
+        cycle_month, end = str(totals.get(f'monthly_cycles[{i}].month') or ''), str(totals.get(f'monthly_cycles[{i}].end') or '')
+        if cycle_month >= PROJECTS_IN_MONTHLY_FROM:
+            received, pending = sums(cycle_month, min(day, end))
+            expected.update({f'monthly_cycles[{i}].received_cents': received, f'monthly_cycles[{i}].pending_cents': pending})
+    return expected
+
+
+def first_month_ok(summary, value):
+    """"Primeiro mês batido" das Análises (#91) a partir do corte, recontado aqui: o total é o recebido de freelances e projetos
+    do mês (nunca salário), dentro do período da meta geral e até o dia do painel; alcança a meta do mês; e nenhum mês anterior,
+    a partir do corte, já tinha sido batido pela mesma conta."""
+    month, _, total = str(value or '').partition(':')
+    if month < PROJECTS_IN_MONTHLY_FROM or not total.isdigit():
+        return False
+    totals, day = summary['totais'], summary.get('dia') or ''
+    start = str(totals.get('goal_start') or '')
+    rows = [r for r in (summary.get('lancamentos') or {}).values() if r.get('tipo') in ('freelance', 'project') and r.get('situacao') == 'received']
+
+    def won(m):
+        received = sum(r['valor'] for r in rows if str(r.get('recebido_em') or '')[:7] == m and start <= str(r.get('recebido_em')) <= day)
+        goal = totals.get('monthly_goals.' + m)
+        return received, isinstance(goal, int) and goal > 0 and received >= goal
+
+    earlier = [k[len('monthly_goals.'):] for k in totals if k.startswith('monthly_goals.')]
+    if any(won(m)[1] for m in earlier if PROJECTS_IN_MONTHLY_FROM <= m < month):
+        return False
+    received, reached = won(month)
+    return reached and int(total) == received
+
+
+def browser_check(a, b, declared):
+    """Navegador (#91): em cada versão, o recálculo do Início igual ao servidor; entre as duas, as Análises iguais, salvo, com a
+    mudança declarada, o que a regra do mês explica nos meses a partir do corte. Devolve (ok, linhas, aceitas)."""
+    nav_a, nav_b = (a or {}).get('navegador') or {}, (b or {}).get('navegador') or {}
+    if nav_a.get('sem_node') or nav_b.get('sem_node'):
+        return True, ['navegador (recálculo e Análises em Node): SEM VERIFICAÇÃO, sem o Node nesta máquina'], []
+    if nav_a.get('erro') or nav_b.get('erro'):
+        return False, ['navegador (recálculo e Análises em Node): o script do painel de uma das versões falhou'], []
+    parity = [f'{name}.{key}' for name, x, nav in (('primeira', a, nav_a), ('segunda', b, nav_b)) for key in MONTHLY_KEYS
+              if nav.get('recalculo.' + key) != x['totais'].get(key)]
+    # Valor que a primeira versão nem calcula (Análise nova, como o recebido por tipo numa publicada antiga) não é diferença;
+    # o que ela calcula continua tendo de ficar igual, e sumir na segunda reprova.
+    different = sorted(k for k in nav_a if nav_a.get(k) != nav_b.get(k))
+    accepted = []
+    if declared:
+        month = str(b['totais'].get('month') or '')
+        closing = str(nav_b.get('analises.closing.month') or '')
+        recount = monthly_recount({**b, 'totais': {'month': closing}})  # o fechamento é o recebido do mês anterior
+        for key in different:
+            if key.startswith('recalculo.') and month >= PROJECTS_IN_MONTHLY_FROM:
+                accepted.append(key)
+            elif key == 'analises.closing.freelance_cents' and closing >= PROJECTS_IN_MONTHLY_FROM and closing == nav_a.get('analises.closing.month') \
+                    and nav_b.get(key) == recount.get('monthly_received_cents'):
+                accepted.append(key)
+            elif key == 'conquistas.first_month' and str(nav_a.get(key) or PROJECTS_IN_MONTHLY_FROM)[:7] >= PROJECTS_IN_MONTHLY_FROM \
+                    and first_month_ok(b, nav_b.get(key)):
+                accepted.append(key)
+    wrong = [k for k in different if k not in accepted]
+    lines = [f'navegador (recálculo e Análises em Node): {len(set(nav_a) | set(nav_b))} valores, {len(different)} diferentes'
+             + (f', {len(accepted)} pela meta do mês com projetos' if accepted else '')
+             + f'; recálculo do Início igual ao servidor: {"sim" if not parity else "NÃO"}']
+    if wrong:
+        lines.append('  - diferentes no navegador: ' + ', '.join(wrong))
+    if parity:
+        lines.append('  - recálculo do navegador diferente do servidor: ' + ', '.join(parity))
+    return not wrong and not parity, lines, accepted
+
+
 def rule_totals(published, candidate, reverted, approved=None, answers=None):
     lines, ok = [], True
     for label, a, b in (('publicada x candidata', published, candidate), ('publicada x reversão', published, reverted)):
@@ -2056,8 +2182,23 @@ def rule_totals(published, candidate, reverted, approved=None, answers=None):
                     approved.allows('relatorio.valores_sem_dia_pelo_mes')
                 declared += moved
                 different = [k for k in different if k not in moved]
-        ok = ok and not different and not missing and not waiting and not hand_wrong
+        monthly_wrong, monthly_accepted = [], []
+        cut_declared = b is candidate and approved is not None and approved.has('meta.mensal_projetos_desde')
+        if cut_declared:
+            # #91: só monthly_* do topo e dos ciclos a partir de 2027-01 podem mudar, e a candidata tem de bater com a recontagem.
+            expected = monthly_recount(b) if b.get('dia') else None
+            monthly_wrong = ['sem o dia do painel no resumo'] if expected is None else sorted(k for k in expected if b['totais'].get(k) != expected[k])
+            if not monthly_wrong:
+                monthly_accepted = [k for k in different if k in expected]
+                for _ in monthly_accepted:
+                    approved.allows('meta.mensal_projetos_desde')
+                different = [k for k in different if k not in monthly_accepted]
+        nav_ok, nav_lines, nav_accepted = browser_check(a, b, cut_declared and not monthly_wrong)
+        for _ in nav_accepted:
+            approved.allows('meta.mensal_projetos_desde')
+        ok = ok and not different and not missing and not waiting and not hand_wrong and not monthly_wrong and nav_ok
         lines.append(f'{label}: {len(keys)} totais e situações de metas conferidos, {len(different)} diferentes'
+                     + (f', {len(monthly_accepted)} pela meta do mês com projetos (recontados aqui)' if monthly_accepted else '')
                      + (f', {len(declared)} pela mudança aprovada do relatório (valores sem dia pelo mês, conferidos um a um)' if declared else '')
                      + f'; "Esperando você": {len(a["esperando"])} item(ns), {"lista diferente" if waiting else "igual"}')
         if different:
@@ -2066,6 +2207,9 @@ def rule_totals(published, candidate, reverted, approved=None, answers=None):
             lines.append('  - ausentes na segunda: ' + ', '.join(missing))
         if hand_wrong:
             lines.append(f'  - relatório diferente da conta feita à mão pela regra do dono (#59): {len(hand_wrong)} valor(es): ' + ', '.join(hand_wrong[:20]))
+        if monthly_wrong:
+            lines.append('  - meta do mês diferente da recontagem (freelance e projeto a partir de 2027-01, nunca salário): ' + ', '.join(monthly_wrong))
+        lines += ['  ' + line for line in nav_lines]
     if approved is not None and approved.has('relatorio.ganhos_por_trabalho'):
         found_ok, found_lines = earnings_by_job(candidate, answers)
         ok = ok and found_ok
@@ -2385,10 +2529,24 @@ def plan_write_probes(facts, day):
     # Esperado em meias horas: max(max(W, base) + ajustes − cancelados, recebido), com a base de cada medida = o lançado no momento dela,
     # corrigido pela raiz. 10 h e 3 h, raiz para 1 h: 3 h. 10 h e 3 h, raiz cancelada: max(3, 10) − 10 = 0. 2 h e 3 h (diferença de
     # 1 h), raiz para 1 h: 3 h. 2 h, 5 h e 4 h (lançado 5 h), raiz para 1,5 h: max(4, 5 − 0,5) = 4,5 h; e o "Recebi" não muda nada.
-    for k, (variant, hours, measures, new, expected, paid) in enumerate((('corrigir', 10, [3], 2, 6, False), ('cancelar', 10, [3], None, 0, False),
-                                                                          ('corrigir', 2, [3], 2, 6, False), ('raiz', 2, [5, 4], 3, 9, True),
-                                                                          ('turno', 2, [5, 4], 3, 9, True))):
-        work = (date.fromisoformat(day) - timedelta(days=12 + k)).isoformat()
+    # O dia de cada sonda pula os dias em que o cliente que ela usa (o mesmo critério da execução) já tem lançamento ativo: a pergunta
+    # "É o mesmo trabalho?" traria o trabalho de antes como candidato e a conta da sonda deixaria de ser só dela (achado de 28/12/2026).
+    hourly = next((c for c in sorted(facts['clientes'].values(), key=lambda c: c['id']) if c.get('mode') == 'hourly'
+                   and (c.get('amount_cents') or 0) > 0 and c['id'] != 'rt166' and not c.get('commission_divisor')), None)
+    busy = set()
+    if hourly:
+        for row in ledger.values():
+            if row['situacao'] != 'cancelled' and ((row['forma'] and row['forma'][3] == hourly['id'])
+                                                    or place_key(row['origem'] or '') == place_key(hourly['name'])):
+                busy.update(d for d in (row['trabalho'], row['prevista']) if d)
+    offset = 12
+    for variant, hours, measures, new, expected, paid in (('corrigir', 10, [3], 2, 6, False), ('cancelar', 10, [3], None, 0, False),
+                                                          ('corrigir', 2, [3], 2, 6, False), ('raiz', 2, [5, 4], 3, 9, True),
+                                                          ('turno', 2, [5, 4], 3, 9, True)):
+        while (date.fromisoformat(day) - timedelta(days=offset)).isoformat() in busy:
+            offset += 1
+        work = (date.fromisoformat(day) - timedelta(days=offset)).isoformat()
+        offset += 1
         # Com turno (medidas ANTES dele): turno de 1 h no dia do trabalho, com o relógio nesse dia; depois do turno, 5 h (10 meias horas).
         probes.append({'tipo': 'horas_base', 'variante': variant, 'base_horas': hours, 'medidas': measures, 'novo_meias': new,
                        'esperado_meias': expected, 'recebi': paid, 'turno': variant == 'turno', 'esperado_turno_meias': 10,

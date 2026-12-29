@@ -320,3 +320,28 @@ test('bateria 5: cartao com valor menor numa linha de trabalho com outros a rece
  const sandbox=page({date:'2026-12-24',ledger:[base,diff]});
  assert.equal(sandbox.receiveResult(diff,'20'),'R$ 20,00 recebidos, R$ 20,00 continuam a receber nesta linha; o trabalho fica com R$ 100,00 a receber');
 });
+test('editar o cartao mostra o valor no formato brasileiro e so envia o valor quando muda (issue #89)',async()=>{
+ const sandbox=page({date:'2026-12-23',ledger:[],workplaces:[],active_shift:null});
+ const proposal={id:'p20',kind:'payment',status:'pending',source:'Empresa Fictícia',amounts:['1250.50'],date:'2026-12-22',income_category:'freelance',label:'Recebimento informado no chat',revision:0};
+ const root=sandbox.renderStructuredProposal(proposal);
+ sandbox.editProposalInline(root,proposal,['1250.50']);
+ let form=flat(root).find(n=>n.tag==='form');const area=flat(form).find(n=>n.tag==='textarea');
+ assert.equal(area.value,'1.250,50');assert.equal(area.dataset.money,'','campo ligado à formatação');assert.equal(area.inputMode,'decimal');
+ // Sem mexer no valor: "Salvar revisão" não manda amounts (o rascunho do servidor fica com o texto dele).
+ await form.onsubmit({preventDefault(){}});
+ let [,data]=JSON.parse(JSON.stringify(sandbox.calls.posted))[0];assert.equal('amounts' in data.changes,false);
+ // Valor trocado: vai o texto do campo, que o servidor lê com os centavos certos.
+ area.value='2.000,05';await form.onsubmit({preventDefault(){}});
+ [,data]=JSON.parse(JSON.stringify(sandbox.calls.posted))[1];assert.deepEqual(data.changes.amounts,['2.000,05']);
+ assert.equal(p.moneyCents(data.changes.amounts[0]),200005);
+ // Comandas: uma por linha, formatadas ao sair do campo (sem formatação tecla a tecla).
+ const tickets={id:'p21',kind:'tickets',status:'pending',amounts:['1500.00','12.50'],revision:0};
+ const troot=sandbox.renderStructuredProposal(tickets);sandbox.editProposalInline(troot,tickets,['1500.00','12.50']);
+ const tarea=flat(troot).find(n=>n.tag==='textarea');assert.equal(tarea.value,'1.500,00\n12,50');assert.equal(tarea.dataset.moneyLines,'');assert.equal('money' in tarea.dataset,false);
+ // Turno com valor fechado: aparece formatado e, sem mudança, não vai no envio.
+ const start={id:'p22',kind:'start',status:'pending',date:'2026-12-23',start_time:'18:10',fixed_amount:'1800.00',workplace_id:'',revision:0};
+ const sroot=sandbox.renderStructuredProposal(start);sandbox.editProposalInline(sroot,start,[]);
+ form=flat(sroot).find(n=>n.tag==='form');const fixed=flat(form).find(n=>n.label==='Valor fechado (R$), se pagar por trabalho');
+ assert.equal(fixed.value,'1.800,00');const before=sandbox.calls.posted.length;await form.onsubmit({preventDefault(){}});
+ [,data]=JSON.parse(JSON.stringify(sandbox.calls.posted))[before];assert.equal('fixed_amount' in data.changes,false);
+});

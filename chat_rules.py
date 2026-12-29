@@ -12,7 +12,7 @@ import unicodedata
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
-from calculations import hours_minutes, shift_amounts
+from calculations import counts_in_monthly, hours_minutes, projects_in_monthly, shift_amounts
 
 REPLY_LIMIT = 400
 DRAFT_VERSION = 1
@@ -815,16 +815,20 @@ def _past_period(msg):
 
 
 def _q_month_gap(state, with_goal=False):
-    """Quanto falta na meta do mês (só freelances), com e sem o que está programado."""
+    """Quanto falta na meta do mês, com e sem o que está programado.
+
+    Quem conta é datado pelo mês do painel (#91): até dez/2026, só freelances; a partir de jan/2027, projetos e freelances."""
     month = MONTH_LABELS[int(state["date"][5:7]) - 1]
+    projects = projects_in_monthly(state["date"])
     target, received, pending = state.get("monthly_target_cents"), state.get("monthly_received_cents") or 0, state.get("monthly_pending_cents") or 0
     goal_line = f"Meta geral: faltam {_brl(state['gap_cents'])} com o programado ({_brl(state['cash_gap_cents'])} só com o recebido), até {_dmy(state['deadline'])}." if with_goal else ""
     if not target:
-        return _fit([f"{month.capitalize()} sem meta mensal. Freelances: {_brl(received)} recebidos e {_brl(pending)} programados. Defina a meta do mês no painel.", goal_line])
+        who = "Projetos e freelances" if projects else "Freelances"
+        return _fit([f"{month.capitalize()} sem meta mensal. {who}: {_brl(received)} recebidos e {_brl(pending)} programados. Defina a meta do mês no painel.", goal_line])
     gap = state.get("monthly_gap_cents")
     gap = max(0, target - received - pending) if gap is None else gap
     cash_gap, days = max(0, target - received), _month_days_left(state)
-    lines = [f"Meta de {month} (só freelances): {_brl(target)}.", f"Recebido {_brl(received)} · programado {_brl(pending)}."]
+    lines = [f"Meta do mês (projetos e freelances) de {month}: {_brl(target)}." if projects else f"Meta de {month} (só freelances): {_brl(target)}.", f"Recebido {_brl(received)} · programado {_brl(pending)}."]
     if gap:
         missing = f"Faltam {_brl(gap)} com o programado, ou {_brl(cash_gap)} só com o recebido." if gap != cash_gap else f"Faltam {_brl(gap)}."
         lines += [missing, f"Restam {_plural(days, 'dia', 'dias')}: {_brl(_per_day(gap, days))} por dia."]
@@ -872,7 +876,9 @@ def _q_received(msg):
         by_source[row["source"]] = by_source.get(row["source"], 0) + row["amount_cents"]
     lines += [f"{name} {_brl(cents)}" for name, cents in sorted(by_source.items(), key=lambda item: (-item[1], item[0]))[:3]]
     if not exact and chosen and end[:7] == start[:7]:
-        lines.append(f"Freelances (contam na meta do mês): {_brl(sum(r['amount_cents'] for r in chosen if r.get('income_category') == 'freelance'))}.")
+        # Quem conta é datado pelo mês do período (#91): projetos entram a partir de jan/2027.
+        counted = _brl(sum(r['amount_cents'] for r in chosen if counts_in_monthly(r.get('income_category'), start)))
+        lines.append(f"Projetos e freelances (contam na meta do mês): {counted}." if projects_in_monthly(start) else f"Freelances (contam na meta do mês): {counted}.")
     return _fit(lines + [note])
 
 
@@ -1012,7 +1018,8 @@ def _simulate(msg):
         gap, days = max(0, target - (state.get("monthly_received_cents") or 0)), _month_days_left(state)
         month = MONTH_LABELS[msg.ref.month - 1]
         if not gap:
-            return _result(f"Simulação (nada lançado): você já recebeu {_brl(target)} ou mais em freelances em {month}.", intent="simulate")
+            what = "projetos e freelances" if projects_in_monthly(state["date"]) else "freelances"
+            return _result(f"Simulação (nada lançado): você já recebeu {_brl(target)} ou mais em {what} em {month}.", intent="simulate")
         return _result(f"Simulação (nada lançado): para {_brl(target)} em {month}, faltam {_brl(gap)} só com o recebido. "
                        f"Restam {_plural(days, 'dia', 'dias')}: {_brl(_per_day(gap, days))} por dia.", intent="simulate")
     value, _ = _choose_amount(msg.amounts) if msg.amounts else (None, [])
@@ -1025,10 +1032,11 @@ def _simulate(msg):
     general = f"faltariam {_brl(max(0, state['gap_cents'] - value))} na meta geral"
     source = msg.known_source()
     category = _strong_category(msg.blank) or (source["category"] if source else None)
-    if category in ("salary", "project") and month_gap is not None:
-        # A meta do mês só soma freelances: salário e projeto mexem só na meta geral.
+    if category in ("salary", "project") and month_gap is not None and not counts_in_monthly(category, state["date"]):
+        # Salário nunca conta na meta do mês; projeto, só a partir de jan/2027 (#91, pelo mês do painel): mexem só na meta geral.
+        rule = "não conta salário" if category == "salary" and projects_in_monthly(state["date"]) else "só conta freelance"
         reply = (f"Simulação (nada lançado): com mais {_brl(value)} de {CATEGORY_LABELS[category]}, {general}. "
-                 f"A meta do mês só conta freelance e continuaria com {_brl(month_gap)} faltando.")
+                 f"A meta do mês {rule} e continuaria com {_brl(month_gap)} faltando.")
     elif month_gap is None:
         reply = f"Simulação (nada lançado): com mais {_brl(value)}, {general}."
     elif month_gap - value <= 0:
