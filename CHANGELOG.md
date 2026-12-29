@@ -10,6 +10,13 @@ Em preparação, sobre a Rei 1 (3.12.0) ainda não publicada; o pacote de deploy
   - **Textos:** sem "≈" na tela: "faltam R$ X: uns N trabalhos na sua média de R$ Y", "cerca de R$ X" na estimativa da agenda e na criação da meta geral, "média de R$ X" na simulação; "1 pendente" no singular no celular.
   - **Testes:** `tests/test_textos_49.py` (tela e chat sem "~", "≈" nem "p/"); `mobile-layout.cjs` passa a conferir o Início novo do computador (colunas terminando juntas, blocos a 16 px no máximo e os três números logo abaixo).
 
+- **#94 Nova landing**, pelo esboço aprovado pelo dono em 29/12/2026 (`dist/marca/94/`), em `static/landing.html` e `static/landing.css` (sem script nem estilo inline, `noindex`, sem formulário).
+  - **Seções:** primeira dobra com título ("Sua renda inteira. Sua meta à vista."), uma linha de apoio, "Ver a demonstração" e o painel desenhado com dados fictícios de janeiro; Rei em destaque com a conversa de demonstração (a abertura do dia repete `chat_rules.day_opening` da base fictícia); Como funciona; A plataforma em blocos (meta geral, "Meta do mês", o que entrou e o que vai cair, Análises e Agenda) com as telas do painel; Para quem é; chamada final; rodapé.
+  - **Chamadas como hoje (decisão do dono):** "Entrar" e "Assinar o plano mensal · em breve" (só o aviso, sem navegar nem enviar); 15/01 aparece só como texto. Selo "designed by Homs AI" embaixo do logo, sem brilho no cabeçalho e com brilho no rodapé; os testes de termos proibidos aceitam só essa assinatura.
+  - **Rei público e leve:** `static/rei.webp` (160x160, 3,6 KB, do `lion-real.png`) entra em `PUBLIC_ASSETS` e em `allowed_files`; o `lion-real.png` continua fechado para o visitante. **Arquivo novo:** entra na lista do pacote da 3.13.0 (`tests/pendentes_pacote.py` o deixa fora dos testes de lista das versões anteriores até lá).
+  - **Telas da demonstração recapturadas** com a base fictícia de janeiro (`scripts/landing_demo/demo_state.py`, dia 14/01/2027): Início, Agenda e Registros (`#ledger`), 248 KB no total. O `capture.cjs` confere no Início recebido + programado, meta, percentual e o que falta; em Registros, o valor aguardando e que a soma dos meses dá o recebido.
+  - **Testes:** `tests/test_landing.py` (rei.webp público, resto fechado, assinatura só no formato aprovado, abertura do Rei sem as marcações de valor) e `tests/browser/landing.cjs` (etiquetas de 12 px `.pill`, `.tag` e o selo).
+
 ## 3.12.0 (em preparação)
 
 Em preparação, sobre a 3.11.0 publicada (merge `ac92db0`, 29/12/2026). Pacote e roteiro em `deploy/versao-3.12.0/`; nada publicado. Antes de qualquer passo na hospedagem falta a confirmação específica do dono.
