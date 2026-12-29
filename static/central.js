@@ -2,7 +2,8 @@
 let centralBusy=false,centralEpoch=0,centralDialogAction=null,centralUndoTimer;
 const centralPending=new Set();
 function centralButton(label,fn,primary=false){const b=node('button','button'+(primary?' primary':''),label);b.type='button';b.disabled=centralBusy;b.addEventListener('click',fn);return b;}
-function updateEverywhere(){state=MetaPresentation.recalculate(state);render();syncCompanyOptions();if(activeFilters){incomeReport=MetaPresentation.report(state,activeFilters);renderReport();}}
+// Com filtros alterados e ainda não aplicados (filterDirty), o relatório não é refeito: a pessoa vê o que pediu ao tocar em Aplicar.
+function updateEverywhere(){state=MetaPresentation.recalculate(state);render();syncCompanyOptions();if(activeFilters&&!filterDirty){incomeReport=MetaPresentation.report(state,activeFilters);renderReport();}}
 function centralExit(a){
  if(prefersReducedMotion())return;
  const card=[...document.querySelectorAll('.confirmation-card')].find(n=>n.dataset.entryId===a.id);
@@ -12,7 +13,8 @@ function centralExit(a){
 function optimisticCommand(a){
  // A mudança otimista vai numa cópia da linha: o diálogo aberto guardou a linha antiga (com a revisão do servidor) e, se o servidor
  // recusar ou a pessoa voltar da pergunta "É o mesmo trabalho?", o próximo envio ainda usa a revisão certa.
- state.ledger=state.ledger.map(r=>r.id===a.id&&a.entity!=='agenda'?{...r}:r);state.schedule=state.schedule.map(j=>j.id===a.id&&a.entity==='agenda'?{...j}:j);
+ // P13 (Rei 2): enquanto o estado é otimista, o Rei mantém o último valor oficial (assistant.js lê __optimistic).
+ state.__optimistic=true;state.ledger=state.ledger.map(r=>r.id===a.id&&a.entity!=='agenda'?{...r}:r);state.schedule=state.schedule.map(j=>j.id===a.id&&a.entity==='agenda'?{...j}:j);
  const row=state.ledger.find(r=>r.id===a.id);
  if(a.entity!=='agenda'&&row){
   if(a.action==='receive'){row.status='received';row.received_on=a.date||state.date;row.received_date_exact=true;}
@@ -38,7 +40,9 @@ function centralImpact(a,before){
  // previsto, o aviso continua dizendo quanto falta.
  if(a.action==='receive'){
   const month=new Date(state.date+'T12:00:00').toLocaleDateString('pt-BR',{month:'long'});
-  return cash(row?.amount_cents||0)+' confirmado. '+(state.monthly_gap_cents===null?'Mais um passo na sua meta de '+goalName(state.goal_cents)+'.':state.monthly_target_cents>0&&state.monthly_received_cents>=state.monthly_target_cents?'Meta de '+month+' batida.':'Faltam '+cash(state.monthly_gap_cents)+' para fechar '+month+'.');
+  // D5 (Rei 2): falta = meta menos recebido; o a receber do mês vem à parte, numa frase separada (o previsto não fecha o mês).
+  const missing=Math.max(0,(state.monthly_target_cents||0)-state.monthly_received_cents),pending=state.monthly_pending_cents||0;
+  return cash(row?.amount_cents||0)+' confirmado. '+(state.monthly_gap_cents===null?'Mais um passo na sua meta de '+goalName(state.goal_cents)+'.':state.monthly_target_cents>0&&state.monthly_received_cents>=state.monthly_target_cents?'Meta de '+month+' batida.':'Faltam '+cash(missing)+' para fechar '+month+'.'+(pending>0?' '+cash(pending)+' a receber.':''));
  }
  return {notes:'Notas salvas. Os valores e o status foram mantidos.',cancel:'Cancelado. O registro continua no histórico.',reschedule:'Previsão atualizada em todas as metas.',edit:'Dados atualizados.',confirm:'Trabalho confirmado. Ganhos serão registrados depois do turno.',complete:'Trabalho registrado como a receber. Confirme quando o dinheiro entrar.',undo:'Desfeito. Ficou tudo como antes.'}[a.action]||'Atualizado.';
 }
@@ -56,13 +60,13 @@ async function centralCommand(a,onRefusal){
  a={...a,request_key:a.request_key||crypto.randomUUID()};
  centralExit(a);optimisticCommand(a);updateEverywhere();$('due-section').setAttribute('aria-busy','true');
  try{
-  const result=await api('/api/action',a);state={...state,...result.state};centralBusy=false;updateEverywhere();$('central-error').hidden=true;
+  const result=await api('/api/action',a);centralBusy=false;syncApply(result.state,'action');$('central-error').hidden=true;
   // Mensagem do servidor quando o resultado depende do caso (por exemplo, "É o mesmo trabalho": nada novo foi lançado).
   centralNotice(result.message||centralImpact(a,before),result,before);if($('central-dialog').open)$('central-dialog').close();
   return true;
  }catch(error){
-  state=before;centralBusy=false;updateEverywhere();
-  try{const canonical=await api('/api/state');if(!centralBusy){state=canonical;updateEverywhere();}}catch{}
+  centralBusy=false;syncRestore(before);
+  try{const canonical=await api('/api/state');if(!centralBusy)syncApply(canonical,'action');}catch{}
   // "Voltar" ou Esc na pergunta: a pessoa desistiu, nada falhou. Sem erro, sem "Tentar de novo"; o diálogo continua aberto.
   if(error.cancelled){toast(error.message);onRefusal?.(error.message);return false;}
   // Recusa do servidor (dados a corrigir): a mensagem real aparece na hora, no diálogo aberto e no aviso, sem "precisa de conferência".
@@ -70,15 +74,16 @@ async function centralCommand(a,onRefusal){
   const box=$('central-error');box.hidden=false;box.replaceChildren(node('span','','Não foi possível confirmar a ação. '+error.message),centralButton('Tentar de novo',()=>centralCommand(a)),centralButton('Atualizar',()=>refresh().then(()=>box.hidden=true).catch(e=>toast(e.message,true))));
   toast('A ação precisa de conferência. Veja o aviso em Esperando você.',true);
   return false;
- }finally{$('due-section').removeAttribute('aria-busy');}
+ }finally{$('due-section').removeAttribute('aria-busy');syncFlush();}
 }
 async function undoCentral(result,before){
  if(centralBusy)return;centralBusy=true;centralEpoch++;const current=centralSnapshot();
  for(const row of state.ledger){const old=before.ledger.find(r=>r.id===row.id);if(!old)row.status='cancelled';else if(old.revision!==row.revision)Object.assign(row,old,{revision:row.revision+1});}
  for(const job of state.schedule){const old=before.schedule.find(r=>r.id===job.id);if(old&&old.revision!==job.revision)Object.assign(job,old,{revision:job.revision+1});}
- updateEverywhere();
- try{const saved=await api('/api/action',{action:'undo',event_id:result.event_id,request_key:crypto.randomUUID()});state={...state,...saved.state};centralBusy=false;updateEverywhere();centralNotice('Desfeito. Ficou tudo como antes.'+(saved.removed_workplace?' O cliente “'+saved.removed_workplace+'” (cadastrado junto) também saiu do cadastro.':saved.kept_workplace?' O cliente “'+saved.kept_workplace+'” fica no cadastro: já está em uso.':''),{},current);}
- catch(error){state=current;centralBusy=false;updateEverywhere();toast(error.message,true);}
+ state.__optimistic=true;updateEverywhere();
+ try{const saved=await api('/api/action',{action:'undo',event_id:result.event_id,request_key:crypto.randomUUID()});centralBusy=false;syncApply(saved.state,'action');centralNotice('Desfeito. Ficou tudo como antes.'+(saved.removed_workplace?' O cliente “'+saved.removed_workplace+'” (cadastrado junto) também saiu do cadastro.':saved.kept_workplace?' O cliente “'+saved.kept_workplace+'” fica no cadastro: já está em uso.':''),{},current);}
+ catch(error){centralBusy=false;syncRestore(current);toast(error.message,true);}
+ finally{syncFlush();}
 }
 function paymentControls(row,compact=false){
  const root=node('div','payment-actions');
@@ -230,11 +235,18 @@ function openAgendaEditor(job,complete=false){
  select.addEventListener('change',suggestDue);suggestDue();
  centralDialogAction=()=>centralCommand({...(complete?{}:termsChange(state.workplaces.find(r=>r.id===select.value),termsChangeOf())),entity:'agenda',action:complete?'complete':'edit',id:job.id,revision:job.revision,workplace_id:select.value,date:date.value,payment_date:payment.value,start_time:start.value,end_time:end.value,amount:amount.value,closed_total:tickets.closest('label').hidden?'':tickets.value,...(complete?{service:service.value,duration:duration.closest('label').hidden?'':duration.value}:{})});text('central-submit',complete?'Registrar a receber':'Salvar detalhes');$('central-dialog').showModal();
 }
+// Rei 2: uma atualização que não veio desta aba (consulta, outra aba, relógio) não apaga um editor aberto em "Esperando você"
+// ("Outro valor", "Mudar data", a confirmação de cancelamento ou a edição de um cartão): o número de confirmações muda na hora e a
+// lista é redesenhada quando o editor fecha. A ação desta aba redesenha sempre.
+let centralDeferred=false;
+const centralEditing=list=>!!list.querySelector?.('.inline-confirm,.proposal-editor');
 function renderCentral(){
- const list=$('due-list');list.replaceChildren();
+ const list=$('due-list');
  const jobs=state.schedule.filter(j=>MetaPresentation.agendaNeedsAction(j,state.ledger,state.workplaces)&&(j.date<state.date||MetaPresentation.inclusiveDays(j.date,state.date)<=4&&(j.state==='possible'||!j.start_time)));
  const proposals=state.pending_proposals||[];const count=state.due.length+jobs.length+proposals.length;
  text('due-count',count+' '+(count===1?'confirmação':'confirmações'));text('pending-badge',count+' esperando você');
+ if(typeof ReiSync!=='undefined'&&ReiSync.passive()&&centralEditing(list)){centralDeferred=true;return;}
+ centralDeferred=false;list.replaceChildren();
  if(!count){const empty=node('div','central-empty');empty.append(node('span','empty-check','✓'),node('div','','Tudo em dia. Bom trabalho, '+state.owner+'.'));const next=state.ledger.filter(r=>['pending','scheduled'].includes(r.status)&&r.due_on>state.date).sort((a,b)=>a.due_on.localeCompare(b.due_on))[0];if(next)empty.append(node('small','muted-note','Próximo pagamento: '+next.source+' · '+dateLabel(next.due_on)+'. Você também pode confirmar antecipadamente nos registros.'));list.append(empty);}
  for(const row of state.due){const card=node('article','confirmation-card');card.dataset.entryId=row.id;const head=node('div','confirmation-head');head.append(node('strong','',row.source),node('strong','confirmation-value',cash(row.amount_cents)));card.append(head,statusBadge(MetaPresentation.status(row,state.date)),node('small','',MetaPresentation.categoryLabel(row)+' · '+row.label+' · previsto '+dateLabel(row.due_on)),paymentControls(row),centralButton(row.notes?'Ver / editar notas':'Adicionar notas',()=>openEntryNotes(row)));if(row.notes)card.append(node('small','entry-note-preview',row.notes));list.append(card);}
  for(const job of jobs){const card=node('article','confirmation-card');card.append(node('strong','',job.place+' · '+dateLabel(job.date)),statusBadge(MetaPresentation.scheduleStatus(job,state)),node('small','',job.date<state.date?(MetaPresentation.agendaUsesShift(job,state.workplaces)?'Como foi o turno?':'Registre o valor do trabalho'):job.state==='possible'?'Possibilidade próxima · defina seu próximo passo':'Trabalho confirmado · horário a reconfirmar'),scheduleControls(job));list.append(card);}
@@ -243,9 +255,9 @@ function renderCentral(){
 async function applyCentralProposal(p,amounts){
  if(centralBusy)return;centralBusy=true;centralEpoch++;const before=centralSnapshot();
  if(p.kind==='receive')optimisticCommand({action:'receive',id:p.entry_id,date:p.date,amount:amounts?.[0]||p.amounts?.[0]});
- state.pending_proposals=(state.pending_proposals||[]).filter(r=>r.id!==p.id);updateEverywhere();
- try{const result=await api('/api/apply',{id:p.id,revision:p.revision||0,...(amounts?{amounts}:{})});state={...state,...result.state};centralBusy=false;updateEverywhere();centralNotice(result.message,result,before);}
- catch(error){state=before;centralBusy=false;updateEverywhere();try{const canonical=await api('/api/state');if(!centralBusy){state=canonical;updateEverywhere();}}catch{}
+ state.pending_proposals=(state.pending_proposals||[]).filter(r=>r.id!==p.id);state.__optimistic=true;updateEverywhere();
+ try{const result=await api('/api/apply',{id:p.id,revision:p.revision||0,...(amounts?{amounts}:{})});centralBusy=false;syncApply(result.state,'action');centralNotice(result.message,result,before);}
+ catch(error){centralBusy=false;syncRestore(before);try{const canonical=await api('/api/state');if(!centralBusy)syncApply(canonical,'action');}catch{}
   if(error.cancelled){toast('Nada foi gravado. O cartão segue na conversa para confirmar ou descartar.');
    // Esc ou "Voltar" na pergunta: o foco volta ao "Confirmar" do cartão redesenhado ou, sem ele, ao campo do chat (não ao corpo da página).
    // O cartão pode estar no chat e em "Esperando você" ao mesmo tempo: vale o visível, de preferência o da conversa.
@@ -257,8 +269,10 @@ async function applyCentralProposal(p,amounts){
     if(!target||(document.activeElement!==undefined&&document.activeElement!==target))document.getElementById('message-input')?.focus?.();},60);
    return;}
   toast(error.message+' Confira o painel antes de repetir.',true);}
+ finally{syncFlush();}
 }
 document.addEventListener('DOMContentLoaded',()=>{
+ if(typeof MutationObserver==='function'){const list=$('due-list');new MutationObserver(()=>{if(centralDeferred&&state&&!centralEditing(list))renderCentral();}).observe(list,{childList:true,subtree:true});}
  $('pending-badge').addEventListener('click',()=>{showView('confirmations');$('central-title').focus({preventScroll:true});});
  $('central-form').addEventListener('submit',e=>{e.preventDefault();if(centralDialogAction)centralDialogAction();});
 });
