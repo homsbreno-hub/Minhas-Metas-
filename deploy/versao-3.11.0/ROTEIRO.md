@@ -67,7 +67,12 @@ python3.13 scripts/instalar.py minhas-metas-3.11.0-YYYYYYY.zip
 
 O instalador confere o código no ar (3.10.0), o esquema, o usuário 1 do acesso (só leitura), faz o backup do banco, do código e do acesso, ensaia numa cópia com acesso fictício e troca só os arquivos. Ele imprime o comando de volta. Depois, **Reload** na aba Web.
 
-Conferir no aparelho do dono: entrar com e-mail e senha; os números anotados iguais (dezembro); o título "Meta de freelance · dezembro"; o chat respondendo "quanto falta?" com "Meta de dezembro (só freelances)". Registrar em `deploy/versao-3.11.0/publicacao.json`.
+Conferir no aparelho do dono: entrar com e-mail e senha. Depois, conforme o mês do painel:
+
+- **Em dezembro:** os números anotados iguais; o título "Meta de freelance · dezembro"; o chat respondendo "quanto falta?" com "Meta de dezembro (só freelances)".
+- **Em janeiro:** Recebido e Programado da meta geral iguais aos anotados; a meta do mês passa a somar freelances e projetos de janeiro (recebidos pela data do recebimento, programados pela data prevista), então o recebido, o programado e quanto falta da meta do mês podem mudar, e isso é esperado; o título "Meta do mês (projetos e freelances)"; o chat respondendo "quanto falta?" com "Meta do mês (projetos e freelances) de ...". Salário continua fora da meta do mês. Não reverter só por essa diferença.
+
+Registrar em `deploy/versao-3.11.0/publicacao.json`.
 
 ## 5. Voltar
 

@@ -140,6 +140,25 @@ async function run(engine,width){
   });
   entry=(await api(page)).ledger.find(row=>row.label==='Turno fictício');
   assert.deepEqual([entry.status,entry.amount_cents,entry.service,entry.duration_minutes,entry.duration_source],['received',15000,'Garçom',300,'hours']);
+  // Nota da meta do mês (#91): acompanha a data prevista sugerida pelo acordo e, em jan/2027, o salário não cita "meta mensal de freelance".
+  // Só no navegador: cliente de projeto fictício e data do painel trocados por um momento, sem gravar nada.
+  const notes=await page.evaluate(()=>{
+   const savedDate=state.date,note=()=>({date:$('job-date').value,note:$('job-category-note').textContent});
+   state.workplaces.push({id:'nota-projeto',name:'Projeto Nota Fictício',mode:'fixed',amount_cents:100000,category:'project',payment_days:30,agreement_notes:'',commission_divisor:null});
+   try{
+    state.date='2026-12-12';openJob('project');
+    $('job-client').value=[...$('job-client').options].find(o=>o.textContent==='Projeto Nota Fictício').value;$('job-client').dispatchEvent(new Event('change'));
+    $('job-work-date').value='2026-12-28';$('job-work-date').dispatchEvent(new Event('input'));$('job-work-date').dispatchEvent(new Event('change'));
+    const january=note();
+    $('job-status').value='payment';$('job-status').dispatchEvent(new Event('change'));
+    const back=note();$('job-dialog').close();
+    state.date='2027-01-04';openJob('salary');const salary=note();$('job-dialog').close();
+    return {january,back,salary};
+   }finally{state.date=savedDate;state.workplaces=state.workplaces.filter(p=>p.id!=='nota-projeto');}
+  });
+  assert.deepEqual(notes.january,{date:'2027-01-27',note:'Este projeto entra na meta do mês pela data do recebimento e na meta geral. Programado fica separado do recebido.'},'nota segue a data prevista sugerida');
+  assert.deepEqual(notes.back,{date:'2026-12-12',note:'Este projeto entra apenas na meta geral, dentro do prazo. Não entra na meta mensal de freelance.'},'nota volta com a data');
+  assert.deepEqual(notes.salary,{date:'2027-01-04',note:'Este salário entra apenas na meta geral, dentro do prazo. Não entra na meta do mês.'},'salário em jan/2027');
   // Mudar o acordo depois não altera o que já foi lançado.
   const afterLaunch=JSON.stringify((await api(page)).ledger);
   const id=ids['Buffet Teste'];

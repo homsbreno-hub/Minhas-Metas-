@@ -193,5 +193,21 @@ class ChatTest(StoreTest):
         self.assertIn('A meta do mês não conta salário e continuaria com R$ 2.130,00 faltando.', salario)
 
 
+class DocsTest(unittest.TestCase):
+    """Textos de operação acompanham o corte: nada promete só freelances a partir de jan/2027."""
+    base = Path(__file__).resolve().parents[1]
+
+    def test_hosting_describes_the_dated_received(self):
+        text = (self.base / 'HOSPEDAGEM.md').read_text(encoding='utf-8')
+        self.assertNotIn('alvo, recebido em freelances,', text)
+        self.assertIn('até dez/2026 só freelances; a partir de jan/2027 projetos e freelances', text)
+
+    def test_roteiro_check_after_install_is_dated(self):
+        text = (self.base / 'deploy' / 'versao-3.11.0' / 'ROTEIRO.md').read_text(encoding='utf-8')
+        passo = text.split('## 4. Instalar', 1)[1].split('## 5.', 1)[0]
+        for piece in ('Em dezembro', 'Em janeiro', 'Meta do mês (projetos e freelances)', 'Meta de freelance · dezembro'):
+            self.assertIn(piece, passo)
+
+
 if __name__ == '__main__':
     unittest.main()

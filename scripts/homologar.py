@@ -2088,6 +2088,29 @@ def monthly_recount(summary):
     return expected
 
 
+def first_month_ok(summary, value):
+    """"Primeiro mês batido" das Análises (#91) a partir do corte, recontado aqui: o total é o recebido de freelances e projetos
+    do mês (nunca salário), dentro do período da meta geral e até o dia do painel; alcança a meta do mês; e nenhum mês anterior,
+    a partir do corte, já tinha sido batido pela mesma conta."""
+    month, _, total = str(value or '').partition(':')
+    if month < PROJECTS_IN_MONTHLY_FROM or not total.isdigit():
+        return False
+    totals, day = summary['totais'], summary.get('dia') or ''
+    start = str(totals.get('goal_start') or '')
+    rows = [r for r in (summary.get('lancamentos') or {}).values() if r.get('tipo') in ('freelance', 'project') and r.get('situacao') == 'received']
+
+    def won(m):
+        received = sum(r['valor'] for r in rows if str(r.get('recebido_em') or '')[:7] == m and start <= str(r.get('recebido_em')) <= day)
+        goal = totals.get('monthly_goals.' + m)
+        return received, isinstance(goal, int) and goal > 0 and received >= goal
+
+    earlier = [k[len('monthly_goals.'):] for k in totals if k.startswith('monthly_goals.')]
+    if any(won(m)[1] for m in earlier if PROJECTS_IN_MONTHLY_FROM <= m < month):
+        return False
+    received, reached = won(month)
+    return reached and int(total) == received
+
+
 def browser_check(a, b, declared):
     """Navegador (#91): em cada versão, o recálculo do Início igual ao servidor; entre as duas, as Análises iguais, salvo, com a
     mudança declarada, o que a regra do mês explica nos meses a partir do corte. Devolve (ok, linhas, aceitas)."""
@@ -2098,7 +2121,9 @@ def browser_check(a, b, declared):
         return False, ['navegador (recálculo e Análises em Node): o script do painel de uma das versões falhou'], []
     parity = [f'{name}.{key}' for name, x, nav in (('primeira', a, nav_a), ('segunda', b, nav_b)) for key in MONTHLY_KEYS
               if nav.get('recalculo.' + key) != x['totais'].get(key)]
-    different = sorted(k for k in set(nav_a) | set(nav_b) if nav_a.get(k) != nav_b.get(k))
+    # Valor que a primeira versão nem calcula (Análise nova, como o recebido por tipo numa publicada antiga) não é diferença;
+    # o que ela calcula continua tendo de ficar igual, e sumir na segunda reprova.
+    different = sorted(k for k in nav_a if nav_a.get(k) != nav_b.get(k))
     accepted = []
     if declared:
         month = str(b['totais'].get('month') or '')
@@ -2110,7 +2135,8 @@ def browser_check(a, b, declared):
             elif key == 'analises.closing.freelance_cents' and closing >= PROJECTS_IN_MONTHLY_FROM and closing == nav_a.get('analises.closing.month') \
                     and nav_b.get(key) == recount.get('monthly_received_cents'):
                 accepted.append(key)
-            elif key == 'conquistas.first_month' and all(str(x.get(key) or PROJECTS_IN_MONTHLY_FROM)[:7] >= PROJECTS_IN_MONTHLY_FROM for x in (nav_a, nav_b)):
+            elif key == 'conquistas.first_month' and str(nav_a.get(key) or PROJECTS_IN_MONTHLY_FROM)[:7] >= PROJECTS_IN_MONTHLY_FROM \
+                    and first_month_ok(b, nav_b.get(key)):
                 accepted.append(key)
     wrong = [k for k in different if k not in accepted]
     lines = [f'navegador (recálculo e Análises em Node): {len(set(nav_a) | set(nav_b))} valores, {len(different)} diferentes'

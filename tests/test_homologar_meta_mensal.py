@@ -141,6 +141,47 @@ class MonthlyCutRuleTest(unittest.TestCase):
         self.assertTrue(ok, text)
         self.assertIn('SEM VERIFICAÇÃO', text)
 
+    def with_first_month(self, value, goal=None, published=None):
+        """Candidata de 02/01/2027 com o "Primeiro mês batido" das Análises; ``goal`` troca a meta de jan nas duas versões."""
+        day = '2027-01-02'
+        cand, pub = summary(day), summary(day, 'antigo')
+        for s in (cand, pub):
+            s['totais']['monthly_goals.2026-12'] = GOALS['2026-12']
+            s['totais']['monthly_goals.2027-01'] = goal or GOALS['2027-01']
+        cand['navegador']['conquistas.first_month'], pub['navegador']['conquistas.first_month'] = value, published
+        return self.check(day, cand, pub)
+
+    def test_first_month_passes_only_with_the_recount_reaching_the_goal(self):
+        # Certo: só o projeto de jan (R$ 300,00) conta, e a meta de jan é R$ 200,00.
+        ok, text, _ = self.with_first_month('2027-01:30000', goal=20000)
+        self.assertTrue(ok, text)
+        self.assertIn('pela meta do mês com projetos', text)
+        # Mutação: o salário de jan contando no mês batido (R$ 300,00 + R$ 8.000,00).
+        ok, text, _ = self.with_first_month('2027-01:830000')
+        self.assertFalse(ok, text)
+        self.assertIn('conquistas.first_month', text)
+        # Total certo, mas abaixo da meta do mês: não foi batido.
+        ok, text, _ = self.with_first_month('2027-01:30000')
+        self.assertFalse(ok, text)
+        # Sumir um mês batido que a publicada tinha também reprova.
+        ok, text, _ = self.with_first_month(None, goal=20000, published='2027-01:0')
+        self.assertFalse(ok, text)
+
+    def test_browser_keys_new_in_the_candidate_are_not_a_difference(self):
+        # Análise que a publicada (antiga) não calcula não é mudança; a que ela calcula continua tendo de ficar igual.
+        day = '2027-01-02'
+        cand, pub = summary(day), summary(day, 'antigo')
+        cand['navegador']['analises.recebido_por_tipo.salary'] = 800000
+        ok, text, _ = self.check(day, cand, pub)
+        self.assertTrue(ok, text)
+        pub['navegador']['analises.recebido_por_tipo.salary'] = 0
+        ok, text, _ = self.check(day, cand, pub)
+        self.assertFalse(ok, text)
+        self.assertIn('analises.recebido_por_tipo.salary', text)
+        del cand['navegador']['analises.recebido_por_tipo.salary']
+        ok, text, _ = self.check(day, cand, pub)
+        self.assertFalse(ok, text)
+
     def test_the_kind_is_known_and_tied_to_totals(self):
         self.assertEqual(homologar.CHANGE_KINDS['meta.mensal_projetos_desde'][0], 'totais')
         self.assertEqual(homologar.PROJECTS_IN_MONTHLY_FROM, CUT)

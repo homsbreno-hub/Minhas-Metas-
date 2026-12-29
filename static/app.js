@@ -168,8 +168,9 @@ function updateJobCategory(){
  text('job-heading',{freelance:'Novo freelance',salary:'Incluir salário',project:'Incluir projeto'}[category]);
  text('job-work-label',freelance?'Data do trabalho':category==='salary'?'Data de referência (opcional)':'Data do projeto (opcional)');$('job-work-date').required=freelance;
  // Projeto conta na meta do mês a partir de jan/2027 (#91), pelo mês da data informada (a do recebimento ou a prevista).
- const projectCounts=category==='project'&&MetaPresentation.projectsInMonthly($('job-date').value||state.date);
- text('job-category-note',freelance?'Freelance entra na meta mensal pela data do recebimento e na meta geral. Programado fica separado do recebido.':projectCounts?'Este projeto entra na meta do mês pela data do recebimento e na meta geral. Programado fica separado do recebido.':'Este '+(category==='salary'?'salário':'projeto')+' entra apenas na meta geral, dentro do prazo. Não entra na meta mensal de freelance.');
+ // Salário nunca conta na meta do mês; desde jan/2027 a nota não fala mais em "meta mensal de freelance".
+ const newScope=MetaPresentation.projectsInMonthly($('job-date').value||state.date),projectCounts=category==='project'&&newScope;
+ text('job-category-note',freelance?'Freelance entra na meta mensal pela data do recebimento e na meta geral. Programado fica separado do recebido.':projectCounts?'Este projeto entra na meta do mês pela data do recebimento e na meta geral. Programado fica separado do recebido.':'Este '+(category==='salary'?'salário':'projeto')+' entra apenas na meta geral, dentro do prazo. '+(newScope?'Não entra na meta do mês.':'Não entra na meta mensal de freelance.'));
 }
 // Lançamento manual de freelance e projeto (issue #34): o cliente vem da lista; cliente por hora informa as horas e vê a conta;
 // valor fixo já vem preenchido; cliente novo (ou antigo, sem forma de pagamento) diz como paga e é cadastrado junto.
@@ -237,6 +238,7 @@ function suggestJobDate(){
  }
  if(notes)parts.push('Observações: '+notes);
  line.hidden=!parts.length;line.textContent=parts.length?'Acordo: '+parts.join(' '):'';
+ updateJobCategory();  // a data prevista pode ter mudado pelo código (sem evento 'change'): a nota da meta do mês acompanha (#91)
 }
 function jobDetails(){
  const service=$('job-service').value.trim(),duration=$('job-duration-field').hidden?'':$('job-duration').value.trim();

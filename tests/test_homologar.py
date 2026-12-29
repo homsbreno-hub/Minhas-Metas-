@@ -998,9 +998,41 @@ class EmailAccessTest(Base):
         if not (REPO / 'access_users.py').is_file():
             self.skipTest('a entrada com e-mail (#80) não está nesta árvore')
 
+    # A 3.10.0 já está publicada e entra com e-mail: o mecanismo é conferido com a 3.9.0 (só senha) como publicada, como o
+    # MutationTest faz com a 3.5.0. Da publicada registrada para esta árvore, o acesso não pode ter diferença nenhuma (teste abaixo).
+    PUBLISHED_390 = '3fc7bf420c9978dad22a705b96ab40ab374cadfb'
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.code_390 = cls.tmp / 'publicada-3.9.0'
+        versao_publicada.extract(cls.PUBLISHED_390, cls.code_390)
+        # Sobre a 3.9.0, as entradas que a 3.10.0 trouxe (acesso.*) voltam a ser mudanças desta árvore, não herdadas.
+        data = json.loads(Path(cls.changes).read_text())
+        data['mudancas'] = [{k: v for k, v in m.items() if not (k == 'herdada' and v == '3.10.0')} for m in data['mudancas']]
+        cls.changes_390 = cls.tmp / 'mudancas-sobre-3.9.0.json'
+        cls.changes_390.write_text(json.dumps(data))
+
+    def run_check(self, candidate, published=None, **options):
+        if published is None:
+            published = self.code_390
+            options.setdefault('mudancas', [self.changes_390])
+        return super().run_check(candidate, published=published, **options)
+
+    def test_from_the_registered_published_the_access_has_no_difference(self):
+        if not (self.code / 'access_users.py').is_file():
+            self.skipTest('a publicada registrada ainda entra só com a senha')
+        approved, report, _ = self.run_check(self.current, published=self.code)
+        self.assertTrue(self.rule(report, 'acesso')['aprovada'], self.lines(report, 'acesso'))
+        lines = self.lines(report, 'acesso')
+        self.assertIn('3 com e-mail:', lines)
+        self.assertIn('banco de acesso: 0 objeto(s) removido(s), 0 alterado(s), 0 novo(s) não declarado(s)', lines)
+        self.assertIn('e 0 declarado(s) entre as aberturas', lines)
+        self.assertIn('sessões e aparelhos vigentes que sumiram entre as aberturas: 0', lines)
+
     def without_access(self):
         """As mudanças desta árvore sem as declarações do acesso (acesso.*)."""
-        data = json.loads(Path(self.changes).read_text())
+        data = json.loads(Path(self.changes_390).read_text())
         data['mudancas'] = [m for m in data['mudancas'] if not m['tipo'].startswith('acesso.')]
         path = self.tmp / 'mudancas-sem-acesso.json'
         path.write_text(json.dumps(data))
