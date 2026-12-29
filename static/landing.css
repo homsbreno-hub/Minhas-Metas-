@@ -112,7 +112,7 @@ em{font-family:Georgia,"Times New Roman",serif;font-style:italic;font-weight:400
 .laptop-slot{flex:1 1 auto;width:100%;height:min(517px,100cqw / 1.1 * .68);min-height:160px;margin-top:20px;container-type:size;display:flex;align-items:center;justify-content:center}
 .laptop{--lw:min(760px,100cqw / 1.1,100cqh / .68);width:var(--lw);display:flex;flex-direction:column;align-items:center;
  filter:drop-shadow(0 18px 40px rgba(0,0,0,.35))}
-.laptop-lid{position:relative;width:100%;aspect-ratio:1.55;min-height:0;container-type:inline-size;background:#0b0c0d;
+.laptop-lid{position:relative;width:100%;aspect-ratio:1.55;min-height:0;container-type:inline-size;background:#0b0c0d;display:flex;flex-direction:column;
  padding:calc(var(--lw) * .017) calc(var(--lw) * .017) calc(var(--lw) * .022);
  border-radius:calc(var(--lw) * .04) calc(var(--lw) * .04) calc(var(--lw) * .012) calc(var(--lw) * .012);
  box-shadow:0 0 0 1px #6f757c,0 0 0 2px #2b2f33,0 0 70px rgba(105,212,162,.22)}
@@ -122,31 +122,49 @@ em{font-family:Georgia,"Times New Roman",serif;font-style:italic;font-weight:400
 /* Recorte central da base, onde se abre a tampa. */
 .laptop-base::before{content:"";position:absolute;left:50%;top:0;transform:translateX(-50%);width:15%;height:45%;
  border-radius:0 0 calc(var(--lw) * .014) calc(var(--lw) * .014);background:linear-gradient(180deg,#9da2a8,#c9cdd2)}
-.laptop .screen{--u:calc(100cqi / 330);position:relative;height:100%;overflow:hidden;background:var(--paper);color:var(--ink);text-align:left;
+.laptop .screen{--u:calc(100cqi / 330);position:relative;flex:1 1 auto;min-height:0;overflow:hidden;background:var(--paper);color:var(--ink);text-align:left;
  border-radius:calc(var(--lw) * .024) calc(var(--lw) * .024) 2px 2px;padding:calc(var(--u) * 12) calc(var(--u) * 12) calc(var(--u) * 10)}
 /* Entalhe da câmera no centro do topo da tela, com o pontinho da câmera. */
 .laptop-notch{position:absolute;left:50%;top:0;transform:translateX(-50%);width:13cqi;height:3.4cqi;background:#0b0c0d;
  border-radius:0 0 1.4cqi 1.4cqi;display:flex;align-items:center;justify-content:center}
 .laptop-camera{width:1.1cqi;height:1.1cqi;min-width:3px;min-height:3px;border-radius:50%;background:radial-gradient(circle at 35% 35%,#4a5d7a,#101624 65%);box-shadow:0 0 0 .3cqi #1b1f27}
-.laptop .screen-top{display:flex;justify-content:space-between;align-items:center;gap:calc(var(--u) * 8);font-size:calc(var(--u) * 13);font-weight:700;color:var(--muted)}
-.laptop .screen-tag{font-size:calc(var(--u) * 11);padding:calc(var(--u) * 2) calc(var(--u) * 7);border-radius:999px;background:var(--cream);color:#8a5a00}
+.laptop .screen-top{display:flex;justify-content:space-between;align-items:center;gap:calc(var(--u) * 8);font-size:max(12px,calc(var(--u) * 13));font-weight:700;color:var(--muted)}
+.laptop .screen-tag{font-size:max(12px,calc(var(--u) * 11));padding:calc(var(--u) * 2) calc(var(--u) * 7);border-radius:999px;background:var(--cream);color:#8a5a00}
 .laptop .goal-card{margin-top:calc(var(--u) * 10);background:var(--surface);border-radius:calc(var(--u) * 14);padding:calc(var(--u) * 12);box-shadow:0 1px 0 var(--line),0 calc(var(--u) * 6) calc(var(--u) * 18) rgba(15,59,46,.08)}
-.laptop .goal-label{font-size:calc(var(--u) * 12)}
+.laptop .goal-label{font-size:max(12px,calc(var(--u) * 12))}
 .laptop .goal-main{gap:calc(var(--u) * 8);margin-top:calc(var(--u) * 3)}
 .laptop .goal-card-value{font-size:calc(var(--u) * 26)}
 .laptop .goal-card-percent{font-size:calc(var(--u) * 16)}
-.laptop .goal-of{font-size:calc(var(--u) * 11.5);margin-top:calc(var(--u) * 2)}
+.laptop .goal-of{font-size:max(12px,calc(var(--u) * 11.5));margin-top:calc(var(--u) * 2)}
 .laptop .bar{height:calc(var(--u) * 9);margin-top:calc(var(--u) * 10)}
 .laptop .split{grid-template-columns:repeat(3,minmax(0,1fr));gap:calc(var(--u) * 6);margin-top:calc(var(--u) * 10)}
-.laptop .split div{display:block;font-size:calc(var(--u) * 11)}
-.laptop .split b{font-size:calc(var(--u) * 13);margin-top:calc(var(--u) * 2)}
+.laptop .split div{display:block;font-size:max(12px,calc(var(--u) * 11))}
+.laptop .split b{font-size:max(12px,calc(var(--u) * 13));margin-top:calc(var(--u) * 2)}
 .laptop .k{width:calc(var(--u) * 7);height:calc(var(--u) * 7);margin-right:calc(var(--u) * 4)}
 .laptop .mini-list{margin-top:calc(var(--u) * 8);display:grid;gap:calc(var(--u) * 5)}
-.laptop .mini-list li{display:flex;justify-content:space-between;gap:calc(var(--u) * 8);align-items:center;background:var(--surface);border-radius:calc(var(--u) * 10);padding:calc(var(--u) * 7) calc(var(--u) * 10);font-size:calc(var(--u) * 12)}
+.laptop .mini-list li{display:flex;justify-content:space-between;gap:calc(var(--u) * 8);align-items:center;background:var(--surface);border-radius:calc(var(--u) * 10);padding:calc(var(--u) * 7) calc(var(--u) * 10);font-size:max(12px,calc(var(--u) * 12))}
 .laptop .mini-list li span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.laptop .pill{font-size:calc(var(--u) * 11);padding:calc(var(--u) * 2) calc(var(--u) * 7)}
-/* No celular a tela do notebook mostra só a meta do mês; a lista ao lado aparece a partir de 768 px. */
-@media (max-width:767px){.laptop .mini-list{display:none}}
+.laptop .pill{font-size:max(12px,calc(var(--u) * 11));padding:calc(var(--u) * 2) calc(var(--u) * 7)}
+/* No celular a tela do notebook mostra só a meta do mês (a lista aparece a partir de 768 px) e, com o piso de 12 px nos textos,
+   usa espaços menores para a meta caber inteira na tela. */
+@media (max-width:767px){
+ .laptop .mini-list{display:none}
+ .laptop .screen{padding:calc(var(--u) * 7) calc(var(--u) * 10) calc(var(--u) * 6)}
+ .laptop .goal-card{margin-top:calc(var(--u) * 6);padding:calc(var(--u) * 9) calc(var(--u) * 10)}
+ .laptop .goal-of{line-height:1.2}
+ .laptop .bar{margin-top:calc(var(--u) * 7)}
+ .laptop .split{margin-top:calc(var(--u) * 7)}
+ .laptop .split div,.laptop .split b{line-height:1.2}
+}
+/* Em telas de 320 px, a frase da meta fica em uma linha (o painel inteiro continua descrito no aria-label)
+   e os três valores ganham a largura dos espaços laterais. */
+@media (max-width:359px){
+ .laptop .goal-of-more{display:none}
+ .laptop .screen{padding-inline:calc(var(--u) * 6)}
+ .laptop .goal-card{padding-inline:calc(var(--u) * 6)}
+ .laptop .split{gap:calc(var(--u) * 3)}
+ .laptop .split b{letter-spacing:-.03em}
+}
 
 /* Seções */
 .section{padding:56px 0}
@@ -309,7 +327,7 @@ em{font-family:Georgia,"Times New Roman",serif;font-style:italic;font-weight:400
  /* No computador, a tela mostra a meta do mês na largura toda e, embaixo, os três lançamentos lado a lado. */
  .laptop .screen{--u:calc(100cqi / 510);display:flex;flex-direction:column;justify-content:space-between;padding:calc(var(--u) * 12) calc(var(--u) * 16) calc(var(--u) * 16)}
  .laptop .mini-list{grid-template-columns:repeat(3,minmax(0,1fr));gap:calc(var(--u) * 8)}
- .laptop .mini-list li{flex-direction:column;align-items:flex-start;gap:calc(var(--u) * 6);padding:calc(var(--u) * 9) calc(var(--u) * 8);font-size:calc(var(--u) * 11)}
+ .laptop .mini-list li{flex-direction:column;align-items:flex-start;gap:calc(var(--u) * 6);padding:calc(var(--u) * 9) calc(var(--u) * 8);font-size:max(12px,calc(var(--u) * 11))}
  .laptop .mini-list li span:first-child{max-width:100%}
  .section{padding:110px 0}
  .lead{font-size:19px}

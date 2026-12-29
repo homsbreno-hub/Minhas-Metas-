@@ -47,6 +47,11 @@ async function laptopFold(page,label,fits){
   const content=[...document.querySelectorAll('.laptop .screen>:not(.laptop-notch)')].filter(e=>e.getClientRects().length).map(e=>e.getBoundingClientRect().bottom);
   const element=document.querySelector('.laptop .screen'),cameraStyle=getComputedStyle(document.querySelector('.laptop-camera'));
   return {lid,base,hero,notch,camera,screen,firstAfter:Math.min(...after),covered,innerHeight,cameraRadius:cameraStyle.borderRadius,
+   lidPadBottom:parseFloat(getComputedStyle(document.querySelector('.laptop-lid')).paddingBottom),
+   texts:[...element.querySelectorAll('*')].filter(e=>e.getClientRects().length&&[...e.childNodes].some(n=>n.nodeType===3&&n.textContent.trim()))
+    .map(e=>{const range=document.createRange();range.selectNodeContents(e);const style=getComputedStyle(e);
+     return {text:e.textContent.trim().slice(0,30),size:parseFloat(style.fontSize),
+      overflow:style.textOverflow!=='ellipsis'&&range.getBoundingClientRect().width>e.getBoundingClientRect().width+.5};}),
    clipped:element.scrollHeight>element.clientHeight+1,contentBottom:Math.max(...content),role:document.querySelector('.laptop').getAttribute('role'),label:document.querySelector('.laptop').getAttribute('aria-label')};
  });
  const where=`${label}: notebook ${JSON.stringify({lid:[Math.round(r.lid.top),Math.round(r.lid.bottom)],base:Math.round(r.base.bottom),hero:Math.round(r.hero.bottom),after:Math.round(r.firstAfter),tela:r.innerHeight})}`;
@@ -69,6 +74,12 @@ async function laptopFold(page,label,fits){
  assert(Math.abs(r.notch.top-r.screen.top)<=1,`${where}: entalhe fora do topo da tela`);
  assert(r.camera.width>=3&&r.camera.left>=r.notch.left&&r.camera.right<=r.notch.right&&r.camera.top>=r.notch.top&&r.camera.bottom<=r.notch.bottom,`${where}: câmera fora do entalhe`);
  assert.equal(r.cameraRadius,'50%',`${where}: câmera redonda`);
+ // A tela fica dentro da tampa, com a moldura preta de baixo inteira (no WebKit, height:100% com aspect-ratio vazava pela borda).
+ assert(r.screen.bottom<=r.lid.bottom-r.lidPadBottom+.5,`${where}: a tela passa da moldura de baixo da tampa (${r.screen.bottom.toFixed(1)} e ${(r.lid.bottom-r.lidPadBottom).toFixed(1)})`);
+ // Textos do desenho com pelo menos 12 px, como as etiquetas curtas da página.
+ const small=r.texts.filter(t=>t.size<12-.05);
+ assert.deepEqual(small,[],`${where}: texto da tela do notebook abaixo de 12 px`);
+ assert.deepEqual(r.texts.filter(t=>t.overflow).map(t=>t.text),[],`${where}: texto da tela do notebook passa da própria caixa`);
  assert.equal(r.clipped,false,`${where}: o conteúdo da tela do notebook foi cortado`);
  assert(r.contentBottom<=r.screen.bottom-4,`${where}: o conteúdo da tela encosta na borda de baixo (${Math.round(r.contentBottom)} e ${Math.round(r.screen.bottom)})`);
  assert.equal(r.role,'img');assert.match(r.label,/dados fictícios/);
