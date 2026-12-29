@@ -992,54 +992,44 @@ Store.apply = _h_apply_disco
 class EmailAccessTest(Base):
     """Entrada com e-mail e senha (#80, 3.10.0): a publicada entra com {password}, a candidata com {email, password}; o usuário
     fictício nasce no acesso da cópia (data/ compartilhado) depois das aberturas da publicada; a rule_access aceita só os
-    objetos declarados e confere que nenhuma sessão ou aparelho vigente some na sequência publicada, candidata, publicada."""
+    objetos declarados e confere que nenhuma sessão ou aparelho vigente some na sequência publicada, candidata, publicada.
+
+    A chegada do e-mail é conferida com os commits fixos (3.9.0 publicada, só senha; 3.10.0 candidata, com e-mail) e as mudanças
+    da 3.10.0 como estavam no commit dela, qualquer que seja a última publicada: com a 3.10.0 publicada (28/12/2026), esta árvore
+    já entra com e-mail nas três aberturas e o e-mail é comportamento herdado."""
+
+    COMMIT_39 = '3fc7bf420c9978dad22a705b96ab40ab374cadfb'  # 3.9.0 publicada: entra só com a senha
+    COMMIT_310 = 'fc55c8e47c675bdcb26d12123588cfc3ef98cb23'  # 3.10.0: entrada com e-mail (#80)
 
     def setUp(self):
         if not (REPO / 'access_users.py').is_file():
             self.skipTest('a entrada com e-mail (#80) não está nesta árvore')
+        cls = type(self)
+        if not hasattr(cls, 'code_39'):
+            cls.code_39, cls.code_310 = cls.tmp / 'publicada-3.9.0', cls.tmp / 'candidata-3.10.0'
+            versao_publicada.extract(cls.COMMIT_39, cls.code_39)
+            versao_publicada.extract(cls.COMMIT_310, cls.code_310)
+            # As mudanças da 3.10.0 como no commit dela, com as da 3.9.0 herdadas (a mesma composição de changes_for_tests).
+            show = lambda commit, path: json.loads(subprocess.run(['git', '-C', str(REPO), 'show', f'{commit}:{path}'],
+                                                                  capture_output=True, text=True, check=True).stdout)
+            own = show(cls.COMMIT_310, 'deploy/versao-3.10.0/mudancas_aprovadas.json')['mudancas']
+            taken, ids = {(m.get('tipo'), m.get('objeto')) for m in own}, {m.get('id') for m in own}
+            inherited = [dict(m, herdada=m.get('herdada') or '3.9.0')
+                         for m in show(cls.COMMIT_39, 'deploy/versao-3.9.0/mudancas_aprovadas.json')['mudancas']
+                         if (m.get('tipo'), m.get('objeto')) not in taken and m.get('id') not in ids]
+            cls.changes_310 = cls.tmp / 'mudancas-3.10.0.json'
+            cls.changes_310.write_text(json.dumps({'versao': '3.10.0', 'mudancas': own + inherited}, ensure_ascii=False))
 
-    # A 3.10.0 já está publicada e entra com e-mail: o mecanismo é conferido com a 3.9.0 (só senha) como publicada, como o
-    # MutationTest faz com a 3.5.0. Da publicada registrada para esta árvore, o acesso não pode ter diferença nenhuma (teste abaixo).
-    PUBLISHED_390 = '3fc7bf420c9978dad22a705b96ab40ab374cadfb'
-
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
-        cls.code_390 = cls.tmp / 'publicada-3.9.0'
-        versao_publicada.extract(cls.PUBLISHED_390, cls.code_390)
-        # Sobre a 3.9.0, as entradas que a 3.10.0 trouxe (acesso.*) voltam a ser mudanças desta árvore, não herdadas.
-        data = json.loads(Path(cls.changes).read_text())
-        data['mudancas'] = [{k: v for k, v in m.items() if not (k == 'herdada' and v == '3.10.0')} for m in data['mudancas']]
-        cls.changes_390 = cls.tmp / 'mudancas-sobre-3.9.0.json'
-        cls.changes_390.write_text(json.dumps(data))
-
-    def run_check(self, candidate, published=None, **options):
-        if published is None:
-            published = self.code_390
-            options.setdefault('mudancas', [self.changes_390])
-        return super().run_check(candidate, published=published, **options)
-
-    def test_from_the_registered_published_the_access_has_no_difference(self):
-        if not (self.code / 'access_users.py').is_file():
-            self.skipTest('a publicada registrada ainda entra só com a senha')
-        approved, report, _ = self.run_check(self.current, published=self.code)
-        self.assertTrue(self.rule(report, 'acesso')['aprovada'], self.lines(report, 'acesso'))
-        lines = self.lines(report, 'acesso')
-        self.assertIn('3 com e-mail:', lines)
-        self.assertIn('banco de acesso: 0 objeto(s) removido(s), 0 alterado(s), 0 novo(s) não declarado(s)', lines)
-        self.assertIn('e 0 declarado(s) entre as aberturas', lines)
-        self.assertIn('sessões e aparelhos vigentes que sumiram entre as aberturas: 0', lines)
-
-    def without_access(self):
-        """As mudanças desta árvore sem as declarações do acesso (acesso.*)."""
-        data = json.loads(Path(self.changes_390).read_text())
+    def without_access(self, changes=None):
+        """As mudanças (da 3.10.0, por padrão) sem as declarações do acesso (acesso.*)."""
+        data = json.loads(Path(changes or self.changes_310).read_text())
         data['mudancas'] = [m for m in data['mudancas'] if not m['tipo'].startswith('acesso.')]
         path = self.tmp / 'mudancas-sem-acesso.json'
         path.write_text(json.dumps(data))
         return path
 
     def test_published_candidate_published_on_the_same_access_loses_nothing(self):
-        approved, report, text = self.run_check(self.current)
+        approved, report, text = self.run_check(self.code_310, published=self.code_39, mudancas=[self.changes_310])
         self.assert_only(report)
         lines = self.lines(report, 'acesso')
         self.assertIn('1 com e-mail: só a senha recusada, mensagem única, e-mail com maiúsculas e espaços, sem limite por e-mail e isenção '
@@ -1054,7 +1044,7 @@ class EmailAccessTest(Base):
         self.assertNotIn('senha-apenas-ficticia', text)
 
     def test_access_changes_pass_only_when_declared(self):
-        _, report, _ = self.run_check(self.current, mudancas=[self.without_access()])
+        _, report, _ = self.run_check(self.code_310, published=self.code_39, mudancas=[self.without_access()])
         self.assertFalse(self.rule(report, 'acesso')['aprovada'])
         lines = self.lines(report, 'acesso')
         self.assertIn('candidata: entrada com e-mail sem a mudança declarada (acesso.entrada_com_email)', lines)
@@ -1062,10 +1052,25 @@ class EmailAccessTest(Base):
         # Uma tabela a mais no acesso, além das declaradas, também reprova.
         extra = self.candidate('acesso-tabela-extra', replace=[('access_users.py', '    "CREATE INDEX IF NOT EXISTS session_users_user ON session_users(user_id)",',
                                                                  '    "CREATE INDEX IF NOT EXISTS session_users_user ON session_users(user_id)",\n'
-                                                                 '    "CREATE TABLE IF NOT EXISTS extra_acesso(x)",')])
-        _, report, _ = self.run_check(extra)
+                                                                 '    "CREATE TABLE IF NOT EXISTS extra_acesso(x)",')],
+                               source=self.code_310)
+        _, report, _ = self.run_check(extra, published=self.code_39, mudancas=[self.changes_310])
         self.assertFalse(self.rule(report, 'acesso')['aprovada'])
         self.assertIn('1 novo(s) não declarado(s)', self.lines(report, 'acesso'))
+
+    def test_published_with_email_needs_no_declaration(self):
+        # Com a publicada já entrando com e-mail (a 3.10.0 desde 28/12/2026), o e-mail é comportamento dela: esta árvore passa
+        # no acesso mesmo sem as declarações acesso.*, com as três aberturas conferidas com e-mail e nada novo no banco de acesso.
+        if not (self.code / 'access_users.py').is_file():
+            self.skipTest('a publicada ainda entra só com a senha (o cenário 3.9.0 -> 3.10.0 está nos testes acima)')
+        _, report, _ = self.run_check(self.current, mudancas=[self.without_access(self.changes)])
+        self.assertTrue(self.rule(report, 'acesso')['aprovada'], self.lines(report, 'acesso'))
+        lines = self.lines(report, 'acesso')
+        self.assertIn('3 aberturas conferidas', lines)
+        self.assertIn('3 com e-mail: só a senha recusada', lines)
+        self.assertNotIn('sem a mudança declarada', lines)
+        self.assertIn('banco de acesso: 0 objeto(s) removido(s), 0 alterado(s), 0 novo(s) não declarado(s)', lines)
+        self.assertIn('sessões e aparelhos vigentes que sumiram entre as aberturas: 0', lines)
 
     def test_email_rules_and_lost_sessions_fail(self):
         for name, mutation, expected in (

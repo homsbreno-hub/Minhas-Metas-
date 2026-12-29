@@ -117,7 +117,7 @@ test('tela: lancamento manual escolhe o cliente; por hora envia as horas e a con
  assert.deepEqual([ui.elements['job-hours-field'].hidden,ui.elements['job-value-field'].hidden],[true,false]);
  ui.elements['job-value'].value='300';assert.deepEqual(JSON.parse(JSON.stringify(ui.run('jobPayload()').amounts)),['300']);assert.equal('hours' in ui.run('jobPayload()'),false);
  select.value='id:p2';select.listeners.change();
- assert.equal(ui.elements['job-value'].value,'1500,00','valor combinado preenchido');
+ assert.equal(ui.elements['job-value'].value,'1.500,00','valor combinado preenchido (formato brasileiro, issue #89)');
  assert.equal(ui.elements['job-label-text'].textContent,'Entrega');
  assert.equal('hours' in ui.run('jobPayload()'),false);
  select.value='old:NetEasy';select.listeners.change();
