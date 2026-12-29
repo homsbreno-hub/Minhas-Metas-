@@ -2,6 +2,14 @@
 
 Aplicação pessoal de metas: Python 3.13, WSGI, SQLite e HTML/CSS/JavaScript.
 
+## Estado em 29/12/2026
+
+No ar no PythonAnywhere: **versão 3.10.1** (merge `721d32e`, PR #93), publicada em 29/12/2026 às 01h21 sobre a 3.10.0 (commit `fc55c8e`). Valores em reais formatados enquanto se digita (#89): só a tela muda; nenhum valor gravado, regra, banco ou acesso mudou. Registro: `deploy/versao-3.10.1/publicacao.json`.
+
+- Homologação na hospedagem aprovada (10 de 10); página pública 200, `/entrar` 200, API sem sessão 401, `/health` ok e nenhum erro novo no log depois do Reload. O dono conferiu que `20000` vira `20.000,00`.
+- Para voltar: `reverter.py` da pasta `/home/Behoms/backups/antes-3.10.1-20261229T042106586087Z` e Reload (volta o código da 3.10.0).
+- Em preparação: 3.11.0 (#91, projetos na meta do mês a partir de jan/2027), sobre a 3.10.1.
+
 ## Estado em 28/12/2026
 
 No ar no PythonAnywhere: **versão 3.10.0** (commit `fc55c8e`, merge `6b791a5`), publicada em 28/12/2026 às 17h15 sobre a 3.9.0 (commit `3fc7bf4`). Entrada com **e-mail e senha** (#80): o dono é o usuário 1, com a mesma senha de antes; o cadastro aberto continua desligado. O `access.sqlite3` ganhou só as tabelas `users`, `session_users` e `device_users` e um índice; `metas.sqlite3`, `config.json` e `owner-auth.json` não mudaram. Sem limite de tentativas por e-mail (volta na #79). Registro: `deploy/versao-3.10.0/publicacao.json`.
