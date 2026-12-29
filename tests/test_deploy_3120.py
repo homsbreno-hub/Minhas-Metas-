@@ -8,7 +8,7 @@ dos commits registrados em ``deploy/versao-x/publicacao.json``, com o mesmo sha2
 Só dados fictícios, nada de rede e nenhum acesso à hospedagem real. Os commits: ``METAS_COMMIT_3100``, ``METAS_COMMIT_3101``
 e ``METAS_COMMIT_3110`` ou os dos registros.
 """
-from pendentes_pacote import NOVOS_313
+from pendentes_pacote import ALTERADOS_313, NOVOS_313
 import json
 import os
 import shutil
@@ -145,10 +145,11 @@ class PackageTest(unittest.TestCase):
         self.assertEqual((self.manifest['versao_anterior']['versao'], self.manifest['versao_anterior']['arquivos']), ('3.11.0', 45))
         self.assertEqual(self.manifest['alterados'], changed_since_3110())
         # #88: só o chat e a tela dele; nenhum cálculo do servidor nem do navegador (calculations.py, presentation.js) muda.
-        self.assertEqual(self.manifest['alterados'], ['chat_rules.py', 'static/app.js', 'static/assistant.js', 'static/central.js',
+        # A 3.13.0 em preparação (sem pacote ainda) também altera arquivos desta árvore: ALTERADOS_313.
+        self.assertEqual(self.manifest['alterados'], sorted(ALTERADOS_313 | {'chat_rules.py', 'static/app.js', 'static/assistant.js', 'static/central.js',
                                                       'static/display-mode.js', 'static/experience.css', 'static/experience.js',
                                                       'static/index.html', 'static/landing.css', 'static/landing.html',
-                                                      'static/tokens.css'])
+                                                      'static/tokens.css'}))
 
     def test_the_published_packages_built_here_are_the_published_ones(self):
         for (name, data, _), record in ((package_3100(), PUBLISHED_3100), (package_3101(), PUBLISHED_3101), (package_3110(), PUBLISHED_3110)):

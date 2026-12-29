@@ -27,6 +27,7 @@ import test_deploy_370 as d370  # o módulo, não as classes: classes de teste i
 import test_deploy_3100 as d3100
 import test_deploy_3101 as d3101
 import versao_350
+from pendentes_pacote import NOVOS_313
 
 REPO = Path(__file__).resolve().parents[1]
 HERE = REPO / 'deploy' / 'versao-3.11.0'
@@ -91,7 +92,7 @@ class ListTest(unittest.TestCase):
 
     def test_list_covers_every_module_and_file_the_app_loads(self):
         self.assertEqual({m + '.py' for m in d370.version_modules('3.11.0')}, set(arquivos.PYTHON_FILES))
-        existing = {'static/' + str(p.relative_to(REPO / 'static')) for p in (REPO / 'static').rglob('*') if p.is_file()}
+        existing = {'static/' + str(p.relative_to(REPO / 'static')) for p in (REPO / 'static').rglob('*') if p.is_file()} - {'static/' + n for n in NOVOS_313}
         self.assertEqual(existing, set(arquivos.STATIC_FILES))
 
     def test_approved_changes_declare_the_monthly_cut_and_inherit_every_entry_of_the_3101(self):
