@@ -157,7 +157,7 @@ function renderMessages(){if(typeof renderStructuredMessages==='function')render
 function renderProposal(...args){return typeof renderStructuredProposal==='function'?renderStructuredProposal(...args):node('div','proposal');}
 function updateShiftPlace(){
  const place=state.workplaces.find(p=>p.id===$('shift-place').value),fixed=place?.mode==='fixed'&&MetaPresentation.clientCategory(place)==='freelance';
- $('fixed-amount-field').hidden=!fixed;if(fixed)$('shift-fixed').value=place.amount_cents?(place.amount_cents/100).toFixed(2).replace('.',','):'';
+ $('fixed-amount-field').hidden=!fixed;if(fixed)$('shift-fixed').value=place.amount_cents?MetaPresentation.moneyField(place.amount_cents):'';
  if($('shift-pay-line'))text('shift-pay-line',place?(MetaPresentation.clientCategory(place)==='project'?'Projeto · ':'Freelance · ')+MetaPresentation.clientPayLabel(place):'Escolha o trabalho para ver como ele paga.');
  // A regra da comissão só aparece para o cliente que tem comissão cadastrada.
  text('shift-rule',!place?'O contador usa a forma de pagamento cadastrada do trabalho escolhido.':place.commission_divisor?place.name+': '+cash(place.amount_cents)+'/h + total com serviço '+MetaPresentation.commissionFormula(state.active_shift?.commission_divisor??MetaPresentation.commissionDivisor(place,$("shift-date").value||state.date))+'.':place.mode==='hourly'?'A estimativa vai somar '+cash(place.amount_cents)+' por hora trabalhada.':'Valor fixo: trabalho de valor fixo não tem turno e fica aguardando o recebimento.');
@@ -196,7 +196,7 @@ function jobClientChange(choice){
 }
 function jobRate(choice){return choice.place&&!jobClientChange(choice)?choice.place.amount_cents:MetaPresentation.moneyCents($('job-rate').value);}
 // Ao escolher o cliente ou trocar a forma: o valor da hora do cadastro vem preenchido quando a forma é a dele.
-function prefillJobTerms(){const choice=jobClient(),place=choice.place;if(!place)return;$('job-varies').checked=false;$('job-rate').value=jobMode(choice)===place.mode&&place.mode==='hourly'&&place.amount_cents?(place.amount_cents/100).toFixed(2).replace('.',','):'';}
+function prefillJobTerms(){const choice=jobClient(),place=choice.place;if(!place)return;$('job-varies').checked=false;$('job-rate').value=jobMode(choice)===place.mode&&place.mode==='hourly'&&place.amount_cents?MetaPresentation.moneyField(place.amount_cents):'';}
 // A troca da forma vai no próprio lançamento (workplace_change) e o servidor grava os dois numa transação só (issue #45): recusado o
 // lançamento, a forma do cliente fica como estava.
 const termsChange=(place,change)=>change?{workplace_change:{id:place.id,...change,expected:{mode:place.mode,amount_cents:place.amount_cents}}}:{};
@@ -272,7 +272,7 @@ $('job-date').addEventListener('input',()=>{$('job-date').dataset.userEdited='tr
 $('job-category').addEventListener('change',()=>{$('job-category').dataset.userEdited='true';updateJobCategory();if($('job-category').value!=='freelance'&&$('job-work-date').dataset.userEdited!=='true')$('job-work-date').value='';jobByValue=false;fillJobClients($('job-category').value);updateJobClient();});
 $('job-client').addEventListener('change',()=>{const choice=jobClient();setRadio('job-mode',choice.place?choice.place.mode:'');$('job-varies').checked=false;$('job-rate').value='';prefillJobTerms();jobByValue=false;
  // Valor fixo combinado: já vem preenchido e pode ser editado.
- $('job-value').value=choice.place?.mode==='fixed'&&choice.place.amount_cents?(choice.place.amount_cents/100).toFixed(2).replace('.',','):'';updateJobClient();});
+ $('job-value').value=choice.place?.mode==='fixed'&&choice.place.amount_cents?MetaPresentation.moneyField(choice.place.amount_cents):'';updateJobClient();});
 for(const input of document.querySelectorAll('input[name="job-mode"]'))input.addEventListener('change',()=>{jobByValue=false;prefillJobTerms();});
 for(const id of ['job-new-client'])$(id).addEventListener('change',updateJobClient);
 $('job-rate').addEventListener('input',updateJobClient);
@@ -303,7 +303,7 @@ function openClientDialog({place=null,category='freelance',lockCategory=false}={
  $('place-form').reset();clientEditing=place;clientRequestKey=crypto.randomUUID();
  $('place-category-field').hidden=!!place||lockCategory;$('place-name-field').hidden=!!place;$('place-name').required=!place;
  setRadio('place-category',place?MetaPresentation.clientCategory(place):category);setRadio('place-mode',place?place.mode:'');
- if(place){$('place-varies').checked=place.mode==='fixed'&&!place.amount_cents;$('place-amount').value=place.amount_cents?(place.amount_cents/100).toFixed(2).replace('.',','):'';}
+ if(place){$('place-varies').checked=place.mode==='fixed'&&!place.amount_cents;$('place-amount').value=place.amount_cents?MetaPresentation.moneyField(place.amount_cents):'';}
  text('place-heading',place?place.name+' · forma de pagamento':'Novo cliente');text('place-submit',place?'Salvar forma de pagamento':'Cadastrar cliente');
  updateClientDialog();$('place-dialog').showModal();
 }

@@ -213,9 +213,9 @@ jobs:
     needs: contexto
     if: needs.contexto.outputs.pesado == 'true'
     runs-on: ubuntu-latest
-    # Os testes do verificador rodam a homologação inteira dezenas de vezes (mutações da 3.6.0 e da 3.7.0, ponta do #53): de 12 a
-    # 20 minutos no runner. Com folga para não cancelar no meio.
-    timeout-minutes: 40
+    # Os testes do verificador rodam a homologação inteira dezenas de vezes (mutações da 3.6.0 e da 3.7.0, ponta do #53, acesso da
+    # 3.10.0): passaram de 40 minutos no runner em 29/12/2026 e o job foi cancelado pelo limite. Com folga para não cancelar no meio.
+    timeout-minutes: 90
     steps:
       # Histórico inteiro: o código da versão publicada é lido do commit registrado em deploy/versao-x/publicacao.json.
       - uses: actions/checkout@v4

@@ -16,7 +16,9 @@ Uso, na raiz do repositório (com o histórico inteiro do Git, para ler o commit
    esse passo é recusado sem mudar nada, e o script do pacote extraído cria o usuário fictício (pessoa@exemplo.invalid)
    antes da instalação. O instalador instala; a versão nova responde /health; o reverter devolve o código (sem
    access_users.py); a publicada volta a responder e a entrar com a senha; as tabelas financeiras e o esquema ficam iguais
-   aos de antes da instalação; e a reinstalação (script de novo, instalador) passa.
+   aos de antes da instalação; e a reinstalação (script de novo, instalador) passa. Publicada já com entrada por e-mail
+   (3.10.0 em diante): a hospedagem fictícia ganha o usuário 1 fictício antes de tudo, como no ar, e o pacote sem o script
+   instala, reverte e reinstala só com o instalador.
 Sai com 0 só se tudo passar. A saída não tem valores (a base é fictícia, mas o formato é o da hospedagem).
 """
 import argparse
@@ -181,6 +183,25 @@ def codigo(raiz):
             and '__pycache__' not in p.parts}
 
 
+def usuario_da_publicada(raiz):
+    """Publicada já com entrada por e-mail (3.10.0 em diante, #80): o usuário 1 fictício existe desde a publicação dela, como na
+    hospedagem. É gravado como o criar_usuario_dono.py grava, pelo access_users.py da publicada: as tabelas dela e o usuário 1
+    com o sal, as iterações e o hash de owner-auth.json. Só dados fictícios."""
+    import importlib.util
+    import sqlite3
+    from contextlib import closing
+    spec = importlib.util.spec_from_file_location('access_users_publicada', str(raiz / 'access_users.py'))
+    modulo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(modulo)
+    credencial = json.loads((raiz / 'data' / 'owner-auth.json').read_text())
+    with closing(sqlite3.connect(str(raiz / 'data' / 'access.sqlite3'))) as db:
+        db.execute('BEGIN IMMEDIATE')
+        modulo.ensure_schema(db)
+        modulo.create_user(db, base_dono.EMAIL_FICTICIO, base_dono.APELIDO_FICTICIO, credencial['salt'], credencial['iterations'],
+                           credencial['password_hash'], user_id=modulo.OWNER_ID)
+        db.commit()
+
+
 def commit_flag(script):
     """Opção do gerador com o commit da versão anterior (por exemplo, --commit-350), lida do próprio gerador."""
     found = re.findall(r"add_argument\(\s*'(--commit-\d+)'", script.read_text())
@@ -214,6 +235,8 @@ def instalacao(pasta, publicada, commit_publicado, dados, verificador):
     if not health(raiz):
         print('a publicada não abriu a base da hospedagem fictícia')
         return False
+    if (raiz / 'access_users.py').is_file():
+        usuario_da_publicada(raiz)
     backups = pasta / 'home' / 'Behoms' / 'backups'
     extraido = pasta / 'deploy'
     with zipfile.ZipFile(pacote) as zipado:
@@ -267,15 +290,13 @@ def instalacao(pasta, publicada, commit_publicado, dados, verificador):
     print(f'    revertido: {"sim" if revertido else "NÃO"}; código igual ao de antes: {"sim" if mesmo_codigo else "NÃO"}; '
           f'publicada responde /health: {"sim" if publicada_responde else "NÃO"}; publicada entra: {"sim" if publicada_entra else "NÃO"}; '
           f'tabelas financeiras e turno aberto iguais aos de antes: {"sim" if mesmo_financeiro else "NÃO"}; integridade: {depois["integridade"]}', flush=True)
-    reinstalado = True
-    if script_do_dono.is_file():
-        # Reinstalação depois de uma volta: o script de novo (idempotente) e o instalador.
-        print('\n-- reinstalação (script de novo e instalador)', flush=True)
-        retorno, _ = base_dono.criar_usuario(script_do_dono, raiz)
-        feito = run(sys.executable, extraido / 'scripts' / 'instalar.py', pacote, '--raiz', raiz, '--backups', backups, cwd=extraido)
-        reinstalado = (retorno == 0 and feito.returncode == 0 and '"status": "instalado_aguardando_reload"' in feito.stdout
-                       and health(raiz) and entra(raiz))
-        print(f'    reinstalado: {"sim" if reinstalado else "NÃO"}', flush=True)
+    # Reinstalação depois de uma volta: o script de novo (idempotente), se o pacote o trouxer, e o instalador.
+    print('\n-- reinstalação' + (' (script de novo e instalador)' if script_do_dono.is_file() else ' (só o instalador)'), flush=True)
+    retorno = base_dono.criar_usuario(script_do_dono, raiz)[0] if script_do_dono.is_file() else 0
+    feito = run(sys.executable, extraido / 'scripts' / 'instalar.py', pacote, '--raiz', raiz, '--backups', backups, cwd=extraido)
+    reinstalado = (retorno == 0 and feito.returncode == 0 and '"status": "instalado_aguardando_reload"' in feito.stdout
+                   and health(raiz) and entra(raiz))
+    print(f'    reinstalado: {"sim" if reinstalado else "NÃO"}', flush=True)
     # O verificador reprovado vira uma etapa à parte no resumo: a instalação e a reversão são conferidas mesmo assim.
     verificador.append(ok_regras and intacta)
     return all((sem_script_recusado, usuario_criado, instalado, nova_responde, nova_entra, revertido, mesmo_codigo, publicada_responde,
