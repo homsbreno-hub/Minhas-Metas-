@@ -10,6 +10,10 @@
  * (aria-invalid e aria-describedby), põe o foco na senha e o botão "Acessar meu painel" continua na primeira dobra, com os
  * rótulos e a mensagem visíveis (as tentativas do endereço local são zeradas antes de cada caso, para não chegar ao limite).
  * Em 667x375 e 320x568, também com as mensagens de duas linhas: o bloqueio depois de cinco erros e o servidor indisponível.
+ * 3.13.1 (pedido do dono): a primeira dobra é uma tela só. Em 1280x720, 1366x768, 1440x900, 1920x1080, 390x844 e 360x780 (e nos
+ * casos acima com altura suficiente), o notebook inteiro (tampa e base) fica antes da rolagem, a primeira dobra ocupa a tela toda e
+ * nenhuma seção seguinte passa por cima do aparelho; o notebook tem o entalhe da câmera no centro do topo da tela, com o pontinho
+ * da câmera, e a base mais larga que a tampa; o leão da marca (cabeçalho, rodapé e /entrar) fica sem anel nem borda.
  */
 const {webkit,chromium}=require('playwright');
 const {spawn,spawnSync}=require('node:child_process');
@@ -26,6 +30,56 @@ const UNAVAILABLE='O servidor está indisponível. Aguarde e tente entrar novame
 // A captura de tela do Playwright no WebKit injeta um estilo próprio, que a CSP (corretamente) recusa. Só os avisos
 // emitidos durante a captura são descartados; qualquer outro bloqueio da CSP continua reprovando o teste.
 const SMALL_LABELS='.soon-tag,.pill,.tag,.signature-pill';
+// Tamanhos em que a primeira dobra (até a base do notebook) precisa caber inteira na tela.
+const FOLD_SIZES=[[1280,720],[1366,768],[1440,900],[1920,1080],[390,844],[360,780]];
+const foldFits=(width,height)=>width<768?height>=640&&height>width:height>=700;
+
+// Notebook da primeira dobra: aparelho inteiro, sem seção por cima, entalhe e base; com fits, tudo antes da rolagem.
+async function laptopFold(page,label,fits){
+ await page.evaluate(()=>window.scrollTo(0,0));
+ const r=await page.evaluate(()=>{
+  const box=selector=>{const b=document.querySelector(selector).getBoundingClientRect();return {top:b.top,bottom:b.bottom,left:b.left,right:b.right,width:b.width,height:b.height};};
+  const lid=box('.laptop-lid'),base=box('.laptop-base'),hero=box('.hero'),notch=box('.laptop-notch'),camera=box('.laptop-camera'),screen=box('.laptop .screen');
+  const after=[...document.querySelectorAll('main>section:not(.hero),.site-footer')].map(e=>e.getBoundingClientRect().top);
+  const points=[];
+  for(const fx of [.08,.5,.92])for(const y of [lid.top+3,(lid.top+lid.bottom)/2,lid.bottom-3,(base.top+base.bottom)/2])points.push([lid.left+lid.width*fx,y]);
+  const covered=points.filter(([x,y])=>y>=0&&y<innerHeight&&!document.elementFromPoint(x,y)?.closest('.laptop')).map(point=>point.map(Math.round).join(','));
+  const content=[...document.querySelectorAll('.laptop .screen>:not(.laptop-notch)')].filter(e=>e.getClientRects().length).map(e=>e.getBoundingClientRect().bottom);
+  const element=document.querySelector('.laptop .screen'),cameraStyle=getComputedStyle(document.querySelector('.laptop-camera'));
+  return {lid,base,hero,notch,camera,screen,firstAfter:Math.min(...after),covered,innerHeight,cameraRadius:cameraStyle.borderRadius,
+   clipped:element.scrollHeight>element.clientHeight+1,contentBottom:Math.max(...content),role:document.querySelector('.laptop').getAttribute('role'),label:document.querySelector('.laptop').getAttribute('aria-label')};
+ });
+ const where=`${label}: notebook ${JSON.stringify({lid:[Math.round(r.lid.top),Math.round(r.lid.bottom)],base:Math.round(r.base.bottom),hero:Math.round(r.hero.bottom),after:Math.round(r.firstAfter),tela:r.innerHeight})}`;
+ assert(r.firstAfter>=r.base.bottom-.5,`${where}: uma seção seguinte começa antes do fim do aparelho`);
+ assert(r.base.bottom<=r.hero.bottom+.5,`${where}: o aparelho passa do fim da primeira dobra`);
+ assert.deepEqual(r.covered,[],`${where}: há algo por cima do aparelho`);
+ if(fits){
+  assert(r.base.bottom<=r.innerHeight+.5,`${where}: o notebook não cabe inteiro na primeira tela`);
+  assert(r.lid.top>=r.hero.top,`${where}: o notebook começa antes da primeira dobra`);
+  assert(Math.abs(r.hero.bottom-r.innerHeight)<=1,`${where}: a primeira dobra deveria ocupar a tela toda (uma tela só)`);
+ }
+ // Proporção de notebook (tela 16:10 com bordas finas) e base mais larga que a tampa, centrada.
+ const aspect=r.lid.width/r.lid.height;
+ assert(aspect>1.5&&aspect<1.6,`${where}: proporção da tampa ${aspect.toFixed(3)}`);
+ assert(r.base.width>r.lid.width&&Math.abs((r.base.left+r.base.right)/2-(r.lid.left+r.lid.right)/2)<=1,`${where}: base mais larga que a tampa e centrada`);
+ assert(r.screen.left-r.lid.left<=r.lid.width*.03,`${where}: borda lateral da tela fina`);
+ // Entalhe da câmera: no centro do topo da tela, com a câmera redonda dentro dele.
+ assert(r.notch.width>0&&r.notch.height>0,`${where}: entalhe da câmera ausente`);
+ assert(Math.abs((r.notch.left+r.notch.right)/2-(r.lid.left+r.lid.right)/2)<=1,`${where}: entalhe fora do centro`);
+ assert(Math.abs(r.notch.top-r.screen.top)<=1,`${where}: entalhe fora do topo da tela`);
+ assert(r.camera.width>=3&&r.camera.left>=r.notch.left&&r.camera.right<=r.notch.right&&r.camera.top>=r.notch.top&&r.camera.bottom<=r.notch.bottom,`${where}: câmera fora do entalhe`);
+ assert.equal(r.cameraRadius,'50%',`${where}: câmera redonda`);
+ assert.equal(r.clipped,false,`${where}: o conteúdo da tela do notebook foi cortado`);
+ assert(r.contentBottom<=r.screen.bottom-4,`${where}: o conteúdo da tela encosta na borda de baixo (${Math.round(r.contentBottom)} e ${Math.round(r.screen.bottom)})`);
+ assert.equal(r.role,'img');assert.match(r.label,/dados fictícios/);
+}
+
+// Leão da marca sem anel nem borda (pedido do dono, 3.13.1).
+async function lionWithoutRing(page,label){
+ const rings=await page.evaluate(()=>[...document.querySelectorAll('.identity img')].map(img=>{const style=getComputedStyle(img);return style.boxShadow+'|'+style.borderStyle+'|'+style.outlineStyle;}));
+ assert(rings.length>=1,`${label}: leão da marca ausente`);
+ for(const ring of rings)assert.equal(ring,'none|none|none',`${label}: o leão da marca fica sem anel nem borda`);
+}
 
 const SERVER=`
 import copy,hashlib,json,sys,tempfile,threading
@@ -145,6 +199,11 @@ async function loginFold(page,label,withError){
      for(const [selector,bottom] of Object.entries(fold))assert(bottom<=height,`${label}: ${selector} fora da primeira dobra (${bottom} > ${height})`);
     }
 
+    // Primeira dobra em uma tela só, com o notebook inteiro, e o leão da marca sem anel.
+    await laptopFold(page,label,foldFits(width,height));
+    await lionWithoutRing(page,label);
+    assert.equal(await page.locator('.identity img').count(),2,`${label}: leão no cabeçalho e no rodapé`);
+
     // Texto de leitura com 14 px ou mais (etiquetas curtas com 12 px ou mais); alvos de toque com 44 px ou mais.
     const sizes=await page.evaluate(small=>{
      const tooSmall=[],targets=[];
@@ -230,6 +289,7 @@ async function loginFold(page,label,withError){
      assert.equal(box.font,'16px',`${label}: fonte de #${id}`);assert(box.height>=48,`${label}: altura de #${id} ${box.height}`);
     }
     await loginFold(page,label,false);
+    await lionWithoutRing(page,label+' /entrar');
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),`${label}: /entrar sem rolagem lateral`);
     {
      // Senha errada (fictícia): mensagem genérica, o e-mail fica, a senha sai e o foco volta para a senha, em todo tamanho.
@@ -282,6 +342,30 @@ async function loginFold(page,label,withError){
     assert.deepEqual(errors,[],`${label}: erros de script ou da CSP`);
     assert.deepEqual(failed,[],`${label}: requisições com falha`);
     results.push({engine,width,height,pageHeight,checks:['sem rolagem lateral','primeira dobra','texto e alvos','demonstração','assinatura','entrar']});
+   }finally{await browser.close();}
+  }
+  // Primeira dobra nos tamanhos do pedido do dono, nos dois navegadores (captura da dobra no WebKit).
+  for(const engine of ['webkit','chromium']){
+   const browser=await (engine==='webkit'?webkit:chromium).launch(engine==='webkit'?{}:{channel:'chrome'});
+   try{
+    for(const [width,height] of FOLD_SIZES){
+     const mobile=width<1024,label=`${engine} ${width}x${height} (dobra)`;
+     const context=await browser.newContext({viewport:{width,height},isMobile:mobile,hasTouch:mobile,reducedMotion:'reduce',locale:'pt-BR'});
+     const page=await context.newPage(),errors=[];
+     page.on('pageerror',error=>errors.push(error.message));
+     assert.equal((await page.goto(origin+'/')).status(),200);
+     await page.waitForLoadState('load');
+     assert(foldFits(width,height),`${label}: tamanho do pedido fora da regra`);
+     await laptopFold(page,label,true);
+     await lionWithoutRing(page,label);
+     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),`${label}: rolagem lateral`);
+     if(engine==='webkit'){
+      const start=errors.length;await page.screenshot({path:path.join(output,`landing-dobra-${width}x${height}.png`),caret:'initial'});errors.splice(start);
+     }
+     assert.deepEqual(errors,[],`${label}: erros de script`);
+     results.push({engine,width,height,checks:['dobra em uma tela','notebook inteiro','entalhe','leão sem anel']});
+     await context.close();
+    }
    }finally{await browser.close();}
   }
   // Celular sem ficar muito mais comprido que o computador.
