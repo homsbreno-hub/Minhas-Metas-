@@ -7,14 +7,17 @@ Regra (decisões do dono de 28 e 29/12/2026):
   ``monthly_target_cents``;
 - uma vez por meta e mês: a marca ``rei_celebrated:AAAA-MM:<target_cents>`` é gravada com ``INSERT OR IGNORE`` na tabela
   ``meta`` (que já existe), dentro de ``BEGIN IMMEDIATE``; só quem grava a linha (``rowcount == 1``) comemora. Desfazer não
-  apaga a marca. Se a meta do mês for aumentada e a nova for batida, a chave é outra e comemora de novo;
+  apaga a marca. Se a meta do mês for aumentada e a nova for batida, a chave é outra e comemora de novo. Só a meta maior
+  que todas as já comemoradas no mês comemora de novo: a meta baixada (ou devolvida a um valor já comemorado) não comemora
+  e não grava marca (revisão da 3.14.0);
 - nunca comemora só por abrir o painel com um mês já batido (por exemplo, logo depois do deploy): precisa da transição
   numa escrita;
 - virada do dia entre a leitura de antes e a escrita: o "antes" é recalculado, pelo mesmo cálculo oficial
   (``calculations.goal_totals``), com os lançamentos lidos antes e o dia de depois;
 - repetição idempotente (o mesmo ``request_key`` de ``/api/action`` ou o mesmo ``id`` de ``/api/apply``) de uma escrita que
-  comemorou: devolve de novo o que a marca guardou, se a meta continuar batida. Sem isso, uma resposta perdida deixava a
-  meta marcada como comemorada sem que a tela tivesse aparecido;
+  comemorou: devolve de novo o que a marca guardou, se a meta continuar batida e a escrita original não tiver sido desfeita.
+  Sem isso, uma resposta perdida deixava a meta marcada como comemorada sem que a tela tivesse aparecido. Desfeita a
+  escrita, a repetição não comemora, nem se outro recebimento tiver levado o mês de volta à meta (revisão da 3.14.0);
 - sem meta do mês, não há comemoração mensal (a meta geral segue o marco que já existe em ``static/emotion.js``).
 
 Rotas que comemoram nesta versão: ``/api/apply`` (cartões do chat e de "Esperando você", e os formulários que lançam pelo
@@ -118,8 +121,32 @@ def repeated(store, state, request):
         return None
     if not isinstance(saved, dict) or saved.get('request') != request:
         return None
+    if undone(store, request):
+        return None
     return {'kind': 'month', 'month': state['month'], 'target_cents': target, 'received_cents': saved.get('received_cents'),
             'previous_target_cents': saved.get('previous_target_cents'), 'again': bool(saved.get('again'))}
+
+
+def undone(store, request):
+    """A escrita do pedido foi desfeita: o evento dela (``request_key`` de ``/api/action`` ou ``id`` da proposta de
+    ``/api/apply``) está marcado como desfeito."""
+    kind, _, ident = str(request).partition(':')
+    if kind not in ('action', 'apply') or not ident:
+        return False
+    with store.connection() as db:
+        return db.execute('SELECT 1 FROM action_events WHERE request_key=? AND undone=1 LIMIT 1', (ident,)).fetchone() is not None
+
+
+def celebrated_targets(db, month):
+    """Metas do mês já comemoradas (o valor de cada marca ``rei_celebrated:AAAA-MM:<meta>``)."""
+    prefix = PREFIX + month + ':'
+    found = []
+    for row in db.execute('SELECT key FROM meta WHERE substr(key,1,?)=?', (len(prefix), prefix)):
+        try:
+            found.append(int(row['key'][len(prefix):]))
+        except ValueError:
+            continue
+    return found
 
 
 def celebrate(store, before, state, moment, request=None):
@@ -135,9 +162,12 @@ def celebrate(store, before, state, moment, request=None):
     previous = previous if isinstance(previous, int) and previous > 0 else None
     with store.connection() as db:
         db.execute('BEGIN IMMEDIATE')
-        # Outra meta do mesmo mês já comemorada: a meta foi aumentada e a nova também foi batida.
-        again = db.execute('SELECT 1 FROM meta WHERE substr(key,1,?)=? LIMIT 1',
-                           (len(PREFIX + month + ':'), PREFIX + month + ':')).fetchone() is not None
+        # Outra meta do mesmo mês já comemorada: só comemora de novo se esta for maior que todas elas (a meta foi aumentada e a
+        # nova também foi batida). Meta baixada, ou de volta a um valor já comemorado, não comemora nem grava marca.
+        done = celebrated_targets(db, month)
+        if done and target <= max(done):
+            return None
+        again = bool(done)
         value = json.dumps({'target_cents': target, 'received_cents': received, 'at': moment, 'request': request,
                             'previous_target_cents': previous, 'again': again}, sort_keys=True)
         won = db.execute('INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)', (key(month, target), value)).rowcount == 1

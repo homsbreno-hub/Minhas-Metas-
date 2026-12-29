@@ -248,6 +248,38 @@ class GoalChangeTest(CelebrationCase):
         self.assertEqual(self.marks(), {})
 
 
+    def test_lowered_goal_after_undo_does_not_celebrate_the_same_month_again(self):
+        # Revisão da 3.14.0: comemorou, desfez, a meta baixou e o mesmo recebimento foi confirmado de novo. Só a meta aumentada
+        # comemora de novo; a baixada não comemora nem grava marca.
+        self.launch('payment', 60000, '2026-12-05')
+        first, _ = self.launch('pending', 50000, '2026-12-22')
+        body = self.receive(first)
+        self.assertIn('celebrate', body)
+        status, undone = self.post('/api/action', {'action': 'undo', 'event_id': body['event_id'], 'request_key': 'desfazer-' + uuid.uuid4().hex})
+        self.assertEqual(status, 200, undone)
+        self.goal(90000, 100000)
+        again = self.receive(first)
+        self.assertEqual((again['state']['monthly_received_cents'], again['state']['monthly_target_cents']), (110000, 90000))
+        self.assertNotIn('celebrate', again)
+        self.assertEqual(list(self.marks()), [KEY])
+        # De volta à meta já comemorada (R$ 1.000,00): também não comemora.
+        self.post('/api/action', {'action': 'undo', 'event_id': again['event_id'], 'request_key': 'desfazer-' + uuid.uuid4().hex})
+        self.goal(100000, 90000)
+        self.assertNotIn('celebrate', self.receive(first))
+        self.assertEqual(list(self.marks()), [KEY])
+
+    def test_lowered_goal_beaten_first_then_raised_goal_celebrates_again(self):
+        # A meta menor batida primeiro comemora (é a primeira do mês); a maior, batida depois, comemora de novo.
+        self.goal(90000, 100000)
+        self.launch('payment', 60000, '2026-12-05')
+        _, body = self.launch('payment', 30000, TODAY)
+        self.assertEqual((body['celebrate']['target_cents'], body['celebrate']['again']), (90000, False))
+        self.goal(100000, 90000)
+        _, body = self.launch('payment', 10000, TODAY)
+        self.assertEqual((body['celebrate']['target_cents'], body['celebrate']['again']), (100000, True))
+        self.assertEqual(set(self.marks()), {KEY, 'rei_celebrated:2026-12:90000'})
+
+
 class ConcurrencyTest(CelebrationCase):
     def test_two_simultaneous_crossings_celebrate_exactly_once(self):
         self.launch('payment', 90000, '2026-12-05')
@@ -328,6 +360,46 @@ class RetryTest(CelebrationCase):
         self.assertEqual(retry.get('celebrate'), first['celebrate'])
         self.assertEqual(retry['state']['monthly_received_cents'], 110000)
         self.assertEqual(self.marks()[KEY]['request'], 'apply:' + made['id'])
+
+
+    def test_repeated_apply_after_undo_and_another_receipt_does_not_celebrate(self):
+        # Revisão da 3.14.0, duas abas: a aba A confirma o cartão X (comemora), desfaz e lança outro recebimento que leva o mês
+        # de volta à meta; a aba B, ainda com o cartão X, toca em Confirmar. Nada é gravado e não há segunda comemoração.
+        self.launch('payment', 60000, '2026-12-05')
+        status, made = self.post('/api/propose', {'kind': 'payment', 'source': 'Clínica Sol', 'amounts': ['500.00'], 'date': TODAY,
+                                                  'label': 'Plantão fictício', 'income_category': 'freelance', 'request_key': 'teste-' + uuid.uuid4().hex})
+        self.assertEqual(status, 200, made)
+        status, first = self.post('/api/apply', {'id': made['id'], 'revision': 0})
+        self.assertEqual(status, 200, first)
+        self.assertIn('celebrate', first)
+        status, undone = self.post('/api/action', {'action': 'undo', 'event_id': first['event_id'], 'request_key': 'desfazer-' + uuid.uuid4().hex})
+        self.assertEqual((status, undone['state']['monthly_received_cents']), (200, 60000))
+        _, other = self.launch('payment', 50000, TODAY)
+        self.assertNotIn('celebrate', other)
+        self.assertEqual(other['state']['monthly_received_cents'], 110000)
+        status, repeat = self.post('/api/apply', {'id': made['id'], 'revision': 0})
+        self.assertEqual(status, 200, repeat)
+        self.assertEqual(repeat['state']['monthly_received_cents'], 110000)  # nada foi gravado de novo
+        self.assertNotIn('celebrate', repeat)
+        self.assertEqual(list(self.marks()), [KEY])
+
+    def test_repeated_receive_after_undo_and_another_receipt_does_not_celebrate(self):
+        self.launch('payment', 60000, '2026-12-05')
+        pending, _ = self.launch('pending', 50000, '2026-12-22')
+        row = self.entry(pending)
+        payload = {'entity': 'ledger', 'action': 'receive', 'id': pending, 'revision': row['revision'], 'date': TODAY,
+                   'request_key': 'receber-' + uuid.uuid4().hex}
+        status, first = self.post('/api/action', payload)
+        self.assertEqual(status, 200, first)
+        self.assertIn('celebrate', first)
+        self.post('/api/action', {'action': 'undo', 'event_id': first['event_id'], 'request_key': 'desfazer-' + uuid.uuid4().hex})
+        _, other = self.launch('payment', 50000, TODAY)
+        self.assertEqual(other['state']['monthly_received_cents'], 110000)
+        status, repeat = self.post('/api/action', payload)
+        self.assertEqual(status, 200, repeat)
+        self.assertEqual(repeat['state']['monthly_received_cents'], 110000)
+        self.assertNotIn('celebrate', repeat)
+        self.assertEqual(list(self.marks()), [KEY])
 
 
 class MidnightTest(CelebrationCase):

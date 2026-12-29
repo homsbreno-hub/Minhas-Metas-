@@ -713,8 +713,10 @@ Conferências:{resumed_line}
     out(f'''
 Próximos passos:
  1. Aba Web do PythonAnywhere: botão Reload.
- 2. Conferir (ROTEIRO.md, seção 4): entrar, números de dezembro iguais aos anotados antes, o título "Meta de freelance"
-    em dezembro e o chat.
+ 2. Conferir (ROTEIRO.md, seção 4), sem entrar: a página pública e /entrar com 200, a API sem sessão com 401,
+    /celebration.js e /vendor/canvas-confetti-1.9.4.js não entregues ao visitante, os arquivos no ar com o sha256 do
+    commit e nenhuma chave rei_celebrated: em meta (só leitura). Depois, entrar com e-mail e senha: os números anotados
+    iguais. A comemoração só aparece no próximo recebimento que bater a meta do mês; não é preciso provocar uma.
  3. Para voltar: {revert_command(backup)} e Reload. Os bancos não precisam de nada: a {PREVIOUS} abre os mesmos bancos.
 Backup desta instalação: {backup} (com o reverter.py em scripts/). Guarde esta pasta, a pasta do pacote e os backups até a próxima versão.''')
     return receipt

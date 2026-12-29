@@ -213,6 +213,20 @@ class ListTest(unittest.TestCase):
         self.assertNotIn('~', text)
 
 
+    def test_installer_next_steps_are_the_checks_of_this_roteiro(self):
+        # Revisão da 3.14.0: os "Próximos passos" vieram do molde da 3.13.1 ("Meta de freelance" e o chat), que a seção 4 do
+        # ROTEIRO desta versão não pede. Eles precisam remeter às conferências dela.
+        source = (HERE / 'instalar.py').read_text()
+        steps = source[source.index('Próximos passos:'):source.index('Backup desta instalação')]
+        section = (HERE / 'ROTEIRO.md').read_text().split('## 4.', 1)[1].split('\n## 5.', 1)[0]
+        for item in ('/entrar', '401', '/celebration.js', '/vendor', 'sha256', 'rei_celebrated:', 'números anotados'):
+            self.assertIn(item, section, item)
+            self.assertIn(item, steps, item)
+        for stale in ('Meta de freelance', 'chat'):
+            self.assertNotIn(stale, section, stale)
+            self.assertNotIn(stale, steps, stale)
+
+
 class PackageTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -337,6 +351,9 @@ class InstallTest(unittest.TestCase):
                          (50, list(NEW), sorted(CHANGED + list(NEW))))
         self.assertEqual(receipt['deixados_na_hospedagem'], [])
         self.assertIn('e-mail e senha fictícios entraram', receipt['ensaio_entrada'])
+        steps = done.stdout[done.stdout.index('Próximos passos:'):]
+        self.assertIn('rei_celebrated:', steps)
+        self.assertNotIn('Meta de freelance', steps)
         self.assertNotIn(EMAIL, done.stdout + done.stderr)
         self.assertNotIn(SENHA, done.stdout + done.stderr)
         backup_dir = Path(receipt['backup'])
