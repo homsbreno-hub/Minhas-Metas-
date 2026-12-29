@@ -144,8 +144,8 @@ function renderLiveShift(){
  line.append(clock,node('strong','live-value',cash(total)));
  const commission=s.commission_divisor||s.commission_cents>0,split=node('div','live-split',s.category==='project'?'Projeto por hora: '+Math.floor(minutes/60)+'h'+String(minutes%60).padStart(2,'0')+' × '+cash(s.rate_cents)+'/h = '+cash(total):fixed?'Valor combinado (fixo): '+cash(wage)+(commission?' + comissão: '+cash(s.commission_cents)+' = total: '+cash(total):''):'Horas: '+cash(wage)+' + comissão: '+cash(s.commission_cents)+' = total: '+cash(total));
  box.append(line,split,node('p','muted-note',fixed?'Valor fechado: o tempo fica registrado e não muda o valor · fora das metas até o fechamento.':'Estimativa atualizada por minuto · fora das metas até o fechamento.'));
- // Projeto fica fora da meta mensal de freelance e não tem comandas: as duas linhas são só do freelance.
- if(s.category!=='project'&&state.monthly_gap_cents>0)box.append(node('p','shift-coverage','Este turno equivale a '+Math.min(100,total/state.monthly_gap_cents*100).toFixed(1).replace('.',',')+'% do que falta no mês na projeção.'));
+ // Projeto não tem comandas. Na meta do mês, projeto conta a partir de jan/2027 (#91): antes, a linha é só do freelance.
+ if((s.category!=='project'||MetaPresentation.projectsInMonthly(state.month))&&state.monthly_gap_cents>0)box.append(node('p','shift-coverage','Este turno equivale a '+Math.min(100,total/state.monthly_gap_cents*100).toFixed(1).replace('.',',')+'% do que falta no mês na projeção.'));
  if(s.category!=='project')box.append(node('div','ticket-list',s.tickets.length+' comanda(s) · '+cash(s.sales_cents)+' fechados · '+cash(s.commission_cents)+' de comissão.'));
  updateTicketPanel(s);
 }

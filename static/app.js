@@ -86,7 +86,7 @@ function render(){
  text('goal-countdown-note',state.date>state.deadline?'Prazo encerrado':state.date===state.deadline?'Hoje é o último dia da meta':'para concluir sua meta até '+dateLabel(state.deadline));
  moneyText('cash',state.received_cents);text('monthly-gap',state.monthly_gap_cents===null?'A definir':cash(state.monthly_gap_cents));moneyText('year-gap',state.gap_cents);
  text('cash-caption','Entradas recebidas desde '+dateLabel(state.goal_start));
- const month=new Date(state.date+'T12:00:00').toLocaleDateString('pt-BR',{month:'long'});text('monthly-title','Meta de freelance · '+month);moneyText('monthly-mapped',state.monthly_received_cents+state.monthly_pending_cents);text('monthly-target',state.monthly_target_cents?'de '+cash(state.monthly_target_cents)+' até '+dateLabel(state.month_end):'Meta ainda não definida');
+ const month=new Date(state.date+'T12:00:00').toLocaleDateString('pt-BR',{month:'long'});text('monthly-title',MetaPresentation.monthlyScope(state.month).title+' · '+month);moneyText('monthly-mapped',state.monthly_received_cents+state.monthly_pending_cents);text('monthly-target',state.monthly_target_cents?'de '+cash(state.monthly_target_cents)+' até '+dateLabel(state.month_end):'Meta ainda não definida');
  text('monthly-percent',state.monthly_target_cents?view.monthPercent.toFixed(1).replace('.',',')+'% cobertos':'Sem meta');
  moneyText('month-cash',state.monthly_received_cents);moneyText('month-pending',state.monthly_pending_cents);bars('month-received-bar','month-pending-bar',state.monthly_received_cents,state.monthly_pending_cents,state.monthly_target_cents);
  text('monthly-pace',state.monthly_gap_cents===null?'Defina o próximo objetivo para acompanhar o ritmo.':state.monthly_gap_cents===0?'Meta coberta pelos recebimentos e valores programados. Confira os pagamentos pendentes.':cash(view.monthPaceCents)+' por dia em novas receitas até '+dateLabel(state.month_end)+', considerando os valores a receber.');
@@ -167,7 +167,10 @@ function updateJobCategory(){
  $('job-source').placeholder=freelance?'Ex.: estabelecimento do freelance':category==='salary'?'Empresa pagadora':'Cliente ou nome do projeto';
  text('job-heading',{freelance:'Novo freelance',salary:'Incluir salário',project:'Incluir projeto'}[category]);
  text('job-work-label',freelance?'Data do trabalho':category==='salary'?'Data de referência (opcional)':'Data do projeto (opcional)');$('job-work-date').required=freelance;
- text('job-category-note',freelance?'Freelance entra na meta mensal pela data do recebimento e na meta geral. Programado fica separado do recebido.':'Este '+(category==='salary'?'salário':'projeto')+' entra apenas na meta geral, dentro do prazo. Não entra na meta mensal de freelance.');
+ // Projeto conta na meta do mês a partir de jan/2027 (#91), pelo mês da data informada (a do recebimento ou a prevista).
+ // Salário nunca conta na meta do mês; desde jan/2027 a nota não fala mais em "meta mensal de freelance".
+ const newScope=MetaPresentation.projectsInMonthly($('job-date').value||state.date),projectCounts=category==='project'&&newScope;
+ text('job-category-note',freelance?'Freelance entra na meta mensal pela data do recebimento e na meta geral. Programado fica separado do recebido.':projectCounts?'Este projeto entra na meta do mês pela data do recebimento e na meta geral. Programado fica separado do recebido.':'Este '+(category==='salary'?'salário':'projeto')+' entra apenas na meta geral, dentro do prazo. '+(newScope?'Não entra na meta do mês.':'Não entra na meta mensal de freelance.'));
 }
 // Lançamento manual de freelance e projeto (issue #34): o cliente vem da lista; cliente por hora informa as horas e vê a conta;
 // valor fixo já vem preenchido; cliente novo (ou antigo, sem forma de pagamento) diz como paga e é cadastrado junto.
@@ -235,6 +238,7 @@ function suggestJobDate(){
  }
  if(notes)parts.push('Observações: '+notes);
  line.hidden=!parts.length;line.textContent=parts.length?'Acordo: '+parts.join(' '):'';
+ updateJobCategory();  // a data prevista pode ter mudado pelo código (sem evento 'change'): a nota da meta do mês acompanha (#91)
 }
 function jobDetails(){
  const service=$('job-service').value.trim(),duration=$('job-duration-field').hidden?'':$('job-duration').value.trim();
@@ -269,6 +273,7 @@ function jobPayload(){
 }
 $('job-work-date').addEventListener('input',()=>{$('job-work-date').dataset.userEdited='true';suggestJobDate();});
 $('job-date').addEventListener('input',()=>{$('job-date').dataset.userEdited='true';});
+$('job-date').addEventListener('change',updateJobCategory);
 $('job-category').addEventListener('change',()=>{$('job-category').dataset.userEdited='true';updateJobCategory();if($('job-category').value!=='freelance'&&$('job-work-date').dataset.userEdited!=='true')$('job-work-date').value='';jobByValue=false;fillJobClients($('job-category').value);updateJobClient();});
 $('job-client').addEventListener('change',()=>{const choice=jobClient();setRadio('job-mode',choice.place?choice.place.mode:'');$('job-varies').checked=false;$('job-rate').value='';prefillJobTerms();jobByValue=false;
  // Valor fixo combinado: já vem preenchido e pode ser editado.

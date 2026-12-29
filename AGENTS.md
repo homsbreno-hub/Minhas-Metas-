@@ -31,7 +31,7 @@ Cada agente diz o que reproduziu, o que concluiu só por leitura de código e o 
 - Nenhum registro, valor, data, texto, configuração ou histórico é apagado ou alterado sem uma decisão explícita do dono.
 - Mudança que toca dados existentes, inclusive uma migração de banco: apresente antes um plano com o efeito esperado, o backup e a restauração, e aguarde a confirmação específica do dono.
 - Valor previsto nunca vira recebido. Recebido e programado continuam distintos.
-- A meta mensal considera só freelance. Salário e projetos seguem as regras confirmadas do projeto (ver `README.md`) e não entram automaticamente na meta mensal.
+- A meta mensal é datada pelo mês avaliado (decisão do dono, #91): até dez/2026, só freelance; a partir de jan/2027, projetos e freelances (constante `PROJETOS_NA_META_DO_MES_DESDE` em `calculations.py` e `static/presentation.js`). Salário nunca entra na meta mensal. Meses anteriores ao corte e retratos de metas encerradas nunca são recalculados (ver `README.md`).
 - Metas mensais e gerais só são encerradas por ação explícita do usuário. Nada é encerrado automaticamente.
 - Não invente regras de negócio. Se uma dúvida puder mudar um resultado financeiro, pergunte ao dono antes de implementar. As decisões já tomadas estão nas issues e no `docs/revisor.md`: não pergunte de novo o que já foi decidido.
 - Nunca exponha senhas, tokens, chaves, variáveis de ambiente ou dados pessoais em mensagens, logs, testes ou no GitHub. Os testes usam só dados fictícios.

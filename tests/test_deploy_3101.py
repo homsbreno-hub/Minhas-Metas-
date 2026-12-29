@@ -4,7 +4,8 @@
 A hospedagem fictícia é a de tests/test_deploy_3100.py (3.5.0 + instaladores da 3.6.0 à 3.9.0) com o usuário 1 fictício
 criado pelo criar_usuario_dono.py do pacote 3.10.0 e a 3.10.0 publicada instalada por cima, pelo instalador dela e com o
 pacote gerado do commit registrado em ``deploy/versao-3.10.0/publicacao.json`` (mesmo sha256 do publicado, conferido). A
-3.10.1 é o código desta árvore. Só dados fictícios, nada de rede e nenhum acesso à hospedagem real.
+3.10.1 é o código do commit publicado (``METAS_COMMIT_3101`` ou o registrado em ``deploy/versao-3.10.1/publicacao.json``),
+não o desta árvore, que já é a 3.11.0. Só dados fictícios, nada de rede e nenhum acesso à hospedagem real.
 """
 import io
 import json
@@ -33,6 +34,9 @@ PUBLISHED_3100 = json.loads((REPO / RECORD_3100).read_text())
 COMMIT_3100 = os.environ.get('METAS_COMMIT_3100') or PUBLISHED_3100['commit']
 git, commit_all, code_tree = d370.git, d370.commit_all, d370.code_tree
 EMAIL, SENHA = d3100.EMAIL, d3100.SENHA
+RECORD_3101 = 'deploy/versao-3.10.1/publicacao.json'
+PUBLISHED_3101 = json.loads((REPO / RECORD_3101).read_text())
+COMMIT_3101 = os.environ.get('METAS_COMMIT_3101') or PUBLISHED_3101['commit']
 
 
 def show(commit, name):
@@ -45,12 +49,17 @@ def package_3100():
 
 
 def changed_since_3100():
-    return sorted(n for n in arquivos.FILES if show(COMMIT_3100, n) != (REPO / n).read_bytes())
+    return sorted(n for n in arquivos.FILES if show(COMMIT_3100, n) != show(COMMIT_3101, n))
+
+
+def package_3101():
+    """O pacote 3.10.1 que o gerador da 3.10.1 produz do commit publicado: (nome, bytes, manifesto)."""
+    return gerar_pacote.build(REPO, COMMIT_3101, PUBLISHED_3101['previous_commit'])
 
 
 def make_repos(folder, record=True):
-    """Repositório temporário com o commit da 3.10.0 publicada e, por cima, o da 3.10.1 (código desta árvore, scripts da 3.10.1
-    e o registro da 3.10.0). Devolve (repo, commit 3.10.0, commit 3.10.1)."""
+    """Repositório temporário com o commit da 3.10.0 publicada e, por cima, o da 3.10.1 (código e scripts do commit publicado
+    da 3.10.1 e o registro da 3.10.0). Devolve (repo, commit 3.10.0, commit 3.10.1)."""
     for name in list(a3100.FILES) + list(a3100.SCRIPT_SOURCES.values()):
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
         (folder / name).write_bytes(show(COMMIT_3100, name))
@@ -58,7 +67,7 @@ def make_repos(folder, record=True):
     sha3100 = commit_all(folder, '3.10.0')
     for name in list(arquivos.FILES) + list(arquivos.SCRIPT_SOURCES.values()):
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
-        (folder / name).write_bytes((REPO / name).read_bytes())
+        (folder / name).write_bytes(show(COMMIT_3101, name))
     if record:
         content = record if isinstance(record, dict) else {'version': '3.10.0', 'commit': sha3100, 'package_sha256': 'f' * 64}
         (folder / RECORD_3100).write_text(json.dumps(content))
@@ -109,7 +118,7 @@ class PackageTest(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(self.data)) as package:
             names = set(package.namelist())
             for name in arquivos.FILES:
-                self.assertEqual(package.read('payload/' + name), (REPO / name).read_bytes(), name)
+                self.assertEqual(package.read('payload/' + name), show(COMMIT_3101, name), name)
         self.assertEqual(names, {'manifest.json'} | {'payload/' + n for n in arquivos.FILES} | {'scripts/' + n for n in arquivos.SCRIPTS})
         published = {n: item['sha256'] for n, item in package_3100()[2]['arquivos'].items()}
         self.assertEqual(self.manifest['base_publicada'], published)
@@ -122,6 +131,10 @@ class PackageTest(unittest.TestCase):
     def test_the_3100_package_built_here_is_the_published_one(self):
         name, data, _ = package_3100()
         self.assertEqual((name, arquivos.sha256(data)), (PUBLISHED_3100['uploaded_name'], PUBLISHED_3100['package_sha256']))
+
+    def test_the_3101_package_built_here_is_the_published_one(self):
+        name, data, _ = package_3101()
+        self.assertEqual((name, arquivos.sha256(data)), (PUBLISHED_3101['uploaded_name'], PUBLISHED_3101['package_sha256']))
 
     def test_generator_refusals(self):
         cases = [(make_repos(self.shared / 'sem-registro', record=None), 'não tem deploy/versao-3.10.0/publicacao.json'),

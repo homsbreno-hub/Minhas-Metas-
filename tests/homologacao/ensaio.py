@@ -12,7 +12,8 @@ Uso, na raiz do repositório (com o histórico inteiro do Git, para ler o commit
    e amanhã em relação à base, e as variações no dia.
 4. Instalação (se houver ``deploy/versao-y/`` sem publicação): o gerador monta o pacote do HEAD; uma hospedagem fictícia
    recebe o código da publicada e a base, aberta pela publicada (com a migração dela, como no ar); o verificador roda como
-   na hospedagem (pacote extraído). Se o pacote trouxer ``scripts/criar_usuario_dono.py`` (3.10.0, #80): o instalador sem
+   na hospedagem (pacote extraído). Com a publicada já entrando por e-mail e sem o script no pacote (3.11.0 em diante), o usuário
+   do dono fictício é criado antes pelo script da publicada, como está no ar. Se o pacote trouxer ``scripts/criar_usuario_dono.py`` (3.10.0, #80): o instalador sem
    esse passo é recusado sem mudar nada, e o script do pacote extraído cria o usuário fictício (pessoa@exemplo.invalid)
    antes da instalação. O instalador instala; a versão nova responde /health; o reverter devolve o código (sem
    access_users.py); a publicada volta a responder e a entrar com a senha; as tabelas financeiras e o esquema ficam iguais
@@ -241,6 +242,17 @@ def instalacao(pasta, publicada, commit_publicado, dados, verificador):
     extraido = pasta / 'deploy'
     with zipfile.ZipFile(pacote) as zipado:
         zipado.extractall(extraido)
+    publicada_ultima = ultima_publicada()
+    script_publicado = publicada_ultima / 'criar_usuario_dono.py' if publicada_ultima else None
+    if (raiz / 'access_users.py').is_file() and not (extraido / 'scripts' / 'criar_usuario_dono.py').is_file() \
+            and script_publicado is not None and script_publicado.is_file():
+        # Como no ar depois da 3.10.0 (#80): o usuário do dono já existe, criado pelo script da publicada antes da instalação
+        # dela. A versão candidata (3.11.0 em diante) não traz o script e só confere o acesso.
+        print(f'\n-- usuário do dono (fictício) pelo criar_usuario_dono.py da {publicada_ultima.name}, como no ar', flush=True)
+        retorno, saida = base_dono.criar_usuario(script_publicado, raiz)
+        if retorno:
+            print('    ' + (saida.strip().splitlines() or ['sem saída'])[-1], flush=True)
+            return False
     antes = homologar.read_facts(raiz / 'data' / 'metas.sqlite3')
     codigo_antes = codigo(raiz)
 

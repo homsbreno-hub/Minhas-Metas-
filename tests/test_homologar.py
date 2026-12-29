@@ -230,6 +230,38 @@ print(json.dumps(sorted([r["status"], bool(r.get("shift_id"))] for r in linhas))
 '''
 
 
+# #91 (3.11.0): a base do dono com uma meta geral até fev/2027, meta de jan/2027 e projetos dos dois lados da virada, gravados
+# pela publicada: um a receber de dez (trabalho de dez), um programado de dez remarcado para jan e um programado de jan.
+JANUARY = r'''
+import copy, json, sys
+from pathlib import Path
+from unittest.mock import patch
+code, data = Path(sys.argv[1]), Path(sys.argv[2])
+sys.path.insert(0, str(code))
+from domain import Store
+config = json.loads((data / "config.json").read_text())
+config["goal_deadline"] = "2027-02-28"
+config["monthly_goals"]["2027-01"] = 350000
+(data / "config.json").write_text(json.dumps(config))
+with patch("domain.today", return_value="2026-12-24"):
+    store = Store(data, copy.deepcopy(config))
+    places = {p["name"]: p["id"] for p in store.snapshot("2026-12-24")["workplaces"]}
+    for kind, date, amount, work in (("scheduled", "2027-01-04", "900,00", None), ("pending", "2026-12-30", "300,00", "2026-12-20"),
+                                     ("scheduled", "2027-01-20", "650,00", None)):
+        store.apply(store.proposal({"kind": kind, "income_category": "project", "source": "Projeto Exemplo", "label": "Projeto fictício",
+                                    "workplace_id": places["Projeto Exemplo"], "amounts": [amount], "date": date,
+                                    **({"work_date": work} if work else {})}))
+print("ok")
+'''
+
+
+def evolve_january(code, data):
+    done = subprocess.run([sys.executable, '-I', '-B', '-c', JANUARY, str(code), str(data)], cwd=str(code), capture_output=True,
+                          text=True, timeout=600)
+    if done.returncode or done.stdout.strip().splitlines()[-1:] != ['ok']:
+        raise AssertionError('base de janeiro não foi montada: ' + done.stderr.strip()[-2000:])
+
+
 def evolve_scenario_c(code, data):
     """Evolui a base com o código ``code`` (a publicada) pelo cenário C. Confere que ficaram dois trabalhos do mesmo cliente e
     dia: o do turno, recebido, e o outro, programado."""
@@ -263,7 +295,10 @@ class Base(unittest.TestCase):
     def base(cls, turno='fixo'):
         if turno not in cls.bases:
             folder = cls.tmp / ('dados-' + turno)
-            if turno == 'C':
+            if turno == 'janeiro':
+                base_dono.criar(cls.base_code, folder, turno='fixo')
+                evolve_january(cls.code, folder)
+            elif turno == 'C':
                 # Cenário C da hospedagem (26/12/2026): a base com o turno fixo, evoluída pela publicada como o dono fez.
                 base_dono.criar(cls.base_code, folder, turno='fixo')
                 evolve_scenario_c(cls.code, folder)
@@ -420,6 +455,58 @@ class NothingChangesTest(Base):
         self.assertIn('5 aceitaram turno pela agenda', lines)
         self.assertIn('cada um no dia dele: 2; 0 sem turno', lines)
         self.assertIn('8 erradas (das quais 8 ausentes)', lines)
+
+
+@full_run
+class MonthlyCutTest(Base):
+    """#91 (3.11.0), com o código de verdade: a candidata passa nas datas do esboço; o corte pela data de hoje e o corte ausente
+    no navegador reprovam."""
+
+    def test_candidate_passes_on_both_sides_of_the_cut(self):
+        for day, hour in (('2026-12-31', '23:59'), ('2027-01-02', '12:00')):
+            with self.subTest(dia=day):
+                approved, report, text = self.run_check(self.current, day, turno='janeiro', hora=hour)
+                self.assert_only(report)
+                self.assertIn('recálculo do Início igual ao servidor: sim', self.lines(report, 'totais'))
+        self.assertGreater(report['mudancas_aprovadas'].get('91-projetos-na-meta-do-mes', 0), 0)
+
+    def test_same_hourly_client_on_day_minus_12_passes_with_the_published_as_candidate(self):
+        # Achado de 28/12/2026: na base de janeiro, "Projeto Exemplo" (por hora) tem um a receber com trabalho em 20/12, o dia−12
+        # de 2027-01-01. A sonda "horas com Sim" respondia "Sim" com "*" e o trabalho de antes entrava na conta dela: reprovava
+        # até com a publicada como candidata. Com o "Sim" para a base da própria sonda e o dia pulado, aprova.
+        approved, report, _ = self.run_check(self.code, '2027-01-01', turno='janeiro', mudancas=[self.herdadas])
+        self.assertTrue(approved, ' || '.join(f'{n}: {self.lines(report, n)}' for n, r in report['regras'].items() if not r['aprovada']))
+        self.assert_only(report)
+
+    def test_cut_by_today_and_cut_missing_in_the_browser_fail(self):
+        today = self.candidate('m91-hoje', replace=[('calculations.py', "    return str(month or '')[:7] >= PROJETOS_NA_META_DO_MES_DESDE",
+                                                     "    import domain\n    return domain.today()[:7] >= PROJETOS_NA_META_DO_MES_DESDE")])
+        browser = self.candidate('m91-navegador', replace=[('static/presentation.js', "category==='freelance'||(category==='project'&&projectsInMonthly(month))",
+                                                            "category==='freelance'")])
+        for name, mutated, piece in (('hoje', today, 'monthly_cycles['), ('navegador', browser, 'recálculo do navegador diferente do servidor')):
+            with self.subTest(mutacao=name):
+                approved, report, _ = self.run_check(mutated, '2027-01-02', turno='janeiro')
+                self.assertFalse(approved)
+                self.assertFalse(self.rule(report, 'totais')['aprovada'])
+                self.assertIn(piece, self.lines(report, 'totais'))
+
+
+class HoursBaseProbeDayTest(unittest.TestCase):
+    """Sonda "horas com Sim" (achado de 28/12/2026): o dia de cada sonda pula os dias em que o cliente por hora que ela usa já tem
+    lançamento ativo, para a pergunta "É o mesmo trabalho?" não trazer um trabalho de antes da sonda."""
+
+    def test_days_with_an_active_entry_of_the_same_client_are_skipped(self):
+        row = lambda **k: dict(dict(valor=30000, prevista='2026-12-30', forma=None, tipo='project', situacao='pending', recebido_em=None,
+                                    trabalho=None, turno=None, criado='x', origem='Projeto Exemplo'), **k)
+        place = {'id': 'p1', 'name': 'Projeto Exemplo', 'mode': 'hourly', 'amount_cents': 10000, 'commission_divisor': None, 'category': 'project'}
+        days = lambda ledger: [p['dia'] for p in homologar.plan_write_probes({'lancamentos': ledger, 'clientes': {'p1': place},
+                                                                             'turnos_abertos': {}, 'agenda': {}}, '2027-01-01')
+                               if p['tipo'] == 'horas_base']
+        self.assertEqual(days({}), ['2026-12-20', '2026-12-19', '2026-12-18', '2026-12-17', '2026-12-16'])
+        # Ativo no dia−12 (a receber, trabalho em 20/12) e no dia−14 pela forma gravada: os dois ficam de fora; o cancelado não conta.
+        ledger = {'a': row(trabalho='2026-12-20'), 'b': row(trabalho='2026-12-19', situacao='cancelled'),
+                  'c': row(trabalho='2026-12-18', origem='Outro nome', forma=['hourly', 10000, 60, 'p1'])}
+        self.assertEqual(days(ledger), ['2026-12-19', '2026-12-17', '2026-12-16', '2026-12-15', '2026-12-14'])
 
 
 @full_run
