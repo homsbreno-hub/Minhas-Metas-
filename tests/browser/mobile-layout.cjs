@@ -620,6 +620,19 @@ const desktopHomeChecks=async(page,check,label,width)=>{
    check(due?short.next.hasDue&&!short.next.shown:short.next.shown,`${where}: the next action must ${due?'leave':'stay in'} the hero${what}`);
   }
  }
+ // #49 (owner): no block of the computer home keeps more than 16 px empty at its top or bottom (besides its padding) when the
+ // columns are made to end together; in the short window the hero amounts stay apart and the next jobs clear their side stripe.
+ if(width===1440)for(const [w,h] of [[1024,768],[1280,800],[1440,780],[1440,900]]){
+  await page.setViewportSize({width:w,height:h});await settle();
+  const room=await page.evaluate(()=>{const empty=[];for(const el of document.querySelectorAll('.desktop-home-main>*,.desktop-home-side>*,.desktop-home>.metrics>*')){const b=el.getBoundingClientRect();if(!b.height)continue;const cs=getComputedStyle(el);let top=Infinity,bottom=-Infinity;
+    for(const child of el.querySelectorAll('*')){const s=getComputedStyle(child);if(s.position==='absolute'||s.visibility==='hidden'||child.classList.contains('hero-lion'))continue;const r=child.getBoundingClientRect();if(r.height>0&&r.width>0&&(!child.children.length||child.matches('svg,button,img'))){top=Math.min(top,r.top);bottom=Math.max(bottom,r.bottom);}}
+    const up=Math.round(top-b.top-parseFloat(cs.paddingTop)),down=Math.round(b.bottom-bottom-parseFloat(cs.paddingBottom));if(up>16||down>16)empty.push(`${el.id||el.classList[0]} ${up}/${down}`);}
+   const li=document.querySelector('.desktop-home-side .mobile-upcoming-list>li');
+   return {empty,breakdown:document.querySelector('.desktop-home .hero-breakdown').innerText,stripe:li?parseFloat(getComputedStyle(li).paddingLeft):12};});
+  check(room.empty.length===0,`${label} ${w}x${h}: blocks of the computer home with more than 16 px empty at the top or bottom (${room.empty.join(', ')})`);
+  check(/no bolso\n/.test(room.breakdown)&&!/bolso[ ]*◷/.test(room.breakdown),`${label} ${w}x${h}: "no bolso" and "◷ ... a receber" must stay apart in the hero ("${room.breakdown}")`);
+  check(room.stripe>=12,`${label} ${w}x${h}: the next jobs must keep 12 px clear of their side stripe (padding-left ${room.stripe} px)`);
+ }
  await page.setViewportSize({width,height:844});await settle();
 };
 /* "Empresas e ajustes": "Sair" and the layout toggle in a block of their own, the first of the screen. */
