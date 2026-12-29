@@ -423,15 +423,11 @@ class Handler(BaseHTTPRequestHandler):
         body["state"] = store.snapshot()
         return self.respond(body)
 
-    def celebration(self, store, before, state, request=None):
-        """Meta do mês batida nesta escrita (#88, bloco B): ``{"celebrate": ...}`` só para quem gravou a marca. A escrita já foi
-        confirmada; uma falha ao gravar a marca (banco ocupado) não pode transformar o sucesso em erro: fica sem comemoração."""
-        if before is None:
-            return {}
-        try:
-            found = rei_events.celebrate(store, before, state, datetime.now(TZ).isoformat(), request)
-        except sqlite3.Error:
-            return {}
+    def celebration(self, watching, store, state, request=None):
+        """Meta do mês batida nesta escrita (#88, bloco B; Rei 2: todas as rotas de ``rei_events.ROUTES``): ``{"celebrate": ...}``
+        só para quem gravou a marca. A escrita já foi confirmada; ``settle`` nunca levanta ``sqlite3.Error`` (banco ocupado: fica
+        sem comemoração)."""
+        found = watching.settle(store, state, request, datetime.now(TZ).isoformat())
         return {"celebrate": found} if found else {}
 
     def server_version_info(self, store):
@@ -472,14 +468,15 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/action":
             # Meta do mês batida (#88, bloco B): o recebido do mês antes e depois da escrita. A resposta traz o estado do momento
             # da resposta (se o dia virou durante a escrita, o dia novo); rei_events compara no dia de depois.
-            before = rei_events.watch_action(store, a, today())
-            try:
-                result = store.command(a)
-            except ActionValidationError as error:
-                return self.respond({"error":str(error)},400)
-            state = store.snapshot()
-            request = a.get("request_key")
-            return self.respond({**result, "state":state, **self.celebration(store, before, state, "action:"+str(request) if request else None)})
+            with rei_events.watch_route(store, path, a, today()) as watching:
+                try:
+                    result = store.command(a)
+                except ActionValidationError as error:
+                    return self.respond({"error":str(error)},400)
+                state = store.snapshot()
+                request = a.get("request_key")
+                celebrate = self.celebration(watching, store, state, "action:"+str(request) if request else None)
+            return self.respond({**result, "state":state, **celebrate})
         if path == "/api/report":
             return self.respond(store.report(a))
         if path == "/api/earnings":
@@ -489,17 +486,14 @@ class Handler(BaseHTTPRequestHandler):
             name, data, _ = store.earnings_spreadsheet(a)
             return self.respond(data, content_type=xlsx.MIME, extra={"Content-Disposition": f'attachment; filename="{name}"'})
         if path in ("/api/client-agreement", "/api/workplace-edit", "/api/proposal-edit"):
-            # Rei 2: gancho de escrita (S4 preenche a comemoração nestas rotas). A resposta traz o estado e, se houver, celebrate.
+            # Rei 2: gancho de escrita com a comemoração da S4 (rei_events.ROUTES). A resposta traz o estado e, se houver, celebrate.
             write = {"/api/client-agreement": lambda: store.edit_agreement(a), "/api/workplace-edit": lambda: store.edit_workplace(a),
                      "/api/proposal-edit": lambda: store.edit_proposal(a.get('id'), a.get('changes'), a.get('revision'))}[path]
             with rei_events.watch_route(store, path, a, today()) as watching:
                 result = write()
                 state = store.snapshot()
-                try:
-                    watching.settle(store, state, None, datetime.now(TZ).isoformat())
-                except sqlite3.Error:
-                    watching.result = None  # a escrita já foi confirmada: sem comemoração, nunca erro
-            return self.respond({**result, "state": state, **({"celebrate": watching.result} if watching.result else {})})
+                celebrate = self.celebration(watching, store, state)
+            return self.respond({**result, "state": state, **celebrate})
         if path == "/api/goal-start":
             return self.respond({**store.update_goal_start(a["date"], a.get("estimated", False)), "state": store.snapshot()})
         if path == "/api/workplaces":
@@ -520,13 +514,14 @@ class Handler(BaseHTTPRequestHandler):
             with store.connection() as db:
                 version=db.execute('SELECT revision FROM proposal_versions WHERE proposal_id=?',(a['id'],)).fetchone()
             if version and version['revision'] and 'revision' not in a: raise ValueError('Esta proposta foi revisada. Atualize e confira antes de confirmar.')
-            before = rei_events.watch(store, today())
-            message = store.apply(a["id"], a.get("amounts"),a.get('revision'),same_job=a.get('same_job'),same_job_entry=a.get('same_job_entry'),same_job_token=a.get('same_job_token'))
-            with store.connection() as db:
-                event = db.execute("SELECT id,undo_until FROM action_events WHERE request_key=?", (a["id"],)).fetchone()
-            state = store.snapshot()
+            with rei_events.watch_route(store, path, a, today()) as watching:
+                message = store.apply(a["id"], a.get("amounts"),a.get('revision'),same_job=a.get('same_job'),same_job_entry=a.get('same_job_entry'),same_job_token=a.get('same_job_token'))
+                with store.connection() as db:
+                    event = db.execute("SELECT id,undo_until FROM action_events WHERE request_key=?", (a["id"],)).fetchone()
+                state = store.snapshot()
+                celebrate = self.celebration(watching, store, state, "apply:"+str(a["id"]))
             return self.respond({"message":message, "state":state, **({"event_id":event["id"],"undo_until":event["undo_until"]} if event else {}),
-                                 **self.celebration(store, before, state, "apply:"+str(a["id"]))})
+                                 **celebrate})
         if path == "/api/discard":
             store.discard(a["id"])
             return self.respond({"ok": True, "state": store.snapshot()})

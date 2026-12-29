@@ -11,11 +11,10 @@
   futura da rota faria);
 - a leitura de antes e a marca nunca transformam uma escrita confirmada em erro.
 
-Dados fictícios, dia fixo em 20/12/2026. ``RoutesOverHttpTest`` roda pelas rotas de verdade quando ``server.py`` já usa
-``watch_route`` (trecho da S4 aplicado pela S2 na integração); antes disso, fica pulado com o motivo.
+Dados fictícios, dia fixo em 20/12/2026. ``RoutesOverHttpTest`` roda pelas rotas de verdade, que usam
+``watch_route`` (trecho da S4, aplicado na integração).
 """
 import copy
-import inspect
 import json
 import sqlite3
 import tempfile
@@ -452,12 +451,6 @@ class ConcurrencyTest(StoreCase):
         self.assertEqual(list(self.marks()), [KEY])
 
 
-def _server_uses_watch_route():
-    source = inspect.getsource(server.Handler.route_post)
-    return source.count('rei_events.watch_route(') >= len(rei_events.ROUTES)
-
-
-@unittest.skipUnless(_server_uses_watch_route(), 'server.py ainda não usa rei_events.watch_route nas 5 rotas (trecho da S4, aplicado pela S2 na integração)')
 class RoutesOverHttpTest(CelebrationCase):
     """Pelas rotas de verdade: a resposta traz ``state`` e, só quando cruza, ``celebrate``."""
     def place(self):
