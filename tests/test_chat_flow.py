@@ -530,7 +530,10 @@ class ChatRouteTest(RouteCase):
 
     def test_message_then_card_then_confirmation_then_cancel_and_undo(self):
         first = self.say('recebi 180 ontem')
-        self.assertEqual((first['status'], first['body']), (200, {'ok': True, 'mode': 'rules'}))
+        # Rei 2: a pergunta da empresa vem com as empresas já usadas como botões.
+        self.assertEqual((first['status'], first['body']['ok'], first['body']['mode']), (200, True, 'rules'))
+        self.assertEqual(set(first['body']), {'ok', 'mode', 'options'})
+        self.assertIn({'label': 'Bar Exemplo', 'value': 'Bar Exemplo'}, first['body']['options'])
         state = self.state()
         self.assertEqual((state['ledger'], state['pending_proposals']), ([], []))
         self.assertIn('De qual empresa?', state['messages'][-1]['text'])
