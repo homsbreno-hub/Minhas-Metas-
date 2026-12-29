@@ -31,20 +31,105 @@ function renderAssistantDataNotice(){
 function cardDate(iso){return dateLabel(iso)+(iso&&state.date&&iso.slice(0,4)!==state.date.slice(0,4)?'/'+iso.slice(0,4):'');}
 const incomeTypes=[['salary','Salário'],['project','Projeto'],['freelance','Freelance']];
 function miniNumber(label,value,status='estimated'){const card=node('div','mini-number status-'+status);card.append(node('span','',label),node('strong','',value));return card;}
+/* Rei 2 (3.15.0): a conversa é desenhada aos poucos, com chave pelo id da mensagem. Uma mensagem que já está na tela continua
+ * sendo o mesmo elemento: só a parte que mudou é trocada, e um cartão com o editor aberto (ou um campo em edição) fica como está
+ * até a pessoa salvar ou voltar (P10). Assim o #messages (role="log", aria-relevant="additions") anuncia só a mensagem nova.
+ * Agrupamento: o mesmo papel com menos de 3 minutos entre uma mensagem e a seguinte forma um grupo; o nome aparece na primeira
+ * bolha e a hora (com o leão de 28 px nas do Rei) só na última. */
+const REI_GROUP_MS=3*60*1000;
+function reiMessageTime(m){const t=m&&m.created_at?Date.parse(m.created_at):NaN;return Number.isFinite(t)?t:null;}
+function reiGroups(messages){
+ const list=Array.isArray(messages)?messages:[];
+ const joined=i=>{if(i<=0||i>=list.length)return false;const a=list[i-1],b=list[i],ta=reiMessageTime(a),tb=reiMessageTime(b);return !!a&&!!b&&a.role===b.role&&ta!==null&&tb!==null&&tb>=ta&&tb-ta<REI_GROUP_MS;};
+ return list.map((m,i)=>({first:!joined(i),last:!joined(i+1)}));
+}
+// D5: falta no mês = meta − recebido (nunca abaixo de zero); o a receber fica à parte. Sem meta do mês: null ("A definir").
+function reiMonthGap(s){if(!s||!s.monthly_target_cents)return null;return Math.max(0,s.monthly_target_cents-(Number(s.monthly_received_cents)||0));}
+// P13: durante a atualização otimista (state.__optimistic) a "Visão atual" mantém os últimos números oficiais.
+let reiOfficialNumbers=null;
+function reiOverviewNumbers(s){
+ const fresh={received:s.received_cents,pending:s.pending_cents,gap:reiMonthGap(s)};
+ if(s.__optimistic&&reiOfficialNumbers)return reiOfficialNumbers;
+ if(!s.__optimistic)reiOfficialNumbers=fresh;
+ return fresh;
+}
+// Coloca os filhos de parent na ordem de desired, mexendo só no necessário: um elemento que já está no lugar não sai da página
+// (não perde o foco nem é anunciado de novo). managed diz quais filhos são desta conversa (a bolha "digitando" não é).
+function reiReconcile(parent,desired,managed=()=>true){
+ if(typeof parent.insertBefore!=='function'){parent.replaceChildren(...desired);return;}  // página de mentira dos testes antigos
+ const wanted=new Set(desired);
+ for(const child of Array.from(parent.children))if(!wanted.has(child)&&managed(child))child.remove();
+ desired.forEach((item,i)=>{const at=parent.children[i];if(at!==item)parent.insertBefore(item,at||null);});
+}
+// Uma parte da bolha: refeita só quando a assinatura muda; keep() segura a parte antiga (editor aberto).
+function reiSlot(card,name,sig,build,keep){
+ const parts=card._reiParts||(card._reiParts={}),old=parts[name];
+ if(sig===null){delete parts[name];return null;}
+ if(old&&(old._reiSig===sig||(keep&&keep(old))))return old;
+ const made=build();if(made)made._reiSig=sig;parts[name]=made;return made;
+}
+function reiEditing(part){
+ if(!part||typeof part.querySelector!=='function')return false;
+ if(part.querySelector('.proposal-editor,.inline-confirm'))return true;
+ const active=typeof document!=='undefined'?document.activeElement:null;
+ return !!active&&typeof part.contains==='function'&&part.contains(active)&&/^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName||'');
+}
+// O que o cartão usa para se desenhar: se nada disso mudou, o cartão fica como está.
+function reiProposalSig(p){
+ const ledger=state.ledger||[],rows=ledger.filter(r=>(p.entry_id&&r.id===p.entry_id)||r.request_key===p.id),jobs=new Set(rows.map(r=>r.job).filter(Boolean));
+ return JSON.stringify([p,rows,ledger.filter(r=>r.job&&jobs.has(r.job)),state.date,state.workplaces||null,p.kind==='tickets'?[state.active_shift||null,ledger.filter(r=>r.shift_id&&r.shift_id===p.shift_id).map(r=>r.shift_detail||null)]:0,
+  (state.rei&&state.rei.cards&&state.rei.cards[p.id])||null,typeof centralBusy!=='undefined'&&!!centralBusy]);
+}
+function reiDisplayText(m,live){
+ const text=live?live.text:m.text;
+ return m.role==='assistant'?String(text).replace(/[🔴🟥🚨❌]/gu,'').replace(/^\s*[-*]\s+/gm,'').trim():text;
+}
+// Texto da bolha. O bom dia vivo (state.rei.live_message, D6) fica num span com aria-live="off" e é trocado no lugar, sem novo
+// anúncio. O texto gravado (messages.text) nunca muda: o vivo é só exibição.
+function reiTextPart(card,m,live){
+ const raw=reiDisplayText(m,live),parts=card._reiParts||(card._reiParts={}),old=parts.text;
+ if(old&&old._reiLive&&raw.length<=420){if(old._reiSpan.textContent!==raw)old._reiSpan.textContent=raw;old._reiSig='L'+raw;return old;}
+ return reiSlot(card,'text',(live?'L':'T')+raw,()=>{
+  if(live&&raw.length<=420){const p=node('p','message-text'),span=node('span','message-live',raw);span.setAttribute('aria-live','off');p.append(span);p._reiLive=true;p._reiSpan=span;return p;}
+  if(raw.length>420&&m.role==='assistant'){const detail=node('details','message-details');detail.append(node('summary','',raw.slice(0,170).replace(/\s+\S*$/,'')+'… · ler análise'),node('p','',raw));return detail;}
+  return node('p','',raw);
+ });
+}
+function reiMessageCard(old,m,group,lastAssistantId){
+ const card=old||node('article','');card.dataset.reiKey='m'+m.id;
+ const className='message '+m.role+(group.first?'':' group-cont')+(group.last?' group-last':'');if(card.className!==className)card.className=className;
+ const rei=state.rei||{},isLast=m.role==='assistant'&&m.id===lastAssistantId,live=m.role==='assistant'&&rei.live_message&&rei.live_message.message_id===m.id&&typeof rei.live_message.text==='string'?rei.live_message:null;
+ const asOf=m.role==='assistant'&&rei.as_of?rei.as_of[String(m.id)]:null,numbers=isLast?reiOverviewNumbers(state):null,replies=isLast?MetaPresentation.quickReplies(state):[];
+ const stamp=group.last&&m.created_at?new Date(m.created_at).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',timeZone:'America/Sao_Paulo'}):'';
+ const parts=[
+  reiSlot(card,'title',m.role+(group.first?'1':'0'),()=>node('span','message-title'+(group.first?'':' sr-only'),m.role==='user'?'Você':'Rei')),
+  reiSlot(card,'numbers',numbers?JSON.stringify(numbers):null,()=>{const box=node('div','assistant-overview'),list=node('div','assistant-numbers');list.setAttribute('aria-label','Visão atual dos registros');
+   list.append(miniNumber('No bolso',cash(numbers.received),'received'),miniNumber('A receber',cash(numbers.pending),'confirmed'),miniNumber('Próximo passo · mês',numbers.gap===null?'A definir':cash(numbers.gap)));
+   box.append(node('small','muted-note','Visão atual dos registros'),list);return box;}),
+  reiTextPart(card,m,live),
+  reiSlot(card,'asof',typeof asOf==='string'&&/^\d{2}:\d{2}$/.test(asOf)?asOf:null,()=>node('small','message-as-of','valores de '+asOf+' · atuais no fim da conversa')),
+  reiSlot(card,'meta',stamp||(group.last&&m.role==='assistant')?m.role+stamp:null,()=>{const meta=node('div','message-meta');
+   if(m.role==='assistant'){const image=node('img','message-avatar');image.src='/lion-real.png';image.alt='';image.width=28;image.height=28;meta.append(image);}
+   if(stamp)meta.append(node('small','message-date',stamp));return meta;}),
+  ...(Array.isArray(m.photo_ids)?m.photo_ids:[]).map(id=>reiSlot(card,'photo:'+id,'1',()=>{const image=node('img');image.src='/api/photos/'+encodeURIComponent(id);image.alt='Foto anexada à conversa';image.loading='lazy';return image;})),
+  reiSlot(card,'proposal',m.proposal?reiProposalSig(m.proposal):null,()=>renderStructuredProposal(m.proposal,true),reiEditing),
+  reiSlot(card,'replies',replies.length?JSON.stringify(replies):null,()=>renderQuickReplies(replies))
+ ].filter(Boolean);
+ reiReconcile(card,parts);
+ return card;
+}
 function renderStructuredMessages(){
- const root=$('messages'),nearBottom=root.scrollHeight-root.scrollTop-root.clientHeight<120;root.replaceChildren();
- if(!state.messages.length){const welcome=node('div','message assistant');welcome.append(node('span','message-title','Seu próximo passo'),node('p','','Escreva valor, empresa e data, por exemplo “recebi 180 de uma empresa ontem”. Eu monto e você confirma. Ou toque em “Fazer um registro” e eu pergunto passo a passo.'));root.append(welcome);}
- const lastAssistant=[...state.messages].reverse().find(m=>m.role==='assistant');
- for(const m of state.messages){const card=node('article','message '+m.role);card.append(node('span','message-title',m.role==='user'?'Você':'Rei'));
-  const raw=m.role==='assistant'?m.text.replace(/[🔴🟥🚨❌]/gu,'').replace(/^\s*[-*]\s+/gm,'').trim():m.text;
-  if(m.role==='assistant'&&m.id===lastAssistant?.id){const numbers=node('div','assistant-numbers');numbers.setAttribute('aria-label','Visão atual dos registros');numbers.append(miniNumber('No bolso',cash(state.received_cents),'received'),miniNumber('A receber',cash(state.pending_cents),'confirmed'),miniNumber('Próximo passo · mês',state.monthly_gap_cents===null?'A definir':cash(state.monthly_gap_cents)));card.append(node('small','muted-note','Visão atual dos registros'),numbers);}
-  if(raw.length>420&&m.role==='assistant'){const detail=node('details','message-details');detail.append(node('summary','',raw.slice(0,170).replace(/\s+\S*$/,'')+'… · ler análise'),node('p','',raw));card.append(detail);}else card.append(node('p','',raw));
-  if(m.created_at)card.append(node('small','message-date',new Date(m.created_at).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',timeZone:'America/Sao_Paulo'})));
-  for(const id of m.photo_ids){const image=node('img');image.src='/api/photos/'+encodeURIComponent(id);image.alt='Foto anexada à conversa';image.loading='lazy';card.append(image);}if(m.proposal)card.append(renderStructuredProposal(m.proposal,true));
-  if(m.id===lastAssistant?.id){const replies=MetaPresentation.quickReplies(state);if(replies.length)card.append(renderQuickReplies(replies));}
-  root.append(card);
- }
+ const root=$('messages'),nearBottom=root.scrollHeight-root.scrollTop-root.clientHeight<120,messages=state.messages||[];
+ const current=new Map();for(const child of Array.from(root.children||[]))if(child.dataset&&child.dataset.reiKey)current.set(child.dataset.reiKey,child);
+ const desired=[];
+ if(!messages.length){let welcome=current.get('welcome');if(!welcome){welcome=node('div','message assistant');welcome.dataset.reiKey='welcome';welcome.append(node('span','message-title','Seu próximo passo'),node('p','','Escreva valor, empresa e data, por exemplo “recebi 180 de uma empresa ontem”. Eu monto e você confirma. Ou toque em “Fazer um registro” e eu pergunto passo a passo.'));}desired.push(welcome);}
+ const lastAssistant=[...messages].reverse().find(m=>m.role==='assistant'),groups=reiGroups(messages);
+ messages.forEach((m,i)=>{const old=current.get('m'+m.id);desired.push(reiMessageCard(old,m,groups[i],lastAssistant?.id));});
+ reiReconcile(root,desired,child=>!!(child.dataset&&child.dataset.reiKey));
+ // Rola para o fim só quando a pessoa já estava lá (ou enviando): quem rolou para ler o começo não é puxado por uma atualização.
  if(nearBottom||busy)root.scrollTop=root.scrollHeight;
+ placeReiBadge(state.rei?state.rei.waiting:null);
+ if(typeof assistantOpen!=='undefined'&&assistantOpen&&(typeof document==='undefined'||document.visibilityState!=='hidden'))reiMarkInitiativeSeen();
 }
 // Botões de resposta rápida, abaixo da última mensagem do assistente: tocar envia o valor como se a pessoa tivesse digitado.
 // Rótulos e valores vêm do servidor e entram só por textContent.
@@ -80,6 +165,8 @@ function receiveResult(row,amount){
 }
 function renderStructuredProposal(p,inChat=false){
  const root=node('div','proposal structured-proposal');root.dataset.proposalId=p.id;
+ const staleMark=p.status==='pending'&&state&&state.rei&&state.rei.cards?state.rei.cards[p.id]:null;
+ if(staleMark&&staleMark.stale)return renderStaleProposal(root,p,staleMark.reason);
  if(p.kind==='cancel_entry')return renderCancelProposal(root,p);
  if(p.status!=='pending'){const row=state.ledger.find(r=>r.request_key===p.id||r.id===p.entry_id);root.append(statusBadge(row?.status==='cancelled'?{key:'estimated',label:'Desfeito / cancelado no histórico',icon:'−'}:{key:p.status==='applied'&&row?.status==='received'?'received':p.status==='applied'&&['pending','scheduled'].includes(row?.status)?'confirmed':'estimated',label:p.status==='applied'?(row?.status==='received'?'Recebimento registrado':['pending','scheduled'].includes(row?.status)?'Registrado a receber':'Registrado no histórico'):'Descartado',icon:p.status==='applied'?'✓':'−'}));return root;}
  if(p.guided)return renderGuidedProposal(root,p,inChat);
@@ -95,6 +182,17 @@ function renderStructuredProposal(p,inChat=false){
  if(['payment','pending','scheduled'].includes(p.kind))root.append(node('small','proposal-category','Tipo de renda: '+MetaPresentation.categoryLabel(p)));
  const detail=node('div','proposal-dates');if(p.work_date)detail.append(node('span','','Trabalho '+cardDate(p.work_date)));if(p.date)detail.append(node('span','',(p.kind==='pending'||p.kind==='scheduled'?'Pagamento previsto ':'Data ')+cardDate(p.date)));if(p.start_time||p.end_time)detail.append(node('span','',p.start_time||p.end_time));if(p.fixed_amount)detail.append(node('span','','Valor fechado: '+cash(centralMoney(p.fixed_amount))));root.append(detail);
  const actions=node('div','proposal-actions');actions.append(centralButton('Confirmar',()=>applyCentralProposal(p),true),centralButton('Editar',()=>editProposalInline(root,p,amounts)),centralButton('Cancelar',async()=>{try{await api('/api/discard',{id:p.id});await refresh();}catch(error){toast(error.message,true);}}));root.append(actions);return root;
+}
+/* P7/P8: o registro do cartão mudou ou já foi resolvido em outra ação (state.rei.cards, calculado pelo servidor). O cartão não
+ * confirma mais nada: mostra o valor atual do registro e só oferece Descartar. Ele nunca é descartado sozinho. */
+function renderStaleProposal(root,p,reason){
+ root.classList.add('proposal-stale');
+ const row=p.entry_id?(state.ledger||[]).find(r=>r.id===p.entry_id):null,amounts=Array.isArray(p.amounts)&&p.amounts.length?p.amounts:null;
+ root.append(node('strong','','Este lançamento mudou'),node('small','muted-note',(reason==='entry_closed'?'Este registro já foi resolvido em outra ação.':'Este registro mudou em outra ação depois desta sugestão.')+' Nada foi lançado por este cartão. Se ainda precisar, peça de novo ao Rei.'));
+ const cents=row?row.amount_cents:amounts?centralMoney(amounts[0]):null;
+ if(Number.isFinite(cents)){const values=node('div','proposal-values');values.append(miniNumber(row?.source||p.source||'Lançamento',cash(cents)));root.append(values);}
+ if(row)root.append(statusBadge(MetaPresentation.status(row,state.date)));
+ const actions=node('div','proposal-actions');actions.append(centralButton('Descartar',async()=>{try{await api('/api/discard',{id:p.id});await refresh();}catch(error){toast(error.message,true);}}));root.append(actions);return root;
 }
 // Cartão do passo a passo: no chat, o resumo de uma linha é a própria mensagem e aqui ficam só os três botões, sem limite de tempo.
 // Fora do chat (lista "Esperando você") a mensagem não está à vista: o cartão traz o resumo, para ninguém confirmar sem ver os dados.
@@ -149,29 +247,57 @@ function editProposalInline(root,p,amounts){
  if(p.kind==='start'){fields.workplace_id=centralField(form,'Trabalho do contador','select','');for(const place of state.workplaces.filter(MetaPresentation.usesCounter)){const option=node('option','',place.name);option.value=place.id;fields.workplace_id.append(option);}fields.workplace_id.value=p.workplace_id||'';fields.fixed_amount=MetaPresentation.moneyInput(centralField(form,'Valor fechado (R$), se pagar por trabalho','text',shown.fixed_amount));}
  // Só vai no envio o que difere do cartão: um campo que a pessoa não mexeu não sobrescreve o que o servidor guardou.
  const original=key=>key in shown?shown[key]:key==='income_category'?MetaPresentation.incomeCategory(p):String(p[key]??'');
- const save=node('button','button primary','Salvar revisão');save.type='submit';const cancel=centralButton('Voltar sem editar',()=>form.remove());form.append(save,cancel);form.addEventListener('submit',async event=>{event.preventDefault();save.disabled=true;try{const changes={};for(const [key,input]of Object.entries(fields)){if(input.disabled||input.value===original(key))continue;if(key==='amounts')changes[key]=input.value.split(/\n/).map(s=>s.trim()).filter(Boolean);else if(input.value)changes[key]=input.value;}await api('/api/proposal-edit',{id:p.id,revision:p.revision||0,changes});await refresh();toast('Revisão salva. Confirme para registrar.');}catch(error){toast(error.message,true);save.disabled=false;}});root.append(form);form.querySelector('input,textarea,select')?.focus();
+ const save=node('button','button primary','Salvar revisão');save.type='submit';const cancel=centralButton('Voltar sem editar',()=>{form.remove();if(typeof renderMessages==='function'&&state)renderMessages();});form.append(save,cancel);form.addEventListener('submit',async event=>{event.preventDefault();save.disabled=true;try{const changes={};for(const [key,input]of Object.entries(fields)){if(input.disabled||input.value===original(key))continue;if(key==='amounts')changes[key]=input.value.split(/\n/).map(s=>s.trim()).filter(Boolean);else if(input.value)changes[key]=input.value;}await api('/api/proposal-edit',{id:p.id,revision:p.revision||0,changes});form.remove();await refresh();toast('Revisão salva. Confirme para registrar.');}catch(error){toast(error.message,true);save.disabled=false;}});root.append(form);form.querySelector('input,textarea,select')?.focus();
 }
 document.addEventListener('DOMContentLoaded',initializeAssistant);
-/* #88: selo "1" do Rei. Aparece só quando POST /api/day-open devolve first:true e o chat está fechado, num único botão de abrir o
- * chat: o visível no tamanho atual (.mobile-assistant, #assistant-fab ou, se nenhum deles aparece, #open-assistant). Fica só no
- * cliente (nada é gravado) e some ao abrir o chat. O número é aria-hidden; o nome do botão ganha ", 1 mensagem nova". */
-let reiBadgeOn=false;
+/* Rei 2 (3.15.0): selo com o número do que o Rei pergunta e espera resposta (state.rei.waiting, calculado pelo servidor: a pergunta
+ * do passo a passo, os cartões de Confirmar válidos de hoje e o da última mensagem do Rei, e o bom dia ainda não visto). Fica num
+ * único botão de abrir o chat, o visível no tamanho atual (.mobile-assistant, #assistant-fab ou, se nenhum deles aparece,
+ * #open-assistant). "9+" acima de 9. O número é aria-hidden e não pulsa; o nome do botão diz quantas perguntas esperam
+ * ("Abrir o Rei, parceiro de metas, 2 perguntas do Rei esperando resposta"). O "pop" de 240 ms roda só quando o número sobe.
+ * O selo some quando o número chega a 0, não quando o chat abre: abrir o chat só marca o bom dia como visto (/api/rei-seen). */
+let reiBadgeCount=0;
+function reiWaitingCount(waiting){const n=waiting&&typeof waiting==='object'?waiting.count:0;return typeof n==='number'&&Number.isInteger(n)&&n>0?n:0;}
+function reiBadgeText(count){return count>9?'9+':String(count);}
+function reiBadgeLabel(count){return count===1?'1 pergunta do Rei esperando resposta':count+' perguntas do Rei esperando resposta';}
 function reiBadgeHost(){
  const shown=element=>!!element&&element.getClientRects().length>0&&getComputedStyle(element).visibility!=='hidden';
  return ['.view-nav .mobile-assistant','#assistant-fab','#open-assistant'].map(s=>document.querySelector(s)).find(shown)||null;
 }
-function clearReiBadge(){
- for(const badge of document.querySelectorAll('.rei-badge')){const host=badge.parentElement;badge.remove();
+function clearReiBadge(keep){
+ for(const badge of document.querySelectorAll('.rei-badge')){if(badge===keep)continue;const host=badge.parentElement;badge.remove();
   if(host){host.classList.remove('has-rei-badge');if(host.dataset.reiLabel!==undefined){host.setAttribute('aria-label',host.dataset.reiLabel);delete host.dataset.reiLabel;}}}
 }
-function placeReiBadge(animate){
- clearReiBadge();if(!reiBadgeOn||assistantOpen)return;const host=reiBadgeHost();if(!host)return;
- const badge=node('span','rei-badge'+(animate?' rei-badge-pop':''),'1');badge.setAttribute('aria-hidden','true');
- const label=host.getAttribute('aria-label')||host.textContent.trim();host.dataset.reiLabel=label;host.setAttribute('aria-label',label+', 1 mensagem nova');
- host.classList.add('has-rei-badge');host.append(badge);
+// waiting: state.rei.waiting ({count, items}); null ou undefined = sem selo. animate:false nunca anima; sem ele, anima se o número subiu.
+function placeReiBadge(waiting,{animate}={}){
+ const count=reiWaitingCount(waiting),rose=count>reiBadgeCount;reiBadgeCount=count;
+ if(typeof document==='undefined'||typeof document.querySelectorAll!=='function')return;
+ const host=count?reiBadgeHost():null,existing=host?host.querySelector(':scope>.rei-badge'):null,pop=rose&&animate!==false;
+ clearReiBadge(pop?null:existing);if(!host)return;
+ const badge=pop||!existing?node('span','rei-badge'+(pop?' rei-badge-pop':'')):existing;
+ badge.textContent=reiBadgeText(count);badge.setAttribute('aria-hidden','true');
+ if(host.dataset.reiLabel===undefined)host.dataset.reiLabel=host.getAttribute('aria-label')||host.textContent.trim();
+ host.setAttribute('aria-label',host.dataset.reiLabel+', '+reiBadgeLabel(count));
+ host.classList.add('has-rei-badge');if(badge!==existing)host.append(badge);
 }
-function showReiBadge(){if(assistantOpen){reiBadgeOn=false;return;}reiBadgeOn=true;placeReiBadge(true);}  // chat aberto: o bom dia já foi lido, o selo não volta
-function hideReiBadge(){reiBadgeOn=false;clearReiBadge();}
+// Abrir o chat (toggleAssistant chama hideReiBadge, nome mantido): marca o bom dia de hoje como visto no servidor (D2), para
+// todos os aparelhos. A pergunta e os cartões continuam no selo até serem respondidos. Falhou (sem rede, rota ausente): o selo
+// fica e a próxima abertura tenta de novo.
+let reiSeenSent=null;
+function reiUnseenInitiative(s){const i=s&&s.rei?s.rei.initiative:null;return i&&i.seen===false&&i.visible!==false&&Number.isInteger(i.message_id)?i:null;}
+async function reiMarkInitiativeSeen(){
+ const initiative=reiUnseenInitiative(state);if(!initiative||typeof api!=='function')return;
+ const key='rei-seen:initiative:'+initiative.date+':'+initiative.message_id;if(reiSeenSent===key)return;reiSeenSent=key;
+ try{
+  const result=await api('/api/rei-seen',{kind:'initiative',message_id:initiative.message_id,request_key:key});
+  const sync=typeof window!=='undefined'&&window.ReiSync&&typeof window.ReiSync.apply==='function'?window.ReiSync:null;
+  if(result&&result.state&&sync)sync.apply(result.state,'seen');else if(typeof refresh==='function')await refresh();
+ }catch{reiSeenSent=null;}
+}
+function hideReiBadge(){reiMarkInitiativeSeen();}
+// Alias temporário: app.js (abertura do dia) ainda chama showReiBadge(); a S5 tira a chamada e o selo passa a vir do ReiSync.apply.
+function showReiBadge(){placeReiBadge(state&&state.rei?state.rei.waiting:null);}
+if(typeof window!=='undefined')window.showReiBadge=showReiBadge;
 // Mudou o tamanho ou o modo de exibição: o selo passa para o botão que ficou visível (sem repetir a animação).
-if(typeof window!=='undefined'&&typeof window.addEventListener==='function')window.addEventListener('resize',()=>{if(reiBadgeOn)requestAnimationFrame(()=>placeReiBadge(false));});
-if(typeof MutationObserver==='function'&&typeof document!=='undefined'&&document.documentElement)new MutationObserver(()=>{if(reiBadgeOn)requestAnimationFrame(()=>placeReiBadge(false));}).observe(document.documentElement,{attributes:true,attributeFilter:['data-display-mode']});
+if(typeof window!=='undefined'&&typeof window.addEventListener==='function')window.addEventListener('resize',()=>{if(reiBadgeCount)requestAnimationFrame(()=>placeReiBadge(state&&state.rei?state.rei.waiting:null,{animate:false}));});
+if(typeof MutationObserver==='function'&&typeof document!=='undefined'&&document.documentElement)new MutationObserver(()=>{if(reiBadgeCount)requestAnimationFrame(()=>placeReiBadge(state&&state.rei?state.rei.waiting:null,{animate:false}));}).observe(document.documentElement,{attributes:true,attributeFilter:['data-display-mode']});
