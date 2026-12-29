@@ -9,7 +9,9 @@
  *    ou título de "Esperando você"), nunca para outro botão de ação; o marco geral não abre depois;
  *  - contraste de 4,5:1 ou mais em todos os textos da tela; sem rolagem lateral; recarregar não comemora de novo;
  *  - previsto (lançar um a receber que passaria a meta somado ao recebido) não abre nada.
- * WebKit e Chrome, celular de 390 px e computador de 1440 px, temas claro e escuro. Capturas em CELEBRACAO_CAPTURAS (padrão:
+ *  - o aviso com "Desfazer" nunca cobre a frase, os números nem [Continuar]; em 320x568 (revisão da 3.15.0), tocar em
+ *    [Continuar] fecha a tela sem desfazer o recebimento.
+ * WebKit e Chrome, celular de 390 px e computador de 1440 px, temas claro e escuro, e o celular pequeno de 320x568. Capturas em CELEBRACAO_CAPTURAS (padrão:
  * pasta temporária), para conferir a olho.
  * Uso: NODE_PATH="$HOME/Library/Caches/metas-browser/node_modules" node tests/browser/celebracao.cjs
  */
@@ -39,6 +41,17 @@ const dialogInfo=page=>page.evaluate(()=>{
   saveHidden:document.getElementById('save-achievement').hidden,focus:document.activeElement?.id||document.activeElement?.tagName,
   scroll:{width:d.scrollWidth,client:d.clientWidth},label:d.getAttribute('aria-labelledby'),rect:{w:Math.round(d.getBoundingClientRect().width),h:Math.round(d.getBoundingClientRect().height)},
   canvas:!!document.getElementById('celebration-confetti')};
+});
+
+// O aviso (com "Desfazer") não pode cobrir nada da tela do mês: nenhuma interseção com os textos e o [Continuar], e cada ponto
+// de [Continuar] cai nele mesmo (elementFromPoint), não no aviso.
+const noticeClear=page=>page.evaluate(()=>{
+ const t=document.getElementById('toast'),shown=t&&!t.hidden&&t.getClientRects().length>0,r=shown?t.getBoundingClientRect():null;
+ const ids=['celebration-month-eyebrow','celebration-month-label','celebration-month-value','celebration-month-target','celebration-month-phrase','skip-celebration'];
+ const hit=id=>{const b=document.getElementById(id).getBoundingClientRect();return r&&r.left<b.right&&b.left<r.right&&r.top<b.bottom&&b.top<r.bottom;};
+ const skip=document.getElementById('skip-celebration'),b=skip.getBoundingClientRect(),points=[];
+ for(const fx of [.1,.5,.9])for(const fy of [.25,.75]){const x=b.left+b.width*fx,y=b.top+b.height*fy;if(y>0&&y<innerHeight){const e=document.elementFromPoint(x,y);points.push(e===skip||skip.contains(e)?'ok':(e&&(e.id||e.className))||'nada');}}
+ return {shown,inDialog:!!t?.closest('#celebration-dialog'),covered:ids.filter(hit),points};
 });
 
 // Pixels pintados no canvas do confete (amostra em grade): o confete aparece de verdade.
@@ -88,6 +101,8 @@ const painted=page=>page.evaluate(()=>{const c=document.getElementById('celebrat
      if(!reduced)await page.waitForTimeout(700);
      const pixels=reduced?0:await painted(page);
      const info=await dialogInfo(page);
+     const notice=await noticeClear(page);
+     check((!notice.shown||notice.inDialog)&&notice.covered.length===0&&notice.points.every(x=>x==='ok'),`${label}: o aviso não cobre a tela ${JSON.stringify(notice)}`);
      summary[label]={via:viaChat?'chat':'Esperando você',frase:info.parts['celebration-month-phrase'].text,pixels};
      const celebrate=answers.find(a=>a&&a.celebrate)?.celebrate;
      check(celebrate&&celebrate.received_cents===800000&&celebrate.target_cents===800000,`${label}: resposta do servidor ${JSON.stringify(celebrate)}`);
@@ -170,6 +185,32 @@ const painted=page=>page.evaluate(()=>{const c=document.getElementById('celebrat
     check(st.r===700000&&st.p===300000&&!st.open,`${engine}: previsto não comemora ${JSON.stringify(st)}`);
     await made.close();
    }finally{server.close();}
+   // Celular pequeno (320x568), claro e escuro: tocar em [Continuar] com o aviso visível fecha a tela e não desfaz o recebimento.
+   for(const theme of THEMES){
+    const label=`${engine} 320 ${theme}`,small=await startRealServer(CLOCK);
+    try{
+     const made=await context(browser,{width:320,height:568,mobile:true},theme,{reducedMotion:'reduce'});
+     await made.clock.install({time:new Date(CLOCK+':00-03:00')});await made.clock.resume();
+     const page=await made.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+     await page.goto(small.origin+'/');await loaded(page);
+     await until(page,()=>typeof dayOpeningDate!=='undefined'&&dayOpeningDate!==null&&!dayOpeningBusy);
+     await seed(page);
+     await page.evaluate(()=>{if(typeof assistantOpen!=='undefined'&&assistantOpen)toggleAssistant(false,false);document.querySelector('#opening-teaser')?.remove();showView('confirmations');});
+     const receive=page.locator('#due-section button',{hasText:'Recebi R$'}).first();await receive.scrollIntoViewIfNeeded();await receive.tap();
+     await until(page,()=>document.getElementById('celebration-dialog').open,null,20000);await page.waitForTimeout(400);
+     const notice=await noticeClear(page);
+     check(notice.shown&&notice.inDialog&&notice.covered.length===0&&notice.points.length>0&&notice.points.every(x=>x==='ok'),`${label}: o aviso não cobre a tela ${JSON.stringify(notice)}`);
+     const shot=path.join(SHOTS,label.replace(/ /g,'-')+'.png');await page.screenshot({path:shot});summary[label]={captura:shot};
+     const box=await page.locator('#skip-celebration').boundingBox();
+     await page.touchscreen.tap(box.x+20,box.y+box.height/2);
+     await until(page,()=>!document.getElementById('celebration-dialog').open,null,5000);await page.waitForTimeout(600);
+     const after=await page.evaluate(()=>({r:state.monthly_received_cents,toast:document.getElementById('toast').parentElement===document.body}));
+     check(after.r===800000,`${label}: tocar em [Continuar] não desfaz o recebimento (${after.r})`);
+     check(after.toast,`${label}: o aviso volta para a página ao fechar`);
+     check(errors.length===0,`${label}: erros na página ${errors.join(' | ')}`);
+     await made.close();
+    }finally{small.close();}
+   }
   }finally{await browser.close();}
  }
  finish('celebracao',{capturas:SHOTS,telas:summary});

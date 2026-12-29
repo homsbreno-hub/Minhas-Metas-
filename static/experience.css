@@ -137,3 +137,5 @@ html[data-display-mode="mobile"] #messages .message{font-size:15px}
 @media(max-width:600px){.celebration-month-label,.celebration-content .celebration-month-target{font-size:15px}.celebration-content .celebration-month-phrase{font-size:26px}.month-celebration .celebration-buttons #skip-celebration{font-size:16px;min-width:0}}
 @media(prefers-reduced-motion:reduce){#celebration-confetti{display:none}}
 html[data-reduced-motion="true"] #celebration-confetti{display:none}
+/* Aviso dentro da tela cheia de conquista: no fluxo, depois de [Continuar], sem cobrir a frase nem o botão (revisão da 3.15.0). */
+html .celebration-dialog .celebration-content>.toast{position:static;inset:auto;transform:none;width:fit-content;max-width:100%;margin:20px 0 0;box-sizing:border-box;flex-wrap:wrap;border:1px solid var(--color-inverse-muted)}

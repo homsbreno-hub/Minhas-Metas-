@@ -289,6 +289,89 @@ class ConcurrencyTest(CelebrationCase):
         self.assertEqual(self.entry(pending)['status'], 'received')
 
 
+class RetryTest(CelebrationCase):
+    """Revisão da 3.15.0: a resposta da primeira confirmação se perde e a pessoa repete o mesmo pedido."""
+    def test_repeated_receive_with_the_same_request_key_gets_the_same_celebration(self):
+        self.launch('payment', 60000, '2026-12-05')
+        pending, _ = self.launch('pending', 50000, '2026-12-22')
+        row = self.entry(pending)
+        payload = {'entity': 'ledger', 'action': 'receive', 'id': pending, 'revision': row['revision'], 'date': TODAY,
+                   'request_key': 'receber-' + uuid.uuid4().hex}
+        status, first = self.post('/api/action', payload)
+        self.assertEqual(status, 200, first)
+        status, retry = self.post('/api/action', payload)
+        self.assertEqual(status, 200, retry)
+        self.assertEqual(retry.get('celebrate'), first['celebrate'])
+        self.assertEqual(retry['state']['monthly_received_cents'], 110000)  # nada foi gravado duas vezes
+        self.assertEqual(list(self.marks()), [KEY])
+        # Outro pedido no mesmo mês, com a meta já batida, não herda a comemoração.
+        other, _ = self.launch('pending', 10000, '2026-12-23')
+        self.assertNotIn('celebrate', self.receive(other))
+        # Desfeito o recebimento, a repetição do mesmo pedido não comemora (a meta deixou de estar batida).
+        status, undone = self.post('/api/action', {'action': 'undo', 'event_id': first['event_id'], 'request_key': 'desfazer-' + uuid.uuid4().hex})
+        self.assertEqual(status, 200, undone)
+        status, again = self.post('/api/action', payload)
+        self.assertEqual(status, 200, again)
+        self.assertLess(again['state']['monthly_received_cents'], 100000)
+        self.assertNotIn('celebrate', again)
+
+    def test_repeated_apply_of_the_same_proposal_gets_the_same_celebration(self):
+        self.launch('payment', 60000, '2026-12-05')
+        status, made = self.post('/api/propose', {'kind': 'payment', 'source': 'Clínica Sol', 'amounts': ['500.00'], 'date': TODAY,
+                                                  'label': 'Plantão fictício', 'income_category': 'freelance', 'request_key': 'teste-' + uuid.uuid4().hex})
+        self.assertEqual(status, 200, made)
+        status, first = self.post('/api/apply', {'id': made['id'], 'revision': 0})
+        self.assertEqual(status, 200, first)
+        status, retry = self.post('/api/apply', {'id': made['id'], 'revision': 0})
+        self.assertEqual(status, 200, retry)
+        self.assertEqual(first['celebrate']['received_cents'], 110000)
+        self.assertEqual(retry.get('celebrate'), first['celebrate'])
+        self.assertEqual(retry['state']['monthly_received_cents'], 110000)
+        self.assertEqual(self.marks()[KEY]['request'], 'apply:' + made['id'])
+
+
+class MidnightTest(CelebrationCase):
+    """Revisão da 3.15.0: o dia vira entre a leitura de antes (server.today) e a escrita (domain.today), em Brasília."""
+    def test_response_brings_the_new_day_and_the_new_month_goal_celebrates(self):
+        self.launch('payment', 90000, '2026-12-05')
+        pending, _ = self.launch('pending', 20000, '2026-12-18')
+        self.store.config['monthly_goals']['2027-01'] = 20000
+        row = self.entry(pending)
+        with patch('domain.today', return_value='2027-01-01'):
+            status, body = self.post('/api/action', {'entity': 'ledger', 'action': 'receive', 'id': pending, 'revision': row['revision'],
+                                                     'request_key': 'receber-' + uuid.uuid4().hex})
+        self.assertEqual(status, 200, body)
+        received = next(r for r in body['state']['ledger'] if r['id'] == pending)
+        self.assertEqual(received['received_on'], '2027-01-01')
+        self.assertEqual((body['state']['date'], body['state']['month']), ('2027-01-01', '2027-01'))
+        self.assertEqual(body['state']['monthly_received_cents'], 20000)
+        self.assertEqual(body['celebrate'], {'kind': 'month', 'month': '2027-01', 'target_cents': 20000, 'received_cents': 20000,
+                                             'previous_target_cents': 100000, 'again': False})
+        self.assertIn('rei_celebrated:2027-01:20000', self.marks())
+
+    def test_apply_response_brings_the_new_day_and_a_won_month_does_not_celebrate(self):
+        self.launch('payment', 30000, '2026-12-05')
+        self.store.config['monthly_goals']['2027-01'] = 20000
+        with patch('domain.today', return_value='2027-01-01'):
+            self.launch('payment', 25000, '2027-01-01')  # janeiro já batido, lido no dia novo
+            status, made = self.post('/api/propose', {'kind': 'payment', 'source': 'Clínica Sol', 'amounts': ['100.00'], 'date': '2027-01-01',
+                                                      'label': 'Plantão fictício', 'income_category': 'freelance', 'request_key': 'teste-' + uuid.uuid4().hex})
+            self.assertEqual(status, 200, made)
+            status, body = self.post('/api/apply', {'id': made['id'], 'revision': 0})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body['state']['date'], '2027-01-01')
+        self.assertEqual(body['state']['monthly_received_cents'], 35000)
+        self.assertNotIn('celebrate', body)
+
+    def test_recomputed_before_matches_the_official_number_on_the_same_day(self):
+        self.launch('payment', 60000, '2026-12-05')
+        self.launch('payment', 5000, '2026-12-03', category='salary')
+        before = rei_events.watch(self.store, TODAY)
+        state = self.store.snapshot(TODAY)
+        moved = rei_events.Watch('2026-12-19', before.month, -1, before.rows, before.ledger)
+        self.assertEqual(rei_events.received_before(moved, state), state['monthly_received_cents'])
+
+
 class ServedFilesTest(unittest.TestCase):
     """Na hospedagem: a tela e a biblioteca do confete vão só para o painel; o visitante sem senha é mandado para /entrar."""
     FILES = {'/celebration.js': 'celebration.js', '/vendor/canvas-confetti-1.9.4.js': 'vendor/canvas-confetti-1.9.4.js',
