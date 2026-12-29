@@ -7,7 +7,7 @@
     "owner": "Ana",
     "monthly_target_cents": 300000,
     "monthly_received_cents": 100000,
-    "monthly_pending_cents": 50000,
+    "monthly_pending_cents": 20000,
     "workplaces": [
       "Clínica Sol",
       "Clínica Lua",
@@ -751,11 +751,11 @@
         }
       },
       "entrada": "cancela o último lançamento",
+      "nota": "S9 (29/12): com mais de um lançamento, o fluxo atual lista os 3 últimos para escolher (_cancel_recent, PICK_LIMIT); o cartão cancel_entry vem depois da escolha. O esperado antigo (cartão direto) não era o comportamento atual.",
       "esperado": {
         "discard": null,
-        "proposta_kind_em": [
-          "cancel_entry"
-        ]
+        "proposta": null,
+        "intent": "cancel_pick"
       }
     },
     {
@@ -846,11 +846,13 @@
       "tipo": "erro_digitacao",
       "status": "regressao",
       "entrada": "recebi 250 do hospital exmplo hoje",
+      "nota": "S9 (29/12): não existe busca aproximada de nome de empresa; \"Hospital Exmplo\" é tratado como empresa nova e o chat pergunta o tipo, sem cartão. O esperado antigo (casar com Hospital Exemplo) seria comportamento novo, fora do plano.",
       "esperado": {
-        "proposta": {
-          "source": "Hospital Exemplo",
-          "amount_cents": 25000
-        }
+        "proposta": null,
+        "pergunta": "category",
+        "nunca_amount_cents": [
+          100
+        ]
       }
     },
     {

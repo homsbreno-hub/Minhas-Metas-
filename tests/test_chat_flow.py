@@ -537,7 +537,10 @@ class ChatRouteTest(RouteCase):
 
     def test_message_then_card_then_confirmation_then_cancel_and_undo(self):
         first = self.say('recebi 180 ontem')
-        self.assertEqual((first['status'], sem_estado(first['body'])), (200, {'ok': True, 'mode': 'rules'}))
+        # Rei 2: a pergunta da empresa vem com as empresas já usadas como botões; a resposta traz o estado (S2).
+        self.assertEqual((first['status'], first['body']['ok'], first['body']['mode']), (200, True, 'rules'))
+        self.assertEqual(set(sem_estado(first['body'])), {'ok', 'mode', 'options'})
+        self.assertIn({'label': 'Bar Exemplo', 'value': 'Bar Exemplo'}, first['body']['options'])
         state = self.state()
         self.assertEqual((state['ledger'], state['pending_proposals']), ([], []))
         self.assertIn('De qual empresa?', state['messages'][-1]['text'])
@@ -904,7 +907,7 @@ class ReviewRouteTest(RouteCase):
         self.assertEqual((fresh['kind'], fresh['entry_id'], fresh['entry_revision']), ('cancel_entry', row['id'], 1))
         self.assertNotEqual(fresh['id'], stale['id'])
         self.assertIn('O cartão antigo desse lançamento ficou desatualizado: descarte-o.', self.last_reply())
-        self.assertEqual(self.confirm(stale)['status'], 400)
+        self.assertEqual(self.confirm(stale)['status'], 409)  # Rei 2 (P7): revisão mudada responde 409
         self.assertEqual(self.confirm(fresh)['body']['state']['ledger'][0]['status'], 'cancelled')
 
     def test_income_type_can_be_fixed_on_the_card_before_confirming(self):

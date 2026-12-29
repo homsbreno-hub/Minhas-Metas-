@@ -12,6 +12,7 @@ import unicodedata
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
+import rei_language
 from calculations import counts_in_monthly, hours_minutes, projects_in_monthly, shift_amounts
 
 REPLY_LIMIT = 400
@@ -387,10 +388,43 @@ def _mask_non_money(norm, date_spans):
     return spans + thirteenth + quantities, bool(thirteenth)
 
 
-def _amounts(norm, spans):
-    """Valores em reais encontrados fora dos trechos mascarados: [(centavos, início, fim, marcado)]."""
+_MONEY_EDGES = re.compile(r"^r\$\s*|\s*\b(?:reais|real|contos?|pilas?)$")
+_DIGIT_THOUSAND_AND = re.compile(r"(?<![\w.,/])(r\$\s*)?" + _NUM + r"\s*mil\s+e\s+")
+
+
+def _spoken(work, slot=False):
+    """Valores por extenso (Rei 2, ``rei_language.find_extenso``): ([(centavos, início, fim, marcado)], trechos sem marca).
+
+    Com palavra de dinheiro ("duzentos reais", "r$ cem") ou com a pergunta do valor aberta (``slot``), o valor entra como os
+    escritos com algarismos. Sem isso, ele não vira lançamento: fica só como sugestão de botão na pergunta do valor.
+    "mil" sozinho continua com ``_MIL_RE``, como antes. "2 mil e quinhentos" junta o milhar com algarismo ao complemento
+    por extenso, como "2 mil e 500"; "mil e duzentos" nunca é lido como mil (defeito corrigido na Rei 2)."""
+    values, hints = [], []
+    for m in _DIGIT_THOUSAND_AND.finditer(work):
+        rest = rei_language.find_extenso(work[m.end():])
+        base = _parse_number(m[2], thousand=True)
+        if base is not None and rest and rest[0][1] == 0 and 0 < rest[0][0] < 100000 and rest[0][0] % 100 == 0:
+            values.append((base + rest[0][0], m.start(), m.end() + rest[0][2], True))
+    work = _blank(work, [(v[1], v[2]) for v in values])
+    for cents, start, end, marked in rei_language.find_extenso(work):
+        if _MONEY_EDGES.sub("", work[start:end]).strip() == "mil":
+            continue
+        if marked or slot:
+            values.append((cents, start, end, True))
+        else:
+            hints.append((cents, start, end, False))
+    return values, hints
+
+
+def _amounts(norm, spans, slot=False, hints=None):
+    """Valores em reais encontrados fora dos trechos mascarados: [(centavos, início, fim, marcado)].
+
+    ``hints``, quando é uma lista, recebe os valores por extenso sem palavra de dinheiro (ver ``_spoken``)."""
     work = _blank(norm, spans)
-    found = []
+    found, unmarked = _spoken(work, slot)
+    if isinstance(hints, list):
+        hints.extend(unmarked)
+    work = _blank(work, [(a[1], a[2]) for a in found + unmarked])
     for m in _MIL_RE.finditer(work):
         base = _parse_number(m[2], thousand=True) if m[2] else 100000
         if base is None:
@@ -621,7 +655,7 @@ def _weak_category(blank):
 class _Message:
     """Uma mensagem já normalizada, com datas, valores e origens localizados uma única vez."""
 
-    def __init__(self, text, state):
+    def __init__(self, text, state, amount_slot=False):
         self.text = text
         self.state = state
         self.ref = date.fromisoformat(state["date"])
@@ -635,7 +669,10 @@ class _Message:
         self.dates, self.times = _scan_dates(self.blank, self.context)
         date_spans = self.times + [(t["start"], t["end"]) for t in self.dates]
         self.masked, self.thirteenth = _mask_non_money(self.blank, date_spans)
-        self.amounts = _amounts(self.blank, self.masked)
+        # Rei 2: por extenso com palavra de dinheiro (ou com a pergunta do valor aberta) é valor; sem ela, só sugestão de botão.
+        hints = []
+        self.amounts = _amounts(self.blank, self.masked, amount_slot, hints)
+        self.spoken = hints  # [(centavos, início, fim, False)]: fora dos stops, porque pode ser parte de um nome ("Bar Dois Irmãos")
         self.stops = sorted(self.masked + [(a[1], a[2]) for a in self.amounts])
         self.unit = _unit_hint(self.blank, self.amounts, self.dates)
         # "..., pode lançar?" é um pedido, não uma pergunta sobre os dados.
@@ -1448,7 +1485,14 @@ def _valid_draft(draft, state):
         if draft.get("step") not in _GUIDED_STEPS or not isinstance(draft.get("misses"), int):
             return None
         return {**_guided_new(state), **_copy_draft(draft)}
-    return _copy_draft(draft)
+    out = _copy_draft(draft)
+    out.pop(_LINEAGE, None)
+    # Campos da Rei 2 (opcionais, DRAFT_VERSION continua 1): só nos limites do contrato.
+    if "trail" in out:
+        out["trail"] = _clean_trail(out["trail"])
+    if "asked_options" in out:
+        out["asked_options"] = _clean_asked_options(out["asked_options"])
+    return out
 
 
 def _launch_intent(msg):
@@ -1564,6 +1608,13 @@ def _apply_message(d, msg, weak=False, filling=False):
         d["amount_options"] = options
         d.pop("unit_hint", None)
         used = True
+    if d.get("amount"):
+        d.pop("spoken", None)
+    else:
+        # Valor por extenso sem palavra de dinheiro ("trezentos e vinte"): não vira lançamento, vira o botão "R$ 320,00" na pergunta.
+        spoken = [h[0] for h in msg.spoken if not (name_span and h[1] < name_span[1] and h[2] > name_span[0])]
+        if spoken:
+            d["spoken"], used = list(dict.fromkeys(spoken))[:3], True
     if found and found.get("ambiguous"):
         d["candidates"], used = found["ambiguous"][:4], True
     elif found:
@@ -1677,6 +1728,80 @@ def _question_options(field):
     if field == "done":
         return [_option("Já foi feito", "já foi feito"), _option("Ainda vai acontecer", "ainda vai acontecer")]
     return []
+
+
+ASKED_OPTION_LIMIT = 40  # rótulo e valor de cada botão gravado no rascunho (asked_options, contrato 2.4)
+TRAIL_LIMIT = 5  # passos guardados para o "voltar" (contrato 2.4)
+AMOUNT_BUTTONS = 3  # valores recentes da empresa na pergunta do valor
+_OTHER_AMOUNT = re.compile(r"(?:(?:e |eh |foi |um |uma )?outro valor|outro|outra quantia)")
+_DATE_BUTTONS = {"past": (("Hoje", 0), ("Ontem", -1), ("Anteontem", -2)), "future": (("Hoje", 0), ("Amanhã", 1), ("Depois de amanhã", 2))}
+
+
+def _known_companies(d, state, index):
+    """Empresas para os botões de "De qual empresa?": as candidatas da dúvida ou as já usadas (do tipo de renda, se dito)."""
+    if d.get("candidates"):
+        return list(d["candidates"])[:MAX_OPTIONS]
+    category = d.get("category")
+    if category:
+        names = _guided_companies(category, state, index)
+    else:
+        names, seen = [], set()
+        for name in [r.get("source") for r in state.get("ledger") or [] if r.get("status") != "cancelled"] + \
+                    [p.get("name") for p in state.get("workplaces") or []]:
+            key = _key(name)
+            if key and key not in seen and key not in _PLACEHOLDER_PLACES:
+                seen.add(key)
+                names.append(str(name).strip())
+    return names[:MAX_OPTIONS]
+
+
+def _recent_amounts(d, state):
+    """Até três valores distintos e recentes daquela empresa (lançamentos ativos, do mais recente) e o valor fixo do cadastro."""
+    if not d.get("source"):
+        return []
+    key, values = _key(d["source"]), []
+    place = next((p for p in state.get("workplaces") or [] if _key(p.get("name")) == key), None)
+    if place and place.get("mode") == "fixed" and isinstance(place.get("amount_cents"), int) and place["amount_cents"] > 0:
+        values.append(place["amount_cents"])
+    for row in state.get("ledger") or []:
+        if row.get("status") != "cancelled" and _key(row.get("source")) == key and isinstance(row.get("amount_cents"), int) and row["amount_cents"] > 0:
+            values.append(row["amount_cents"])
+    return list(dict.fromkeys(values))[:AMOUNT_BUTTONS]
+
+
+def _date_direction(d, field):
+    """Datas que fazem sentido nos botões: recebimento e trabalho já feito olham para trás; pagamento e agenda, para a frente."""
+    if d.get("intent") == "received" or (field == "work_date" and d.get("intent") == "pending"):
+        return "past"
+    return "future"
+
+
+def _date_buttons(d, field, ref):
+    """"Hoje (29/12)", "Amanhã (30/12)": o valor é a data absoluta ("30/12"), para a resposta não mudar depois da meia-noite."""
+    today = date.fromisoformat(ref)
+    days = [(label, today + timedelta(days=shift)) for label, shift in _DATE_BUTTONS[_date_direction(d, field)]]
+    return [_option(f"{label} ({day.strftime('%d/%m')})", day.strftime("%d/%m")) for label, day in days]
+
+
+def _draft_options(d, field, msg):
+    """Botões da pergunta em aberto (Rei 2): empresas, valores e datas, além dos de resposta fechada."""
+    state = msg.state
+    if field == "source":
+        return [_option(name) for name in _known_companies(d, state, msg.index)]
+    if field == "amount":
+        if d.get("unit_hint"):
+            return []
+        values = list(d.get("amount_options") or [])[:AMOUNT_BUTTONS]
+        if len(values) > 1:
+            values.append(sum(d["amount_options"]))
+        values += list(d.get("spoken") or []) + _recent_amounts(d, state)
+        buttons = [_option(_brl(v)) for v in dict.fromkeys(v for v in values if isinstance(v, int) and v > 0)]
+        return buttons[:MAX_OPTIONS - 1] + [_option("Outro valor", "outro valor")]
+    if field in ("date", "work_date"):
+        if d.get("rejected_date"):
+            return _date_buttons(d, field, state["date"]) + [_option("Agendar", "agendar")]
+        return _date_buttons(d, field, state["date"])
+    return _question_options(field)
 
 
 def _recap(d, ref=None):
@@ -1849,11 +1974,12 @@ def _evaluate(d, msg):
         if not missing:
             missing = ["date"]
         d["missing"], d["asked"] = missing, missing[0]
-        return _result(f"Não reconheci a data {d.pop('bad_date')}. Escreva como 20/12.", draft=d, intent="register_incomplete")
+        return _result(f"Não reconheci a data {d.pop('bad_date')}. Escreva como 20/12.", draft=d, intent="register_incomplete",
+                       options=_draft_options(d, missing[0], msg))
     if missing:
         d["missing"], d["asked"] = missing, missing[0]
         recap = "" if (missing[0] == "date" and intent == "received") or missing[0] == "category" else _recap(d, ref)
-        return _result(_clip(recap + _question(d, missing[0], msg.index, ref)), draft=d, intent="register_incomplete", options=_question_options(missing[0]))
+        return _result(_clip(recap + _question(d, missing[0], msg.index, ref)), draft=d, intent="register_incomplete", options=_draft_options(d, missing[0], msg))
     notes = []
     if d.get("source_guess"):
         notes.append(f"Usei {d['source']}, única origem de {CATEGORY_LABELS[category]} no histórico. Se for outra, toque em Editar.")
@@ -2156,7 +2282,7 @@ def _fill_draft(d, msg):
     if d["misses"] >= 2:
         return _result("Não consegui completar e descartei o rascunho. Nada foi gravado. Escreva de novo com empresa, valor e data.", intent="draft_cleared")
     return _result(_clip(f"Não entendi. {_question(d, d.get('asked') or 'source', msg.index, msg.state['date'])} Para desistir, escreva “deixa pra lá”."), draft=d,
-                   intent="register_incomplete", options=_question_options(d.get("asked")))
+                   intent="register_incomplete", options=_draft_options(d, d.get("asked") or "source", msg))
 
 
 def _with_draft(d, msg):
@@ -3035,18 +3161,271 @@ def _guided_card_words(card, msg, gives_up):
     return None
 
 
+# ---------------------------------------------------------------- Rei 2: respostas curtas, voltar, mesmo lugar e "cancela"
+
+_LAUNCH_INTENTS = (None, "received", "pending", "scheduled")
+_TRAIL_FIELDS = ("source", "amount", "intent", "done", "category", "date", "work_date")
+_LINEAGE = "_rei_lineage"  # marca de processamento: o rascunho da resposta continua o rascunho recebido (nunca é gravada)
+_SAME_PLACE_SPAN = re.compile(r"(?:\b(?:n[oa]|em|d[oa])\s+)?\bmesmo (?:lugar|local)\b|\bno mesmo\s*(?=$|[.,;!?])|\bla de novo\b")
+_CANCEL_THIS = re.compile(r"(?:(?:quero|queria|pode|melhor) )?(?:cancela|cancelar|cancele)(?: (?:isso|esse|este|essa|esse cartao|o cartao|esse registro))?[.!]*")
+_KEEP_ENTRY = re.compile(r"(?:pode )?(?:manter|mantem|mantenha|manter o lancamento|nao|n|deixa|deixa como esta|nao cancela|nao cancelar)")
+_CANCEL_ENTRY_WORDS = re.compile(r"(?:sim,? )?(?:quero )?(?:cancelar|cancela)(?: o)?(?: lancamento)?|sim|s")
+_WEEKDAY_ALONE = r"(?:segunda|terca|quarta|quinta|sexta)(?:\s*-?\s*feira)?"
+_ASKING_INTENTS = ("register_incomplete", "step_back")
+_PANEL_KEYS = ("proposal:", "discard:")  # mensagens gravadas por ações do painel, não pela conversa (contrato 2.4)
+_DISCARDABLE = ("payment", "pending", "scheduled", "receive")
+
+
+def _is_launch_draft(d):
+    return isinstance(d, dict) and d.get("intent") in _LAUNCH_INTENTS
+
+
+def _clean_asked_options(options):
+    """``asked_options`` do rascunho: até 8 botões, rótulo e valor com até 40 caracteres (aceita só os rótulos, como o corpus)."""
+    out = []
+    for option in options if isinstance(options, list) else []:
+        if isinstance(option, dict) and isinstance(option.get("label"), str) and isinstance(option.get("value"), str) and option["label"] and option["value"]:
+            out.append({"label": option["label"][:ASKED_OPTION_LIMIT], "value": option["value"][:ASKED_OPTION_LIMIT]})
+        elif isinstance(option, str) and option:
+            out.append({"label": option[:ASKED_OPTION_LIMIT], "value": option[:ASKED_OPTION_LIMIT]})
+    return out[:MAX_OPTIONS]
+
+
+def _clean_trail(trail):
+    """``trail`` do rascunho: até 5 passos ``{field, before}``, com ``before`` só escalar (texto de até 40 caracteres, centavos ou nada).
+
+    Nome cortado no "voltar" só volta a ser a resposta anterior; o nome inteiro é perguntado de novo pela pergunta repetida."""
+    out = []
+    for step in trail if isinstance(trail, list) else []:
+        if not isinstance(step, dict) or step.get("field") not in _TRAIL_FIELDS:
+            continue
+        before = step.get("before")
+        if isinstance(before, bool) or not (before is None or isinstance(before, (str, int))):
+            continue
+        out.append({"field": step["field"], "before": before[:ASKED_OPTION_LIMIT] if isinstance(before, str) else before})
+    return out[-TRAIL_LIMIT:]
+
+
+def _trail_value(d, field):
+    if field == "done":
+        return None
+    value = d.get(field)
+    return value if value is None or isinstance(value, (str, int)) and not isinstance(value, bool) else None
+
+
+def _restore(d, field, before, index):
+    """Desfaz a resposta a uma pergunta: o campo volta ao que era, com o que depende dele."""
+    if field == "source":
+        d["source"], d["candidates"] = before, []
+        d["source_known"] = bool(before and _entry_for(before, index))
+        d.pop("source_guess", None)
+    elif field == "amount":
+        d["amount"], d["amount_options"] = before, []
+        d.pop("unit_hint", None)
+    elif field == "done":
+        d["intent"], d["ask_done"] = None, True
+    elif field == "date":
+        d["date"], d["rejected_date"] = before, None
+        for flag in ("vague", "no_forecast", "pay_same_day"):
+            d.pop(flag, None)
+    elif field == "work_date":
+        d["work_date"], d["skip_work_date"] = before, False
+    else:
+        d[field] = before
+
+
+def _step_back(d, msg):
+    """"voltar": desfaz a última resposta e repete a pergunta dela, com os botões. Sem passos guardados, repete a atual."""
+    ref, trail = msg.state["date"], _clean_trail(d.get("trail"))
+    nd = _copy_draft(d)
+    nd["turns"] += 1
+    nd["misses"] = 0
+    if not trail:
+        field = d.get("asked") or "source"
+        return _result(_clip("Essa é a primeira pergunta. " + _question(nd, field, msg.index, ref)), draft=nd, intent="step_back",
+                       options=_draft_options(nd, field, msg))
+    step = trail.pop()
+    _restore(nd, step["field"], step["before"], msg.index)
+    nd["trail"], nd["asked"] = trail, step["field"]
+    nd["missing"] = [step["field"]] + [m for m in d.get("missing") or [] if m != step["field"]]
+    return _result(_clip("Voltei uma pergunta. " + _question(nd, step["field"], msg.index, ref)), draft=nd, intent="step_back",
+                   options=_draft_options(nd, step["field"], msg))
+
+
+def _short_reply(d, msg, slot):
+    """Resposta curta à última pergunta do Rei (rei_language.short_answer): "o segundo", "2", "sim", "duzentos e cinquenta".
+
+    Devolve ``(mensagem, resultado)``: a mensagem trocada pelo valor do botão escolhido (como se a pessoa o tivesse tocado), ou
+    um resultado já montado quando a escolha não existe. Nada aqui grava ou confirma: o cartão continua obrigatório."""
+    state, intent = msg.state, d.get("intent")
+    if intent in _LAUNCH_INTENTS and d.get("asked"):
+        asked, options = d["asked"], _clean_asked_options(d.get("asked_options"))
+        bare = msg.plain.strip(" .!")
+        if (asked in ("date", "work_date") and re.fullmatch(r"\d+", bare)) or re.fullmatch(_WEEKDAY_ALONE, bare):
+            # "5" na pergunta da data é o dia 5, não o quinto botão; "sexta" sozinha é sempre dia da semana, nunca a 6ª opção.
+            return msg, None
+        # Na pergunta do dia do trabalho, como na da data, "sexta" e "segunda" são dias da semana, nunca a 6ª ou a 2ª opção.
+        sense = "date" if asked == "work_date" else asked
+        answer = rei_language.short_answer(msg.norm, sense, options)
+        if not options and asked != "amount" and not re.fullmatch(r"\d+", msg.plain.strip(" .!")) \
+                and rei_language.short_answer(msg.norm, sense, ["-"] * MAX_OPTIONS)["kind"] == "option":
+            # "o segundo" sem botões na pergunta (rascunho antigo, sem asked_options): nunca vira o nome de uma empresa "Segundo".
+            nd = _copy_draft(d)
+            nd["turns"] += 1
+            return msg, _result(_clip("Essa pergunta não tem opções numeradas. " + _question(nd, asked, msg.index, state["date"])), draft=nd,
+                                intent="register_incomplete", options=_draft_options(nd, asked, msg))
+        if answer["kind"] == "option":
+            if answer["value"] is None:
+                nd = _copy_draft(d)
+                nd["turns"] += 1
+                count = answer.get("count") or len(options)
+                return msg, _result(_clip(f"Só há {_plural(count, 'opção', 'opções')}. " + _question(nd, asked, msg.index, state["date"])), draft=nd,
+                                    intent="register_incomplete", options=[_option(o["label"], o["value"]) for o in options])
+            return _Message(answer["value"], state, slot), None
+        if answer["kind"] == "amount":
+            return _Message(_brl(answer["value"]), state, slot), None
+        if answer["kind"] in ("yes", "no") and asked in ("intent", "done"):
+            word = "sim" if answer["kind"] == "yes" else "ainda não" if asked == "intent" else "não"
+            return _Message(word, state, slot), None
+        if asked == "amount" and _OTHER_AMOUNT.fullmatch(msg.plain.strip(" .!")):
+            nd = _copy_draft(d)
+            nd["turns"] += 1
+            # Mesma pergunta, sem botões: os botões dela continuam valendo no rascunho (a intenção não refaz asked_options).
+            return msg, _result("Qual o valor? Escreva só o número, como 250.", draft=nd, intent="amount_typing")
+        return msg, None
+    if intent in ("receipt_job", "cancel_confirm", "card_choice"):
+        answer = rei_language.short_answer(msg.norm, None, [])
+        if answer["kind"] in ("yes", "no"):
+            return _Message("sim" if answer["kind"] == "yes" else "não", state), None
+    if intent == "cancel_pick" and not re.fullmatch(r"\d+", msg.plain.strip(" .!")):
+        picks = [str(i + 1) for i in range(len(d.get("candidates") or []))]
+        answer = rei_language.short_answer(msg.norm, "pick", picks)
+        if answer["kind"] == "option" and answer["value"]:
+            return _Message(answer["value"], state), None
+    return msg, None
+
+
+def _chat_memory_place(state, index):
+    """Lugar do último lançamento confirmado pelo chat (``state.chat_memory``, calculado pelo servidor e nulo depois do DRAFT_IDLE)."""
+    memory = state.get("chat_memory")
+    name = memory.get("source") if isinstance(memory, dict) else None
+    return _entry_for(name, index) if isinstance(name, str) and name.strip() else None
+
+
+def _same_place(msg, slot):
+    """"no mesmo lugar": troca o trecho pelo lugar guardado (ou o apaga, sem lugar guardado). Devolve (mensagem, nome ou "")."""
+    entry = _chat_memory_place(msg.state, msg.index)
+    text = msg.text
+    for m in reversed(list(_SAME_PLACE_SPAN.finditer(msg.norm))):
+        text = text[:m.start()] + ((" em " + entry["name"] + " ") if entry else " " * (m.end() - m.start())) + text[m.end():]
+    return _Message(text, msg.state, slot), (entry["name"] if entry else "")
+
+
+def _same_place_launch(msg, place):
+    """Lançamento com "mesmo lugar". Sem verbo ("e amanhã mais 150 no mesmo lugar"), o Rei pergunta a situação: o tipo do último
+    lançamento não está em ``chat_memory`` e não é presumido."""
+    result = _register(msg)
+    if result is None:
+        d = _new_draft(None, msg.state)
+        _apply_message(d, msg)
+        result = _evaluate(d, msg)
+    lead = f"Mesmo lugar: {place}." if place else "Não tenho guardado o lugar do último registro."
+    result["reply"] = _clip(lead + " " + result["reply"])
+    return result
+
+
+def _last_rei_card(state):
+    """Cartão da última mensagem do Rei, se ainda espera confirmação. Mensagens gravadas por ações do painel não contam."""
+    for message in reversed([m for m in state.get("messages") or [] if isinstance(m, dict)]):
+        if message.get("role") != "assistant" or str(message.get("request_key") or "").startswith(_PANEL_KEYS):
+            continue
+        card = message.get("proposal")
+        waiting = isinstance(card, dict) and card.get("status") == "pending" and isinstance(card.get("id"), str) and card["id"]
+        return card if waiting else None
+    return None
+
+
+def _cancel_card(card, state):
+    """"cancela" com o cartão do Rei esperando: um lançamento novo é descartado; um cancelamento de lançamento só é perguntado."""
+    if card.get("kind") in _DISCARDABLE:
+        return _result("Beleza, não anotei nada.", intent="card_discard", discard=card["id"])
+    if card.get("kind") == "cancel_entry":
+        draft = {"v": DRAFT_VERSION, "intent": "card_choice", "card": card["id"], "day": state["date"], "turns": 0, "misses": 0}
+        return _result("Esse cartão cancela um lançamento que já está gravado. Quer cancelar o lançamento ou manter como está?", draft=draft,
+                       intent="card_choice", options=[_option("Cancelar lançamento", "cancelar lançamento"), _option("Manter", "manter")])
+    return None
+
+
+def _card_choice(d, msg):
+    """Resposta a "Quer cancelar o lançamento ou manter?". Manter descarta o pedido; cancelar, só pelo botão do cartão."""
+    answer = msg.plain.strip(" .!")
+    keep, cancel = _KEEP_ENTRY.fullmatch(answer), _CANCEL_ENTRY_WORDS.fullmatch(answer)
+    if not (keep or cancel):
+        return None
+    card = next((m.get("proposal") for m in msg.state.get("messages") or [] if isinstance(m, dict) and isinstance(m.get("proposal"), dict)
+                 and m["proposal"].get("id") == d.get("card")), None)
+    if not card or card.get("status") != "pending":
+        return _result("Esse cartão já foi confirmado ou descartado. Nada mudou.", intent="card_choice")
+    if keep:
+        return _result("Certo, o lançamento continua como está. Descartei o pedido de cancelamento.", intent="card_discard", discard=card["id"])
+    return _result("Para cancelar, toque em “Cancelar lançamento” no cartão. Por mensagem não cancelo: você confere antes.", intent="card_choice")
+
+
+def _orphan(msg):
+    """"sim", "não", "o segundo" sem pergunta em aberto: explica, sem cancelar nem lançar nada."""
+    answer = rei_language.short_answer(msg.norm, None, [])
+    picked = rei_language.short_answer(msg.norm, "date", ["1"] * MAX_OPTIONS)  # "date": "segunda" e "sexta" são dias, não ordinais
+    if answer["kind"] not in ("yes", "no") and not (picked["kind"] == "option" and not re.fullmatch(r"\d+", msg.plain.strip(" .!"))):
+        return None
+    card = _last_rei_card(msg.state)
+    if card:
+        button = "Confirmar lançamento" if card.get("guided") else "Confirmar"
+        return _result(f"Para gravar, toque em “{button}” no cartão. Por mensagem não confirmo: você confere antes.", intent="orphan_short_answer")
+    return _result("Não sei a que essa resposta se refere: não tenho pergunta em aberto. Quer fazer um registro ou saber quanto falta?",
+                   intent="orphan_short_answer", options=_START_OPTIONS)
+
+
 def _interpret(text, state, draft):
+    result = _respond(text, state, draft)
+    _finish_draft(result, _valid_draft(draft, state))
+    return result
+
+
+def _respond(text, state, draft):
     d = _valid_draft(draft, state)
     if len(text) > MAX_TEXT:
         return {**_unknown(state), "draft": d}
-    msg = _Message(text, state)
+    text = rei_language.fix_verb_typos(text, _norm(text))[0]  # "recbi", "agnda", "fata": tabela fechada, sem busca aproximada
+    launch = _is_launch_draft(d)
+    if launch and d.get("asked"):
+        d[_LINEAGE] = True
+    slot = launch and d.get("asked") == "amount"
+    msg = _Message(text, state, slot)
     if not msg.plain.strip(" ."):
         return _result(_help(state), draft=d, understood=False, intent="help", options=_START_OPTIONS)
+    place = None
+    if rei_language.same_place(msg.norm):
+        msg, place = _same_place(msg, slot)
+    if launch and rei_language.step_back(msg.norm):
+        return _step_back(d, msg)
+    if d and d.get("intent") != "guided":
+        msg, ready = _short_reply(d, msg, slot)
+        if ready:
+            return ready
+    if d and d.get("intent") == "card_choice":
+        chosen = _card_choice(d, msg)
+        if chosen:
+            return chosen
     answer = msg.plain.strip(" .!")
     guided = d if d and d["intent"] == "guided" else None
     if guided and guided["step"] == "label" and _NO_LABEL.fullmatch(answer):
         return _guided(guided, msg)  # "não precisa" na pergunta da descrição é "sem descrição", não uma desistência
     alone = bool(_CANCEL_ALONE.fullmatch(msg.plain))
+    if not d and (alone or _CANCEL_THIS.fullmatch(answer)):
+        card = _last_rei_card(state)
+        handled = _cancel_card(card, state) if card and not card.get("guided") else None
+        if handled:
+            return handled
     # Nas etapas de texto livre do passo a passo (nome da empresa e descrição), "não precisa de nota" é texto: só a desistência dita sozinha encerra.
     free_text = bool(guided) and (guided["step"] == "label" or (guided["step"] == "source" and guided["typing"]))
     gives_up = bool(_GIVE_UP_ONLY.fullmatch(answer)) if free_text else bool(_GIVE_UP.search(msg.plain))
@@ -3063,6 +3442,13 @@ def _interpret(text, state, draft):
             return _result("Quer cancelar o último lançamento? Responda “sim” e eu mostro os mais recentes.", draft=confirm,
                            intent="cancel_confirm", options=[_option("Sim", "sim"), _option("Não", "não")])
         return _result("Tudo bem. Nada foi lançado.", intent="no_launch")
+    if not d:
+        if rei_language.step_back(msg.norm):
+            return _result("Não há pergunta em aberto para voltar. Quer fazer um registro ou saber quanto falta?", intent="step_back_empty",
+                           options=_START_OPTIONS)
+        orphan = _orphan(msg)
+        if orphan:
+            return orphan
     browse = _browse(msg, d)
     if browse:
         return browse
@@ -3075,7 +3461,34 @@ def _interpret(text, state, draft):
         result = _with_draft(d, msg)
         if result:
             return result
+    elif place is not None and not msg.is_question:
+        return _same_place_launch(msg, place)
     return _without_draft(msg)
+
+
+def _finish_draft(result, before):
+    """Rei 2: o rascunho da resposta guarda os botões da pergunta (asked_options) e, quando continua o rascunho recebido e a pergunta
+    mudou, o passo para o "voltar" (trail). A marca de processamento nunca sai daqui."""
+    draft = result.get("draft")
+    if not isinstance(draft, dict):
+        return
+    lineage = draft.pop(_LINEAGE, False)
+    if isinstance(draft.get("saved"), dict):
+        draft["saved"].pop(_LINEAGE, None)
+    if not _is_launch_draft(draft):
+        return
+    if "trail" in draft:
+        draft["trail"] = _clean_trail(draft["trail"])
+    asked = before.get("asked") if isinstance(before, dict) else None
+    if lineage and asked and draft.get("asked") and draft["asked"] != asked and result.get("intent") != "step_back":
+        draft["trail"] = (_clean_trail(before.get("trail")) + [{"field": asked, "before": _trail_value(before, asked)}])[-TRAIL_LIMIT:]
+    if not draft.get("asked"):
+        draft.pop("asked_options", None)
+    elif result.get("intent") in _ASKING_INTENTS or draft["asked"] != asked:
+        # A resposta fez (ou repetiu) a pergunta: os botões dela são os que "o segundo" e "2" escolhem. Uma consulta no meio do
+        # caminho ("quanto falta?") mantém o rascunho como estava, com os botões da pergunta que continua em aberto.
+        options = [o for o in result.get("options") or [] if isinstance(o, dict) and o.get("label") and o.get("value")][:MAX_OPTIONS]
+        draft["asked_options"] = _clean_asked_options(options)
 
 
 def interpret(text, state, draft=None):
