@@ -96,3 +96,28 @@ html{scroll-padding-top:84px}button,a,input,select,textarea,summary{touch-action
 #general-goal-error,#schedule-error{color:#a33f34;font-size:.95rem}
 .quick-replies{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;white-space:normal}.quick-replies .button{min-height:44px;max-width:100%;font-size:11px;padding:8px 12px;text-align:left;white-space:normal;overflow-wrap:anywhere}.guided-summary{margin:6px 0 10px;white-space:normal;overflow-wrap:anywhere}
 .opening-teaser{display:none}
+/* #88 — bolhas do Rei (só CSS, sem agrupar mensagens). Quem usa à direita, em verde com texto branco; o Rei à esquerda, com borda.
+   Texto de 15 px no celular e 16 px no computador; hora de 12 px com contraste de 4,5:1 ou mais (valores em tokens.css). */
+#messages .message{font-size:16px;line-height:1.5;border-radius:16px}
+#messages .message.user{max-width:80%;align-self:flex-end;background:var(--color-chat-user-bg);color:var(--color-chat-user-text);border-radius:16px 16px 4px 16px}
+#messages .message.user .message-title,#messages .message.user .message-date{color:var(--color-chat-user-meta)}
+#messages .message.assistant{align-self:flex-start;background:var(--color-chat-assistant);color:var(--color-text);border:1px solid var(--color-chat-assistant-border);border-radius:4px 16px 16px 16px}
+#messages .message-date{font-size:12px;color:var(--color-chat-meta)}
+#messages .quick-replies .button{font-size:15px;min-height:44px;white-space:normal;overflow-wrap:anywhere}
+@media(max-width:600px){#messages .message{font-size:15px}}
+html[data-display-mode="mobile"] #messages .message{font-size:15px}
+#messages .message>p,#messages .message>details>p,#messages .message>details>summary{font-size:inherit}  /* o texto da bolha segue o tamanho dela (o celular põe 14 px em todo p) */
+/* Digitando: três pontos na bolha do Rei. Com movimento reduzido, ficam parados. */
+#messages .typing-dots{display:inline-flex;gap:5px;align-items:center;height:20px}
+#messages .typing-dots i{width:7px;height:7px;border-radius:50%;background:var(--color-chat-meta);opacity:.9}
+@media(prefers-reduced-motion:no-preference){#messages .typing-dots i{animation:rei-typing 1s ease-in-out infinite}#messages .typing-dots i:nth-child(2){animation-delay:.15s}#messages .typing-dots i:nth-child(3){animation-delay:.3s}}
+@keyframes rei-typing{0%,80%,100%{opacity:.35;transform:translateY(0)}40%{opacity:1;transform:translateY(-3px)}}
+/* Selo "1" do Rei no botão de abrir o chat (aria-hidden; o nome do botão diz "1 mensagem nova"). */
+.has-rei-badge:not(#assistant-fab){position:relative}
+.has-rei-badge{overflow:visible}
+.rei-badge{position:absolute;top:-6px;right:-6px;min-width:18px;height:18px;padding:0 4px;box-sizing:border-box;border-radius:9px;background:var(--color-rei-badge-bg);color:var(--color-rei-badge-text);border:1px solid var(--color-rei-badge-text);font-size:11px;font-weight:700;line-height:16px;text-align:center;pointer-events:none;z-index:2}
+@media(prefers-reduced-motion:no-preference){.rei-badge-pop{animation:rei-badge-pop 240ms ease-out 1}}
+@keyframes rei-badge-pop{from{transform:scale(.6)}to{transform:scale(1)}}
+/* "Rei · parceiro de metas" numa linha só no celular estreito (menos de 360 px): o cabeçalho do chat não cresce e o aviso com
+   "Desfazer" continua cabendo acima do campo com o teclado aberto. */
+@media(max-width:359px){.chat-header>div{min-width:0}#chat-title{font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}

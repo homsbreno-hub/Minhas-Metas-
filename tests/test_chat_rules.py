@@ -865,20 +865,22 @@ class QueryTest(unittest.TestCase):
 class IncentiveTest(unittest.TestCase):
     def test_uses_real_progress_and_last_receipt(self):
         reply = run('como to indo?')['reply']
-        self.assertEqual(reply, '28% da meta garantidos: R$ 850,00 de R$ 3.000,00. Faltam R$ 2.150,00 em 9 dias.\n'
+        # #88: a faixa, o "você tem" e o "faltam" usam só o recebido (R$ 570); os R$ 280 programados vêm à parte.
+        self.assertEqual(reply, 'Todo mês começa do zero. Você tem R$ 570,00 recebidos de R$ 3.000,00; faltam R$ 2.430,00 em 9 dias '
+                                '(R$ 270,00 por dia). R$ 280,00 a receber.\n'
                                 'Último recebimento: R$ 90,00 de Buffet Gama em 22/12.')
 
     def test_same_data_same_message_and_variant_changes_only_with_the_data(self):
         self.assertEqual(run('me da uma força ai')['reply'], run('me da uma força ai')['reply'])
         other = make_state()
         other['ledger'].append(row('e-extra', 'Buffet Gama', 1000, 'received', received_on='2026-09-01'))
-        self.assertIn('Um quarto do caminho:', run('me da uma força ai', other)['reply'])
+        self.assertIn('O começo pesa mais:', run('me da uma força ai', other)['reply'])
         next_day = make_state()
         next_day['date'] = '2026-12-24'
-        self.assertIn('Um quarto do caminho:', run('me da uma força ai', next_day)['reply'])
+        self.assertIn('O começo pesa mais:', run('me da uma força ai', next_day)['reply'])
 
     def test_each_progress_band_has_its_own_message(self):
-        openings = {0: 'Todo mês começa do zero.', 30: '30% da meta garantidos', 60: 'Passou da metade', 90: 'Está perto: 90% da meta', 120: 'Meta coberta'}
+        openings = {0: 'Todo mês começa do zero.', 30: '30% da meta recebidos', 60: 'Passou da metade', 90: 'Está perto: 90% da meta', 120: 'Meta batida'}
         for pct, opening in openings.items():
             with self.subTest(pct=pct):
                 state = make_state()
@@ -889,7 +891,8 @@ class IncentiveTest(unittest.TestCase):
         state = make_state()
         state.update(monthly_target_cents=None, monthly_gap_cents=None)
         reply = run('to desanimado', state)['reply']
-        self.assertIn('Toda meta começa do zero. Você tem R$ 5.270,00 de R$ 30.000,00; faltam R$ 24.730,00 em 9 dias (R$ 2.747,78 por dia).', reply)
+        self.assertIn('Toda meta começa do zero. Você tem R$ 4.990,00 recebidos de R$ 30.000,00; faltam R$ 25.010,00 em 9 dias '
+                      '(R$ 2.778,89 por dia). R$ 280,00 a receber.', reply)
 
 
 class ShiftAndTicketsTest(unittest.TestCase):
@@ -1629,15 +1632,16 @@ class DayOpeningTest(unittest.TestCase):
         opening = chat_rules.day_opening(state, 9)
         self.assertEqual(state, before)
         self.assertEqual(opening, chat_rules.day_opening(make_state(), 9))  # sem sorteio: mesmos dados, mesma frase
-        self.assertEqual(opening['reply'], 'Bom dia, Pessoa fictícia!\n28% da meta garantidos: R$ 850,00 de R$ 3.000,00. Faltam R$ 2.150,00 em 9 dias.\n'
-                                           'Vamos fazer algum registro hoje ou veio só conferir?')
-        self.assertEqual(opening['reply'].split('\n')[1], chat_rules._incentive_line(make_state()))
+        self.assertEqual(opening['reply'], 'Bom dia, Pessoa fictícia!\nMeta de dezembro: R$ 570,00 recebidos de R$ 3.000,00. Cada recebimento '
+                                           'conta. Faltam R$ 2.430,00. R$ 280,00 a receber.\nVamos fazer algum registro hoje ou veio só conferir?')
+        self.assertEqual(opening['reply'].split('\n')[1], chat_rules._rei_progress_line(make_state()))
         self.assertEqual(opening['options'], [{'label': 'Fazer um registro', 'value': 'fazer um registro'}, {'label': 'Só vim conferir', 'value': 'só vim conferir'},
                                               {'label': 'Quanto falta?', 'value': 'quanto falta?'}])
         self.assertLessEqual(len(opening['reply']), 400)
         richer = make_state()
         richer.update(monthly_received_cents=250000, monthly_pending_cents=0)
-        self.assertIn('\nEstá perto: 83% da meta. Faltam só R$ 500,00.\n', chat_rules.day_opening(richer, 15)['reply'])
+        self.assertIn('\nMeta de dezembro: R$ 2.500,00 recebidos de R$ 3.000,00. Mais da metade já entrou! Faltam R$ 500,00.\n',
+                      chat_rules.day_opening(richer, 15)['reply'])
         self.assertTrue(chat_rules.day_opening(richer, 15)['reply'].startswith('Boa tarde, Pessoa fictícia!\n'))
         anonymous = make_state()
         anonymous['owner'] = ''
@@ -1652,7 +1656,7 @@ class DayOpeningTest(unittest.TestCase):
         register, browse, gap = (run(option['value']) for option in chat_rules.day_opening(make_state(), 9)['options'])
         self.assertEqual((register['intent'], register['draft']['step'], register['close']), ('guided', 'category', False))
         self.assertEqual((browse['intent'], browse['close'], browse['proposal'], browse['draft'], browse['options']), ('day_browse', True, None, None, []))
-        self.assertEqual(browse['reply'], 'Obrigado por conferir, Pessoa fictícia! Para registrar algo, é só abrir o chat.')
+        self.assertEqual(browse['reply'], 'Valeu por conferir, Pessoa fictícia! Para registrar algo, é só abrir o chat.')
         self.assertEqual((gap['intent'], gap['close']), ('q_month_gap', False))
         self.assertIn('Meta de dezembro (só freelances): R$ 3.000,00.', gap['reply'])
         self.assertIn('Meta geral: faltam R$ 24.730,00 com o programado', gap['reply'])
@@ -2435,7 +2439,7 @@ class ShortTextsIssue46Test(unittest.TestCase):
         state = make_state()
         state['owner'] = ''
         reply = run('só vim conferir', state)['reply']
-        self.assertEqual(reply, 'Obrigado por conferir! Para registrar algo, é só abrir o chat.')
+        self.assertEqual(reply, 'Valeu por conferir! Para registrar algo, é só abrir o chat.')
         self.assertNotIn(', !', reply)
 
     def test_cancel_texts_stay_as_in_main(self):
@@ -2471,13 +2475,104 @@ class ShortTextsIssue46Test(unittest.TestCase):
         opening = chat_rules.day_opening(make_state(), 15)
         lines = opening['reply'].split('\n')
         self.assertEqual(lines[0], 'Boa tarde, Pessoa fictícia!')
-        self.assertRegex(lines[1], r'R\$ [\d.]+,\d\d de R\$ 3\.000,00')
+        self.assertRegex(lines[1], r'R\$ [\d.]+,\d\d recebidos de R\$ 3\.000,00')
         self.assertEqual(lines[-1], 'Vamos fazer algum registro hoje ou veio só conferir?')
 
     def test_no_rule_reply_mentions_ai(self):
         for text in ('oi', 'ajuda', 'blablabla qualquer coisa', 'só vim conferir', 'quanto falta?'):
             with self.subTest(text=text):
                 self.assertNotRegex(run(text)['reply'], r'\bIA\b|OpenAI')
+
+
+class ReiProgressIssue88Test(unittest.TestCase):
+    """#88: o bom dia, o "quanto falta?" e o incentivo contam só o recebido. O previsto vem numa frase à parte e nunca vira
+    "garantido", "no bolso", "coberta" ou "bateu". Correção de número exibido, nos três pontos que usam a linha de progresso."""
+    PROMISES = re.compile(r'garantid|bateu|coberta|no bolso|batida', re.I)
+
+    def lines(self, state):
+        """Linha de progresso de cada ponto de chamada: bom dia e incentivo (inteiros) e, com meta do mês, a linha de incentivo
+        que o "quanto falta?" acrescenta (sem meta do mês, ele não a usa)."""
+        found = {'bom dia': chat_rules.day_opening(state, 9)['reply'], 'incentivo': run('como to indo?', state)['reply']}
+        if state.get('monthly_target_cents'):
+            # A função do "quanto falta?" do mês (sem a linha da meta geral, para a linha de incentivo caber no limite).
+            gap, extra = chat_rules._q_month_gap(state), chat_rules._incentive_line(state)
+            self.assertIn(extra, gap)
+            found['quanto falta'] = extra
+        return found
+
+    def states(self, received, pending, target):
+        monthly = make_state()
+        monthly.update(monthly_target_cents=target, monthly_received_cents=received, monthly_pending_cents=pending, monthly_gap_cents=None)
+        general = make_state()
+        general.update(monthly_target_cents=None, monthly_gap_cents=None, goal_cents=target, received_cents=received, pending_cents=pending,
+                       mapped_cents=received + pending, gap_cents=max(0, target - received - pending), cash_gap_cents=max(0, target - received))
+        return {'mensal': monthly, 'geral': general}
+
+    def test_nothing_received_and_everything_forecast_promises_nothing(self):
+        for kind, state in self.states(0, 100000, 100000).items():
+            for point, text in self.lines(state).items():
+                with self.subTest(kind=kind, point=point):
+                    self.assertNotRegex(text, self.PROMISES)
+            with self.subTest(kind=kind, point='bom dia, previsto à parte'):
+                self.assertIn('R$ 1.000,00 a receber.', self.lines(state)['bom dia'])
+
+    def test_received_600_forecast_500_target_1000_says_400_missing(self):
+        # 60% já recebido: "no bolso" vale aqui ("Mais da metade já está no bolso: 60%"); o previsto nunca vira promessa. A
+        # variante da frase depende do dia e da contagem de lançamentos, então os dias 23 e 24 cobrem as duas.
+        promises = re.compile(r'garantid|bateu|coberta|batida', re.I)
+        for day in ('2026-12-23', '2026-12-24'):
+            for kind, state in self.states(60000, 50000, 100000).items():
+                state['date'] = day
+                for point, text in self.lines(state).items():
+                    with self.subTest(day=day, kind=kind, point=point):
+                        self.assertIn('faltam r$ 400,00', text.lower())
+                        self.assertNotRegex(text, promises)
+                        self.assertNotIn('1.100', text)  # recebido + previsto nunca aparece como progresso
+                with self.subTest(day=day, kind=kind, point='previsto à parte'):
+                    self.assertIn('R$ 500,00 a receber.', self.lines(state)['bom dia'])
+        self.assertEqual({chat_rules._incentive_line(dict(self.states(60000, 50000, 100000)['mensal'], date=d)).split(':')[0]
+                          for d in ('2026-12-23', '2026-12-24')}, {'Passou da metade', 'Mais da metade já está no bolso'})
+
+    def test_good_morning_says_no_bolso_only_with_the_goal_received(self):
+        for kind, state in self.states(100000, 20000, 100000).items():
+            with self.subTest(kind=kind):
+                line = chat_rules._rei_progress_line(state)
+                self.assertIn('batida: R$ 1.000,00 no bolso', line)
+                self.assertIn('R$ 200,00 a receber.', line)
+        for kind, state in self.states(99999, 1, 100000).items():
+            with self.subTest(kind=kind, quase=True):
+                self.assertNotRegex(chat_rules._rei_progress_line(state), self.PROMISES)
+
+    def test_good_morning_uses_the_monthly_goal_and_falls_back_to_the_general(self):
+        state = make_state()
+        self.assertTrue(chat_rules._rei_progress_line(state).startswith('Meta de dezembro: R$ 570,00 recebidos de R$ 3.000,00.'))
+        state.update(monthly_target_cents=None)
+        self.assertTrue(chat_rules._rei_progress_line(state).startswith('Meta geral: R$ 4.990,00 recebidos de R$ 30.000,00.'))
+        state.update(goal_cents=0)
+        self.assertEqual(chat_rules._rei_progress_line(state), 'Defina uma meta no painel e eu acompanho com você.')
+
+    def test_good_morning_never_reads_the_forecast_gaps(self):
+        state = make_state()
+        state.update(monthly_gap_cents=1, gap_cents=1, mapped_cents=999999999)
+        self.assertEqual(chat_rules._rei_progress_line(state), chat_rules._rei_progress_line(make_state()))
+
+
+class NeutralLanguageIssue88Test(unittest.TestCase):
+    """#88: as respostas do chat não tratam quem usa por gênero. As listas de palavras de entrada (``.split()``) e as
+    expressões regulares, que reconhecem o que a pessoa escreve, ficam de fora."""
+
+    def test_reply_strings_have_no_gendered_words_for_the_user(self):
+        import ast
+        with open(chat_rules.__file__, encoding='utf-8') as source:
+            tree = ast.parse(source.read())
+        skip = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ('compile', 'split'):
+                skip.update(id(n) for n in ast.walk(node))
+        pattern = re.compile(r'\b(obrigad[oa]s?|bem-vind[oa]s?|pront[oa]s?|cansad[oa]s?|animad[oa]s?)\b', re.I)
+        found = [(n.lineno, n.value[:60]) for n in ast.walk(tree)
+                 if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in skip and pattern.search(n.value)]
+        self.assertEqual(found, [])
 
 
 if __name__ == '__main__':

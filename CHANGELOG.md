@@ -1,8 +1,22 @@
 # Histórico de versões
 
-## 3.11.0 (em preparação)
+## 3.12.0 (em preparação)
 
-Em preparação, sobre a 3.10.1 publicada (merge `721d32e`, 29/12/2026). Pacote e roteiro em `deploy/versao-3.11.0/`; nada publicado. Antes de qualquer passo na hospedagem falta a confirmação específica do dono. Precisa estar no ar antes do encerramento da meta de janeiro de 2027 (ver o roteiro).
+Em preparação, sobre a 3.11.0 publicada (merge `ac92db0`, 29/12/2026). Pacote e roteiro em `deploy/versao-3.12.0/`; nada publicado. Antes de qualquer passo na hospedagem falta a confirmação específica do dono.
+
+- **#88 (Rei 1, bloco A) O chat vira o Rei.** Sem confetes, sem tela cheia e sem nada novo no banco (decisão do dono).
+  - **Nome:** "Rei · parceiro de metas" no cabeçalho do chat (com o leão) e "Rei" nos botões de abrir, com "Abrir o Rei, parceiro de metas" para leitores de tela; as mensagens do chat são assinadas "Rei". No celular o botão do cabeçalho fica "Rei" (antes "Chat").
+  - **Bolhas (só CSS):** quem usa à direita, em verde com texto branco (até 80% da largura); o Rei à esquerda, com borda. Texto de 15 px no celular e 16 px no computador, hora de 12 px e botões de resposta de 15 px com 44 px. Tokens novos em `static/tokens.css`, com par escuro e contraste medido (texto branco no verde 5,33 no claro e 6,46 no escuro; hora 5,01 e 5,31; "1" no dourado 8,21).
+  - **Selo "1":** depois de `POST /api/day-open` com `first:true`, no botão de abrir o chat visível, só com o chat fechado; some ao abrir. Fica só no navegador.
+  - **Digitação e foco:** uma bolha do Rei com três pontos (no mínimo 400 ms) no lugar de "Analisando…"; com movimento reduzido, os pontos ficam parados. O foco volta ao campo só quando o envio veio do campo.
+  - **Números honestos (correção de número exibido):** o bom dia mostra só o recebido da meta do mês (sem ela, da geral), com o previsto à parte; "no bolso" e "batida" só com o recebido na meta. As faixas da linha de incentivo ("quanto falta?" e incentivo) também passam a usar só o recebido. Linguagem neutra: "Valeu por conferir!".
+  - **Cartão de proposta:** "Descartar" passa a "Cancelar" (continua pedindo confirmação e só descarta a sugestão). O aviso do Desfazer diz "Desfeito. Ficou tudo como antes.".
+  - **Testes:** `ReiProgressIssue88Test` e `NeutralLanguageIssue88Test` (`tests/test_chat_rules.py`); navegador `rei-identity.cjs`, `rei-bubbles.cjs`, `rei-badge.cjs` e `chat-focus.cjs` ampliado (WebKit e Chrome, 390 e 1440 px, claro e escuro); `tests/test_deploy_3120.py`.
+- **Pacote:** parte da 3.11.0 publicada (`--commit-3110 ac92db0`, registro `deploy/versao-3.11.0/publicacao.json`): a mesma lista de 45 arquivos; mudam 11 (o chat, a tela dele e a página pública). Três scripts (instalação, reversão e a lista), no molde da 3.11.0: o instalador confere o acesso só lendo e ensaia com um acesso fictício. `mudancas_aprovadas.json` só com as entradas herdadas da 3.11.0 (inclusive `meta.mensal_projetos_desde`, marcada "herdada" 3.11.0). `tests/test_deploy_3120.py` instala a 3.10.0, a 3.10.1 e a 3.11.0 publicadas (pacotes gerados aqui com os sha256 publicados) antes da 3.12.0.
+
+## 3.11.0 (publicada em 29/12/2026)
+
+Publicada em 29/12/2026 às 03h30 (horário de Brasília), sobre a 3.10.1 (merge `721d32e`), pelo merge `ac92db0` (PR #95), pacote `minhas-metas-3.11.0-ac92db0.zip` (sha256 `97941232…`). Homologação na hospedagem aprovada (10 de 10; a avaliação do navegador em Node ficou sem verificação na hospedagem, sem o Node, e passou no CI), troca de 11 arquivos, financeiro e esquema iguais, sem migração, acesso só conferido. Conferência visual do dono pendente. Registro: `deploy/versao-3.11.0/publicacao.json`.
 
 - **#91 (fatia A) Projetos na meta do mês a partir de janeiro de 2027.** Decisão do dono: a partir do mês avaliado 2027-01, projetos e freelances contam na meta do mês; salário nunca conta; a meta geral não muda.
   - **Regra:** `counts_in_monthly(tipo, mês avaliado)` com a constante única `PROJETOS_NA_META_DO_MES_DESDE = '2027-01'` em `calculations.py`, e a mesma em `static/presentation.js` (`countsInMonthly`), com teste de paridade. O corte é pelo mês da meta, nunca pela data de hoje: dezembro de 2026 e os meses anteriores ficam só com freelance, também abertos ou encerrados em janeiro, e o retrato de uma meta encerrada não é recalculado. O mês de cada valor segue o critério de sempre (recebido pela data do recebimento, programado pela data prevista): um projeto trabalhado em dezembro e recebido ou previsto em janeiro conta em janeiro.

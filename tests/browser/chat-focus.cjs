@@ -1,4 +1,5 @@
-/* Bateria 4 do PR #47: Esc ou "Voltar sem gravar" na pergunta "É o mesmo trabalho?" aberta pelo cartão do chat devolve o foco ao
+/* #88 (A4): a bolha "digitando" do Rei e o foco depois do envio (campo ou atalho), nos mesmos motores e tamanhos.
+ * Bateria 4 do PR #47: Esc ou "Voltar sem gravar" na pergunta "É o mesmo trabalho?" aberta pelo cartão do chat devolve o foco ao
  * "Confirmar" do cartão (ou ao campo do chat), e não ao corpo da página. No navegador de verdade, no WebKit e no Chrome, 390 e 1440 px.
  * O mesmo cartão aparece no chat e em "Esperando você": vale o visível, de preferência o da conversa.
  * Requer Playwright fora do projeto (ver tests/browser/mobile-layout.cjs):
@@ -46,16 +47,36 @@ async function seed(page){
  await page.reload();await ready(page);
 }
 
-async function run(engine,width){
+async function run(engine,width,theme='claro'){
  const server=await startServer();
  const browser=await (engine==='webkit'?webkit:chromium).launch(engine==='webkit'?{headless:true}:{headless:true,channel:'chrome'});
- const context=await browser.newContext({viewport:{width,height:900},isMobile:width<1024,hasTouch:width<1024,reducedMotion:'reduce'});
+ const context=await browser.newContext({viewport:{width,height:900},isMobile:width<1024,hasTouch:width<1024,reducedMotion:'reduce',colorScheme:theme==='escuro'?'dark':'light'});
+ if(theme==='escuro')await context.addInitScript(()=>localStorage.setItem('meta-ui:theme','dark'));  // #88: os dois temas
  await context.clock.install({time:clockStart});await context.clock.resume();
  const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
  const results=[];
  try{
   await page.goto(server.origin+'/');await ready(page);await seed(page);
   if(!(await page.locator('#message-input').isVisible()))await page.locator('#open-assistant').click();
+  // #88, A4: enviar pelo campo mostra a bolha do Rei com três pontos (no mínimo 400 ms, nunca o "Analisando…") e devolve o foco ao
+  // campo; enviar por um atalho (sem passar pelo campo) não leva o foco para o campo.
+  for(const via of ['campo','atalho']){
+   await page.evaluate(()=>{window.__typing={seen:0,start:0,end:0,analisando:false};const list=document.querySelector('#messages'),status=document.querySelector('#sending');
+    new MutationObserver(()=>{const b=document.querySelector('#rei-typing');if(b&&!__typing.start){__typing.start=performance.now();__typing.seen++;
+      __typing.dots=b.querySelectorAll('.typing-dots i').length;__typing.left=b.classList.contains('assistant');}
+     if(!b&&__typing.start&&!__typing.end)__typing.end=performance.now();}).observe(list,{childList:true});
+    new MutationObserver(()=>{if(/Analisando/.test(status.textContent))__typing.analisando=true;}).observe(status,{childList:true,characterData:true,subtree:true});});
+   if(via==='campo'){await page.locator('#message-input').fill('quanto falta?');await page.locator('#send-chat').click();}
+   else await page.locator('#assistant-shortcuts button',{hasText:'Quanto falta?'}).click();
+   await until(page,()=>!!__typing.end&&!busy);await page.waitForTimeout(200);
+   const typed=await page.evaluate(()=>({...__typing,ms:Math.round(__typing.end-__typing.start),focus:document.activeElement?.id||document.activeElement?.tagName}));
+   assert.ok(typed.seen===1&&typed.dots===3&&typed.left,`${engine} ${width} ${via}: bolha digitando ${JSON.stringify(typed)}`);
+   assert.ok(typed.ms>=390,`${engine} ${width} ${via}: a bolha durou só ${typed.ms} ms`);
+   assert.ok(!typed.analisando,`${engine} ${width} ${via}: "Analisando…" não aparece mais`);
+   if(via==='campo')assert.equal(typed.focus,'message-input',`${engine} ${width}: depois do envio pelo campo o foco volta ao campo`);
+   else assert.notEqual(typed.focus,'message-input',`${engine} ${width}: o atalho não leva o foco para o campo`);
+   results.push({engine,width,theme,close:'envio por '+via,focus:typed.focus,typing_ms:typed.ms});
+  }
   for(const close of ['Escape','Voltar sem gravar']){
    const before=await page.locator('#messages [data-proposal-id]').count();
    await page.locator('#message-input').fill('recebi 150 da Buffet Teste pelo trabalho de 23/12');
@@ -73,7 +94,7 @@ async function run(engine,width){
    assert.ok((focused.text==='Confirmar'&&focused.inChat&&focused.card===id)||focused.id==='message-input',
              `${engine} ${width} ${close}: o foco foi para ${JSON.stringify(focused)}, não para o cartão do chat`);
    assert.notEqual(focused.tag,'BODY',`${engine} ${width} ${close}: o foco não pode ficar no corpo da página`);
-   results.push({engine,width,close,focus:focused.id==='message-input'?'campo do chat':'Confirmar do cartão'});
+   results.push({engine,width,theme,close,focus:focused.id==='message-input'?'campo do chat':'Confirmar do cartão'});
    // Descarta o cartão para a próxima rodada.
    await page.evaluate(async proposal=>{await fetch('/api/discard',{method:'POST',headers:{'Content-Type':'application/json','X-Meta-Request':'1'},body:JSON.stringify({id:proposal})});await refresh();},id);
   }
@@ -84,6 +105,6 @@ async function run(engine,width){
 
 (async()=>{
  const all=[];
- for(const engine of ['webkit','chromium'])for(const width of [390,1440])all.push(...await run(engine,width));
+ for(const engine of ['webkit','chromium'])for(const width of [390,1440])for(const theme of ['claro','escuro'])all.push(...await run(engine,width,theme));
  console.log(JSON.stringify({clock:CLOCK,cases:all.length,results:all}));
 })().catch(error=>{console.error(error);process.exit(1);});

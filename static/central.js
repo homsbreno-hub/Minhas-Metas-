@@ -35,7 +35,7 @@ function centralSnapshot(){return structuredClone(state);}
 function centralImpact(a,before){
  const row=state.ledger.find(r=>r.id===a.id);
  if(a.action==='receive')return cash(row?.amount_cents||0)+' confirmado. '+(state.monthly_gap_cents===null?'Mais um passo na sua meta de '+goalName(state.goal_cents)+'.':'Faltam '+cash(state.monthly_gap_cents)+' para fechar '+new Date(state.date+'T12:00:00').toLocaleDateString('pt-BR',{month:'long'})+'.');
- return {notes:'Notas salvas. Os valores e o status foram mantidos.',cancel:'Cancelado. O registro continua no histórico.',reschedule:'Previsão atualizada em todas as metas.',edit:'Dados atualizados.',confirm:'Trabalho confirmado. Ganhos serão registrados depois do turno.',complete:'Trabalho registrado como a receber. Confirme quando o dinheiro entrar.',undo:'Ação desfeita. Valores restaurados.'}[a.action]||'Atualizado.';
+ return {notes:'Notas salvas. Os valores e o status foram mantidos.',cancel:'Cancelado. O registro continua no histórico.',reschedule:'Previsão atualizada em todas as metas.',edit:'Dados atualizados.',confirm:'Trabalho confirmado. Ganhos serão registrados depois do turno.',complete:'Trabalho registrado como a receber. Confirme quando o dinheiro entrar.',undo:'Desfeito. Ficou tudo como antes.'}[a.action]||'Atualizado.';
 }
 function centralNotice(message,result,before){
  presentToast(); const box=$('toast');clearTimeout(toastTimer);clearTimeout(centralUndoTimer);box.replaceChildren(node('span','',message));box.className='toast';box.hidden=false;
@@ -72,7 +72,7 @@ async function undoCentral(result,before){
  for(const row of state.ledger){const old=before.ledger.find(r=>r.id===row.id);if(!old)row.status='cancelled';else if(old.revision!==row.revision)Object.assign(row,old,{revision:row.revision+1});}
  for(const job of state.schedule){const old=before.schedule.find(r=>r.id===job.id);if(old&&old.revision!==job.revision)Object.assign(job,old,{revision:job.revision+1});}
  updateEverywhere();
- try{const saved=await api('/api/action',{action:'undo',event_id:result.event_id,request_key:crypto.randomUUID()});state={...state,...saved.state};centralBusy=false;updateEverywhere();centralNotice('Ação desfeita. Valores restaurados.'+(saved.removed_workplace?' O cliente “'+saved.removed_workplace+'” (cadastrado junto) também saiu do cadastro.':saved.kept_workplace?' O cliente “'+saved.kept_workplace+'” fica no cadastro: já está em uso.':''),{},current);}
+ try{const saved=await api('/api/action',{action:'undo',event_id:result.event_id,request_key:crypto.randomUUID()});state={...state,...saved.state};centralBusy=false;updateEverywhere();centralNotice('Desfeito. Ficou tudo como antes.'+(saved.removed_workplace?' O cliente “'+saved.removed_workplace+'” (cadastrado junto) também saiu do cadastro.':saved.kept_workplace?' O cliente “'+saved.kept_workplace+'” fica no cadastro: já está em uso.':''),{},current);}
  catch(error){state=current;centralBusy=false;updateEverywhere();toast(error.message,true);}
 }
 function paymentControls(row,compact=false){
