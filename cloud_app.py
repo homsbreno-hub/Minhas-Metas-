@@ -20,7 +20,7 @@ from http.cookies import SimpleCookie
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import quote, urlsplit
-from domain import SameJobQuestion, Store
+from domain import EntryChanged, SameJobQuestion, Store
 from general_goals import GeneralGoalError
 from monthly_goals import MonthlyGoalError
 from operations import ActionValidationError
@@ -532,6 +532,9 @@ class CloudApplication:
             else:request.respond({'error':'Método não permitido.'},405)
         except (KeyError,TypeError,json.JSONDecodeError,UnicodeError):
             request.respond({'error':'Não foi possível concluir. Confira os dados e tente novamente.'},400)
+        except EntryChanged as error:
+            # Rei 2 (P7): o lançamento do cartão mudou depois do cartão (outra ação ou outro aparelho). Nada foi gravado.
+            request.respond({'error':str(error)},409)
         except ValueError as error:
             # As validações do domínio são escritas para quem usa o painel: o motivo precisa chegar à tela.
             message=str(error)
