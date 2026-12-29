@@ -272,6 +272,16 @@ class ShortAnswerTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(interpret(text, corpus_state(), asked['draft'])['proposal']['amounts'], expected)
 
+    def test_ordinals_never_pick_on_the_amount_question(self):
+        asked = interpret('recebi do hospital exemplo hoje', corpus_state(), None)
+        self.assertEqual([o['label'] for o in asked['options']], ['R$ 1.000,00', 'Outro valor'])
+        for text in ('o primeiro', 'o último', 'a primeira'):
+            with self.subTest(text=text):
+                result = interpret(text, corpus_state(), asked['draft'])
+                self.assertIsNone(result['proposal'])
+                self.assertIsNone(result['draft']['amount'])
+        self.assertEqual(interpret('1', corpus_state(), asked['draft'])['proposal']['amounts'], ['1.00'])
+
     def test_other_amount_button_asks_the_number_without_counting_a_miss(self):
         asked = interpret('trabalhei sexta no plantão norte', corpus_state(), None)
         self.assertEqual(asked['options'][-1], {'label': 'Outro valor', 'value': 'outro valor'})
