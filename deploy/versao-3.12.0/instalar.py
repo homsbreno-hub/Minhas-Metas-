@@ -1,4 +1,4 @@
-"""Instala a versão 3.12.0 (#88, Rei 1: o chat vira o Rei) sobre a 3.10.0 publicada, no console
+"""Instala a versão 3.12.0 (#88, Rei 1: o chat vira o Rei) sobre a 3.11.0 publicada, no console
 da hospedagem. Só biblioteca padrão.
 
 Uso (na pasta onde o pacote foi extraído, com o mesmo Python da aplicação web):
@@ -7,11 +7,11 @@ Uso (na pasta onde o pacote foi extraído, com o mesmo Python da aplicação web
 É o instalador da 3.10.0 sem a parte que mexia no acesso: a 3.12.0 NÃO muda nenhum banco (nem data/metas.sqlite3, nem
 data/access.sqlite3) e não traz script de console. Ordem, com parada em qualquer falha:
  1. confere o pacote (lista explícita, sha256 de cada arquivo, os próprios scripts) e a pasta da aplicação;
- 2. confere se o código no ar é o do pacote 3.10.0 (sha256 do manifesto, tirados do commit da 3.10.0 publicada); para se não
+ 2. confere se o código no ar é o do pacote 3.11.0 (sha256 do manifesto, tirados do commit da 3.11.0 publicada); para se não
     for, a menos que se use --aceitar-divergencia;
- 3. confere se a base está no esquema da 3.10.0, que é o da 3.7.0;
+ 3. confere se a base está no esquema da 3.11.0, que é o da 3.7.0;
  4. confere o acesso, só leitura: users com exatamente o usuário 1, ativo, com o sal, as iterações e o hash de owner-auth.json
-    (como a 3.10.0 deixou). Sem isso, para: nada foi alterado;
+    (como a 3.10.0 deixou; nem a 3.10.1 nem a 3.11.0 mexeram no acesso). Sem isso, para: nada foi alterado;
  5. com as gravações no banco suspensas só durante a cópia: backup do SQLite pela API de backup, PRAGMA integrity_check e
     a cópia comparada com o banco em TODAS as tabelas (linhas e conteúdo), além do esquema e do resumo financeiro;
  6. backup do código atual (todos os .py da raiz e static/) conferido pelo sha256 de cada um e uma cópia de reverter.py (com
@@ -27,12 +27,12 @@ data/access.sqlite3) e não traz script de console. Ordem, com parada em qualque
     ``<backup>/SHA256SUMS``), só como garantia: nada é gravado no acesso; troca só os arquivos do manifesto (gravação
     atômica) e confere os sha256;
  9. a aplicação nova sobe uma vez sobre a base real; as conferências do ensaio são refeitas no metas.sqlite3 e, no acesso,
-    só esquema, users e vínculos (nunca as linhas de sessões, aparelhos e tentativas, que a 3.10.0 continua mudando até o
+    só esquema, users e vínculos (nunca as linhas de sessões, aparelhos e tentativas, que a 3.11.0 continua mudando até o
     Reload); owner-auth.json com o mesmo sha256; só então o marcador sai, e as pastas de backup ficam 700 com os arquivos 600.
 Se a etapa 8 ou 9 falhar, o código anterior volta sozinho, arquivo por arquivo. Se nem a volta do código for possível (disco
 cheio, por exemplo), o instalador lista os arquivos que ficaram na versão nova e manda rodar reverter.py com a pasta do
 backup. Se o instalador morrer na etapa 9 (console fechado), a próxima execução encontra o marcador e refaz a conferência
-final em vez de responder "já está instalada". Arquivos da 3.12.0 misturados com os da 3.10.0 (instalação interrompida no
+final em vez de responder "já está instalada". Arquivos da 3.12.0 misturados com os da 3.11.0 (instalação interrompida no
 meio da troca) param a instalação com a indicação do backup da tentativa anterior.
 Uma instalação ou reversão por vez (trava na pasta da aplicação). Como na 3.10.0, a pasta do backup é descartável até a
 troca; nenhum código apaga backup do acesso (decisão do dono de 28/12/2026).
@@ -290,7 +290,7 @@ def check_root(root):
 
 
 def diverged(root, baseline, installed):
-    """Arquivos no ar que não batem com o pacote 3.10.0 publicado, em dois grupos: (mudados à mão, já iguais aos da 3.12.0).
+    """Arquivos no ar que não batem com o pacote 3.11.0 publicado, em dois grupos: (mudados à mão, já iguais aos da 3.12.0).
 
     O segundo grupo é sobra de uma instalação interrompida: o código está misturado e quem resolve é o reverter.py com o
     backup daquela tentativa, não o --aceitar-divergencia (que gravaria o código misturado como "anterior").
@@ -580,7 +580,7 @@ def owner_ready(root, credentials):
 def check_access(root, objects_before, expected_user, auth_sha):
     """Conferência do acesso real depois da troca, só leitura: integrity_check; esquema igual ao de antes; o usuário 1 igual ao
     da conferência inicial; todo vínculo apontando para o usuário 1; owner-auth.json com o mesmo sha256. NÃO compara linhas de
-    sessões, aparelhos, tentativas e conferências: a 3.10.0 continua atendendo até o Reload."""
+    sessões, aparelhos, tentativas e conferências: a 3.11.0 continua atendendo até o Reload."""
     access = root / 'data' / 'access.sqlite3'
     problems = []
     try:
@@ -802,7 +802,7 @@ def install_locked(root, backups, accept_divergence, python, out, manifest, payl
     if missing_schema:
         raise InstallError(f'A base não está no esquema da {PREVIOUS} ({"; ".join(missing_schema)}). A {VERSION} não tem migração e '
                            f'só instala sobre a base da {PREVIOUS} publicada: confira a {PREVIOUS} no ar e avise o responsável. Nada foi alterado.')
-    # Acesso, só leitura: o usuário 1 como a 3.10.0 deixou. Sem ele, o dono ficaria trancado com a versão nova no ar.
+    # Acesso, só leitura: o usuário 1 como a 3.10.0 deixou (nem a 3.10.1 nem a 3.11.0 mexeram no acesso). Sem ele, o dono ficaria trancado com a versão nova no ar.
     credentials, auth_sha = owner_credentials(data)
     owner_problems, owner_row = owner_ready(root, credentials)
     if owner_problems:

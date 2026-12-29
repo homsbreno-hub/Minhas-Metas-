@@ -1,7 +1,15 @@
 {
   "versao": "3.12.0",
-  "explicacao": "A 3.12.0 (#88, Rei 1) não muda o banco: nenhuma migração, tabela, coluna, índice, gatilho ou marca nova, e o acesso também não muda. Muda a tela do chat (nome Rei, bolhas, selo \"1\", digitação) e textos e números exibidos nas respostas do chat (bom dia, \"quanto falta?\" e incentivo passam a contar só o recebido, com o previsto à parte): correção de número exibido aprovada na #88. O verificador não compara as respostas do chat nem a tela, então essa mudança não tem tipo próprio aqui; nenhum total do servidor, regra de gravação ou dado muda. Todas as entradas são o comportamento da versão publicada (3.10.0) e das anteriores, marcadas \"herdada\" com a versão que trouxe cada uma: não contam como mudança, mas ligam a conferência exata delas também na candidata. Qualquer outra diferença reprova. Ver docs/homologacao.md.",
+  "explicacao": "A 3.12.0 (#88, Rei 1) não muda o banco: nenhuma migração, tabela, coluna, índice, gatilho ou marca nova, e o acesso também não muda. Muda a tela do chat (nome Rei, bolhas, selo \"1\", digitação) e textos e números exibidos nas respostas do chat (bom dia, \"quanto falta?\" e incentivo passam a contar só o recebido, com o previsto à parte): correção de número exibido aprovada na #88. O verificador não compara as respostas do chat nem a tela, então essa mudança não tem tipo próprio aqui; nenhum total do servidor, regra de gravação ou dado muda. Todas as entradas são o comportamento da versão publicada (3.11.0, com a meta do mês com projetos desde 2027-01, que herdou as da 3.10.1 e da 3.10.0) e das anteriores, marcadas \"herdada\" com a versão que trouxe cada uma: não contam como mudança, mas ligam a conferência exata delas também na candidata. Qualquer outra diferença reprova. Ver docs/homologacao.md.",
   "mudancas": [
+    {
+      "id": "91-projetos-na-meta-do-mes",
+      "tipo": "meta.mensal_projetos_desde",
+      "regra": "totais",
+      "decisao": "#91, decisão do dono: projetos contam na meta do mês a partir do mês avaliado 2027-01; salário nunca; meses anteriores e retratos encerrados não mudam",
+      "o_que_muda": "A partir do mês avaliado 2027-01, monthly_received_cents, monthly_pending_cents e monthly_gap_cents do topo do estado e received_cents e pending_cents dos ciclos mensais passam a somar projetos, além dos freelances. O verificador reconta esses valores à mão (freelance e projeto do mês, nunca salário) e exige igualdade; o navegador (recálculo do Início e Análises, em Node) acompanha o servidor. Meses anteriores a 2027-01 e todo o resto continuam idênticos.",
+      "herdada": "3.11.0"
+    },
     {
       "id": "80-acesso-tabela-users",
       "tipo": "acesso.tabela_nova",

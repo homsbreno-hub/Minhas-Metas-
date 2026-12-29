@@ -1,17 +1,17 @@
 """Gera o pacote de publicação da versão 3.12.0 a partir de um commit, sem tocar em dados nem na hospedagem.
 
 Uso:
-    python3 deploy/versao-3.12.0/gerar_pacote.py --commit-3100 <commit da 3.10.0 publicada> [--commit HEAD] [--saida dist]
+    python3 deploy/versao-3.12.0/gerar_pacote.py --commit-3110 <commit da 3.11.0 publicada> [--commit HEAD] [--saida dist]
 
-``--commit-3100`` é obrigatório: é o commit em que o pacote 3.10.0 publicado foi gerado (o do nome
-``minhas-metas-3.10.0-<commit>.zip``, fc55c8e). Ele precisa ser o mesmo registrado em ``deploy/versao-3.10.0/publicacao.json``
+``--commit-3110`` é obrigatório: é o commit em que o pacote 3.11.0 publicado foi gerado (o do nome
+``minhas-metas-3.11.0-<commit>.zip``, ac92db0). Ele precisa ser o mesmo registrado em ``deploy/versao-3.11.0/publicacao.json``
 no commit da 3.12.0; sem esse registro, o gerador para. Dele saem os sha256 do código que precisa estar no ar antes da
 instalação (``base_publicada`` no manifesto).
 
 O pacote leva a lista explícita de ``arquivos.py`` (código da aplicação, tirado do commit, em ``payload/``), os scripts de
 ``SCRIPT_SOURCES`` do mesmo commit (instalação e reversão) e um manifesto com o sha256 de cada arquivo. Se o commit informado
-como 3.10.0 já tiver ``deploy/versao-3.12.0/arquivos.py``, ou nenhum arquivo da lista mudar em relação à 3.10.0, o gerador
-para. A lista da 3.12.0 é exatamente a da 3.10.0 (``NEW_FILES`` e ``LEFT_BEHIND`` vazios). O zip é reprodutível: os mesmos
+como 3.11.0 já tiver ``deploy/versao-3.12.0/arquivos.py``, ou nenhum arquivo da lista mudar em relação à 3.11.0, o gerador
+para. A lista da 3.12.0 é exatamente a da 3.11.0 (``NEW_FILES`` e ``LEFT_BEHIND`` vazios). O zip é reprodutível: os mesmos
 commits geram o mesmo sha256, que é impresso e gravado ao lado do pacote.
 """
 import argparse
@@ -96,13 +96,14 @@ def published_record(repo, sha, sha_previous):
 
 
 def published_baseline(repo, sha, sha_previous):
-    """sha256 de cada arquivo do pacote 3.10.0 gerado do commit ``sha_previous``: o código que precisa estar no ar.
+    """sha256 de cada arquivo do pacote 3.11.0 gerado do commit ``sha_previous``: o código que precisa estar no ar.
 
-    O que separa o commit da 3.10.0 publicada do da 3.12.0 é a pasta ``deploy/versao-3.12.0`` com a lista (o commit publicado,
-    fc55c8e, não a tem) e o registro em ``deploy/versao-3.10.0/publicacao.json``. A lista da 3.12.0 tem de ser a da 3.10.0."""
+    O que separa o commit da 3.11.0 publicada do da 3.12.0 é a pasta ``deploy/versao-3.12.0`` com a lista (o commit publicado,
+    ac92db0, não a tem), a mudança da #88 e o registro em ``deploy/versao-3.11.0/publicacao.json``. A lista da 3.12.0 tem de
+    ser a da 3.11.0."""
     present = tree(repo, sha_previous)
     if sha_previous == sha:
-        raise SystemExit(f'--commit-3100 e --commit são o mesmo commit ({sha[:7]}). Use o commit do pacote {PREVIOUS} publicado.')
+        raise SystemExit(f'--commit-3110 e --commit são o mesmo commit ({sha[:7]}). Use o commit do pacote {PREVIOUS} publicado.')
     if OWN_LIST in present:
         raise SystemExit(f'O commit {sha_previous[:7]} já tem {OWN_LIST}: não é o da {PREVIOUS}. Use o commit do pacote {PREVIOUS} publicado.')
     if any(name in present for name in NEW_FILES):
@@ -173,13 +174,13 @@ def build(repo, commit, commit_previous):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Gera o pacote da versão ' + VERSION + ' a partir de um commit.')
-    parser.add_argument('--commit-3100', required=True, dest='commit3100',
-                        help='commit em que o pacote 3.10.0 publicado foi gerado (obrigatório; o de deploy/versao-3.10.0/publicacao.json)')
+    parser.add_argument('--commit-3110', required=True, dest='commit3110',
+                        help='commit em que o pacote 3.11.0 publicado foi gerado (obrigatório; o de deploy/versao-3.11.0/publicacao.json)')
     parser.add_argument('--commit', default='HEAD', help='commit, branch ou tag da 3.12.0 (padrão: HEAD)')
     parser.add_argument('--saida', type=Path, default=Path('dist'), help='pasta do pacote (padrão: dist, fora do Git)')
     parser.add_argument('--repo', type=Path, default=Path(__file__).resolve().parents[2], help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    name, data, manifest = build(args.repo, args.commit, args.commit3100)
+    name, data, manifest = build(args.repo, args.commit, args.commit3110)
     args.saida.mkdir(parents=True, exist_ok=True)
     target = args.saida / name
     target.write_bytes(data)

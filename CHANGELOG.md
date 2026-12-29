@@ -2,7 +2,7 @@
 
 ## 3.12.0 (em preparação)
 
-Em preparação, sobre a 3.10.0 publicada (commit `fc55c8e`). Pacote e roteiro em `deploy/versao-3.12.0/`; nada publicado. Antes de qualquer passo na hospedagem falta a confirmação específica do dono.
+Em preparação, sobre a 3.11.0 publicada (merge `ac92db0`, 29/12/2026). Pacote e roteiro em `deploy/versao-3.12.0/`; nada publicado. Antes de qualquer passo na hospedagem falta a confirmação específica do dono.
 
 - **#88 (Rei 1, bloco A) O chat vira o Rei.** Sem confetes, sem tela cheia e sem nada novo no banco (decisão do dono).
   - **Nome:** "Rei · parceiro de metas" no cabeçalho do chat (com o leão) e "Rei" nos botões de abrir, com "Abrir o Rei, parceiro de metas" para leitores de tela; as mensagens do chat são assinadas "Rei". No celular o botão do cabeçalho fica "Rei" (antes "Chat").
@@ -12,7 +12,7 @@ Em preparação, sobre a 3.10.0 publicada (commit `fc55c8e`). Pacote e roteiro e
   - **Números honestos (correção de número exibido):** o bom dia mostra só o recebido da meta do mês (sem ela, da geral), com o previsto à parte; "no bolso" e "batida" só com o recebido na meta. As faixas da linha de incentivo ("quanto falta?" e incentivo) também passam a usar só o recebido. Linguagem neutra: "Valeu por conferir!".
   - **Cartão de proposta:** "Descartar" passa a "Cancelar" (continua pedindo confirmação e só descarta a sugestão). O aviso do Desfazer diz "Desfeito. Ficou tudo como antes.".
   - **Testes:** `ReiProgressIssue88Test` e `NeutralLanguageIssue88Test` (`tests/test_chat_rules.py`); navegador `rei-identity.cjs`, `rei-bubbles.cjs`, `rei-badge.cjs` e `chat-focus.cjs` ampliado (WebKit e Chrome, 390 e 1440 px, claro e escuro); `tests/test_deploy_3120.py`.
-- **Pacote:** a mesma lista de 45 arquivos da 3.10.0; mudam 10. Três scripts (instalação, reversão e a lista), no molde da 3.11.0 (#91): o instalador confere o acesso só lendo e ensaia com um acesso fictício.
+- **Pacote:** parte da 3.11.0 publicada (`--commit-3110 ac92db0`, registro `deploy/versao-3.11.0/publicacao.json`): a mesma lista de 45 arquivos; mudam 11 (o chat, a tela dele e a página pública). Três scripts (instalação, reversão e a lista), no molde da 3.11.0: o instalador confere o acesso só lendo e ensaia com um acesso fictício. `mudancas_aprovadas.json` só com as entradas herdadas da 3.11.0 (inclusive `meta.mensal_projetos_desde`, marcada "herdada" 3.11.0). `tests/test_deploy_3120.py` instala a 3.10.0, a 3.10.1 e a 3.11.0 publicadas (pacotes gerados aqui com os sha256 publicados) antes da 3.12.0.
 
 ## 3.11.0 (publicada em 29/12/2026)
 

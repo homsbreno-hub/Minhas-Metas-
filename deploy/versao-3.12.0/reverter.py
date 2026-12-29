@@ -1,4 +1,4 @@
-"""Volta o código da versão 3.12.0 para o da 3.10.0, a partir do backup da instalação. Nunca altera os bancos.
+"""Volta o código da versão 3.12.0 para o da 3.11.0, a partir do backup da instalação. Nunca altera os bancos.
 
 Uso (no console da hospedagem), com o comando exato que o instalador imprime em "Para voltar":
     python3.13 /home/Behoms/backups/antes-3.12.0-<data>/scripts/reverter.py /home/Behoms/backups/antes-3.12.0-<data> \
@@ -11,7 +11,8 @@ instalação (correção feita direto na hospedagem), a reversão para e lista o
 também para desfazer uma instalação interrompida (código misturado ou sem a conferência final).
 
 Os bancos ficam como estão: nem data/metas.sqlite3 nem data/access.sqlite3 mudam na 3.12.0, e nada que a 3.12.0
-grava (lançamentos, metas, encerramentos) muda de forma: a 3.10.0 lê tudo como está. O selo "1" do Rei fica só no navegador. O
+grava (lançamentos, metas, encerramentos) muda de forma: a 3.11.0 lê tudo como está, com a mesma regra da meta do mês. O selo
+"1" do Rei fica só no navegador. O
 script só lê o esquema, sem alterar nada, para confirmar que ele continua exatamente o de antes da instalação. Usa a mesma
 trava da instalação: nunca roda ao mesmo tempo que uma instalação ou outra reversão.
 """
