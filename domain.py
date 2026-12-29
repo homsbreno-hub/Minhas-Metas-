@@ -4,6 +4,7 @@ from __future__ import annotations
 import calendar
 import hashlib
 import json
+import logging
 import re
 import sqlite3
 import uuid
@@ -16,11 +17,16 @@ from calculations import calendar_progress, goal_totals, shift_amounts, commissi
 import chat_rules
 import clients
 import earnings
+import rei_state
 
 TZ = ZoneInfo("America/Sao_Paulo")
 OPENING_VISIBLE = timedelta(hours=10)  # por quanto tempo a conversa de abertura do dia aparece no chat
 DRAFT_IDLE = timedelta(minutes=30)  # rascunho da conversa (lançamento incompleto, passo a passo) parado há mais tempo deixa de valer
 CHAT_RESERVATION = timedelta(minutes=2)  # mensagem do chat em processamento em outro processo; a consulta à IA expira em 60 s
+DRAFT_LIMIT = 2000  # maior rascunho guardado (caracteres do JSON)
+DRAFT_OPTION_CHARS = 40  # Rei 2: rótulo e valor de cada botão guardado no rascunho (asked_options)
+DRAFT_TRAIL = 5  # Rei 2: passos guardados para o "voltar"
+LOG = logging.getLogger("minhas_metas")
 
 
 def today():
@@ -51,6 +57,13 @@ def money(value):
 
 
 SITUATION = {'received': 'recebido', 'pending': 'a receber', 'scheduled': 'programado'}
+
+
+class EntryChanged(ValueError):
+    """O lançamento do cartão mudou depois da criação do cartão (Rei 2, P7). O servidor responde 409, com o mesmo texto de antes."""
+
+    def __init__(self):
+        super().__init__("Este registro mudou em outra ação. Atualize e confira os dados.")
 
 
 class SameJobQuestion(ValueError):
@@ -218,6 +231,9 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
         month = day[:7]
         last = calendar.monthrange(int(day[:4]), int(day[5:7]))[1]
         month_end = f"{month}-{last:02}"
+        # Rei 2: o instante do retrato (generated_at) é gravado ANTES do primeiro SELECT, e o retrato inteiro é lido numa única
+        # transação de leitura. Um GET lento que começou antes de uma escrita nunca ganha um generated_at mais novo que ela.
+        moment = now()
         with self.connection() as db:
             db.execute("BEGIN")
             ledger = [dict(r) for r in db.execute("SELECT * FROM ledger ORDER BY created_at DESC,id")]
@@ -305,7 +321,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
             messages = [dict(r) for r in db.execute("SELECT * FROM messages ORDER BY id DESC LIMIT 50")][::-1]
             # Abertura do dia: aparece por 10 horas e depois deixa de ser exibida. As demais mensagens e os lançamentos não mudam.
             opening = {int(r["key"].split(":", 1)[1]) for r in db.execute("SELECT key FROM meta WHERE key LIKE 'opening_message:%'") if r["key"].split(":", 1)[1].isdigit()}
-            expired = now() - OPENING_VISIBLE
+            expired = moment - OPENING_VISIBLE
             messages = [m for m in messages if m["id"] not in opening or datetime.fromisoformat(m["created_at"]) > expired]
             saved_options = db.execute("SELECT value FROM meta WHERE key='chat_options'").fetchone()
             for msg in messages:
@@ -317,6 +333,9 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
                     p = db.execute("SELECT * FROM proposals WHERE id=?", (msg["proposal_id"],)).fetchone()
                     if p:
                         msg["proposal"] = {**json.loads(p["payload"]),"id": p["id"], "status": p["status"],"revision":proposal_versions.get(p['id'],0)}
+                        note = self._revised_note(msg["proposal"])
+                        if note:
+                            msg["revised_note"] = note
             opened = db.execute("SELECT * FROM shifts WHERE status='open'").fetchone()
             active = self.shift_summary(db, opened) if opened else None
             # Base ainda não migrada (só a leitura pública abre assim): todo local é freelance, como sempre foi.
@@ -331,26 +350,47 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
             cycles = monthly_state(db, self.config, monthly_goals, ledger, day)
             general = general_state(db, self.config, ledger, day)
             period = self._goal_period(db, day)
-        start, deadline = period["goal_start"], period["deadline"]
-        target = monthly_goals.get(month)
-        totals = goal_totals(ledger, day, start, deadline, period["goal_cents"], target)
-        with self.connection() as db:
+            start, deadline = period["goal_start"], period["deadline"]
+            target = monthly_goals.get(month)
+            totals = goal_totals(ledger, day, start, deadline, period["goal_cents"], target)
+            # Na mesma transação (antes era uma segunda conexão): o retrato inteiro é de um instante só.
             checked_today = {r["entry_id"] for r in db.execute("SELECT entry_id FROM payment_checks WHERE checked_on=? AND received=0", (day,))}
-        due = [r for r in ledger if r["status"] in ("pending","scheduled") and r["due_on"] and r["due_on"] <= day]
-        for row in due:
-            row["checked_today"] = row["id"] in checked_today
-        # Botões de resposta rápida: só valem enquanto a mensagem que os trouxe for a última da conversa.
+            due = [r for r in ledger if r["status"] in ("pending","scheduled") and r["due_on"] and r["due_on"] <= day]
+            for row in due:
+                row["checked_today"] = row["id"] in checked_today
+            # Botões de resposta rápida: só valem enquanto a mensagem que os trouxe for a última da conversa e (Rei 2, P5) no dia
+            # em que foram gravados; os do passo a passo, só enquanto o rascunho que os trouxe continua valendo.
+            try:
+                saved_options = json.loads(saved_options["value"]) if saved_options else None
+            except ValueError:
+                saved_options = None
+            current = isinstance(saved_options, dict) and messages and saved_options.get("message_id") == messages[-1]["id"]
+            if current and saved_options.get("day") not in (None, day):
+                current = False
+            if current and saved_options.get("draft_bound") and rei_state.draft_alive(db, moment)[0] is None:
+                current = False
+            chat_options = saved_options["options"] if current and isinstance(saved_options.get("options"), list) else []
+            state = {"date": day, "month": month, "month_end": month_end, "due": due,
+                     "workplaces": workplaces, "schedule": schedule, "pending_proposals":pending_proposals,
+                     "owner": self.config["owner"], "chat_options": chat_options,
+                     **period, **totals, **cycles, **general, "monthly_target_cents": target,
+                     "ledger": ledger, "active_shift": active, "messages": messages, "monthly_goals":monthly_goals}
+            # Rei 2: version, generated_at, rei e chat_memory, lidos na mesma transação.
+            return rei_state.enrich(state, db, moment)
+
+    @staticmethod
+    def _revised_note(proposal):
+        """P9: cartão que não é do passo a passo (o texto da mensagem não acompanha a edição) e já foi revisado: a nota
+        "(revisado: R$ X)" com o valor atual do cartão, só para exibição. ``messages.text`` não muda."""
+        if proposal.get("guided") or not proposal.get("revision"):
+            return None
+        amounts = proposal.get("amounts")
+        if not isinstance(amounts, list) or len(amounts) != 1:
+            return None
         try:
-            saved_options = json.loads(saved_options["value"]) if saved_options else None
+            return f"(revisado: {brl(money(amounts[0]))})"
         except ValueError:
-            saved_options = None
-        current = isinstance(saved_options, dict) and messages and saved_options.get("message_id") == messages[-1]["id"]
-        chat_options = saved_options["options"] if current and isinstance(saved_options.get("options"), list) else []
-        return {"date": day, "month": month, "month_end": month_end, "due": due,
-                "workplaces": workplaces, "schedule": schedule, "pending_proposals":pending_proposals,
-                "owner": self.config["owner"], "chat_options": chat_options,
-                **period, **totals, **cycles, **general, "monthly_target_cents": target,
-                "ledger": ledger, "active_shift": active, "messages": messages, "monthly_goals":monthly_goals}
+            return None
 
     def _goal_period(self, db, day):
         goal = current_goal(goal_list(db, self.config), day)
@@ -497,15 +537,19 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
         return [{"label": str(o["label"])[:60], "value": str(o["value"])[:200]} for o in options or []
                 if isinstance(o, dict) and o.get("label") and o.get("value")][:8]
 
-    def set_chat_options(self, message_id, options):
-        """Guarda os botões de resposta rápida da última mensagem do assistente, ou apaga os anteriores quando não há botões."""
+    def set_chat_options(self, message_id, options, draft_bound=False):
+        """Guarda os botões de resposta rápida da última mensagem do assistente, ou apaga os anteriores quando não há botões.
+
+        Rei 2 (P5): com o dia em que foram gravados (``day``) e se vieram de um rascunho (``draft_bound``): o retrato deixa de
+        mostrá-los na virada do dia e quando o rascunho que os trouxe expira ou é descartado."""
         clean = self._clean_options(options)
         with self.connection() as db:
             if not clean or not message_id:
                 db.execute("DELETE FROM meta WHERE key='chat_options'")
             else:
+                value = {"message_id": message_id, "options": clean, "day": today(), "draft_bound": bool(draft_bound)}
                 db.execute("INSERT INTO meta(key,value) VALUES('chat_options',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                           (json.dumps({"message_id": message_id, "options": clean}, ensure_ascii=False),))
+                           (json.dumps(value, ensure_ascii=False),))
 
     def mark_opening_messages(self, message_ids):
         """Marca mensagens como parte da abertura do dia: elas deixam de ser exibidas depois de 10 horas."""
@@ -544,9 +588,82 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
                        (str(opening["reply"])[:400], moment.isoformat(), key))
             ident = db.execute("SELECT id FROM messages WHERE request_key=?", (key,)).fetchone()["id"]
             db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,'1')", (f"opening_message:{ident}",))
-            for name, value in (("day_opening", {"date": day, "at": moment.isoformat(), "message_id": ident}), ("chat_options", {"message_id": ident, "options": options})):
+            for name, value in (("day_opening", {"date": day, "at": moment.isoformat(), "message_id": ident}),
+                                ("chat_options", {"message_id": ident, "options": options, "day": day, "draft_bound": False})):
                 db.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (name, json.dumps(value, ensure_ascii=False)))
+            # Rei 2 (D4): o bom dia é a iniciativa do dia. Marca autorizada, só acréscimo (INSERT OR IGNORE), na mesma transação.
+            initiative = opening.get("initiative") if isinstance(opening.get("initiative"), dict) else {}
+            reminder = initiative.get("reminder_kind") if initiative.get("reminder_kind") in rei_state.REMINDER_KINDS else None
+            db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)", (rei_state.INITIATIVE_PREFIX + day, json.dumps(
+                {"kind": "opening", "message_id": ident, "reminder_kind": reminder, "at": moment.isoformat()}, ensure_ascii=False)))
         return {"first": True, "greeting": str(opening.get("greeting") or ""), "text": str(opening["reply"])[:400], "options": options}
+
+    def last_question_id(self):
+        """Id da última mensagem do Rei, sem as mensagens de sistema das ações do painel (P6)."""
+        with self.connection() as db:
+            return rei_state.last_question_id(db)
+
+    def version(self, day=None):
+        """``version`` de ``/api/version``: só agregados, sem montar o retrato (o mesmo cálculo do ``/api/state``)."""
+        day = iso_day(day or today())
+        with self.connection() as db:
+            db.execute("BEGIN")
+            return rei_state.compute_version(db, day)
+
+    def rei_reminders(self):
+        """Lembretes do Rei (D3): 'all' (sem a chave), 'opening_only' ou 'off'."""
+        with self.connection() as db:
+            return rei_state.read_reminders(db)
+
+    def set_rei_reminders(self, value, request_key):
+        """Grava ``rei_reminders`` (D3, chave autorizada): só essa chave, por upsert. Valor fora da lista: recusa."""
+        self._rei_request_key(request_key)
+        if value not in rei_state.REMINDERS:
+            raise ValueError("Escolha Todos, Só o bom dia ou Nenhum.")
+        with self.connection() as db:
+            db.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (rei_state.REMINDERS_KEY, value))
+        return {"ok": True}
+
+    @staticmethod
+    def _rei_request_key(request_key):
+        if not isinstance(request_key, str) or not 1 <= len(request_key) <= 100:
+            raise ValueError("Atualize a página e tente de novo.")
+
+    def rei_seen(self, kind, request_key, message_id=None, month=None):
+        """O Rei foi visto (Rei 2). Idempotente: repetir dá o mesmo resultado.
+
+        - ``initiative`` (D2): grava ``seen_at`` na marca ``rei_initiative:<hoje>``, só esse campo e só se ainda não houver. Sem
+          bom dia hoje (ou com ``message_id`` de outra mensagem), nada muda.
+        - ``missed_month``: ``INSERT OR IGNORE`` de ``rei_missed_shown:<mês>`` com os números que a tela mostrou, vindos do
+          retrato oficial (``rei.due.missed_month``). Mês que não está devido agora não grava nada. Nunca mexe na meta.
+        """
+        self._rei_request_key(request_key)
+        if kind == "initiative":
+            if message_id is not None and type(message_id) is not int:
+                raise ValueError("Mensagem inválida.")
+            key = rei_state.INITIATIVE_PREFIX + today()
+            with self.connection() as db:
+                db.execute("BEGIN IMMEDIATE")
+                row = db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+                try:
+                    mark = json.loads(row["value"]) if row else None
+                except ValueError:
+                    mark = None
+                if isinstance(mark, dict) and not mark.get("seen_at") and (message_id is None or mark.get("message_id") == message_id):
+                    mark["seen_at"] = now().isoformat()
+                    db.execute("UPDATE meta SET value=? WHERE key=?", (json.dumps(mark, ensure_ascii=False), key))
+            return {"ok": True}
+        if kind == "missed_month":
+            if not isinstance(month, str) or not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month):
+                raise ValueError("Mês inválido.")
+            missed = self.snapshot()["rei"]["due"]["missed_month"]
+            if isinstance(missed, dict) and missed.get("month") == month:
+                value = {"target_cents": missed.get("target_cents"), "received_cents": missed.get("received_cents"),
+                         "source": missed.get("source"), "shown_at": now().isoformat()}
+                with self.connection() as db:
+                    db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)", (rei_state.MISSED_SHOWN_PREFIX + month, json.dumps(value, ensure_ascii=False)))
+            return {"ok": True}
+        raise ValueError("Tipo de aviso do Rei não reconhecido.")
 
     @staticmethod
     def _draft_is_stale(db):
@@ -570,6 +687,9 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
             draft = json.loads(row["value"]) if row and not stale else None
         except ValueError:
             return None
+        if isinstance(draft, dict) and isinstance(draft.get("asked_options"), list):
+            draft["asked_options"] = [{"label": o["label"], "value": o.get("value", o["label"])} for o in draft["asked_options"]
+                                      if isinstance(o, dict) and o.get("label")]
         return draft if isinstance(draft, dict) else None
 
     def drop_stale_chat_draft(self):
@@ -582,11 +702,53 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
             db.execute("DELETE FROM meta WHERE key IN ('chat_draft','chat_draft_at')")
         return True
 
+    def drop_chat_draft(self):
+        """Apaga o rascunho, qualquer que seja a idade dele (P6: outra pergunta do Rei veio depois). Devolve True quando havia um."""
+        with self.connection() as db:
+            return db.execute("DELETE FROM meta WHERE key IN ('chat_draft','chat_draft_at')").rowcount > 0
+
+    @staticmethod
+    def _fit_draft(draft):
+        """Limites do rascunho (Rei 2, 2.4): ``asked_options`` com até MAX_OPTIONS itens de até 40 caracteres, ``trail`` com até 5
+        passos de valor escalar. Se ainda passar de DRAFT_LIMIT, sai primeiro o ``trail`` e depois os ``asked_options``, com
+        registro no log (sem o conteúdo), em vez de apagar o rascunho em silêncio. Devolve o texto JSON, ou None se nem assim couber."""
+        draft = dict(draft)
+        if "asked_options" in draft:
+            options = draft["asked_options"] if isinstance(draft["asked_options"], list) else []
+            # Botão com valor igual ao rótulo (o caso comum) guarda só o rótulo; chat_draft devolve os dois.
+            draft["asked_options"] = [{"label": label, **({} if value == label else {"value": value})}
+                                      for label, value in ((str(o.get("label"))[:DRAFT_OPTION_CHARS], str(o.get("value"))[:DRAFT_OPTION_CHARS])
+                                                           for o in options if isinstance(o, dict) and o.get("label") and o.get("value"))][:chat_rules.MAX_OPTIONS]
+        if "trail" in draft:
+            # Só passos de valor escalar curto. Um passo que não cabe interrompe o "voltar" ali: ficam só os passos depois dele,
+            # para o "voltar" nunca restaurar um campo e pular outro.
+            trail, kept = draft["trail"] if isinstance(draft["trail"], list) else [], []
+            for step in trail:
+                before = step.get("before") if isinstance(step, dict) else None
+                if (not isinstance(step, dict) or not isinstance(step.get("field"), str) or not step["field"] or len(step["field"]) > DRAFT_OPTION_CHARS
+                        or not (before is None or isinstance(before, (int, float, bool)) or (isinstance(before, str) and len(before) <= DRAFT_OPTION_CHARS))):
+                    kept = []
+                    continue
+                kept.append({"field": step["field"], "before": before})
+            draft["trail"] = kept[-DRAFT_TRAIL:]
+        raw = json.dumps(draft, ensure_ascii=False, separators=(",", ":"))
+        for cut in ("trail", "asked_options"):
+            if len(raw) <= DRAFT_LIMIT:
+                break
+            if draft.get(cut):
+                LOG.warning("Rascunho do chat acima de %s caracteres: %s retirado para caber.", DRAFT_LIMIT, cut)
+                draft[cut] = []
+                raw = json.dumps(draft, ensure_ascii=False, separators=(",", ":"))
+        if len(raw) > DRAFT_LIMIT:
+            LOG.warning("Rascunho do chat acima de %s caracteres mesmo sem trail e opções: não foi guardado.", DRAFT_LIMIT)
+            return None
+        return raw
+
     def set_chat_draft(self, draft):
         """Guarda ou apaga o rascunho. Ele não entra no snapshot nem nas metas: é só memória da conversa."""
-        raw = json.dumps(draft, ensure_ascii=False) if isinstance(draft, dict) else None
+        raw = self._fit_draft(draft) if isinstance(draft, dict) else None
         with self.connection() as db:
-            if raw is None or len(raw) > 2000:
+            if raw is None:
                 db.execute("DELETE FROM meta WHERE key IN ('chat_draft','chat_draft_at')")
             else:
                 for key, value in (("chat_draft", raw), ("chat_draft_at", now().isoformat())):
@@ -640,6 +802,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
                 previous=json.loads(existing['payload'])
                 # O turno aberto que o servidor vinculou às comandas não fazia parte do pedido original.
                 filled={'shift_id'} if previous.get('kind')=='tickets' and 'shift_id' not in payload else set()
+                # A revisão do lançamento que o servidor gravou no cartão de recebimento (P7) também não.
+                if previous.get('kind')=='receive' and 'entry_revision' not in payload: filled.add('entry_revision')
                 if set(previous)-filled!=set(payload) or any(previous.get(k)!=v for k,v in payload.items()):
                     raise ValueError('Esta intenção já existe com outros dados. Atualize o painel antes de continuar.')
                 return ident
@@ -650,6 +814,12 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
             if payload.get("kind")=="tickets" and not payload.get("shift_id"):
                 opened=db.execute("SELECT id FROM shifts WHERE status='open'").fetchone()
                 if opened: payload={**payload,"shift_id":opened["id"]}
+            if payload.get('kind')=='receive' and isinstance(payload.get('entry_id'),str):
+                # Rei 2 (P7): o cartão de recebimento guarda a revisão do lançamento na criação, como o de cancelamento. Se a linha
+                # mudar depois (editada, recebida ou cancelada pela lista), a confirmação recusa e o cartão aparece como velho.
+                if 'entry_revision' in payload and type(payload['entry_revision']) is not int: raise ValueError("Tipo de lançamento não reconhecido.")
+                target=db.execute('SELECT * FROM ledger WHERE id=?',(payload['entry_id'],)).fetchone()
+                if target and 'entry_revision' not in payload: payload={**payload,'entry_revision':self._effective_entry(db,target)['revision']}
             db.execute("INSERT INTO proposals(id,payload,created_at) VALUES(?,?,?)", (ident, json.dumps(payload), datetime.now(TZ).isoformat()))
         return ident
 
@@ -899,6 +1069,9 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
                     raise ValueError("A data de recebimento não pode estar no futuro.")
                 if row["status"] == "received":
                     result = "Esse pagamento já estava recebido. Não somei novamente."
+                elif "entry_revision" in a and a["entry_revision"] != row["revision"]:
+                    # Rei 2 (P7): a linha mudou depois do cartão (outra ação ou outro aparelho). Nada é gravado (409).
+                    raise EntryChanged()
                 else:
                     original = db.execute("SELECT * FROM ledger WHERE id=?", (row["id"],)).fetchone()
                     extra = {}
@@ -927,7 +1100,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
                 if not raw: raise ValueError("Lançamento não encontrado.")
                 row = self._effective_entry(db, raw)
                 if row["status"] == "cancelled": raise ValueError("Este lançamento está cancelado. Ele continua no histórico.")
-                if a.get("entry_revision") != row["revision"]: raise ValueError("Este registro mudou em outra ação. Atualize e confira os dados.")
+                if a.get("entry_revision") != row["revision"]: raise EntryChanged()
                 # Como na central: a agenda concluída só pelo pagamento antecipado (ainda sem turno) também é cancelada.
                 # Conferido antes da mudança: depois de cancelado, o lançamento já não conta como pago antes do trabalho.
                 prepaid = self._agendas_concluded_by_receipt(db, row["id"])
@@ -1044,7 +1217,9 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
             if same_job is not None:
                 # Resposta que valeu: outra aba ou aparelho que responder depois é avisado do que foi gravado.
                 db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", ("same_job_answer:" + proposal_id, json.dumps({"same_job": same_job, "entry": same_job_entry, "result": result})))
-        self.message("assistant", result)
+        # Rei 2 (P6): o resultado da confirmação é mensagem de sistema (request_key "apply:"), não uma pergunta nova do Rei: uma
+        # confirmação no painel no meio do passo a passo não derruba a conversa.
+        self.message("assistant", result, request_key="apply:" + proposal_id)
         return result
 
     @staticmethod

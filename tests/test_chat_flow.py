@@ -30,6 +30,13 @@ TODAY = '2026-12-23'
 FINANCIAL_TABLES = ('ledger', 'entry_versions', 'action_events', 'agenda', 'job_dates', 'payment_checks')
 
 
+
+def sem_estado(body):
+    """Rei 2: as rotas do chat e da abertura do dia passam a devolver também o estado (``state``); aqui confere-se o resto."""
+    if isinstance(body.get('state'), dict):
+        assert 'rei' in body['state'] and 'version' in body['state']
+    return {k: v for k, v in body.items() if k != 'state'}
+
 class StoreCase(unittest.TestCase):
     """Banco temporário com o dia fixo, para as datas relativas não dependerem do relógio."""
 
@@ -530,7 +537,7 @@ class ChatRouteTest(RouteCase):
 
     def test_message_then_card_then_confirmation_then_cancel_and_undo(self):
         first = self.say('recebi 180 ontem')
-        self.assertEqual((first['status'], first['body']), (200, {'ok': True, 'mode': 'rules'}))
+        self.assertEqual((first['status'], sem_estado(first['body'])), (200, {'ok': True, 'mode': 'rules'}))
         state = self.state()
         self.assertEqual((state['ledger'], state['pending_proposals']), ([], []))
         self.assertIn('De qual empresa?', state['messages'][-1]['text'])
@@ -605,7 +612,7 @@ class ChatRouteTest(RouteCase):
         self.say('recebi 180 ontem', key='mesma-chave')
         draft, messages = self.store.chat_draft(), len(self.state()['messages'])
         repeated = self.say('bar exemplo', key='mesma-chave')
-        self.assertEqual((repeated['status'], repeated['body']), (200, {'ok': True, 'repeated': True}))
+        self.assertEqual((repeated['status'], sem_estado(repeated['body'])), (200, {'ok': True, 'repeated': True}))
         self.assertEqual(self.store.chat_draft(), draft)
         self.assertEqual(len(self.state()['messages']), messages)
         self.assertEqual(self.state()['pending_proposals'], [])
@@ -662,7 +669,7 @@ class ChatRouteTest(RouteCase):
                 self.assertEqual(self.store.chat_draft(), draft)
                 self.assertEqual(self.state()['pending_proposals'], [])
                 retried = self.say(text, key='resposta-interrompida')
-                self.assertEqual((retried['status'], retried['body']), (200, {'ok': True, 'mode': 'rules'}))
+                self.assertEqual((retried['status'], sem_estado(retried['body'])), (200, {'ok': True, 'mode': 'rules'}))
                 card = self.assert_card_in_the_conversation()
                 self.assertIsNone(self.store.chat_draft())
                 self.assertEqual(self.confirm(card)['status'], 200)
@@ -683,7 +690,7 @@ class ChatRouteTest(RouteCase):
             return answer
         with patch('server.ask_model', side_effect=answered_elsewhere):
             late = self.say('recebi 180 do bar exemplo ontem', key='mesma-mensagem')
-        self.assertEqual((late['status'], late['body']), (200, {'ok': True, 'repeated': True}))
+        self.assertEqual((late['status'], sem_estado(late['body'])), (200, {'ok': True, 'repeated': True}))
         state = self.state()
         self.assertEqual(len(state['pending_proposals']), 1, 'um único cartão para a mesma mensagem')
         self.assertEqual([m['role'] for m in state['messages']], ['user', 'assistant'])
@@ -1168,7 +1175,7 @@ class GuidedRouteTest(RouteCase):
     def test_every_step_returns_buttons_and_nothing_is_written_until_the_card_is_confirmed(self):
         before = self.financial()
         first = self.say(NEW_PLACE_STEPS[0])
-        self.assertEqual(first['body'], {'ok': True, 'mode': 'rules', 'options': [{'label': label, 'value': label} for label in ('Salário', 'Projeto', 'Freelance')]})
+        self.assertEqual(sem_estado(first['body']), {'ok': True, 'mode': 'rules', 'options': [{'label': label, 'value': label} for label in ('Salário', 'Projeto', 'Freelance')]})
         self.assertEqual(self.state()['chat_options'], first['body']['options'])
         expected = {'Freelance': 'Outra empresa', 'Outra empresa': None, 'Cantina Fictícia': 'Por hora', 'Por hora': None, '25': 'Já recebi',
                     'Trabalho feito, vão me pagar': None, '250': 'Hoje', 'Ontem': 'Hoje', 'Outra data': None, '05/01': 'Sem descrição'}
@@ -1184,7 +1191,7 @@ class GuidedRouteTest(RouteCase):
                 self.assertNotIn('chat_draft', state)
         self.assertEqual(self.financial(), before)
         done = self.say(NEW_PLACE_STEPS[-1])
-        self.assertEqual(done['body'], {'ok': True, 'mode': 'rules'})
+        self.assertEqual(sem_estado(done['body']), {'ok': True, 'mode': 'rules'})
         state, card = self.state(), self.last_card()
         self.assertEqual(self.last_reply(), 'Resumo: Freelance a receber · Cantina Fictícia · R$ 250,00 · trabalho em 22/12 · pagamento previsto para 05/01/2027 · '
                                             'local novo: R$ 25,00 por hora.')
@@ -1248,7 +1255,7 @@ class GuidedRouteTest(RouteCase):
         self.say('Freelance', key='mesma-chave')
         draft, messages = self.store.chat_draft(), len(self.state()['messages'])
         repeated = self.say('Bar Exemplo', key='mesma-chave')
-        self.assertEqual(repeated['body'], {'ok': True, 'repeated': True})
+        self.assertEqual(sem_estado(repeated['body']), {'ok': True, 'repeated': True})
         self.assertEqual((self.store.chat_draft(), len(self.state()['messages'])), (draft, messages))
         self.assertEqual(draft['step'], 'source')
 
@@ -1256,7 +1263,7 @@ class GuidedRouteTest(RouteCase):
         before = self.financial()
         self.walk(['fazer um registro', 'Freelance', 'Bar Exemplo', 'Valor fixo por trabalho'])
         ended = self.say('cancelar')
-        self.assertEqual(ended['body'], {'ok': True, 'mode': 'rules'})
+        self.assertEqual(sem_estado(ended['body']), {'ok': True, 'mode': 'rules'})
         self.assertEqual((self.last_reply(), self.store.chat_draft(), self.state()['chat_options']), ('Tudo bem. Nada foi lançado.', None, []))
         self.assertEqual(self.financial(), before)
         self.say('recebi 180 do bar exemplo ontem')
@@ -1296,7 +1303,7 @@ class GuidedRouteTest(RouteCase):
         self.assertEqual([o['label'] for o in company['body']['options']], ['1) 29/12 · Bar Exemplo · R$ 300,00', '2) 20/12 · Bar Exemplo · R$ 100,00'])
         self.say('cancelar o último lançamento')
         picked = self.say('2')
-        self.assertEqual(picked['body'], {'ok': True, 'mode': 'rules'})
+        self.assertEqual(sem_estado(picked['body']), {'ok': True, 'mode': 'rules'})
         card = self.last_card()
         self.assertEqual((card['kind'], card['entry_id'], card['status']), ('cancel_entry', ids[30000], 'pending'))
         self.assertIn('Para cancelar, confirme no cartão', self.last_reply())
@@ -1431,13 +1438,13 @@ class GuidedReviewRouteTest(RouteCase):
         before = self.financial()
         self.walk(self.RECEIVED)
         card = self.last_card()
-        self.assertEqual(self.say('confirmar')['body'], {'ok': True, 'mode': 'rules'})
+        self.assertEqual(sem_estado(self.say('confirmar')['body']), {'ok': True, 'mode': 'rules'})
         self.assertEqual(self.last_reply(), 'Para gravar, toque em “Confirmar lançamento” no cartão. Por mensagem não confirmo: você confere antes.')
         state = self.state()
         self.assertEqual((state['ledger'], [p['id'] for p in state['pending_proposals']]), ([], [card['id']]))
         self.say('editar')
         self.assertIn('toque em “Editar” no cartão', self.last_reply())
-        self.assertEqual(self.say('cancelar')['body'], {'ok': True, 'mode': 'rules'})
+        self.assertEqual(sem_estado(self.say('cancelar')['body']), {'ok': True, 'mode': 'rules'})
         state = self.state()
         self.assertEqual(self.last_reply(), 'Descartei o registro de R$ 180,00 de Bar Exemplo que esperava confirmação. Nada foi gravado.')
         self.assertEqual((state['pending_proposals'], self.store.chat_draft()), ([], None))
@@ -1611,18 +1618,18 @@ class DayOpeningRouteTest(RouteCase):
             other = SimpleCookie()
             other.load(login['headers']['Set-Cookie'])
             second = self.open_day(SESSION_COOKIE + '=' + other[SESSION_COOKIE].value)
-            self.assertEqual(second['body'], {'ok': True, 'first': False})
-            self.assertEqual(self.open_day()['body'], {'ok': True, 'first': False})
+            self.assertEqual(sem_estado(second['body']), {'ok': True, 'first': False})
+            self.assertEqual(sem_estado(self.open_day()['body']), {'ok': True, 'first': False})
             self.assertEqual(len(self.state()['messages']), 1)
         with clock('2026-12-23T23:59'):
-            self.assertEqual(self.open_day()['body'], {'ok': True, 'first': False})
+            self.assertEqual(sem_estado(self.open_day()['body']), {'ok': True, 'first': False})
         with self.store.connection() as db:
             saved = json.loads(db.execute("SELECT value FROM meta WHERE key='day_opening'").fetchone()['value'])
         self.assertEqual((saved['date'], saved['at']), ('2026-12-23', '2026-12-23T08:30:00-03:00'))
         with clock('2026-12-24T00:05'):  # virou o dia em São Paulo: nova abertura
             tomorrow = self.open_day()['body']
             self.assertEqual((tomorrow['first'], tomorrow['greeting']), (True, 'Bom dia, Pessoa fictícia!'))
-            self.assertEqual(self.open_day()['body'], {'ok': True, 'first': False})
+            self.assertEqual(sem_estado(self.open_day()['body']), {'ok': True, 'first': False})
         self.assertEqual({name: self.store.export()['tables'][name] for name in FINANCIAL_TABLES}, before)
         self.assertEqual(len([m for m in self.store.export()['tables']['messages'] if str(m['request_key']).startswith('day-open:')]), 2)
 
@@ -1635,7 +1642,7 @@ class DayOpeningRouteTest(RouteCase):
             opened = other.open_day(chat_rules.day_opening)
             self.assertEqual((opened['first'], opened['greeting']), (True, 'Boa noite, Outra conta!'))
             self.assertEqual(other.open_day(chat_rules.day_opening), {'first': False})
-            self.assertEqual(self.open_day()['body'], {'ok': True, 'first': False})
+            self.assertEqual(sem_estado(self.open_day()['body']), {'ok': True, 'first': False})
 
     def test_visitor_cannot_open_the_day(self):
         with clock('2026-12-23T08:30'):
@@ -1647,11 +1654,11 @@ class DayOpeningRouteTest(RouteCase):
         with clock('2026-12-23T14:00'):
             self.assertEqual(self.open_day()['body']['greeting'], 'Boa tarde, Pessoa fictícia!')
             gap = self.say('quanto falta?')
-            self.assertEqual(gap['body'], {'ok': True, 'mode': 'rules'})  # responde e mantém o chat aberto
+            self.assertEqual(sem_estado(gap['body']), {'ok': True, 'mode': 'rules'})  # responde e mantém o chat aberto
             self.assertIn('Meta de dezembro (só freelances): R$ 3.000,00.', self.last_reply())
             self.assertIn('Meta geral: faltam', self.last_reply())
             browse = self.say('só vim conferir')
-            self.assertEqual(browse['body'], {'ok': True, 'mode': 'rules', 'close': True})  # agradece em uma frase e fecha
+            self.assertEqual(sem_estado(browse['body']), {'ok': True, 'mode': 'rules', 'close': True})  # agradece em uma frase e fecha
             self.assertEqual(self.last_reply(), 'Valeu por conferir, Pessoa fictícia! Para registrar algo, é só abrir o chat.')
             register = self.say('fazer um registro')
             self.assertEqual([o['label'] for o in register['body']['options']], ['Salário', 'Projeto', 'Freelance'])
