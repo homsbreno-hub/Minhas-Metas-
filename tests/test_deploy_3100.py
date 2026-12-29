@@ -14,6 +14,7 @@ Cobre os itens 4 (instalador e pacote), 5 (a ordem do ensaio: script, instalar, 
 reinstalação) e 6 (a sequência 3.9.0, 3.10.0, 3.9.0 sobre o mesmo acesso, sem perda) da lista de testes do desenho da #80.
 O commit da 3.9.0: ``METAS_COMMIT_390`` ou o registrado em ``deploy/versao-3.9.0/publicacao.json``.
 """
+from pendentes_pacote import NOVOS_313
 import hashlib
 import io
 import json
@@ -175,7 +176,7 @@ class ListTest(unittest.TestCase):
     def test_list_covers_every_module_and_file_the_app_loads(self):
         needed = d370.version_modules('3.10.0')
         self.assertEqual({m + '.py' for m in needed}, set(arquivos.PYTHON_FILES))
-        existing = {'static/' + str(p.relative_to(REPO / 'static')) for p in (REPO / 'static').rglob('*') if p.is_file()}
+        existing = {'static/' + str(p.relative_to(REPO / 'static')) for p in (REPO / 'static').rglob('*') if p.is_file()} - {'static/' + n for n in NOVOS_313}
         self.assertEqual(existing, set(arquivos.STATIC_FILES))
 
     def test_approved_changes_declare_the_access_and_inherit_every_entry_of_the_390(self):

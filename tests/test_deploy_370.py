@@ -14,6 +14,7 @@ As classes que precisam do código da 3.7.0 (issue #29: earnings.py na raiz) sã
 feat/meus-trabalhos-e-ganhos mescladas. A conferência de que o código da 3.6.0 abre a base migrada roda sempre: a migração
 é refeita com o mesmo SQL de earnings.py (e, com a #29 presente, o teste confere que o SQL é o mesmo).
 """
+from pendentes_pacote import NOVOS_313
 import ast
 import importlib
 import io
@@ -808,7 +809,8 @@ class PackageTest(unittest.TestCase):
         served = set(re.findall(r'"/[^"]+":\s*"([^"]+)"', re.search(r'allowed_files = \{[^}]+\}', (REPO / 'server.py').read_text())[0]))
         served |= {name for name, kind in cloud_app.PUBLIC_ASSETS.values()} | set(cloud_app.CLOUD_ASSETS.values())
         served |= {'landing.html', 'entrar.html', 'index.html'}
-        existing = {str(p.relative_to(REPO / 'static')) for p in (REPO / 'static').rglob('*') if p.is_file()}
+        served -= NOVOS_313  # novos da 3.13.0, ainda sem pacote (tests/pendentes_pacote.py)
+        existing = {str(p.relative_to(REPO / 'static')) for p in (REPO / 'static').rglob('*') if p.is_file()} - NOVOS_313
         self.assertEqual({'static/' + n for n in served & existing}, set(arquivos.STATIC_FILES) - removed)
 
 

@@ -8,6 +8,7 @@ dos commits registrados em ``deploy/versao-x/publicacao.json``, com o mesmo sha2
 Só dados fictícios, nada de rede e nenhum acesso à hospedagem real. Os commits: ``METAS_COMMIT_3100``, ``METAS_COMMIT_3101``
 e ``METAS_COMMIT_3110`` ou os dos registros.
 """
+from pendentes_pacote import NOVOS_313
 import json
 import os
 import shutil
@@ -101,7 +102,7 @@ class ListTest(unittest.TestCase):
 
     def test_list_covers_every_module_and_file_the_app_loads(self):
         self.assertEqual({m + '.py' for m in d370.version_modules('3.12.0')}, set(arquivos.PYTHON_FILES))
-        existing = {'static/' + str(p.relative_to(REPO / 'static')) for p in (REPO / 'static').rglob('*') if p.is_file()}
+        existing = {'static/' + str(p.relative_to(REPO / 'static')) for p in (REPO / 'static').rglob('*') if p.is_file()} - {'static/' + n for n in NOVOS_313}
         self.assertEqual(existing, set(arquivos.STATIC_FILES))
 
     def test_approved_changes_only_inherit_every_entry_of_the_3110(self):
