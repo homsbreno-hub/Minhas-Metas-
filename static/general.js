@@ -107,7 +107,12 @@ function renderGeneralPreview(){
 }
 function renderGeneralPlan(draft=generalDraft()){
  // Uma linha por mês do período; o que já foi digitado é mantido quando o período muda.
- const box=$('general-goal-monthly'),list=$('general-goal-monthly-list');box.hidden=generalContext?.action!=='create'||!!draft.problem;if(box.hidden)return;
+ const box=$('general-goal-monthly'),list=$('general-goal-monthly-list');
+ // Nota datada pelos meses do período (#91): até dez/2026 a meta do mês é só de freelances; a partir de jan/2027, projetos e freelances.
+ const rule=box.nextElementSibling;
+ if(rule&&!draft.problem){const all=generalMonths(draft.start,draft.deadline),after=all.filter(MetaPresentation.projectsInMonthly).length;
+  rule.textContent='Salário, projetos e freelances contam na meta geral; '+(!after?'a meta mensal continua só com freelances.':after===all.length?'na meta do mês, projetos e freelances.':'na meta do mês, só freelances até dezembro de 2026 e projetos e freelances a partir de janeiro de 2027.')+' Criar uma meta não cria renda nem altera lançamentos. A meta anterior permanece no histórico.';}
+ box.hidden=generalContext?.action!=='create'||!!draft.problem;if(box.hidden)return;
  const months=generalMonths(draft.start,draft.deadline).filter(m=>!Object.hasOwn(state.monthly_goals||{},m));
  if(list.dataset.months!==months.join(',')){
   const typed=Object.fromEntries([...list.querySelectorAll('input')].map(i=>[i.dataset.month,i.value]));list.replaceChildren();list.dataset.months=months.join(',');
