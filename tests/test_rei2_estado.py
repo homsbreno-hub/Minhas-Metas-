@@ -669,7 +669,9 @@ class ReiRoutesTest(ReiCase):
         missed = {'month': '2027-01', 'target_cents': 300000, 'received_cents': 120000, 'source': 'ciclo'}
         goals = {k: v for k, v in self.meta().items() if k.startswith('monthly_goal')}
         with patch.object(rei_initiatives, 'missed_month', side_effect=lambda state, shown, *a: None if '2027-01' in shown else missed):
-            self.assertEqual(self.state()['rei']['due']['missed_month'], missed)
+            shown = self.state()['rei']['due']['missed_month']
+            self.assertEqual({k: v for k, v in shown.items() if k != 'text'}, missed)
+            self.assertIn('até agora você recebeu R$ 1.200,00 em janeiro.', shown['text'])  # frase da S3, sem o previsto
             self.assertEqual(self.state()['rei']['waiting']['count'], 0)  # o mês não batido não entra no selo
             status, body = self.post('/api/rei-seen', {'kind': 'missed_month', 'month': '2027-01', 'request_key': uuid.uuid4().hex})
             self.assertEqual(status, 200, body)
@@ -696,7 +698,7 @@ class ReiRoutesTest(ReiCase):
         self.assertEqual(self.meta()['rei_reminders'], 'off')
 
     def test_served_client_files(self):
-        for path in ('/rei-sync.js', '/rei-screens.js'):
+        for path in ('/rei-sync.js', '/rei-screens.js', '/rei-screens.css'):
             with urllib.request.urlopen(f'http://{self.host}{path}', timeout=30) as response:
                 self.assertEqual(response.status, 200)
 
@@ -730,6 +732,56 @@ class ReiRoutesTest(ReiCase):
         self.assertEqual(sorted(k for k in set(after) - set(before) if not k.startswith(allowed)), [])
         self.assertTrue(entry)
 
+
+    def test_meta_with_every_write_route(self):
+        """Seção 2 do plano: todas as rotas que gravam, numa base fictícia, com a tabela meta antes e depois. Só aparecem as chaves
+        autorizadas da Rei 2 e as que cada operação já gravava antes dela; valor já existente só muda nas temporárias de controle e,
+        em rei_initiative:*, só no campo seen_at."""
+        entry = self.launch('pending', 20000)
+        made = self.post('/api/propose', {'kind': 'payment', 'source': 'Clínica Sol', 'amounts': ['50.00'], 'date': self.today(),
+                                          'label': 'Fictício', 'income_category': 'freelance', 'request_key': 'k-' + uuid.uuid4().hex})[1]
+        other = self.post('/api/propose', {'kind': 'payment', 'source': 'Clínica Sol', 'amounts': ['60.00'], 'date': self.today(),
+                                           'label': 'Fictício', 'income_category': 'freelance', 'request_key': 'k-' + uuid.uuid4().hex})[1]
+        self.post('/api/day-open', {})
+        before = self.meta()
+        mark = json.loads(before['rei_initiative:' + self.today()])
+        state = self.state()
+        writes = [
+            ('/api/workplaces', {'name': 'Clínica Lua', 'mode': 'fixed', 'amount': '0', 'category': 'freelance'}),
+            ('/api/workplace-edit', {'id': self.sol, 'mode': 'fixed', 'amount': '300', 'expected': {'mode': 'fixed', 'amount_cents': 0},
+                                     'request_key': uuid.uuid4().hex}),
+            ('/api/client-agreement', {'id': self.sol, 'payment_days': '10', 'notes': 'Pix', 'expected': {'payment_days': None, 'notes': ''},
+                                       'request_key': uuid.uuid4().hex}),
+            ('/api/proposal-edit', {'id': made['id'], 'changes': {'amounts': ['55.00']}, 'revision': 0}),
+            ('/api/apply', {'id': made['id'], 'revision': 1}),
+            ('/api/discard', {'id': other['id']}),
+            ('/api/action', {'action': 'receive', 'id': entry, 'revision': self.entry(state, entry)['revision'], 'date': self.today(),
+                             'request_key': uuid.uuid4().hex}),
+            ('/api/chat', {'text': 'recebi 200 reais', 'request_key': uuid.uuid4().hex}),
+            ('/api/chat', {'text': 'voltar', 'request_key': uuid.uuid4().hex}),
+            ('/api/goal-start', {'date': self.today()[:8] + '01'}),
+            ('/api/monthly-goal', {'action': 'update', 'month': self.today()[:7], 'amount': '3500', 'request_key': uuid.uuid4().hex,
+                                   'expected': 300000}),
+            ('/api/day-open', {}),
+            ('/api/rei-seen', {'kind': 'initiative', 'request_key': uuid.uuid4().hex}),
+            ('/api/rei-seen', {'kind': 'missed_month', 'month': '2027-01', 'request_key': uuid.uuid4().hex}),
+            ('/api/rei-reminders', {'reminders': 'opening_only', 'request_key': uuid.uuid4().hex}),
+        ]
+        for path, payload in writes:
+            with self.subTest(path=path):
+                status, body = self.post(path, payload)
+                self.assertEqual(status, 200, body)
+        after = self.meta()
+        authorized = ('rei_initiative:', 'rei_missed_shown:', 'rei_celebrated:', 'rei_reminders')
+        existing = ('chat_', 'day_opening', 'opening_message:', 'action_request:', 'income_category:', 'shift_entries:',
+                    'same_job_answer:', 'monthly_goal', 'monthly_request:', 'auto_backup:', 'goal_start')
+        self.assertEqual(sorted(k for k in set(after) - set(before) if not k.startswith(authorized + existing)), [])
+        changed = {k for k in before if k in after and after[k] != before[k]}
+        self.assertEqual(sorted(k for k in changed if not k.startswith(('chat_', 'monthly_goal', 'goal_start', 'rei_initiative:'))), [])
+        seen = json.loads(after['rei_initiative:' + self.today()])
+        self.assertEqual({k: seen[k] for k in mark}, mark)
+        self.assertEqual(set(seen) - set(mark), {'seen_at'})
+        self.assertEqual([k for k in before if k not in after and not k.startswith('chat_')], [])
 
 class CloudTest(unittest.TestCase):
     """Na hospedagem (CloudApplication): /api/version só com sessão; o 409 da P7 chega com o motivo; o estado das rotas novas

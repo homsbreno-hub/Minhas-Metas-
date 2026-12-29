@@ -49,6 +49,9 @@ function buildState(){
  if(generated.status!==0)throw Error('fixture: '+generated.stderr);
  const {state,earnings}=JSON.parse(generated.stdout);earningsReport=earnings;
  for(const message of state.messages||[])message.created_at=FIXTURE_DATE+'T10:00:00-03:00'; // fixed time: reproducible screenshots
+ // Rei 2: the real snapshot carries generated_at (ReiSync ignores a state that is not newer). Fixed here; the server below stamps
+ // every answer with a newer one, so a test that changes `state` and calls refresh() sees it, as with the real server.
+ if(typeof state.generated_at==='string')state.generated_at=FIXTURE_DATE+'T10:00:00.000000-03:00';
  return state;
 }
 /* ref: when set, EVERY file of static/ is served from that git ref (unchanged files are
@@ -62,6 +65,7 @@ function startServer(state,ref){
   return fromRef.get(name);
  };
  let dayOpenings=0,openingFirst=false,earningsQueries=0;
+ let answers=0;const stamped=s=>typeof s.generated_at==='string'?{...s,generated_at:FIXTURE_DATE+'T10:00:01.'+String(++answers).padStart(6,'0')+'-03:00'}:s;
  const server=http.createServer((req,res)=>{
   // A abertura do dia é pedida a cada carregamento do painel: não é um lançamento. O servidor de mentira diz que não é o
   // primeiro acesso, a não ser enquanto setOpeningFirst(true) vale (caso que testa a abertura). Qualquer outro envio continua contando como escrita.
@@ -70,7 +74,7 @@ function startServer(state,ref){
   if(req.method==='POST'&&req.url.split('?')[0]==='/api/earnings'&&earningsReport){earningsQueries++;res.setHeader('Content-Type','application/json');res.end(JSON.stringify(earningsReport));return;}
   if(req.method!=='GET'){writes++;res.writeHead(405);res.end();return;}
   if(req.url.startsWith('/api/history')){res.setHeader('Content-Type','application/json');res.end(JSON.stringify({mensagens:[]}));return;}
-  if(req.url.startsWith('/api/')){res.setHeader('Content-Type','application/json');res.end(JSON.stringify(state));return;}
+  if(req.url.startsWith('/api/')){res.setHeader('Content-Type','application/json');res.end(JSON.stringify(stamped(state)));return;}
   const name=decodeURIComponent(req.url.split('?')[0]).replace(/^\//,'')||'index.html';
   let body=read(name);
   if(!body){res.writeHead(404);res.end();return;}
@@ -78,6 +82,6 @@ function startServer(state,ref){
   if(name==='index.html')body=body.toString().replace('</head>','<link rel="stylesheet" href="/cloud.css"><script src="/cloud.js" defer></script></head>');
   res.setHeader('Content-Type',({'.html':'text/html','.js':'text/javascript','.css':'text/css','.png':'image/png'})[path.extname(name)]||'application/octet-stream');res.end(body);
  });
- return new Promise(resolve=>server.listen(0,'127.0.0.1',()=>resolve({origin:`http://127.0.0.1:${server.address().port}`,writes:()=>writes,dayOpenings:()=>dayOpenings,earningsQueries:()=>earningsQueries,setOpeningFirst:value=>{openingFirst=!!value;},close:()=>server.close()})));
+ return new Promise(resolve=>server.listen(0,'127.0.0.1',()=>resolve({origin:`http://127.0.0.1:${server.address().port}`,stamped,writes:()=>writes,dayOpenings:()=>dayOpenings,earningsQueries:()=>earningsQueries,setOpeningFirst:value=>{openingFirst=!!value;},close:()=>server.close()})));
 }
 module.exports={root,LONG_PLACE,FIXTURE_DATE,buildState,startServer};

@@ -87,7 +87,7 @@ async function fixturePart(check){
      const seen=[];
      await page.route('**/api/rei-seen',async route=>{const body=JSON.parse(route.request().postData()||'{}');seen.push(body);
       state.rei={...neutralRei(waiting(0)),initiative:{...state.rei.initiative,seen:true}};
-      await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({ok:true,state})});});
+      await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({ok:true,state:server.stamped(state)})});});
      await page.evaluate(()=>refresh());info=await badgeInfo(page);
      check(info.count===1&&info.text==='1',`${tag}: bom dia não visto conta 1 ${JSON.stringify(info)}`);
      await page.evaluate(()=>document.querySelector('#opening-teaser')?.remove());

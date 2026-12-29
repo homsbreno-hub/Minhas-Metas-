@@ -57,9 +57,12 @@ const helpers=()=>{
  const longNames=['Maria da Conceição Araújo Gonçalves','Maria da Conceição Araújo Gonçalves de Albuquerque'];
  const named=await Promise.all(longNames.map(owner=>startServer({...state,owner})));
  // Celular de menos de 360 px (#59): nomes curtos e longos, com 3 e 12 pendentes (o fixture tem 3; 9 recebimentos vencidos a mais).
+ // Rei 2: o estado aplicado passa por MetaPresentation.recalculate (ReiSync), que refaz os vencidos a partir dos lançamentos; por
+ // isso os 9 a mais entram também em ledger, como o servidor mandaria.
  const withPending=count=>{const due=[...state.due];while(due.length<state.due.length+count-3)due.push({...state.due[0],id:state.due[0].id+'-extra-'+due.length});return due;};
+ const ledgerWith=due=>[...state.ledger,...due.filter(row=>!state.ledger.some(r=>r.id===row.id))];
  const phoneOwners=['Bruna','João','Pessoa de teste','Maria da Conceição Araújo Gonçalves de Albuquerque'];
- const phoneCases=[];for(const owner of phoneOwners)for(const pending of [3,12])phoneCases.push({owner,pending,server:await startServer({...state,owner,due:withPending(pending)})});
+ const phoneCases=[];for(const owner of phoneOwners)for(const pending of [3,12])phoneCases.push({owner,pending,server:await (d=>startServer({...state,owner,due:d,ledger:ledgerWith(d)}))(withPending(pending))});
  const check=(ok,message)=>{checked++;if(!ok)failures.push(message);};
  const open=async(browser,{width,height,dark,mobile,zoom=1})=>{
   const context=await browser.newContext({viewport:{width,height},deviceScaleFactor:zoom,isMobile:mobile,hasTouch:mobile,reducedMotion:'reduce',colorScheme:dark?'dark':'light'});
