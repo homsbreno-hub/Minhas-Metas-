@@ -373,6 +373,7 @@ $('chat-form').addEventListener('submit',e=>{e.preventDefault();const input=$('m
 // O pedido é feito uma vez por data do painel (o controle de "uma vez por conta" é do servidor): a aba que fica aberta de um dia
 // para o outro pede de novo quando a data muda. Se o pedido falhar, a próxima atualização tenta outra vez.
 let dayOpeningDate=null,dayOpeningBusy=false;
+const fullScreenShowing=()=>!!document.querySelector('dialog[open]')||(typeof ReiScreens!=='undefined'&&typeof ReiScreens.isShowing==='function'&&ReiScreens.isShowing());
 async function openDay(){
  if(dayOpeningBusy||!MetaPresentation.dayOpeningDue(dayOpeningDate,state)||typeof toggleAssistant!=='function')return;dayOpeningBusy=true;const day=state.date;
  try{
@@ -382,7 +383,8 @@ async function openDay(){
   await refresh('day');
   if(plan.openChat){
    if(assistantOpen)$('messages').scrollTop=$('messages').scrollHeight;
-   else{const active=document.activeElement;toggleAssistant(true,false);if(active&&active!==document.body&&active.matches?.('input,textarea,select')&&!$('assistant-panel').contains(active))active.focus({preventScroll:true});}  // quem estava digitando em outro campo continua nele
+   // Rei 2: com uma tela cheia aberta ou esperando (meta batida ou mês não batido), o bom dia fica no chat, sem abrir sozinho.
+   else if(!fullScreenShowing()){const active=document.activeElement;toggleAssistant(true,false);if(active&&active!==document.body&&active.matches?.('input,textarea,select')&&!$('assistant-panel').contains(active))active.focus({preventScroll:true});}  // quem estava digitando em outro campo continua nele
   }else{if(assistantOpen)toggleAssistant(false,false);if(typeof showOpeningTeaser==='function')showOpeningTeaser(plan.teaser,plan.teaserMs);}
   // Rei 2: o selo do Rei sai daqui. Ele é desenhado pelo ReiSync a cada estado, com o número de state.rei.waiting.
  }catch{}finally{dayOpeningBusy=false;}

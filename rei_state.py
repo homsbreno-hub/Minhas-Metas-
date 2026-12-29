@@ -288,6 +288,9 @@ def _build(state, db, now, reminders):
     # Mês não batido (S3): elegibilidade pelo cálculo oficial; as marcas rei_missed_shown dizem o que já foi mostrado.
     shown = {r[0][len(MISSED_SHOWN_PREFIX):] for r in db.execute("SELECT key FROM meta WHERE substr(key,1,?)=?", (len(MISSED_SHOWN_PREFIX), MISSED_SHOWN_PREFIX))}
     missed = rei_initiatives.missed_month(state, shown)
+    if isinstance(missed, dict):
+        # A frase vem pronta do catálogo da S3 (a tela da S7 recompõe a mesma frase se ela faltar).
+        missed = {**missed, "text": rei_messages.missed_month_text(missed, state.get("owner"))}
     rei["due"] = {"missed_month": missed if isinstance(missed, dict) else None}
 
     memory, memory_ends = _chat_memory(db, state, now)
