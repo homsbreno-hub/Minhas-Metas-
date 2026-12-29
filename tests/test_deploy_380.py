@@ -138,12 +138,7 @@ class ListTest(unittest.TestCase):
         # Os módulos vêm do código da versão (do commit publicado dela, quando já publicada): a lista não perde o que ela carrega.
         published = d370.version_commit('3.8.0') is not None
         self.assertEqual({m + '.py' for m in needed}, set(arquivos.PYTHON_FILES) - (set() if published else removed))
-        import cloud_app
-        served = set(re.findall(r'"/[^"]+":\s*"([^"]+)"', re.search(r'allowed_files = \{[^}]+\}', (REPO / 'server.py').read_text())[0]))
-        served |= {name for name, kind in cloud_app.PUBLIC_ASSETS.values()} | set(cloud_app.CLOUD_ASSETS.values())
-        served |= {'landing.html', 'entrar.html', 'index.html'}
-        existing = {str(p.relative_to(REPO / 'static')) for p in (REPO / 'static').rglob('*') if p.is_file()}
-        self.assertEqual({'static/' + n for n in served & existing}, set(arquivos.STATIC_FILES) - removed)
+        d370.assert_static_of_version(self, '3.8.0', arquivos.STATIC_FILES, removed)
 
     def test_approved_changes_inherit_every_entry_of_the_370(self):
         # A #46 não traz mudança de comportamento: o arquivo da 3.8.0 repete todas as entradas da 3.7.0, cada uma "herdada"

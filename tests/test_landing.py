@@ -20,7 +20,8 @@ from acesso_ficticio import criar_usuario, corpo
 ROOT = Path(__file__).parents[1]
 CONFIG = json.loads((ROOT / 'config.example.json').read_text())
 CONFIG.update(owner='Pessoa fictícia', seed=[], schedule=[])
-NEW_ASSETS = {'/landing.js': 'text/javascript', '/lion-mark.webp': 'image/webp', '/demo/inicio.webp': 'image/webp',
+# rei.webp: retrato pequeno do Rei na apresentação (#94); o lion-real.png do painel continua fechado para o visitante.
+NEW_ASSETS = {'/landing.js': 'text/javascript', '/lion-mark.webp': 'image/webp', '/rei.webp': 'image/webp', '/demo/inicio.webp': 'image/webp',
               '/demo/agenda.webp': 'image/webp', '/demo/registros.webp': 'image/webp'}
 DEMO = ROOT / 'scripts' / 'landing_demo'
 # Valores reais do proprietário: fora do Git, no mesmo arquivo que scripts/landing_demo/capture.cjs lê.
@@ -39,6 +40,13 @@ def read_terms(file):
 # Mesma trava de scripts/landing_demo/capture.cjs: nomes reais do proprietário e de empresas reais do código.
 FORBIDDEN = read_terms(DEMO / 'termos-proibidos.txt')
 PUBLIC_PAGES = ('landing.html', 'entrar.html')
+# Assinatura aprovada pelo dono para a apresentação (#94): a única forma em que "Homs" pode aparecer na página pública.
+# Na página, as duas partes ficam em marcações próprias (<span>designed by</span> <strong>Homs AI</strong>).
+SIGNATURE = re.compile(r'designed by(?:\s*<[^>]+>)*\s*homs ai')
+
+
+def public_text(html):
+    return SIGNATURE.sub('', plain(html))
 
 
 class LandingTest(unittest.TestCase):
@@ -77,7 +85,7 @@ class LandingTest(unittest.TestCase):
 
     def test_visitor_still_blocked_elsewhere(self):
         for path in ['/tokens.css', '/style.css', '/app.js', '/index.html', '/entrar.html', '/landing.html', '/demo/', '/demo/outra.webp',
-                     '/demo/../tokens.css', '/static/landing.js', '/data/metas.sqlite3', '/lion-real.png', '/lion-real.png/', '/config.json']:
+                     '/demo/../tokens.css', '/static/landing.js', '/data/metas.sqlite3', '/lion-real.png', '/lion-real.png/', '/rei.webp/', '/rei.png', '/static/rei.webp', '/config.json']:
             with self.subTest(path=path):
                 r = self.request(path)
                 self.assertEqual(r['status'], 303)
@@ -100,8 +108,10 @@ class LandingTest(unittest.TestCase):
         self.assertNotIn(' style=', html);self.assertIsNone(re.search(r'<script(?![^>]*\bsrc=)', html), 'sem script inline')
         for path in NEW_ASSETS:
             if path != '/lion-mark.webp':self.assertIn(path, html)
+        self.assertNotIn('/lion-real.png', html, 'a apresentação usa o rei.webp pequeno e público')
+        self.assertEqual(len(SIGNATURE.findall(plain(html))), 2, 'assinatura no cabeçalho e no rodapé')
         for term in FORBIDDEN:
-            with self.subTest(term=term):self.assertNotIn(term, plain(html))
+            with self.subTest(term=term):self.assertNotIn(term, public_text(html))
         self.assertIn('A assinatura ainda não está aberta. Em breve.', (ROOT / 'static' / 'landing.js').read_text())
 
     def test_private_terms_absent(self):
@@ -123,7 +133,8 @@ class LandingTest(unittest.TestCase):
         expected = json.loads(run.stdout).split('\n')
         bubble = re.search(r'<p class="[^"]*chat-bubble-reply[^"]*" data-day-opening>(.*?)</p>', (ROOT / 'static' / 'landing.html').read_text())
         self.assertIsNotNone(bubble)
-        self.assertEqual(bubble.group(1).split('<br>'), expected)
+        # Os valores ficam em <span class="money"> (R$ junto do número); a frase, sem as marcações, é a do assistente.
+        self.assertEqual([re.sub(r'<[^>]+>', '', part) for part in bubble.group(1).split('<br>')], expected)
 
     def test_entrar_shows_password_form_and_login_works(self):
         page = self.request('/entrar')

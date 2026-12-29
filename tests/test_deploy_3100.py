@@ -119,10 +119,11 @@ def make_repo_390(folder):
 
 
 def add_3100(folder, sha390, record=True, change=None):
-    """Commit da 3.10.0 por cima: código desta árvore (com access_users.py), scripts da 3.10.0 e o registro da 3.9.0."""
+    """Commit da 3.10.0 por cima: código da 3.10.0 (com access_users.py; do commit publicado dela, da árvore antes da
+    publicação), scripts da 3.10.0 e o registro da 3.9.0."""
     for name in arquivos.FILES:
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
-        (folder / name).write_bytes((REPO / name).read_bytes())
+        (folder / name).write_bytes(d370.version_bytes('3.10.0', name))
     for source in arquivos.SCRIPT_SOURCES.values():
         (folder / source).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO / source, folder / source)
@@ -142,7 +143,7 @@ def build_3100(folder, change=None):
 
 def changed_since_390():
     return sorted(n for n in arquivos.FILES
-                  if subprocess.run(['git', '-C', str(REPO), 'show', f'{COMMIT_390}:{n}'], capture_output=True).stdout != (REPO / n).read_bytes())
+                  if subprocess.run(['git', '-C', str(REPO), 'show', f'{COMMIT_390}:{n}'], capture_output=True).stdout != d370.version_bytes('3.10.0', n))
 
 
 def access_rows(path, table):
@@ -175,8 +176,8 @@ class ListTest(unittest.TestCase):
     def test_list_covers_every_module_and_file_the_app_loads(self):
         needed = d370.version_modules('3.10.0')
         self.assertEqual({m + '.py' for m in needed}, set(arquivos.PYTHON_FILES))
-        existing = {'static/' + str(p.relative_to(REPO / 'static')) for p in (REPO / 'static').rglob('*') if p.is_file()}
-        self.assertEqual(existing, set(arquivos.STATIC_FILES))
+        existing, served = d370.assert_static_of_version(self, '3.10.0', arquivos.STATIC_FILES)
+        self.assertEqual(served, existing)  # nada entregue sem arquivo
 
     def test_approved_changes_declare_the_access_and_inherit_every_entry_of_the_390(self):
         mine = json.loads((HERE / 'mudancas_aprovadas.json').read_text())
@@ -230,14 +231,14 @@ class PackageTest(unittest.TestCase):
         self.assertEqual(names, {'manifest.json'} | {'payload/' + n for n in arquivos.FILES} | {'scripts/' + n for n in arquivos.SCRIPTS})
         self.assertIn('access_users.py', payload)
         for name, content in payload.items():
-            self.assertEqual(content, (REPO / name).read_bytes(), name)
+            self.assertEqual(content, d370.version_bytes('3.10.0', name), name)
         for name, source in arquivos.SCRIPT_SOURCES.items():
             self.assertEqual(scripts[name], (REPO / source).read_bytes())
         published = {n: item['sha256'] for n, item in package_390()[2]['arquivos'].items()}
         self.assertEqual(self.manifest['base_publicada'], published)
         self.assertEqual((self.manifest['versao_anterior']['versao'], self.manifest['versao_anterior']['arquivos']), ('3.9.0', 44))
         self.assertEqual(self.manifest['deixados_na_hospedagem'], {})
-        self.assertEqual(self.manifest['alterados'], sorted(n for n in arquivos.FILES if arquivos.sha256((REPO / n).read_bytes()) != published.get(n)))
+        self.assertEqual(self.manifest['alterados'], sorted(n for n in arquivos.FILES if arquivos.sha256(d370.version_bytes('3.10.0', n)) != published.get(n)))
         self.assertEqual(self.manifest['alterados'], changed_since_390())
         self.assertIn('access_users.py', self.manifest['alterados'])
 

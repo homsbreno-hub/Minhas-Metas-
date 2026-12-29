@@ -62,10 +62,14 @@ def make_repo_3101(folder):
 
 
 def add_3110(folder, sha3101, record=True):
-    """Commit da 3.11.0 por cima: código desta árvore, scripts da 3.11.0 e o registro da 3.10.1."""
-    for name in list(arquivos.FILES) + list(arquivos.SCRIPT_SOURCES.values()):
+    """Commit da 3.11.0 por cima: código da 3.11.0 (do commit publicado dela; da árvore antes da publicação), scripts da 3.11.0
+    e o registro da 3.10.1."""
+    for name in arquivos.FILES:
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(REPO / name, folder / name)
+        (folder / name).write_bytes(d370.version_bytes('3.11.0', name))
+    for source in arquivos.SCRIPT_SOURCES.values():
+        (folder / source).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO / source, folder / source)
     if record:
         content = record if isinstance(record, dict) else {'version': '3.10.1', 'commit': sha3101, 'package_sha256': 'f' * 64}
         (folder / RECORD_3101).parent.mkdir(parents=True, exist_ok=True)
@@ -74,7 +78,7 @@ def add_3110(folder, sha3101, record=True):
 
 
 def changed_since_3101():
-    return sorted(n for n in arquivos.FILES if show(COMMIT_3101, n) != (REPO / n).read_bytes())
+    return sorted(n for n in arquivos.FILES if show(COMMIT_3101, n) != d370.version_bytes('3.11.0', n))
 
 
 class ListTest(unittest.TestCase):
@@ -91,8 +95,8 @@ class ListTest(unittest.TestCase):
 
     def test_list_covers_every_module_and_file_the_app_loads(self):
         self.assertEqual({m + '.py' for m in d370.version_modules('3.11.0')}, set(arquivos.PYTHON_FILES))
-        existing = {'static/' + str(p.relative_to(REPO / 'static')) for p in (REPO / 'static').rglob('*') if p.is_file()}
-        self.assertEqual(existing, set(arquivos.STATIC_FILES))
+        existing, served = d370.assert_static_of_version(self, '3.11.0', arquivos.STATIC_FILES)
+        self.assertEqual(served, existing)  # nada entregue sem arquivo
 
     def test_approved_changes_declare_the_monthly_cut_and_inherit_every_entry_of_the_3101(self):
         mine = json.loads((HERE / 'mudancas_aprovadas.json').read_text())

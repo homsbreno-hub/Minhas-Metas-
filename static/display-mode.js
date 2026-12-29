@@ -80,7 +80,7 @@
  }
  function compactPending(){
   const badge=document.getElementById('pending-badge');if(!badge)return;
-  if(mode==='mobile'){const text=badge.textContent;const count=/^(\d+) esperando/.exec(text);if(count){pendingLabel=text;badge.textContent=count[1]+' pendentes';}}
+  if(mode==='mobile'){const text=badge.textContent;const count=/^(\d+) esperando/.exec(text);if(count){pendingLabel=text;badge.textContent=count[1]+(count[1]==='1'?' pendente':' pendentes');}}
   else if(pendingLabel!==null){badge.textContent=pendingLabel;pendingLabel=null;}
  }
  /* Phone only: the fifth tab gets a short label so every tab fits on one line; the full name stays for screen readers. */
@@ -149,7 +149,11 @@
  function buildDesktopHome(){
   const hero=document.querySelector('main>.command-room'),sprint=hero?.querySelector('.command-sprint');
   if(desktopHome||!hero||!sprint)return;
-  desktopHome=part(make('div','desktop-home'),'desktop-home');hero.before(desktopHome);lift(hero,desktopHome);
+  desktopHome=part(make('div','desktop-home'),'desktop-home');hero.before(desktopHome);
+  // #49 (owner, 29/12/2026): no gap under the hero. The month goal panel (with its pace) joins the hero on the left, the overall goal
+  // panel closes the right column and the three small numbers run the full width under both. They move with markers, like everything else here.
+  const main=make('div','desktop-home-main');homeParts.push(main);desktopHome.append(main);lift(hero,main);
+  const monthly=document.querySelector('.dashboard>.monthly-panel');if(monthly)lift(monthly,main);
   const side=make('div','desktop-home-side'),{due,upcoming}=homeBlocks(),month=part(make('section','panel mobile-home-block desktop-month'),'desktop-month');
   const head=make('div','section-title'),title=make('h2','','Meta do mês'),legend=make('div','legend desktop-month-legend');
   title.id='desktop-month-title';month.setAttribute('aria-labelledby',title.id);legend.id='desktop-month-legend';head.append(title);month.append(head);
@@ -157,6 +161,9 @@
   const relationship=sprint.querySelector('.goal-relationship'),numbers=hero.querySelector('.command-numbers');if(relationship&&numbers)lift(relationship,numbers);
   lift(sprint,month);sprint.querySelector('.track')?.after(legend);homeParts.push(legend);
   side.append(due,month,upcoming);desktopHome.append(side);
+  // The overall goal panel, which sat beside the month goal panel, follows it up: it closes the right column, so both columns end together.
+  const overall=document.querySelector('.dashboard>.overall-panel');if(overall)lift(overall,side);
+  const metrics=document.querySelector('.dashboard>.metrics');if(metrics)lift(metrics,desktopHome);
   syncHome();
  }
  /* Fills the blocks of "Início" (phone or computer) from the data the page already has (read only). Runs when the lists it mirrors are drawn again. */

@@ -33,9 +33,10 @@ LOGIN_HTML=(ROOT/'static'/'entrar.html').read_text()
 CLOUD_ASSETS={'/cloud.js':'cloud.js','/cloud.css':'cloud.css'}
 # Únicos arquivos de static/ que o visitante sem senha recebe, além das páginas / e /entrar (e de /health, que não é arquivo).
 # Cada arquivo novo da apresentação entra aqui pelo nome; nenhum outro caminho fica público (tokens.css, app.js e
-# lion-real.png, que só o painel usa, continuam bloqueados).
+# lion-real.png, que só o painel usa, continuam bloqueados). rei.webp é o retrato pequeno do Rei para a apresentação (#94).
 PUBLIC_ASSETS={'/landing.css':('landing.css','text/css; charset=utf-8'),'/landing.js':('landing.js','text/javascript; charset=utf-8'),
                '/login.js':('login.js','text/javascript; charset=utf-8'),'/lion-mark.webp':('lion-mark.webp','image/webp'),
+               '/rei.webp':('rei.webp','image/webp'),
                '/demo/inicio.webp':('demo/inicio.webp','image/webp'),'/demo/agenda.webp':('demo/agenda.webp','image/webp'),
                '/demo/registros.webp':('demo/registros.webp','image/webp')}
 VISITOR_PATHS=frozenset(PUBLIC_ASSETS)|{'/health'}
