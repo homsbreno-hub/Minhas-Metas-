@@ -75,7 +75,8 @@ const painted=page=>page.evaluate(()=>{const c=document.getElementById('celebrat
      await made.clock.install({time:new Date(CLOCK+':00-03:00')});await made.clock.resume();
      const page=await made.newPage(),errors=[],vendor=[];let shooting=false;
      page.on('pageerror',e=>errors.push(e.message));// A captura do Playwright no WebKit injeta um estilo e a CSP do painel o recusa: esse aviso é da ferramenta, não da página.
-     page.on('console',m=>{if(m.type()==='error'&&!(engine==='webkit'&&shooting&&/^Refused to apply a stylesheet/.test(m.text())))errors.push(m.text());});
+     // O WebKit do Linux (CI) avisa no console que não conhece "interactive-widget" do viewport publicado desde antes da 3.10 e o ignora: aviso do motor, não erro da página.
+     page.on('console',m=>{if(m.type()==='error'&&!(engine==='webkit'&&shooting&&/^Refused to apply a stylesheet/.test(m.text()))&&!(engine==='webkit'&&m.text()==='Viewport argument key "interactive-widget" not recognized and ignored.'))errors.push(m.text());});
      page.on('request',r=>{if(r.url().includes('canvas-confetti'))vendor.push(r.url());});
      const answers=[];page.on('response',async r=>{if(/\/api\/(apply|action)$/.test(r.url()))answers.push(await r.json().catch(()=>null));});
      await page.goto(server.origin+'/');await loaded(page);
