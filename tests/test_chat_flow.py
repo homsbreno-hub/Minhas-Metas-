@@ -1652,7 +1652,7 @@ class DayOpeningRouteTest(RouteCase):
             self.assertIn('Meta geral: faltam', self.last_reply())
             browse = self.say('só vim conferir')
             self.assertEqual(browse['body'], {'ok': True, 'mode': 'rules', 'close': True})  # agradece em uma frase e fecha
-            self.assertEqual(self.last_reply(), 'Obrigado por conferir, Pessoa fictícia! Para registrar algo, é só abrir o chat.')
+            self.assertEqual(self.last_reply(), 'Valeu por conferir, Pessoa fictícia! Para registrar algo, é só abrir o chat.')
             register = self.say('fazer um registro')
             self.assertEqual([o['label'] for o in register['body']['options']], ['Salário', 'Projeto', 'Freelance'])
             self.assertEqual(self.store.chat_draft()['step'], 'category')

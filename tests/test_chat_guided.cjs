@@ -47,7 +47,7 @@ function page(state,{open=false}={}){
   return made;
  };
  const calls={applied:[],posted:[],refreshed:0,toasts:[],sent:[],toggled:[],edited:0};
- const messages=make('div','messages'),anchor=make('button','button','IA sob consulta');anchor.id='open-assistant';
+ const messages=make('div','messages'),anchor=make('button','button','Rei');anchor.id='open-assistant';
  registry.set('messages',messages);registry.set('open-assistant',anchor);
  const body=make('body','');
  const sandbox={state,calls,node:make,MetaPresentation:p,console,busy:false,assistantOpen:open,
@@ -129,7 +129,7 @@ test('cartao do passo a passo resolvido mostra so o resultado e os demais cartoe
  const discarded=sandbox.renderStructuredProposal(guidedCard({status:'discarded'}));
  assert.deepEqual(buttons(discarded),[]);assert(texts(discarded).some(t=>t.includes('Descartado')));
  const plain=sandbox.renderStructuredProposal(guidedCard({id:'p2',guided:undefined}));
- assert.deepEqual(buttons(plain).map(b=>b.textContent),['Confirmar','Editar','Descartar']);
+ assert.deepEqual(buttons(plain).map(b=>b.textContent),['Confirmar','Editar','Cancelar']);
  const cancel=sandbox.renderStructuredProposal({id:'c1',kind:'cancel_entry',status:'pending',entry_id:'e9',entry_revision:0,guided:true});
  assert.equal(buttons(cancel).some(b=>b.textContent==='Confirmar lançamento'),false,'cancelamento continua com o cartão próprio');
 });

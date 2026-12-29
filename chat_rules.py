@@ -1048,9 +1048,28 @@ def _progress(state):
     return {"monthly": False, "target": target, "have": state.get("mapped_cents") or 0, "gap": state.get("gap_cents") or 0, "days": _goal_days_left(state)}
 
 
+def _received_progress(state):
+    """Números do incentivo e do bom dia só com o recebido (#88): a meta do mês, se houver, ou a meta geral. O previsto
+    (a receber e programado) vem à parte e nunca conta como recebido."""
+    target = state.get("monthly_target_cents")
+    if target:
+        received, pending = state.get("monthly_received_cents") or 0, state.get("monthly_pending_cents") or 0
+        return {"monthly": True, "target": target, "have": received, "pending": pending, "gap": max(0, target - received), "days": _month_days_left(state)}
+    target = state.get("goal_cents") or 0
+    received, pending = state.get("received_cents") or 0, state.get("pending_cents") or 0
+    gap = state.get("cash_gap_cents")
+    return {"monthly": False, "target": target, "have": received, "pending": pending,
+            "gap": max(0, target - received) if gap is None else gap, "days": _goal_days_left(state)}
+
+
+def _pending_sentence(cents):
+    return f"{_brl(cents)} a receber." if cents else ""
+
+
 def _incentive_line(state):
-    """Uma frase de incentivo escolhida pelos dados (faixa do progresso e contagem de lançamentos), sem sorteio."""
-    p = _progress(state)
+    """Uma frase de incentivo escolhida pelos dados (faixa do progresso e contagem de lançamentos), sem sorteio. A faixa, o
+    "você tem" e o "faltam" usam só o recebido; o previsto aparece numa frase à parte (#88)."""
+    p = _received_progress(state)
     if not p["target"]:
         return "Defina uma meta no painel para eu acompanhar."
     pct = p["have"] * 100 // p["target"]
@@ -1061,12 +1080,31 @@ def _incentive_line(state):
     have, target, gap, days = _brl(p["have"]), _brl(p["target"]), _brl(p["gap"]), _plural(p["days"], "dia", "dias")
     daily = _brl(_per_day(p["gap"], p["days"]))
     start = "Todo mês começa do zero." if p["monthly"] else "Toda meta começa do zero."
-    table = ((f"{start} Você tem {have} de {target}; faltam {gap} em {days} ({daily} por dia).", f"O começo pesa mais: {have} de {target}. Faltam {gap}."),
-             (f"{pct}% da {goal} garantidos: {have} de {target}. Faltam {gap} em {days}.", f"Um quarto do caminho: {have} de {target}. {daily} por dia fecha a conta."),
-             (f"Passou da metade: {have} de {target} ({pct}%). Faltam {gap}.", f"Mais da metade está garantida: {pct}%. Faltam {gap} em {days}."),
-             (f"Está perto: {pct}% da {goal}. Faltam só {gap}.", f"Reta final: {have} de {target}. Com {daily} por dia você fecha."),
-             (f"{goal.capitalize()} coberta: {have} entre recebido e programado. Falta conferir os pagamentos.", f"Você bateu a {goal}: {pct}%. O que entrar agora é sobra."))
-    return table[band][variant]
+    table = ((f"{start} Você tem {have} recebidos de {target}; faltam {gap} em {days} ({daily} por dia).", f"O começo pesa mais: {have} recebidos de {target}. Faltam {gap}."),
+             (f"{pct}% da {goal} recebidos: {have} de {target}. Faltam {gap} em {days}.", f"Um quarto do caminho: {have} recebidos de {target}. {daily} por dia fecha a conta."),
+             (f"Passou da metade: {have} recebidos de {target} ({pct}%). Faltam {gap}.", f"Mais da metade já está no bolso: {pct}%. Faltam {gap} em {days}."),
+             (f"Está perto: {pct}% da {goal} recebidos. Faltam só {gap}.", f"Reta final: {have} recebidos de {target}. Com {daily} por dia você fecha."),
+             (f"{goal.capitalize()} batida: {have} recebidos de {target}.", f"Você bateu a {goal}: {pct}% recebido. O que entrar agora é sobra."))
+    return " ".join(part for part in (table[band][variant], _pending_sentence(p["pending"])) if part)
+
+
+def _rei_progress_line(state):
+    """Linha de progresso do bom dia (#88): só o recebido conta; "no bolso" e "batida" só quando o recebido alcança a meta.
+    A meta do mês, se houver; senão, a geral. O previsto vem numa frase à parte."""
+    p = _received_progress(state)
+    if not p["target"]:
+        return "Defina uma meta no painel e eu acompanho com você."
+    label = f"Meta de {MONTH_LABELS[int(state['date'][5:7]) - 1]}" if p["monthly"] else "Meta geral"
+    have, target = _brl(p["have"]), _brl(p["target"])
+    if p["have"] >= p["target"]:
+        head = f"{label} batida: {have} no bolso, de {target}. Cada novo recebimento é avanço."
+    elif not p["have"]:
+        head = f"{label}: {target}. Faltam {_brl(p['gap'])}, e o primeiro recebimento abre o caminho."
+    else:
+        pct = p["have"] * 100 // p["target"]
+        lead = "Mais da metade já entrou! " if pct >= 50 else "Cada recebimento conta. "
+        head = f"{label}: {have} recebidos de {target}. {lead}Faltam {_brl(p['gap'])}."
+    return " ".join(part for part in (head, _pending_sentence(p["pending"])) if part)
 
 
 def _incentive(state):
@@ -2855,11 +2893,11 @@ def _owner(state):
 
 
 def day_opening(state, hour):
-    """Primeira conversa do dia: saudação, incentivo com os números reais e a pergunta do dia. A hora vem de fora: aqui não há relógio."""
+    """Primeira conversa do dia: saudação, progresso só com o recebido (#88) e a pergunta do dia. A hora vem de fora: aqui não há relógio."""
     try:
         name = _owner(state)
         greeting = day_greeting(int(hour)) + (f", {name}!" if name else "!")
-        reply = _fit([greeting, _incentive_line(state), "Vamos fazer algum registro hoje ou veio só conferir?"])
+        reply = _fit([greeting, _rei_progress_line(state), "Vamos fazer algum registro hoje ou veio só conferir?"])
     except Exception:  # retrato estranho não impede a saudação
         greeting = day_greeting(hour if isinstance(hour, int) else 12) + "!"
         reply = greeting + "\nVamos fazer algum registro hoje ou veio só conferir?"
@@ -2872,7 +2910,7 @@ def _browse(msg, draft):
     if not _BROWSE.fullmatch(msg.plain.strip(" .!")):
         return None
     name = _owner(msg.state)
-    return _result(f"Obrigado por conferir{', ' + name if name else ''}! Para registrar algo, é só abrir o chat.", draft=draft, intent="day_browse", close=True)
+    return _result(f"Valeu por conferir{', ' + name if name else ''}! Para registrar algo, é só abrir o chat.", draft=draft, intent="day_browse", close=True)
 
 
 # ---------------------------------------------------------------- passos sem rascunho

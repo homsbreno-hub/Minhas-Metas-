@@ -150,7 +150,7 @@ const frameChecks=async(page,check,label,width)=>{
  check(frame.top.row===(width>=360?'#open-assistant #pending-badge':'#open-assistant #quick-add #pending-badge'),`${label}: the header must show only the chat and the pending count beside the brand (${frame.top.row})`);
  check(frame.top.strays.length===0,`${label}: "Sair" and the layout toggle must not be in the header (${frame.top.strays.join(', ')})`);
  check(Math.max(...frame.top.middles)-Math.min(...frame.top.middles)<=3&&frame.top.inside&&frame.top.height<=76,`${label}: the header must be one line (${frame.top.height} px tall, middles ${frame.top.middles.join(', ')}, inside ${frame.top.inside})`);
- check(frame.top.chat==='Chat|Chat · IA sob consulta',`${label}: the chat button must read "Chat" and keep its full name for screen readers (${frame.top.chat})`);
+ check(frame.top.chat==='Rei|Abrir o Rei, parceiro de metas',`${label}: the chat button must read "Rei" and keep its full name for screen readers (${frame.top.chat})`);  // #88
  if(width>=360){
   for(const item of frame.top.heights)check(item.height>=44,`${label}: header control ${item.where} is ${item.height} px tall`);
   check(frame.top.brandWidth>=90,`${label}: the greeting has only ${frame.top.brandWidth} px in the header`);
@@ -980,7 +980,7 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
    badges.confirmations=await frameChecks(page,check,`${label} confirmations`,width);
    check(badges.confirmations!==badges.home,`${label}: the pending count must look selected on the confirmations screen`);
    await confirmationChecks(page,check,`${label} confirmations`,width);
-   await askChecks(page,check,`${label} "Descartar" in the confirmations`,page.locator('#due-list .proposal-actions button',{hasText:'Descartar'}),()=>held.discard,DISCARD_COPY);
+   await askChecks(page,check,`${label} "Cancelar" (proposal) in the confirmations`,page.locator('#due-list .proposal-actions button',{hasText:/^Cancelar$/}),()=>held.discard,DISCARD_COPY);
   }
   await page.locator('.view-nav [data-open-view="home"]').click({timeout:5000}).catch(()=>page.locator('.view-nav [data-open-view="home"]').evaluate(e=>e.click()));
   if(mobile&&[360,390,430].includes(width)){
@@ -1145,15 +1145,15 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
    await comfort('chat');
    await chatPolishChecks(page,check,`${label} chat`);
    await chatNoticeChecks(page,check,`${label} chat`,true);
-   await askChecks(page,check,`${label} "Descartar" in the chat`,page.locator('#messages .proposal-actions button',{hasText:'Descartar'}),()=>held.discard,DISCARD_COPY);
-   check(await page.locator('#messages .proposal-actions button',{hasText:'Descartar'}).count()===1,`${label}: the proposal must still be in the chat after the held request`);
+   await askChecks(page,check,`${label} "Cancelar" (proposal) in the chat`,page.locator('#messages .proposal-actions button',{hasText:/^Cancelar$/}),()=>held.discard,DISCARD_COPY);
+   check(await page.locator('#messages .proposal-actions button',{hasText:/^Cancelar$/}).count()===1,`${label}: the proposal must still be in the chat after the held request`);
    await page.locator('#message-input').click();
    check(await page.evaluate(()=>document.activeElement?.id)==='message-input',`${label}: tapping the message field must focus it`);
   }else{
    check(focus.field,`${label}: on the computer the chat still focuses the message field`);
    // Issue #30: "Descartar" asks first on the computer too, with the same words as on the phone.
-   await askChecks(page,check,`${label} "Descartar" in the chat`,page.locator('#messages .proposal-actions button',{hasText:'Descartar'}),()=>held.discard,DISCARD_COPY);
-   check(await page.locator('#messages .proposal-actions button',{hasText:'Descartar'}).count()===1,`${label}: the proposal must still be in the chat after the held request`);
+   await askChecks(page,check,`${label} "Cancelar" (proposal) in the chat`,page.locator('#messages .proposal-actions button',{hasText:/^Cancelar$/}),()=>held.discard,DISCARD_COPY);
+   check(await page.locator('#messages .proposal-actions button',{hasText:/^Cancelar$/}).count()===1,`${label}: the proposal must still be in the chat after the held request`);
   }
   await page.locator('#message-input').fill('Mensagem fictícia, sem envio');
   if(mobile){
@@ -1169,7 +1169,7 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
    // The computer header keeps "Sair"; the layout toggle lives at its end, not floating (#59: floating, it covered amounts); of the phone
    // home only the two blocks the computer reuses exist.
    const place=await page.evaluate(()=>{const exit=[...document.querySelectorAll('.top-actions>button:not([id])')].find(button=>button.textContent.trim()==='Sair'),toggle=document.querySelector('#display-mode-toggle');return {exit:!!exit&&__qa.visible(exit),toggle:toggle.parentElement.className+'|'+getComputedStyle(toggle).position,chat:document.querySelector('#open-assistant').textContent+'|'+(document.querySelector('#open-assistant').getAttribute('aria-label')||''),extra:[...document.querySelectorAll('[id^="mobile-"],[class*="mobile-home-fold"],[class*="mobile-month"],.mobile-goal-details')].map(e=>e.id||e.className).join(' ')};});
-   check(place.exit&&place.toggle==='topbar|static'&&place.chat==='IA sob consulta|'&&place.extra==='mobile-due mobile-due-title mobile-upcoming mobile-upcoming-title',`${label}: the computer header must be untouched and only the computer home blocks must exist (${JSON.stringify(place)})`);
+   check(place.exit&&place.toggle==='topbar|static'&&place.chat==='Rei|Abrir o Rei, parceiro de metas'&&place.extra==='mobile-due mobile-due-title mobile-upcoming mobile-upcoming-title',`${label}: the computer header must be untouched and only the computer home blocks must exist (${JSON.stringify(place)})`);
    // Issue #30: "Sair" asks first on the computer too.
    await askChecks(page,check,`${label} "Sair"`,page.locator('.top-actions>button:not([id])',{hasText:'Sair'}),()=>held.exit,EXIT_COPY);
    check(await page.locator('html').getAttribute('data-display-mode')==='desktop',`${label}: the confirmation of "Sair" must leave the computer layout as it was`);
@@ -1191,7 +1191,7 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
   // Decisions of 24/12/2026 undo themselves too: blocks and folds of the phone home, "Sair" and the toggle, the chat label.
   check(swapped.home===(other==='mobile'?'7|2|mobile-month-more mobile-month-more mobile-fold-achievements mobile-fold-summary mobile-fold-summary mobile-fold-summary':'2|0|monthly-panel monthly-panel dashboard dashboard dashboard dashboard'),`${label}: phone home after switching to ${other} is "${swapped.home}"`);
   check(swapped.account===(other==='mobile'?'mobile-account mobile-account':'topbar top-actions'),`${label}: the toggle and "Sair" after switching to ${other} are in "${swapped.account}"`);
-  check(swapped.chat===(other==='mobile'?'Chat|Chat · IA sob consulta':'IA sob consulta|'),`${label}: chat button after switching to ${other} is "${swapped.chat}"`);
+  check(swapped.chat==='Rei|Abrir o Rei, parceiro de metas',`${label}: chat button after switching to ${other} is "${swapped.chat}"`);
   check(swapped.tab===(other==='mobile'?'Ajustes|Empresas e ajustes':'Empresas e ajustes|'),`${label}: fifth tab after switching to ${other} is "${swapped.tab}"`);
   check((other==='mobile'?/command-progress command-sprint next-step mobile-goal-details$/:/command-progress next-step$/).test(swapped.hero),`${label}: hero order after switching to ${other} is "${swapped.hero}"`);
   await switchMode(page);

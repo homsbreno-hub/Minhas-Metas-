@@ -91,9 +91,10 @@
  }
  /* Owner's phone only: the chat button gets a short label so the header fits on one line; the full name stays for screen readers. */
  function compactChat(){
+  /* #88: o nome do chat passou a ser "Rei", que já cabe no cabeçalho do celular: o botão fica igual nos dois modos (texto "Rei",
+     nome completo no aria-label). Uma versão antiga trocada para "Chat" volta ao nome dela. */
   const button=document.getElementById('open-assistant');if(!button)return;
-  if(mode==='mobile'){if(chatLabel===null){chatLabel=button.textContent;button.textContent='Chat';button.setAttribute('aria-label','Chat · '+chatLabel);}}
-  else if(chatLabel!==null){button.textContent=chatLabel;button.removeAttribute('aria-label');chatLabel=null;}
+  if(chatLabel!==null){button.textContent=chatLabel;chatLabel=null;}
  }
  /* Phone only: the filters of "Registros" fold into one line so the totals show on the first screen. The form itself moves (listeners and values are kept); restoreFilters() puts it back where the marker is. */
  function collapseFilters(){
@@ -297,7 +298,7 @@
  document.addEventListener('click',event=>{
   const button=event.target.closest?.('button');if(!button||button===passing)return;
   const copy=isExit(button)?{title:'Sair da sua conta?',text:'Para voltar ao painel será preciso entrar de novo com seu e-mail e sua senha.',yes:'Sair',no:'Continuar no painel'}
-   :button.parentElement?.classList.contains('proposal-actions')&&button.textContent.trim()==='Descartar'?{title:'Descartar esta proposta?',text:'A sugestão do assistente sai da lista e nada é registrado nas suas metas.',yes:'Descartar proposta',no:'Manter proposta'}:null;
+   :button.parentElement?.classList.contains('proposal-actions')&&['Descartar','Cancelar'].includes(button.textContent.trim())?{title:'Descartar esta proposta?',text:'A sugestão do assistente sai da lista e nada é registrado nas suas metas.',yes:'Descartar proposta',no:'Manter proposta'}:null;
   if(!copy)return;
   event.preventDefault();event.stopImmediatePropagation();ask(button,copy);
  },true);

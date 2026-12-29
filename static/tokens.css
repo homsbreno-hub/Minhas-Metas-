@@ -40,6 +40,15 @@
   --color-track: #e8ede8;
   --color-chat-user: #edf2f8;
   --color-chat-assistant: #f0f5ef;
+  /* #88: bolhas do Rei. Contraste medido (WCAG): texto #fff sobre #187a50 5,33; hora #f1faf5 sobre #187a50 5,01;
+     texto #173d30 sobre #f0f5ef 10,89; hora #586b60 sobre #f0f5ef 5,16; "1" #0a2921 sobre #e9b44c 8,21. */
+  --color-chat-user-bg: #187a50;
+  --color-chat-user-text: #ffffff;
+  --color-chat-user-meta: #f1faf5;
+  --color-chat-assistant-border: #cfdccf;
+  --color-chat-meta: #586b60;
+  --color-rei-badge-bg: #e9b44c;
+  --color-rei-badge-text: #0a2921;
   --color-overlay: rgb(10 41 33 / 54%);
   --color-shadow: rgb(15 59 46 / 14%);
   --mask-opaque: #000000;
@@ -105,6 +114,15 @@
   --color-track: #284437;
   --color-chat-user: #1a354d;
   --color-chat-assistant: #193a2b;
+  /* #88, tema escuro: texto #fff sobre #1f6b47 6,46; hora #d6efdf sobre #1f6b47 5,31; texto #e8f2eb sobre #193a2b 10,9;
+     hora #b0c4b6 sobre #193a2b 6,79; "1" #0a2921 sobre #e9b44c 8,21. */
+  --color-chat-user-bg: #1f6b47;
+  --color-chat-user-text: #ffffff;
+  --color-chat-user-meta: #d6efdf;
+  --color-chat-assistant-border: #365347;
+  --color-chat-meta: #b0c4b6;
+  --color-rei-badge-bg: #e9b44c;
+  --color-rei-badge-text: #0a2921;
   --color-overlay: rgb(0 12 7 / 76%);
 }
 @media(prefers-reduced-motion:reduce) {

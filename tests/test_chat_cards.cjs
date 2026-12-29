@@ -91,10 +91,10 @@ test('nome da origem entra como texto, nunca como marcacao',()=>{
  assert(texts(root).includes('<img src=x onerror=alert(1)>'));
  assert.equal(flat(root).some(n=>n.tag==='img'),false);
 });
-test('cartoes de lancamento continuam com Confirmar, Editar e Descartar',()=>{
+test('cartoes de lancamento continuam com Confirmar, Editar e Cancelar (#88)',()=>{
  const sandbox=page({date:'2026-12-23',ledger:[],workplaces:[],active_shift:null});
  const root=sandbox.renderStructuredProposal({id:'p2',kind:'payment',status:'pending',source:'Bar Exemplo',amounts:['180.00'],date:'2026-12-22',income_category:'freelance',label:'Recebimento informado no chat',revision:0});
- assert.deepEqual(buttons(root).map(b=>b.textContent),['Confirmar','Editar','Descartar']);
+ assert.deepEqual(buttons(root).map(b=>b.textContent),['Confirmar','Editar','Cancelar']);
  assert(texts(root).includes('Novo recebimento'));
  const tickets=sandbox.renderStructuredProposal({id:'p3',kind:'tickets',status:'pending',amounts:['152.00'],photo_ids:[],ticket_refs:[],revision:0});
  assert(texts(tickets).includes('Comandas do turno'));
@@ -162,7 +162,7 @@ test('issue #46: o chat nao cita IA no cabecalho, sem faixa, sem "Saiba mais" e 
    assert.equal(source.includes(banned),false,name+' ainda tem '+banned);
  }
  assert(read('app.js').includes("offline:'Assistente por regras'"),'subtítulo só "Assistente por regras"');
- assert(read('index.html').includes('<h2 id="chat-title">IA sob consulta</h2>'),'o nome do chat fica');
+ assert(read('index.html').includes('<h2 id="chat-title">Rei · parceiro de metas</h2>'),'o nome do chat fica');
 });
 test('issue #46: bloco de Ajustes so existe com a IA configurada',()=>{
  const source=fs.readFileSync(path.join(__dirname,'../static/assistant.js'),'utf8');

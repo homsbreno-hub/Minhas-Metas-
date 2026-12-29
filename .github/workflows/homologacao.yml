@@ -54,10 +54,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      # Todo tests/browser/*.cjs é um teste, menos fixture.cjs (módulo compartilhado). Teste novo entra sozinho.
+      # Todo tests/browser/*.cjs é um teste, menos fixture.cjs e rei-common.cjs (módulos compartilhados). Teste novo entra sozinho.
       - id: lista
         run: |
-          arquivos=$(ls tests/browser/*.cjs | grep -v '/fixture\.cjs$' | jq -R -s -c 'split("\n") | map(select(length > 0))')
+          arquivos=$(ls tests/browser/*.cjs | grep -v -e '/fixture\.cjs$' -e '/rei-common\.cjs$' | jq -R -s -c 'split("\n") | map(select(length > 0))')
           echo "arquivos=$arquivos" >> "$GITHUB_OUTPUT"
           echo "$arquivos"
       # Rótulos lidos agora (não os do evento): o disparo pelos rótulos vê o estado atual do PR.

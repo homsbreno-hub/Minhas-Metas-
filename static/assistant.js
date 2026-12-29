@@ -1,3 +1,4 @@
+const REI_LABEL='Abrir o Rei, parceiro de metas';  // #88: nome do chat nos botões de abrir (o texto visível é só "Rei")
 function initializeAssistant(){
  const panel=$('assistant-panel'),shortcuts=node('div','assistant-shortcuts');shortcuts.id='assistant-shortcuts';
  // Atalhos: fill só preenche o campo, send envia na hora e photos abre a escolha de fotos. Nenhum envia nada ao abrir o painel.
@@ -5,8 +6,8 @@ function initializeAssistant(){
  const shortcutList=[{label:'Fazer um registro',mode:'send',text:'fazer um registro'},{label:'Lançar recebimento',mode:'fill',text:'Recebi R$ … de … em …'},{label:'Quanto falta?',mode:'send',text:'quanto falta?'},{label:'A receber',mode:'send',text:'o que tenho a receber?'},{label:'Últimos lançamentos',mode:'send',text:'últimos lançamentos'},{label:'Cancelar último',mode:'send',text:'cancela o último lançamento'},{label:'Enviar comandas',mode:'photos',text:'Confira os totais finais destas comandas e prepare os valores para eu confirmar.'}];
  for(const item of shortcutList){const button=centralButton(item.label,()=>{if(item.mode==='send'){sendChat(item.text);return;}const input=$('message-input');input.value=item.text;if(item.mode==='photos'){$('photo-input').click();return;}input.focus();});shortcuts.append(button);}
  panel.querySelector('.chat-composer').before(shortcuts);
- const fab=centralButton('IA sob consulta',()=>toggleAssistant(true));fab.id='assistant-fab';fab.setAttribute('aria-label','Abrir IA sob consulta');const image=node('img');image.src='/lion-real.png';image.alt='';image.width=28;image.height=28;fab.prepend(image);document.body.append(fab);
- const mobile=node('button','mobile-assistant','IA sob consulta');mobile.type='button';mobile.addEventListener('click',()=>toggleAssistant(!assistantOpen));document.querySelector('.view-nav').append(mobile);
+ const fab=centralButton('Rei',()=>toggleAssistant(true));fab.id='assistant-fab';fab.setAttribute('aria-label',REI_LABEL);const image=node('img');image.src='/lion-real.png';image.alt='';image.width=28;image.height=28;fab.prepend(image);document.body.append(fab);
+ const mobile=node('button','mobile-assistant','Rei');mobile.type='button';mobile.setAttribute('aria-label',REI_LABEL);mobile.addEventListener('click',()=>toggleAssistant(!assistantOpen));document.querySelector('.view-nav').append(mobile);
  const quick=$('quick-add-dialog').querySelector('.quick-actions');quick.append(node('span','eyebrow','EXPLORAR'));for(const [view,label]of[['analysis','Análises e projeções'],['settings','Empresas e ajustes']])quick.append(centralButton(label,()=>{$('quick-add-dialog').close();showView(view);}));
  renderMessages=renderStructuredMessages;renderProposal=renderStructuredProposal;if(state){renderMessages();renderAssistantDataNotice();}
 }
@@ -34,7 +35,7 @@ function renderStructuredMessages(){
  const root=$('messages'),nearBottom=root.scrollHeight-root.scrollTop-root.clientHeight<120;root.replaceChildren();
  if(!state.messages.length){const welcome=node('div','message assistant');welcome.append(node('span','message-title','Seu próximo passo'),node('p','','Escreva valor, empresa e data, por exemplo “recebi 180 de uma empresa ontem”. Eu monto e você confirma. Ou toque em “Fazer um registro” e eu pergunto passo a passo.'));root.append(welcome);}
  const lastAssistant=[...state.messages].reverse().find(m=>m.role==='assistant');
- for(const m of state.messages){const card=node('article','message '+m.role);card.append(node('span','message-title',m.role==='user'?'Você':'Assistente'));
+ for(const m of state.messages){const card=node('article','message '+m.role);card.append(node('span','message-title',m.role==='user'?'Você':'Rei'));
   const raw=m.role==='assistant'?m.text.replace(/[🔴🟥🚨❌]/gu,'').replace(/^\s*[-*]\s+/gm,'').trim():m.text;
   if(m.role==='assistant'&&m.id===lastAssistant?.id){const numbers=node('div','assistant-numbers');numbers.setAttribute('aria-label','Visão atual dos registros');numbers.append(miniNumber('No bolso',cash(state.received_cents),'received'),miniNumber('A receber',cash(state.pending_cents),'confirmed'),miniNumber('Próximo passo · mês',state.monthly_gap_cents===null?'A definir':cash(state.monthly_gap_cents)));card.append(node('small','muted-note','Visão atual dos registros'),numbers);}
   if(raw.length>420&&m.role==='assistant'){const detail=node('details','message-details');detail.append(node('summary','',raw.slice(0,170).replace(/\s+\S*$/,'')+'… · ler análise'),node('p','',raw));card.append(detail);}else card.append(node('p','',raw));
@@ -93,7 +94,7 @@ function renderStructuredProposal(p,inChat=false){
  // O tipo de renda decide se o valor conta na meta do mês (só freelances): fica à vista antes de confirmar.
  if(['payment','pending','scheduled'].includes(p.kind))root.append(node('small','proposal-category','Tipo de renda: '+MetaPresentation.categoryLabel(p)));
  const detail=node('div','proposal-dates');if(p.work_date)detail.append(node('span','','Trabalho '+cardDate(p.work_date)));if(p.date)detail.append(node('span','',(p.kind==='pending'||p.kind==='scheduled'?'Pagamento previsto ':'Data ')+cardDate(p.date)));if(p.start_time||p.end_time)detail.append(node('span','',p.start_time||p.end_time));if(p.fixed_amount)detail.append(node('span','','Valor fechado: '+cash(centralMoney(p.fixed_amount))));root.append(detail);
- const actions=node('div','proposal-actions');actions.append(centralButton('Confirmar',()=>applyCentralProposal(p),true),centralButton('Editar',()=>editProposalInline(root,p,amounts)),centralButton('Descartar',async()=>{try{await api('/api/discard',{id:p.id});await refresh();}catch(error){toast(error.message,true);}}));root.append(actions);return root;
+ const actions=node('div','proposal-actions');actions.append(centralButton('Confirmar',()=>applyCentralProposal(p),true),centralButton('Editar',()=>editProposalInline(root,p,amounts)),centralButton('Cancelar',async()=>{try{await api('/api/discard',{id:p.id});await refresh();}catch(error){toast(error.message,true);}}));root.append(actions);return root;
 }
 // Cartão do passo a passo: no chat, o resumo de uma linha é a própria mensagem e aqui ficam só os três botões, sem limite de tempo.
 // Fora do chat (lista "Esperando você") a mensagem não está à vista: o cartão traz o resumo, para ninguém confirmar sem ver os dados.
@@ -149,3 +150,26 @@ function editProposalInline(root,p,amounts){
  const save=node('button','button primary','Salvar revisão');save.type='submit';const cancel=centralButton('Voltar sem editar',()=>form.remove());form.append(save,cancel);form.addEventListener('submit',async event=>{event.preventDefault();save.disabled=true;try{const changes={};for(const [key,input]of Object.entries(fields)){if(input.disabled||input.value===original(key))continue;if(key==='amounts')changes[key]=input.value.split(/\n/).map(s=>s.trim()).filter(Boolean);else if(input.value)changes[key]=input.value;}await api('/api/proposal-edit',{id:p.id,revision:p.revision||0,changes});await refresh();toast('Revisão salva. Confirme para registrar.');}catch(error){toast(error.message,true);save.disabled=false;}});root.append(form);form.querySelector('input,textarea,select')?.focus();
 }
 document.addEventListener('DOMContentLoaded',initializeAssistant);
+/* #88: selo "1" do Rei. Aparece só quando POST /api/day-open devolve first:true e o chat está fechado, num único botão de abrir o
+ * chat: o visível no tamanho atual (.mobile-assistant, #assistant-fab ou, se nenhum deles aparece, #open-assistant). Fica só no
+ * cliente (nada é gravado) e some ao abrir o chat. O número é aria-hidden; o nome do botão ganha ", 1 mensagem nova". */
+let reiBadgeOn=false;
+function reiBadgeHost(){
+ const shown=element=>!!element&&element.getClientRects().length>0&&getComputedStyle(element).visibility!=='hidden';
+ return ['.view-nav .mobile-assistant','#assistant-fab','#open-assistant'].map(s=>document.querySelector(s)).find(shown)||null;
+}
+function clearReiBadge(){
+ for(const badge of document.querySelectorAll('.rei-badge')){const host=badge.parentElement;badge.remove();
+  if(host){host.classList.remove('has-rei-badge');if(host.dataset.reiLabel!==undefined){host.setAttribute('aria-label',host.dataset.reiLabel);delete host.dataset.reiLabel;}}}
+}
+function placeReiBadge(animate){
+ clearReiBadge();if(!reiBadgeOn||assistantOpen)return;const host=reiBadgeHost();if(!host)return;
+ const badge=node('span','rei-badge'+(animate?' rei-badge-pop':''),'1');badge.setAttribute('aria-hidden','true');
+ const label=host.getAttribute('aria-label')||host.textContent.trim();host.dataset.reiLabel=label;host.setAttribute('aria-label',label+', 1 mensagem nova');
+ host.classList.add('has-rei-badge');host.append(badge);
+}
+function showReiBadge(){reiBadgeOn=true;placeReiBadge(true);}
+function hideReiBadge(){reiBadgeOn=false;clearReiBadge();}
+// Mudou o tamanho ou o modo de exibição: o selo passa para o botão que ficou visível (sem repetir a animação).
+if(typeof window!=='undefined'&&typeof window.addEventListener==='function')window.addEventListener('resize',()=>{if(reiBadgeOn)requestAnimationFrame(()=>placeReiBadge(false));});
+if(typeof MutationObserver==='function'&&typeof document!=='undefined'&&document.documentElement)new MutationObserver(()=>{if(reiBadgeOn)requestAnimationFrame(()=>placeReiBadge(false));}).observe(document.documentElement,{attributes:true,attributeFilter:['data-display-mode']});

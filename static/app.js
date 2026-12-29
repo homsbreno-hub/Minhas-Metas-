@@ -328,16 +328,28 @@ function renderAttachments(){const list=$('attachment-list');list.replaceChildre
 let chatRetry=null;
 const chatMark=()=>MetaPresentation.chatSignature('',[],state?.messages);
 // Envia uma mensagem ao chat: o texto digitado (com as fotos anexadas) ou o valor de um botão de resposta rápida.
-async function sendChat(value,photos=[],sent=()=>{}){
- if(busy||(!value&&!photos.length))return;busy=true;clearTimeout(assistantCloseTimer);$('send-chat').disabled=true;text('sending','Analisando…');
+// #88: enquanto espera a resposta, uma bolha do Rei com três pontos (no mínimo 400 ms, para não piscar). Com movimento reduzido, os
+// pontos ficam parados (CSS). A bolha sai sozinha quando a conversa é desenhada de novo.
+const TYPING_MIN_MS=400;
+function showTyping(){
+ const root=$('messages');if(!root)return null;$('rei-typing')?.remove();
+ const bubble=node('div','message assistant typing');bubble.id='rei-typing';bubble.setAttribute('role','status');
+ const dots=node('span','typing-dots');dots.setAttribute('aria-hidden','true');dots.append(node('i'),node('i'),node('i'));
+ bubble.append(node('span','message-title','Rei'),dots,node('span','sr-only','Rei está digitando…'));root.append(bubble);root.scrollTop=root.scrollHeight;return bubble;
+}
+// fromField: o envio veio do campo de mensagem. Só nesse caso o foco volta ao campo no fim (um botão de resposta não abre o teclado).
+async function sendChat(value,photos=[],sent=()=>{},fromField=false){
+ if(busy||(!value&&!photos.length))return;busy=true;clearTimeout(assistantCloseTimer);$('send-chat').disabled=true;text('sending','');
+ const typing=showTyping(),started=Date.now(),settle=()=>new Promise(resolve=>setTimeout(resolve,Math.max(0,TYPING_MIN_MS-(Date.now()-started))));
  const sig=MetaPresentation.chatSignature(value,photos.map(a=>a.id),state?.messages);if(chatRetry?.sig!==sig)chatRetry={sig,key:crypto.randomUUID()};
- try{const result=await api('/api/chat',{text:value,photo_ids:photos.map(a=>a.id),request_key:chatRetry.key});chatRetry=null;sent();await refresh();$('messages').scrollTop=$('messages').scrollHeight;
+ try{const result=await api('/api/chat',{text:value,photo_ids:photos.map(a=>a.id),request_key:chatRetry.key});chatRetry=null;await settle();typing?.remove();sent();await refresh();$('messages').scrollTop=$('messages').scrollHeight;
   // "Só vim conferir": a pessoa lê o agradecimento e o painel fecha sozinho, a não ser que ela faça outra coisa no chat antes
   // (novo envio, abrir ou fechar o painel cancelam o temporizador; se a conversa mudou, ele também não fecha).
   if(result.close){const mark=chatMark();assistantCloseTimer=setTimeout(()=>{if(assistantOpen&&!busy&&chatMark()===mark)toggleAssistant(false);},1800);}
- }catch(err){toast(err.message,true);await refresh().catch(()=>{});}finally{busy=false;$('send-chat').disabled=false;text('sending','');}
+ }catch(err){await settle();typing?.remove();toast(err.message,true);await refresh().catch(()=>{});}finally{typing?.remove();busy=false;$('send-chat').disabled=false;text('sending','');
+  if(fromField&&assistantOpen&&!document.querySelector('dialog[open]'))$('message-input').focus({preventScroll:true});}
 }
-$('chat-form').addEventListener('submit',e=>{e.preventDefault();const input=$('message-input');sendChat(input.value.trim(),attached,()=>{input.value='';attached=[];renderAttachments();});});
+$('chat-form').addEventListener('submit',e=>{e.preventDefault();const input=$('message-input');sendChat(input.value.trim(),attached,()=>{input.value='';attached=[];renderAttachments();},true);});
 // Abertura do dia: o servidor diz se este é o primeiro acesso da conta hoje. No computador o chat abre com a conversa;
 // no celular ele fica fechado e aparece só a pré-mensagem perto do botão do chat.
 // O pedido é feito uma vez por data do painel (o controle de "uma vez por conta" é do servidor): a aba que fica aberta de um dia
@@ -354,6 +366,7 @@ async function openDay(){
    if(assistantOpen)$('messages').scrollTop=$('messages').scrollHeight;
    else{const active=document.activeElement;toggleAssistant(true,false);if(active&&active!==document.body&&active.matches?.('input,textarea,select')&&!$('assistant-panel').contains(active))active.focus({preventScroll:true});}  // quem estava digitando em outro campo continua nele
   }else{if(assistantOpen)toggleAssistant(false,false);if(typeof showOpeningTeaser==='function')showOpeningTeaser(plan.teaser,plan.teaserMs);}
+  if(typeof showReiBadge==='function')showReiBadge();  // #88: só com first:true (plan.show) e só com o chat fechado
  }catch{}finally{dayOpeningBusy=false;}
 }
 refresh().then(openDay).catch(e=>{showSyncError(e.message);toast('Não consegui carregar o painel. '+e.message,true);$('due-list').replaceChildren(node('p','muted-note','Não foi possível carregar suas confirmações.'),centralButton('Tentar carregar novamente',()=>refresh().catch(error=>toast(error.message,true))));text('due-count','Conexão indisponível');});
