@@ -896,9 +896,11 @@ def abrir():
     result["resumo"]["tela"] = tela_registros(app, token)
 
 
-def responder_perguntas(app, token, proposta, status, corpo, reaproveitado, perguntas, revisao=0):
+def responder_perguntas(app, token, proposta, status, corpo, reaproveitado, perguntas, revisao=0, excluir=()):
     """Pergunta "É o mesmo trabalho?" (versões com a issue #58): responde como a tela, com a prova da pergunta (token). "Sim" só
-    para o lançamento que a tela reaproveita, escolhido entre os candidatos; para qualquer outro, "Não"."""
+    para o lançamento que a tela reaproveita, escolhido entre os candidatos; para qualquer outro, "Não". ``excluir``: lançamentos que
+    já existiam antes da sonda; quando o reaproveitado não aparece entre os candidatos, o "Sim" vai para o único candidato da
+    própria sonda, nunca para um lançamento de antes dela (do mesmo cliente e dia)."""
     while status == 400 and len(perguntas) < 3:
         try:
             pergunta = json.loads(corpo).get("question")
@@ -908,9 +910,10 @@ def responder_perguntas(app, token, proposta, status, corpo, reaproveitado, perg
             break
         linhas = pergunta.get("candidates") or [pergunta]
         candidatos = [c.get("entry_id") for c in linhas]
-        if reaproveitado and reaproveitado != "*" and reaproveitado not in candidatos and len(candidatos) == 1:
+        proprios = [c for c in candidatos if c not in excluir]
+        if reaproveitado and reaproveitado != "*" and reaproveitado not in candidatos and len(proprios) == 1:
             # O trabalho inteiro aparece por um lançamento só (a base da conta única do turno): "Sim" para ele.
-            reaproveitado = candidatos[0]
+            reaproveitado = proprios[0]
         if reaproveitado == "*":  # cenário: é o mesmo trabalho; "Sim" para o a receber ou programado, se houver, senão o primeiro
             escolhido = next((c.get("entry_id") for c in linhas if c.get("status") in ("pending", "scheduled")), candidatos[0] if candidatos else None)
         else:
@@ -1062,7 +1065,8 @@ def executar(app, token, sonda, dia):
             if status == 200:
                 proposta = json.loads(corpo)["id"]
                 status, corpo = pedir(app, "POST", "/api/apply", {"id": proposta, "revision": 0}, token)
-                status, corpo = responder_perguntas(app, token, proposta, status, corpo, "*", perguntas)
+                # "Sim" para a base desta sonda (alvo), nunca para um lançamento do mesmo cliente que já existia na base.
+                status, corpo = responder_perguntas(app, token, proposta, status, corpo, alvo, perguntas, excluir=ids)
             if status != 200:
                 return status, perguntas, extra
         soma = lambda: sum(r["amount_cents"] for r in json.loads(pedir(app, "GET", "/api/state", token=token)[1]).get("ledger", [])
@@ -1083,7 +1087,7 @@ def executar(app, token, sonda, dia):
                 if status == 200:
                     proposta = json.loads(corpo)["id"]
                     status, corpo = pedir(app, "POST", "/api/apply", {"id": proposta, "revision": 0}, token)
-                    status, corpo = responder_perguntas(app, token, proposta, status, corpo, "*", perguntas)
+                    status, corpo = responder_perguntas(app, token, proposta, status, corpo, alvo, perguntas, excluir=ids)
             if status != 200:
                 extra["horas_base"] = {"lancado": True, "base": alvo, "valor_hora": lugar["amount_cents"], "turno": status}
                 return status, perguntas, extra
@@ -2525,10 +2529,24 @@ def plan_write_probes(facts, day):
     # Esperado em meias horas: max(max(W, base) + ajustes − cancelados, recebido), com a base de cada medida = o lançado no momento dela,
     # corrigido pela raiz. 10 h e 3 h, raiz para 1 h: 3 h. 10 h e 3 h, raiz cancelada: max(3, 10) − 10 = 0. 2 h e 3 h (diferença de
     # 1 h), raiz para 1 h: 3 h. 2 h, 5 h e 4 h (lançado 5 h), raiz para 1,5 h: max(4, 5 − 0,5) = 4,5 h; e o "Recebi" não muda nada.
-    for k, (variant, hours, measures, new, expected, paid) in enumerate((('corrigir', 10, [3], 2, 6, False), ('cancelar', 10, [3], None, 0, False),
-                                                                          ('corrigir', 2, [3], 2, 6, False), ('raiz', 2, [5, 4], 3, 9, True),
-                                                                          ('turno', 2, [5, 4], 3, 9, True))):
-        work = (date.fromisoformat(day) - timedelta(days=12 + k)).isoformat()
+    # O dia de cada sonda pula os dias em que o cliente que ela usa (o mesmo critério da execução) já tem lançamento ativo: a pergunta
+    # "É o mesmo trabalho?" traria o trabalho de antes como candidato e a conta da sonda deixaria de ser só dela (achado de 28/12/2026).
+    hourly = next((c for c in sorted(facts['clientes'].values(), key=lambda c: c['id']) if c.get('mode') == 'hourly'
+                   and (c.get('amount_cents') or 0) > 0 and c['id'] != 'rt166' and not c.get('commission_divisor')), None)
+    busy = set()
+    if hourly:
+        for row in ledger.values():
+            if row['situacao'] != 'cancelled' and ((row['forma'] and row['forma'][3] == hourly['id'])
+                                                    or place_key(row['origem'] or '') == place_key(hourly['name'])):
+                busy.update(d for d in (row['trabalho'], row['prevista']) if d)
+    offset = 12
+    for variant, hours, measures, new, expected, paid in (('corrigir', 10, [3], 2, 6, False), ('cancelar', 10, [3], None, 0, False),
+                                                          ('corrigir', 2, [3], 2, 6, False), ('raiz', 2, [5, 4], 3, 9, True),
+                                                          ('turno', 2, [5, 4], 3, 9, True)):
+        while (date.fromisoformat(day) - timedelta(days=offset)).isoformat() in busy:
+            offset += 1
+        work = (date.fromisoformat(day) - timedelta(days=offset)).isoformat()
+        offset += 1
         # Com turno (medidas ANTES dele): turno de 1 h no dia do trabalho, com o relógio nesse dia; depois do turno, 5 h (10 meias horas).
         probes.append({'tipo': 'horas_base', 'variante': variant, 'base_horas': hours, 'medidas': measures, 'novo_meias': new,
                        'esperado_meias': expected, 'recebi': paid, 'turno': variant == 'turno', 'esperado_turno_meias': 10,

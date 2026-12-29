@@ -470,6 +470,14 @@ class MonthlyCutTest(Base):
                 self.assertIn('recálculo do Início igual ao servidor: sim', self.lines(report, 'totais'))
         self.assertGreater(report['mudancas_aprovadas'].get('91-projetos-na-meta-do-mes', 0), 0)
 
+    def test_same_hourly_client_on_day_minus_12_passes_with_the_published_as_candidate(self):
+        # Achado de 28/12/2026: na base de janeiro, "Projeto Exemplo" (por hora) tem um a receber com trabalho em 20/12, o dia−12
+        # de 2027-01-01. A sonda "horas com Sim" respondia "Sim" com "*" e o trabalho de antes entrava na conta dela: reprovava
+        # até com a publicada como candidata. Com o "Sim" para a base da própria sonda e o dia pulado, aprova.
+        approved, report, _ = self.run_check(self.code, '2027-01-01', turno='janeiro', mudancas=[self.herdadas])
+        self.assertTrue(approved, ' || '.join(f'{n}: {self.lines(report, n)}' for n, r in report['regras'].items() if not r['aprovada']))
+        self.assert_only(report)
+
     def test_cut_by_today_and_cut_missing_in_the_browser_fail(self):
         today = self.candidate('m91-hoje', replace=[('calculations.py', "    return str(month or '')[:7] >= PROJETOS_NA_META_DO_MES_DESDE",
                                                      "    import domain\n    return domain.today()[:7] >= PROJETOS_NA_META_DO_MES_DESDE")])
@@ -481,6 +489,24 @@ class MonthlyCutTest(Base):
                 self.assertFalse(approved)
                 self.assertFalse(self.rule(report, 'totais')['aprovada'])
                 self.assertIn(piece, self.lines(report, 'totais'))
+
+
+class HoursBaseProbeDayTest(unittest.TestCase):
+    """Sonda "horas com Sim" (achado de 28/12/2026): o dia de cada sonda pula os dias em que o cliente por hora que ela usa já tem
+    lançamento ativo, para a pergunta "É o mesmo trabalho?" não trazer um trabalho de antes da sonda."""
+
+    def test_days_with_an_active_entry_of_the_same_client_are_skipped(self):
+        row = lambda **k: dict(dict(valor=30000, prevista='2026-12-30', forma=None, tipo='project', situacao='pending', recebido_em=None,
+                                    trabalho=None, turno=None, criado='x', origem='Projeto Exemplo'), **k)
+        place = {'id': 'p1', 'name': 'Projeto Exemplo', 'mode': 'hourly', 'amount_cents': 10000, 'commission_divisor': None, 'category': 'project'}
+        days = lambda ledger: [p['dia'] for p in homologar.plan_write_probes({'lancamentos': ledger, 'clientes': {'p1': place},
+                                                                             'turnos_abertos': {}, 'agenda': {}}, '2027-01-01')
+                               if p['tipo'] == 'horas_base']
+        self.assertEqual(days({}), ['2026-12-20', '2026-12-19', '2026-12-18', '2026-12-17', '2026-12-16'])
+        # Ativo no dia−12 (a receber, trabalho em 20/12) e no dia−14 pela forma gravada: os dois ficam de fora; o cancelado não conta.
+        ledger = {'a': row(trabalho='2026-12-20'), 'b': row(trabalho='2026-12-19', situacao='cancelled'),
+                  'c': row(trabalho='2026-12-18', origem='Outro nome', forma=['hourly', 10000, 60, 'p1'])}
+        self.assertEqual(days(ledger), ['2026-12-19', '2026-12-17', '2026-12-16', '2026-12-15', '2026-12-14'])
 
 
 @full_run
