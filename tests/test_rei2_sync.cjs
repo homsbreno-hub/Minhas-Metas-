@@ -247,7 +247,10 @@ test('P13: a mudança otimista marca o estado; o estado do servidor tira a marca
  ui.sync.apply({generated_at:at(1)},'action');assert.equal(ui.run('state.__optimistic'),undefined);
 });
 
-test('P12: a resposta do chat com state é aplicada pela fila (origem chat), sem uma releitura a mais',async()=>{
+// Os timers da página falsa usam unref (as releituras de 2, 5 e 15 s não seguram o processo). Nos testes que esperam
+// o atraso mínimo do "digitando" (settle), o Node 22 encerraria o laço com a promessa pendente: segura o processo até o fim.
+const keepAlive=async fn=>{const hold=setInterval(()=>{},1000);try{return await fn();}finally{clearInterval(hold);}};
+test('P12: a resposta do chat com state é aplicada pela fila (origem chat), sem uma releitura a mais',()=>keepAlive(async()=>{
  const ui=screen(panel());const applied=[];
  ui.context.ReiSync={apply:(next,origin)=>{applied.push([next.n,origin]);return 'applied';},flush(){},restore(){},versionLive:()=>true,passive:()=>false};
  ui.context.fetchImpl=async(url,opts)=>{ui.calls.fetched.push(url);return {status:200,ok:true,json:async()=>url==='/api/chat'?{ok:true,mode:'rules',state:{n:7}}:{n:99}};};
@@ -257,9 +260,9 @@ test('P12: a resposta do chat com state é aplicada pela fila (origem chat), sem
  applied.length=0;ui.calls.fetched.length=0;ui.context.fetchImpl=async url=>{ui.calls.fetched.push(url);return {status:200,ok:true,json:async()=>url==='/api/chat'?{ok:true,mode:'rules'}:{n:8,date:'2026-12-29'}};};
  await ui.run("sendChat('de novo')");
  assert.deepEqual(applied,[[8,'chat']]);assert.deepEqual(ui.calls.fetched,['/api/chat','/api/state']);
-});
+}));
 
-test('ação em "Esperando você": resultado pela fila, retrato de volta na recusa e flush no fim',async()=>{
+test('ação em "Esperando você": resultado pela fila, retrato de volta na recusa e flush no fim',()=>keepAlive(async()=>{
  const due=[{id:'e1',source:'Clínica Sol',label:'Plantão fictício',amount_cents:20000,status:'pending',due_on:'2026-12-27',income_category:'freelance',revision:0}];
  const spy=(ui,log)=>{ui.context.ReiSync={apply:(next,origin)=>{log.push(['apply',origin,ui.run('centralBusy')]);return 'applied';},restore:s=>{log.push(['restore',s.ledger[0].status]);return 'applied';},
   flush:()=>{log.push(['flush',ui.run('centralBusy')]);},versionLive:()=>true,passive:()=>false};};
@@ -271,4 +274,4 @@ test('ação em "Esperando você": resultado pela fila, retrato de volta na recu
  refused.context.fetchImpl=async url=>url==='/api/action'?{status:409,ok:false,json:async()=>({error:'Este registro mudou em outra ação.'})}:{status:200,ok:true,json:async()=>({n:2})};
  assert.equal(await refused.run("centralCommand({action:'receive',id:'e1',revision:0})"),false);
  assert.deepEqual(refusedLog,[['restore','pending'],['apply','action',false],['flush',false]],'recusa: o retrato de antes (sem o otimista), a leitura oficial e o flush');
-});
+}));
