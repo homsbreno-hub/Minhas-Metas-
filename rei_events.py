@@ -30,7 +30,7 @@ import json
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 
 from calculations import counts_in_monthly, goal_totals
 
@@ -227,13 +227,16 @@ class RouteWatch:
     payload: dict = None
     before: Watch = None
     result: dict = None
-    extra: dict = None  # Rei 3 (seção 6.8): frase extra da escrita (recorde, primeiro local, volta). Stub: sempre None.
+    extra: dict = None  # Rei 3 (seção 6.8): frase extra da escrita (``extras``: recorde, primeiro local ou volta), ou None.
 
     def settle(self, store, state, request=None, moment=None):
         """Depois da escrita, com o estado oficial de depois (``store.snapshot()`` no momento da resposta): grava a marca e guarda
         em ``result`` o que a tela mostra. ``request`` vazio: o de ``request_of`` (mesmo formato). Nunca levanta
-        ``sqlite3.Error``: a escrita já foi confirmada e uma falha na marca (banco ocupado) só deixa a resposta sem comemoração."""
-        self.result = None
+        ``sqlite3.Error``: a escrita já foi confirmada e uma falha na marca (banco ocupado) só deixa a resposta sem comemoração.
+
+        Rei 3 (seção 6.8): também guarda em ``extra`` a frase extra da escrita (``extras``), que a S4 devolve como ``rei_extra``
+        ao lado de ``celebrate``. A tela da meta (``result``) continua e vem primeiro; a frase é no máximo uma."""
+        self.result = self.extra = None
         if self.before is None or not isinstance(state, dict):
             return None
         if request is None:
@@ -245,6 +248,10 @@ class RouteWatch:
             self.result = celebrate(store, self.before, state, moment, request)
         except sqlite3.Error:
             self.result = None
+        try:
+            self.extra = extras(store, self.before, state, request, moment)
+        except (sqlite3.Error, TypeError, ValueError, KeyError):  # a escrita já foi confirmada: sem frase, a resposta segue
+            self.extra = None
         return self.result
 
 
@@ -262,7 +269,175 @@ def watch_route(store, route, payload=None, day=None):
 
 
 # ---------------------------------------------------------------------------------------------------------------------------
-# Rei 3 (3.16.0): stub da S0 (docs/rei3/contratos.md, seção 6.8). A S5 é dona e substitui; nada aqui é chamado ainda.
-def extras(store, before, state, request=None, moment=None):
-    """Frase extra da escrita: ``{"kind": "record"|"first_place"|"comeback", "text"}`` ou None. Stub: None."""
+# Rei 3 (3.16.0), fatia S5: frase extra da escrita (A8, D10, C8). Contrato em docs/rei3/contratos.md, seções 5.1 e 6.8.
+#
+# No máximo uma frase por escrita, nesta ordem: recorde do mês > primeiro trabalho num local > volta depois de um tempo parado.
+# Só o recorde tem marca (``rei_record:base:<AAAA-MM>``, D1, por acréscimo); as outras duas não gravam nada. Previsto nunca
+# conta no recorde. A frase vem do catálogo da S3 (``rei_voice.pick``) quando ele tem uma; senão, a frase padrão abaixo.
+
+RECORD_PREFIX = 'rei_record:base:'      # o mesmo de rei_state.RECORD_PREFIX (conferido em tests/test_rei3_comemoracao.py)
+RECORD_MIN_MONTHS = 3                   # meses anteriores com recebido de freela, no mínimo
+COMEBACK_DAYS = 21                      # "volta": o trabalho anterior mais recente era de 21 dias ou mais antes
+COMEBACK_MIN_WORKS = 3                  # com pelo menos 3 trabalhos no histórico
+_WORK_CATEGORIES = ('freelance', 'project')
+
+
+def record_key(month):
+    return f'{RECORD_PREFIX}{month}'
+
+
+def _freela_months(ledger, day, goal_start):
+    """Recebido de freela por mês, na base de ``month_record`` (``achievements`` de ``static/insights.js``): lançamentos recebidos
+    de freelance, com data de recebimento no período da meta até hoje. Previsto (a receber, agendado) nunca entra."""
+    totals = {}
+    for row in ledger or []:
+        received_on = str(row.get('received_on') or '')
+        if row.get('status') != 'received' or row.get('income_category') != 'freelance' or len(received_on) < 7:
+            continue
+        if received_on > day or (goal_start and received_on < goal_start):
+            continue
+        totals[received_on[:7]] = totals.get(received_on[:7], 0) + int(row.get('amount_cents') or 0)
+    return totals
+
+
+def _record_numbers(ledger, state):
+    """(recebido de freela do mês corrente, maior dos meses anteriores com recebido, quantos meses anteriores com recebido)."""
+    totals = _freela_months(ledger, state['date'], state.get('goal_start'))
+    earlier = [cents for month, cents in totals.items() if month < state['month'] and cents > 0]
+    return totals.get(state['month'], 0), max(earlier, default=0), len(earlier)
+
+
+def _record(before, state):
+    """O recebido de freela do mês corrente passou, nesta escrita, o maior dos meses anteriores (com pelo menos 3 meses
+    anteriores com recebido): o total do mês, ou None. Antes da escrita ele não passava esse maior."""
+    if before is None or before.ledger is None:
+        return None
+    now_cents, best, months = _record_numbers(state.get('ledger'), state)
+    if months < RECORD_MIN_MONTHS:
+        return None
+    then_cents = _freela_months(before.ledger, state['date'], state.get('goal_start')).get(state['month'], 0)
+    return now_cents if now_cents > best >= then_cents else None
+
+
+def _still_record(state):
+    now_cents, best, months = _record_numbers(state.get('ledger'), state)
+    return months >= RECORD_MIN_MONTHS and now_cents > best
+
+
+def _touched_entry(before, state):
+    """O lançamento recebido de freela do mês que a escrita criou ou mudou (o primeiro encontrado), para a marca."""
+    for row in state.get('ledger') or []:
+        if row.get('status') == 'received' and row.get('income_category') == 'freelance' \
+                and str(row.get('received_on') or '')[:7] == state['month'] and before.rows.get(row.get('id')) != _signature(row):
+            return row.get('id')
     return None
+
+
+def _voice(kind, day, ctx, fallback):
+    """Frase do catálogo da S3, ou a padrão (catálogo vazio, ausente ou com defeito)."""
+    try:
+        import rei_voice
+        text = ' '.join(str(rei_voice.pick(kind, day, ctx) or '').split())
+    except Exception:
+        text = ''
+    return text or fallback
+
+
+def _brl(cents):
+    import chat_rules  # import tardio, como o de domain em settle
+    return chat_rules._brl(cents)
+
+
+def _name(text):
+    text = ' '.join(str(text or '').split())
+    return text if len(text) <= 48 else text[:47].rstrip() + '…'
+
+
+def _saved_record(store, month):
+    with store.connection() as db:
+        row = db.execute('SELECT value FROM meta WHERE key=?', (record_key(month),)).fetchone()
+    try:
+        saved = json.loads(row['value']) if row else None
+    except (TypeError, ValueError):
+        return None
+    return saved if isinstance(saved, dict) else None
+
+
+def record_extra(store, before, state, request=None, moment=None):
+    """Recorde do mês (D10, C8): na escrita que bate o recorde, grava ``rei_record:base:<mês>`` (``INSERT OR IGNORE`` em
+    ``BEGIN IMMEDIATE``; uma vez por mês) com o pedido e o texto, e devolve a frase. A repetição do mesmo pedido (resposta
+    perdida) recebe a mesma frase, se a escrita não foi desfeita e o mês continua sendo recorde; depois de desfazer, não."""
+    month = state['month']
+    cents = _record(before, state)
+    if cents is None:
+        saved = _saved_record(store, month) if request else None
+        if not saved or saved.get('request_key') != request or not saved.get('text') or undone(store, request) or not _still_record(state):
+            return None
+        return {'kind': 'record', 'text': str(saved['text'])}
+    fallback = f'Recorde: {_brl(cents)} recebidos em freela este mês, o maior até hoje.'
+    text = _voice('record', state['date'], {'amount': _brl(cents), 'month': month}, fallback)
+    value = json.dumps({'request_key': request, 'text': text, 'entry_id': _touched_entry(before, state), 'at': moment, 'user': None},
+                       ensure_ascii=False, sort_keys=True)
+    with store.connection() as db:
+        db.execute('BEGIN IMMEDIATE')
+        won = db.execute('INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)', (record_key(month), value)).rowcount == 1
+    return {'kind': 'record', 'text': text} if won else None
+
+
+def _works(ledger):
+    return [row for row in ledger or [] if row.get('status') != 'cancelled' and row.get('income_category') in _WORK_CATEGORIES]
+
+
+def _new_works(before, state):
+    """Lançamentos de freela ou projeto, não cancelados, que a escrita criou (não existiam antes)."""
+    return [row for row in _works(state.get('ledger')) if row.get('id') not in before.rows]
+
+
+def first_place_extra(before, state):
+    """Primeiro trabalho num local: a escrita cria o primeiro lançamento não cancelado de freela ou projeto de uma origem
+    (``operations.place_key``). Sem marca."""
+    from operations import place_key
+    if before.ledger is None:
+        return None
+    known = {place_key(row.get('source')) for row in _works(before.ledger)}
+    for row in _new_works(before, state):
+        key = place_key(row.get('source'))
+        if key and key not in known:
+            name = _name(row.get('source'))
+            return {'kind': 'first_place',
+                    'text': _voice('first_place', state['date'], {'place': name}, f'Primeiro trabalho em {name} registrado.')}
+    return None
+
+
+def comeback_extra(before, state):
+    """Volta depois de um tempo parado (regra da S0, conservadora): a escrita cria um trabalho de freela ou projeto (recebido ou
+    a receber, com data de trabalho até hoje) e o trabalho anterior mais recente, entre pelo menos 3 do histórico com data de
+    trabalho (``work_on``, a mesma exigência do ``worked`` de ``static/insights.js``), era de 21 dias ou mais antes. A frase não
+    fala do tempo parado (sem culpa). Sem marca."""
+    if before.ledger is None:
+        return None
+    # Só trabalhos já feitos (data de trabalho até hoje): um agendado para depois não é "o anterior".
+    previous = sorted(str(row['work_on'])[:10] for row in _works(before.ledger) if row.get('work_on') and str(row['work_on'])[:10] <= state['date'])
+    if len(previous) < COMEBACK_MIN_WORKS:
+        return None
+    last = date.fromisoformat(previous[-1])
+    for row in _new_works(before, state):
+        work = str(row.get('work_on') or '')
+        if row.get('status') not in ('received', 'pending') or len(work) != 10 or work > state['date']:
+            continue
+        if (date.fromisoformat(work) - last).days >= COMEBACK_DAYS:
+            return {'kind': 'comeback', 'text': _voice('comeback', state['date'], {'place': _name(row.get('source'))},
+                                                      'Que bom ver trabalho novo por aqui. Bora seguir!')}
+    return None
+
+
+def extras(store, before, state, request=None, moment=None):
+    """Frase extra da escrita (seção 6.8): ``{"kind": "record"|"first_place"|"comeback", "text"}`` ou None. No máximo uma, nessa
+    ordem de preferência. ``before`` é o ``Watch`` de antes da escrita; ``state``, o estado oficial de depois; ``request``, o
+    pedido (``request_of``), para a repetição do recorde. Sem ``before`` (rota ou ação que não observa), nada."""
+    if before is None or not isinstance(state, dict) or not state.get('date') or not state.get('month'):
+        return None
+    if moment is None:
+        from domain import TZ
+        moment = datetime.now(TZ).isoformat()
+    return record_extra(store, before, state, request, moment) or first_place_extra(before, state) or comeback_extra(before, state)

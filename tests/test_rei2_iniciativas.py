@@ -93,7 +93,10 @@ class ReminderPriorityTest(unittest.TestCase):
     def test_nothing_waiting_is_exactly_the_current_opening(self):
         state = base_state()
         self.assertIsNone(rei_initiatives.opening_reminder(state))
-        self.assertEqual(rei_messages.compose_day(state, 15), {**chat_rules.day_opening(state, 15), 'initiative': {'kind': 'opening', 'reminder_kind': None}})
+        opening = chat_rules.day_opening(state, 15)
+        # Rei 3 (B4): o retorno ganha as bolhas (``lines``), uma por linha do mesmo texto.
+        self.assertEqual(rei_messages.compose_day(state, 15), {**opening, 'lines': opening['reply'].split('\n'),
+                                                              'initiative': {'kind': 'opening', 'reminder_kind': None}})
 
     def test_due_today_and_already_checked_today_are_not_reminded(self):
         state = base_state()
