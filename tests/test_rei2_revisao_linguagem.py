@@ -92,6 +92,40 @@ class ReaisAndHundredTest(unittest.TestCase):
         self.assertEqual(card_amount(interpret('recebi mil e duzentos reais da clínica lua hoje')), ['1200.00'])
 
 
+class DigitCentsOnlyTest(unittest.TestCase):
+    """Defeito antigo: "recebi 30 centavos da clínica lua hoje" gerava cartão de R$ 30,00. O número antes de "centavos" é de
+    centavos: R$ 0,30. Com outro número no texto, o Rei pergunta; fora de 1 a 99, também pergunta."""
+
+    def test_cents_written_with_digits(self):
+        for text, amount in (('recebi 30 centavos da clínica lua hoje', '0.30'),
+                             ('recebi R$ 30 centavos da clínica lua hoje', '0.30'),
+                             ('recebi 5 centavos da clínica lua hoje', '0.05'),
+                             ('recebi 30centavos da clínica lua 28/12', '0.30'),
+                             ('recebi 1 centavo da clínica lua hoje', '0.01')):
+            self.assertEqual(card_amount(interpret(text)), [amount], text)
+
+    def test_reais_and_cents_still_join(self):
+        for text, amount in (('recebi 250 e 50 centavos da clínica lua hoje', '250.50'),
+                             ('recebi 250 reais e 30 centavos da clínica lua hoje', '250.30'),
+                             ('recebi 0,30 da clínica lua hoje', '0.30')):
+            self.assertEqual(card_amount(interpret(text)), [amount], text)
+
+    def test_ambiguous_context_asks(self):
+        result = interpret('recebi 200 da clínica lua e 30 centavos de gorjeta hoje')
+        self.assertIsNone(result['proposal'], card_amount(result))
+        self.assertEqual([o['label'] for o in result['options']][:2], ['R$ 200,00', 'R$ 0,30'])
+        result = interpret('recebi 150 centavos da clínica lua hoje')
+        self.assertIsNone(result['proposal'], card_amount(result))
+        self.assertIn('Qual o valor?', result['reply'])
+        self.assertNotIn('R$ 150,00', [o['label'] for o in result['options']])
+
+    def test_answer_to_the_amount_question(self):
+        state = corpus_state()
+        asked = interpret('recebi da clínica lua hoje', state)
+        self.assertIn('Qual o valor?', asked['reply'])
+        self.assertEqual(card_amount(interpret('30 centavos', state, asked['draft'])), ['0.30'])
+
+
 class SpokenPairSumButtonTest(unittest.TestCase):
     """Decisão do dono (30/12/2026): na pergunta do valor por ambiguidade de dois números por extenso, o botão da SOMA vem antes
     dos botões das partes. O botão só responde a pergunta; o cartão continua pedindo confirmação."""

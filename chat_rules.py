@@ -443,6 +443,26 @@ def _digit_cents(work):
     return found
 
 
+_ONLY_CENTS = re.compile(r"(?<![\w.,/])(?:r\$\s*)?(\d+)\s*centavos?\b")
+
+
+def _only_cents(work):
+    """"30 centavos", "R$ 30 centavos": o número é de centavos (R$ 0,30), não de reais. Antes, "recebi 30 centavos" virava cartão
+    de R$ 30,00. De 1 a 99: valor com marca. Fora disso ("150 centavos", "0 centavos"), o trecho só sai da leitura e o Rei
+    pergunta o valor, em vez de adivinhar. Com outro número no texto ("200 da Clínica Lua e 30 centavos de gorjeta"), os centavos
+    ficam sem marca e o Rei pergunta. ([(centavos, início, fim, marcado)], [(início, fim)] a mascarar)."""
+    found, skipped = [], []
+    for m in _ONLY_CENTS.finditer(work):
+        cents = int(m[1])
+        if 1 <= cents <= 99:
+            found.append((cents, m.start(), m.end(), True))
+        else:
+            skipped.append(m.span())
+    if found and re.search(r"\d", _blank(work, [(a[1], a[2]) for a in found] + skipped)):
+        found = [(c, a, b, False) for c, a, b, _ in found]
+    return found, skipped
+
+
 def _amounts(norm, spans, slot=False, hints=None):
     """Valores em reais encontrados fora dos trechos mascarados: [(centavos, início, fim, marcado)].
 
@@ -455,6 +475,10 @@ def _amounts(norm, spans, slot=False, hints=None):
     if isinstance(hints, list):
         hints.extend(unmarked)
     work = _blank(work, [(a[1], a[2]) for a in found + unmarked])
+    # Depois do extenso, que já leva "duzentos reais e 30 centavos" inteiro; antes do _AMOUNT_RE, que leria "30" como reais.
+    cents_only, skipped = _only_cents(work)
+    found += cents_only
+    work = _blank(work, [(a[1], a[2]) for a in cents_only] + skipped)
     for m in _MIL_RE.finditer(work):
         base = _parse_number(m[2], thousand=True) if m[2] else 100000
         if base is None:
