@@ -5,6 +5,7 @@ import argparse
 import base64
 import copy
 import hashlib
+import inspect
 import json
 import mimetypes
 import os
@@ -627,9 +628,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def opening_composer(reminders, recent_place_keys=()):
-    """O bom dia de ``rei_messages.compose_day`` com os Lembretes e os locais sugeridos nos últimos 7 dias (A7, seção 6.7),
-    para o mesmo local não ser sugerido de novo."""
-    return lambda state, hour: rei_messages.compose_day(state, hour, reminders, tuple(recent_place_keys))
+    """O bom dia de ``rei_messages.compose_day`` com os Lembretes e, quando a S5 já recebe o parâmetro (seção 6.7), os locais
+    sugeridos nos últimos 7 dias (A7), para o mesmo local não ser sugerido de novo."""
+    if "recent_place_keys" in inspect.signature(rei_messages.compose_day).parameters:
+        return lambda state, hour: rei_messages.compose_day(state, hour, reminders, tuple(recent_place_keys))
+    return lambda state, hour: rei_messages.compose_day(state, hour, reminders)
 
 
 class PreviewServer(ThreadingHTTPServer):
