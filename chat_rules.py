@@ -61,7 +61,8 @@ _GENERIC_NOUNS = frozenset("bar bares restaurante empresa evento eventos buffet 
 _CONNECTORS = frozenset("de do da dos das e o a os as em no na".split())
 
 _NUM = r"(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+,\d{1,2}|\d+\.\d{1,2}|\d+)"
-_AMOUNT_RE = re.compile(r"(?<![\w.,/])(r\$\s*)?" + _NUM + r"(?![\d/])(?:\s*(mil|k)\b)?(?:\s*(reais|real|contos?|pilas?)\b)?")
+# "1,200": vírgula seguida de três algarismos não é valor (1,20 ou 1.200?); o chat pergunta em vez de ler R$ 1,00.
+_AMOUNT_RE = re.compile(r"(?<![\w.,/])(r\$\s*)?" + _NUM + r"(?![\d/]|,\d)(?:\s*(mil|k)\b)?(?:\s*(reais|real|contos?|pilas?)\b)?")
 # "2 mil e 500", "mil e 200", "mil": um valor só. O complemento depois do "e" tem no máximo três dígitos.
 _MIL_RE = re.compile(r"(?<![\w.,/])(r\$\s*)?(?:" + _NUM + r"\s*mil|mil)\b(?!\s+(?:vezes|desculpas|coisas|motivos|pessoas|beijos|anos|dias|convidados)\b)"
                      r"(?:\s+e\s+(\d{1,3})(?![\d.,/]))?(?:\s*(reais|real|contos?|pilas?)\b)?")

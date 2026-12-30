@@ -113,5 +113,26 @@ class CancelPickLastTest(unittest.TestCase):
         self.assertEqual(interpret('3', state, listed['draft'])['proposal']['entry_id'], 'e3')
 
 
+class ThousandCommaTest(unittest.TestCase):
+    """linguagem-6: "1,200" (vírgula de milhar ou centavos com três casas) nunca vira R$ 1,00: o Rei pergunta o valor."""
+
+    def test_comma_with_three_digits_asks(self):
+        state = corpus_state()
+        asked = interpret('recebi da clínica lua', state)
+        for answer in ('1,200', 'R$ 1,200'):
+            result = interpret(answer, state, asked['draft'])
+            self.assertIsNone(result['proposal'], (answer, card_amount(result)))
+            self.assertIn('Qual o valor?', result['reply'], answer)
+        result = interpret('recebi 1,200 da clínica sol', state)
+        self.assertNotIn('R$ 1,00', result['reply'])
+        self.assertIsNone(result['proposal'])
+
+    def test_usual_forms_still_work(self):
+        state = corpus_state()
+        asked = interpret('recebi da clínica lua', state)
+        for answer, amount in (('1,20', '1.20'), ('1.200', '1200.00'), ('1.200,50', '1200.50'), ('250', '250.00')):
+            self.assertEqual(card_amount(interpret(answer, state, asked['draft'])), [amount], answer)
+
+
 if __name__ == '__main__':
     unittest.main()
