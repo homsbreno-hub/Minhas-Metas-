@@ -2,7 +2,9 @@
  * Synthetic data only; no production connection, credentials or mutations: every
  * non-GET request is counted in writes() and answered with 405, except the day opening
  * (POST /api/day-open), which every load asks for and which is counted in dayOpenings(), and the query of
- * "Meus trabalhos e ganhos" (POST /api/earnings, read only), answered with the report of the initial filters.
+ * "Meus trabalhos e ganhos" (POST /api/earnings, read only), answered with the report of the initial filters, and the
+ * check of today's payments (POST /api/rei-payday, Rei 3), counted in paydayRequests() and answered "nothing created" unless
+ * setPayday(fn) gives another answer (fn(body,state) returns the JSON).
  * The data is deliberately heavy: long company names, three pending receipts, an
  * assistant proposal, a "possible" agenda entry, past months and a 5-digit value. */
 const {spawnSync,execFileSync}=require('node:child_process');
@@ -64,13 +66,16 @@ function startServer(state,ref){
   if(!fromRef.has(name)){let body=null;try{body=execFileSync('git',['show',`${ref}:static/${name}`],{cwd:root,stdio:['ignore','pipe','ignore'],maxBuffer:64*1024*1024});}catch{}fromRef.set(name,body);}
   return fromRef.get(name);
  };
- let dayOpenings=0,openingFirst=false,earningsQueries=0;
+ let dayOpenings=0,openingFirst=false,earningsQueries=0,paydayRequests=[],paydayAnswer=null;
  let answers=0;const stamped=s=>typeof s.generated_at==='string'?{...s,generated_at:FIXTURE_DATE+'T10:00:01.'+String(++answers).padStart(6,'0')+'-03:00'}:s;
  const server=http.createServer((req,res)=>{
   // A abertura do dia é pedida a cada carregamento do painel: não é um lançamento. O servidor de mentira diz que não é o
   // primeiro acesso, a não ser enquanto setOpeningFirst(true) vale (caso que testa a abertura). Qualquer outro envio continua contando como escrita.
   if(req.method==='POST'&&req.url.split('?')[0]==='/api/day-open'){dayOpenings++;res.setHeader('Content-Type','application/json');res.end(JSON.stringify(openingFirst?{ok:true,first:true,greeting:'Bom dia, Pessoa de teste!',text:'Bom dia, Pessoa de teste!\nVamos fazer algum registro hoje ou veio só conferir?',options:[]}:{ok:true,first:false}));return;}
   // "Meus trabalhos e ganhos" consulta por POST, mas só lê: responde a consulta pronta da base fictícia, sem contar como escrita.
+  // Rei 3 (P6): o pedido dos pagamentos do dia. Sem setPayday, responde que nada foi criado (o servidor de leitura não grava).
+  if(req.method==='POST'&&req.url.split('?')[0]==='/api/rei-payday'){let raw='';req.on('data',chunk=>{raw+=chunk;});req.on('end',()=>{let body=null;try{body=JSON.parse(raw);}catch{}paydayRequests.push(body);
+   res.setHeader('Content-Type','application/json');res.end(JSON.stringify(paydayAnswer?paydayAnswer(body,state):{created:false,state:stamped(state)}));});return;}
   if(req.method==='POST'&&req.url.split('?')[0]==='/api/earnings'&&earningsReport){earningsQueries++;res.setHeader('Content-Type','application/json');res.end(JSON.stringify(earningsReport));return;}
   if(req.method!=='GET'){writes++;res.writeHead(405);res.end();return;}
   if(req.url.startsWith('/api/history')){res.setHeader('Content-Type','application/json');res.end(JSON.stringify({mensagens:[]}));return;}
@@ -82,6 +87,6 @@ function startServer(state,ref){
   if(name==='index.html')body=body.toString().replace('</head>','<link rel="stylesheet" href="/cloud.css"><script src="/cloud.js" defer></script></head>');
   res.setHeader('Content-Type',({'.html':'text/html','.js':'text/javascript','.css':'text/css','.png':'image/png'})[path.extname(name)]||'application/octet-stream');res.end(body);
  });
- return new Promise(resolve=>server.listen(0,'127.0.0.1',()=>resolve({origin:`http://127.0.0.1:${server.address().port}`,stamped,writes:()=>writes,dayOpenings:()=>dayOpenings,earningsQueries:()=>earningsQueries,setOpeningFirst:value=>{openingFirst=!!value;},close:()=>server.close()})));
+ return new Promise(resolve=>server.listen(0,'127.0.0.1',()=>resolve({origin:`http://127.0.0.1:${server.address().port}`,stamped,writes:()=>writes,dayOpenings:()=>dayOpenings,earningsQueries:()=>earningsQueries,paydayRequests:()=>paydayRequests.slice(),setPayday:fn=>{paydayAnswer=typeof fn==='function'?fn:null;},setOpeningFirst:value=>{openingFirst=!!value;},close:()=>server.close()})));
 }
 module.exports={root,LONG_PLACE,FIXTURE_DATE,buildState,startServer};

@@ -1230,8 +1230,8 @@ h1,h2,h3{font-family:var(--font-display)}
 .overview-receivable span{min-width:0;overflow-wrap:anywhere}
 .overview-receivable .button{min-height:44px}
 /* Cartão "Lançamento": [Confirmar] [Corrigir] e o link "Descartar". */
-.link-button{min-height:44px;padding:8px 10px;border:0;background:transparent;color:var(--color-muted);text-decoration:underline;text-underline-offset:3px;font:inherit;font-size:var(--text-micro);cursor:pointer}
-.link-button:hover{color:var(--color-text)}
+.button.link-button{min-height:44px;padding:8px 10px;border-color:transparent;background:transparent;box-shadow:none;color:var(--color-muted);text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+.button.link-button:hover{color:var(--color-text);background:transparent}
 .link-button:focus-visible{outline:3px solid var(--color-focus);outline-offset:2px;border-radius:var(--radius-small)}
 .link-button:disabled{opacity:.5;cursor:default}
 .workplace-summary{margin:var(--space-1) 0;line-height:1.5;overflow-wrap:anywhere}

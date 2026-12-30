@@ -92,17 +92,23 @@
  }
  /* Rei 3 (P6, seção 9.1 do contrato): com state.rei.payday.due verdadeiro, POST /api/rei-payday uma vez por (data, horário) nesta
   * aba. A resposta passa por apply(…,'payday'), que só acompanha (sem frase, reação nem confete). Com created false e retry_at
-  * (rascunho vivo, cartão esperando, mensagem recente), nova tentativa nesse instante. Falha de rede: nova tentativa em 30 s.
-  * Ação ou envio do chat em andamento: espera 5 s, para não interromper. Lembretes desligados ou sem horário vencido: nada. */
+  * (rascunho vivo, cartão esperando, mensagem recente), nova tentativa nesse instante, depois de reler o painel (o horário pode
+  * ter deixado de valer). Falha de rede: o mesmo em 30 s. Ação ou envio do chat em andamento: confere de novo em 5 s, para não
+  * interromper. Lembretes desligados ou sem horário vencido: nada. */
  const PAYDAY_WAIT_MS=5000,PAYDAY_FAIL_MS=30000;
  const paydayKeyOf=s=>{
   const rei=s&&s.rei,p=rei&&rei.payday;
   if(!p||p.due!==true||rei.reminders==='off'||!/^\d{4}-\d{2}-\d{2}$/.test(String(p.date||''))||!['09','13','19'].includes(p.slot))return null;
   return p.date+':'+p.slot;
  };
- function paydayLater(ms){
+ function paydayLater(ms,reread=false){
   if(paydayTimer!==null)hooks.clearTimer(paydayTimer);
-  paydayTimer=hooks.setTimer(()=>{paydayTimer=null;payday(hooks.getState());},Math.max(1000,Math.min(DAY_MS,ms)));
+  paydayTimer=hooks.setTimer(()=>{
+   paydayTimer=null;
+   if(!reread){payday(hooks.getState());return;}
+   // A releitura passa por apply, que já confere o pagamento do dia; a conferência depois cobre a releitura ignorada.
+   refreshNow('expiry').then(()=>payday(hooks.getState()),()=>paydayLater(PAYDAY_FAIL_MS,true));
+  },Math.max(1000,Math.min(DAY_MS,ms)));
  }
  function payday(s){
   const key=paydayKeyOf(s);
@@ -116,8 +122,8 @@
    // Primeiro o estado (com a chave ainda marcada, o redesenho não pede de novo); depois, se for o caso, a nova tentativa.
    if(result&&result.state)apply(result.state,'payday');
    const retry=result&&result.created===false&&typeof result.retry_at==='string'?Date.parse(result.retry_at):NaN;
-   if(Number.isFinite(retry)){paydayAsked.delete(key);paydayLater(retry-hooks.now()+500);}
-  },()=>{paydayInflight=false;paydayAsked.delete(key);paydayLater(PAYDAY_FAIL_MS);});
+   if(Number.isFinite(retry)){paydayAsked.delete(key);paydayLater(retry-hooks.now()+500,true);}
+  },()=>{paydayInflight=false;paydayAsked.delete(key);paydayLater(PAYDAY_FAIL_MS,true);});
   return 'asked';
  }
  // Volta a um retrato tirado antes de uma ação recusada (central.js): sem mescla e sem conferir generated_at, porque o retrato é

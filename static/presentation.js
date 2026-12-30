@@ -470,9 +470,11 @@
   // Bom dia em até 3 bolhas: uma por linha; o que passar da terceira fica na última. Linhas vazias saem.
   const bubbleLines=text=>{const lines=String(text??'').split('\n').map(s=>s.trim()).filter(Boolean);return lines.length<=3?lines:[lines[0],lines[1],lines.slice(2).join(' ')];};
   /* Tecla no campo do chat (P4, D8): Enter envia em todo aparelho; Shift+Enter quebra a linha; durante a composição de acento ou
-   * do teclado (isComposing ou keyCode 229) nada acontece; vazio sem foto não envia. Devolve 'send', 'newline' ou 'none'. */
+   * do teclado (isComposing ou keyCode 229) o Enter fica com o teclado ('compose': nada é enviado nem impedido, para o acento
+   * ou a palavra se completar); vazio sem foto não envia ('none'). Devolve 'send', 'newline', 'compose' ou 'none'. */
   const composerKey=({key,shiftKey,isComposing,keyCode,text,photos}={})=>{
-    if(key!=='Enter'||isComposing||keyCode===229)return 'none';
+    if(key!=='Enter')return 'none';
+    if(isComposing||keyCode===229)return 'compose';
     if(shiftKey)return 'newline';
     return String(text??'').trim()||Number(photos)>0?'send':'none';
   };

@@ -427,7 +427,7 @@ function submitComposer(){const form=$('chat-form');if(typeof form.requestSubmit
 $('message-input').enterKeyHint='send';
 $('message-input').addEventListener('keydown',event=>{
  const action=MetaPresentation.composerKey({key:event.key,shiftKey:event.shiftKey,isComposing:event.isComposing,keyCode:event.keyCode,text:event.target.value,photos:attached.length});
- if(event.key!=='Enter'||action==='newline')return;
+ if(event.key!=='Enter'||action==='newline'||action==='compose')return;
  event.preventDefault();if(action==='send'&&!busy)submitComposer();
 });
 // Campo de uma linha que cresce com o texto até 5 linhas; depois rola por dentro.

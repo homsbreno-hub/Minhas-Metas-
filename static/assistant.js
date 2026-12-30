@@ -241,7 +241,7 @@ function receiveResult(row,amount){
  return cash(paid)+' recebidos';
 }
 // "Descartar" do cartão (o "Cancelar" de antes, mesma ação): botão com cara de link, depois de [Confirmar] e [Corrigir].
-function discardLink(p,label='Descartar'){const button=centralButton(label,async()=>{try{await api('/api/discard',{id:p.id});await refresh();}catch(error){toast(error.message,true);}});button.className='link-button';return button;}
+function discardLink(p,label='Descartar'){const button=centralButton(label,async()=>{try{await api('/api/discard',{id:p.id});await refresh();}catch(error){toast(error.message,true);}});button.className='button link-button';return button;}
 function renderStructuredProposal(p,inChat=false){
  const root=node('div','proposal structured-proposal');root.dataset.proposalId=p.id;
  const staleMark=p.status==='pending'&&state&&state.rei&&state.rei.cards?state.rei.cards[p.id]:null;

@@ -830,7 +830,7 @@ const settingsChecks=async(page,check,label,width)=>{
 /* Chat and "+" sheet (M25-26). */
 const chatPolishChecks=async(page,check,label)=>{
  const chat=await page.evaluate(()=>{const {box,visible}=__qa,close=document.querySelector('#close-assistant'),send=document.querySelector('#send-chat'),field=document.querySelector('#message-input'),title=document.querySelector('.chat-header>div');return {close:box(close),background:getComputedStyle(close).backgroundColor,send:box(send).height,gap:box(send).top-box(field).bottom,resize:getComputedStyle(field).resize,
-  outline:getComputedStyle(field).borderTopWidth+' '+getComputedStyle(field).borderTopStyle,dot:visible(document.querySelector('.chat-header .online-dot')),titleGap:box(close).left-box(title).right};});
+  outline:getComputedStyle(field).borderTopWidth+' '+getComputedStyle(field).borderTopStyle,dot:(d=>!!d&&visible(d))(document.querySelector('.chat-header .online-dot')),titleGap:box(close).left-box(title).right};});
  // The field shows its shape without focus (the chat no longer focuses it when it opens); the header has only the title and the "×".
  check(chat.outline==='1px solid',`${label}: the message field must have an outline without focus (${chat.outline})`);
  check(!chat.dot&&chat.titleGap<=16,`${label}: no loose dot between the title and the "×" (dot ${chat.dot}, ${Math.round(chat.titleGap)} px from the title to the "×")`);
@@ -998,7 +998,7 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
    badges.confirmations=await frameChecks(page,check,`${label} confirmations`,width);
    check(badges.confirmations!==badges.home,`${label}: the pending count must look selected on the confirmations screen`);
    await confirmationChecks(page,check,`${label} confirmations`,width);
-   await askChecks(page,check,`${label} "Cancelar" (proposal) in the confirmations`,page.locator('#due-list .proposal-actions button',{hasText:/^Cancelar$/}),()=>held.discard,DISCARD_COPY);
+   await askChecks(page,check,`${label} "Descartar" (proposal; Rei 3: era "Cancelar") in the confirmations`,page.locator('#due-list .proposal-actions button',{hasText:/^Descartar$/}),()=>held.discard,DISCARD_COPY);
   }
   await page.locator('.view-nav [data-open-view="home"]').click({timeout:5000}).catch(()=>page.locator('.view-nav [data-open-view="home"]').evaluate(e=>e.click()));
   if(mobile&&[360,390,430].includes(width)){
@@ -1163,15 +1163,15 @@ const openGeneralGoal=page=>page.evaluate(()=>{const button=[...document.querySe
    await comfort('chat');
    await chatPolishChecks(page,check,`${label} chat`);
    await chatNoticeChecks(page,check,`${label} chat`,true);
-   await askChecks(page,check,`${label} "Cancelar" (proposal) in the chat`,page.locator('#messages .proposal-actions button',{hasText:/^Cancelar$/}),()=>held.discard,DISCARD_COPY);
-   check(await page.locator('#messages .proposal-actions button',{hasText:/^Cancelar$/}).count()===1,`${label}: the proposal must still be in the chat after the held request`);
+   await askChecks(page,check,`${label} "Descartar" (proposal; Rei 3: era "Cancelar") in the chat`,page.locator('#messages .proposal-actions button',{hasText:/^Descartar$/}),()=>held.discard,DISCARD_COPY);
+   check(await page.locator('#messages .proposal-actions button',{hasText:/^Descartar$/}).count()===1,`${label}: the proposal must still be in the chat after the held request`);
    await page.locator('#message-input').click();
    check(await page.evaluate(()=>document.activeElement?.id)==='message-input',`${label}: tapping the message field must focus it`);
   }else{
    check(focus.field,`${label}: on the computer the chat still focuses the message field`);
    // Issue #30: "Descartar" asks first on the computer too, with the same words as on the phone.
-   await askChecks(page,check,`${label} "Cancelar" (proposal) in the chat`,page.locator('#messages .proposal-actions button',{hasText:/^Cancelar$/}),()=>held.discard,DISCARD_COPY);
-   check(await page.locator('#messages .proposal-actions button',{hasText:/^Cancelar$/}).count()===1,`${label}: the proposal must still be in the chat after the held request`);
+   await askChecks(page,check,`${label} "Descartar" (proposal; Rei 3: era "Cancelar") in the chat`,page.locator('#messages .proposal-actions button',{hasText:/^Descartar$/}),()=>held.discard,DISCARD_COPY);
+   check(await page.locator('#messages .proposal-actions button',{hasText:/^Descartar$/}).count()===1,`${label}: the proposal must still be in the chat after the held request`);
   }
   await page.locator('#message-input').fill('Mensagem fictícia, sem envio');
   if(mobile){

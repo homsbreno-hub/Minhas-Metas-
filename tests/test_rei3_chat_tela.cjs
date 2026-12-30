@@ -114,7 +114,7 @@ test('cartão "Lançamento": [Confirmar] [Corrigir] e o link "Descartar" (B5); C
  const root=s.renderStructuredProposal({id:'p2',kind:'pending',status:'pending',source:'Bar Exemplo',amounts:['200.00'],date:'2026-12-31',work_date:'2026-12-30',income_category:'freelance',revision:0},true);
  assert.equal(root.children[0].textContent,'Lançamento');assert.equal(root.children[1].textContent,'Freelance a receber · só entra ao confirmar');
  const [confirm,fix,discard]=buttons(root);
- assert.deepEqual([confirm.textContent,fix.textContent,discard.textContent],['Confirmar','Corrigir','Descartar']);assert.equal(discard.className,'link-button');
+ assert.deepEqual([confirm.textContent,fix.textContent,discard.textContent],['Confirmar','Corrigir','Descartar']);assert.equal(discard.className,'button link-button');
  assert.equal(texts(root).includes('Editar'),false);assert.equal(texts(root).includes('Cancelar'),false);
  fix.click();assert.ok(root.querySelector('.proposal-editor'));
  await discard.click();assert.deepEqual(s.calls.posted,[['/api/discard',{id:'p2'}]]);
@@ -210,11 +210,12 @@ test('openReiWith (gancho da S7): abre o Rei e envia; com send:false só preench
 test('Enter (P4, D8): envia em todo aparelho; Shift+Enter quebra; composição e vazio sem foto não enviam',()=>{
  const k=(o)=>p.composerKey({key:'Enter',text:'recebi 200',photos:0,...o});
  assert.equal(k({}),'send');assert.equal(k({shiftKey:true}),'newline');
- assert.equal(k({isComposing:true}),'none');assert.equal(k({keyCode:229}),'none');
+ assert.equal(k({isComposing:true}),'compose');assert.equal(k({keyCode:229}),'compose','composição: o Enter fica com o teclado');
  assert.equal(k({text:'   '}),'none');assert.equal(k({text:'',photos:1}),'send','foto sem texto envia');
  assert.equal(p.composerKey({key:'a',text:'x'}),'none');
  const app=fs.readFileSync(path.join(STATIC,'app.js'),'utf8'),html=fs.readFileSync(path.join(STATIC,'index.html'),'utf8');
  assert.ok(app.includes("$('message-input').addEventListener('keydown',"));
+ assert.ok(app.includes("if(event.key!=='Enter'||action==='newline'||action==='compose')return;"),'Shift+Enter e composição seguem o padrão do navegador');
  assert.ok(app.includes('MetaPresentation.composerKey({key:event.key,shiftKey:event.shiftKey,isComposing:event.isComposing,keyCode:event.keyCode,text:event.target.value,photos:attached.length})'));
  assert.ok(app.includes("if(typeof form.requestSubmit==='function')form.requestSubmit();else form.dispatchEvent(new Event('submit',{cancelable:true}));"),'requestSubmit com a alternativa');
  assert.ok(/<textarea id="message-input" rows="1" enterkeyhint="send"/.test(html),'campo de 1 linha com a tecla "Enviar"');
@@ -229,4 +230,22 @@ test('textos de "Editar" no cartão do chat viraram "Corrigir" (seção 8); land
  const html=fs.readFileSync(path.join(STATIC,'index.html'),'utf8');
  assert.equal(html.includes('O contador e o chat ainda não usam o prazo.'),false,'Acordos diz que o chat sugere o prazo');
  for(const file of ['assistant.js','app.js','presentation.js','rei-sync.js','emotion.js'])assert.equal(/[≈]|R\$\s*~|~\s*R\$/.test(fs.readFileSync(path.join(STATIC,file),'utf8')),false,file);
+});
+
+test('som curto ao Confirmar (B6): só com "Som" ligado; desligado (padrão), nenhum som e nenhum áudio criado',()=>{
+ const run=sound=>{
+  const made=[],store=sound?{'meta-ui:sound':sound}:{};
+  class Audio{constructor(){made.push(this);this.state='running';this.currentTime=0;this.destination={};this.tones=0;}resume(){return Promise.resolve();}
+   createGain(){return {gain:{setValueAtTime(){},exponentialRampToValueAtTime(){}},connect(){}};}createOscillator(){const ctx=this;return {type:'',frequency:{},connect(){},start(){ctx.tones++;},stop(){}};}}
+  const sandbox={window:{AudioContext:Audio},document:{addEventListener(){}},matchMedia:()=>({matches:false}),localStorage:{getItem:k=>k in store?store[k]:null,setItem:(k,v)=>{store[k]=v;}}};
+  vm.createContext(sandbox);
+  vm.runInContext("const preference={get(key,fallback=null){try{return localStorage.getItem('meta-ui:'+key)??fallback;}catch{return fallback;}},set(){}};",sandbox);
+  vm.runInContext(fs.readFileSync(path.join(STATIC,'emotion.js'),'utf8'),sandbox);
+  return {played:vm.runInContext('playConfirmSound()',sandbox),made};
+ };
+ const off=run(null);assert.equal(off.played,false);assert.equal(off.made.length,0,'padrão desligado: nenhum áudio');
+ assert.equal(run('off').made.length,0);
+ const on=run('on');assert.equal(on.played,true);assert.equal(on.made[0].tones,1,'um toque curto');
+ const app=fs.readFileSync(path.join(STATIC,'app.js'),'utf8');
+ assert.ok(app.includes("if(path==='/api/apply'&&typeof playConfirmSound==='function')playConfirmSound();"),'toca no Confirmar (/api/apply)');
 });

@@ -96,7 +96,7 @@ test('cartoes de lancamento: Confirmar, Corrigir e o link Descartar (#88; Rei 3,
  const root=sandbox.renderStructuredProposal({id:'p2',kind:'payment',status:'pending',source:'Bar Exemplo',amounts:['180.00'],date:'2026-12-22',income_category:'freelance',label:'Recebimento informado no chat',revision:0});
  assert.deepEqual(buttons(root).map(b=>b.textContent),['Confirmar','Corrigir','Descartar']);
  assert(texts(root).includes('Lançamento'));assert(texts(root).includes('Freelance recebido · só entra ao confirmar'));
- assert.equal(buttons(root)[2].className,'link-button','Descartar tem cara de link');
+ assert.equal(buttons(root)[2].className,'button link-button','Descartar tem cara de link');
  const tickets=sandbox.renderStructuredProposal({id:'p3',kind:'tickets',status:'pending',amounts:['152.00'],photo_ids:[],ticket_refs:[],revision:0});
  assert(texts(tickets).includes('Comandas do turno'));
 });
