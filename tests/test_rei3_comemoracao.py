@@ -105,14 +105,18 @@ class RecordTest(ExtraCase):
         self.assertIsNone(w.extra, 'outro pedido não recebe a frase guardada')
         self.undo(ident)
         self.assertIsNone(self.repeat(ident).extra)
+        # Outro recebimento leva o mês de novo acima do maior: a repetição do pedido desfeito continua sem frase.
+        self.add('payment', 95000, TODAY, work='2027-01-15')
+        self.assertIsNone(self.repeat(ident).extra)
         # Refeito depois de desfazer (outro pedido), o mês já teve recorde: não repete.
         redo, _ = self.watched('payment', 90000, TODAY, work='2027-01-16')
         self.assertNotEqual((redo.extra or {}).get('kind'), 'record')
 
     def test_forecast_never_counts(self):
         self.history()
-        for kind, work in (('pending', '2027-01-19'), ('scheduled', '2027-01-24')):
-            watching, _ = self.watched(kind, 500000, '2027-01-25', work=work)
+        # Com data prevista hoje: se o previsto contasse, ele já entraria no mês.
+        for kind, work in (('pending', '2027-01-19'), ('scheduled', '2027-01-18')):
+            watching, _ = self.watched(kind, 500000, TODAY, work=work)
             self.assertNotEqual((watching.extra or {}).get('kind'), 'record', kind)
         self.assertNotIn(RECORD_KEY, self.meta())
 
