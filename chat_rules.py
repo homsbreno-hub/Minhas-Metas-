@@ -2086,10 +2086,15 @@ def _evaluate(d, msg):
         # O valor igual na lista de a receber identifica o lançamento quando não há dia do trabalho para o painel perguntar: sem o dia
         # dito, ou com o dia dito e um lançamento em aberto sem dia (lançado sem data do trabalho). O cartão confirma esse recebimento.
         matches = [] if _same_day_rows(d, state, category) else [r for r in _matching_open_rows(d, state) if not d.get("work_date") or not r.get("work_on")]
-        if len(matches) > 1 and state.get(_DUE_HINT_KEY):
-            # Botão [Já recebi] do bom dia (J01): a data prevista lembrada escolhe a linha entre as de mesmo valor (valor fixo).
+        if state.get(_DUE_HINT_KEY):
+            # Botão [Já recebi] do bom dia (J01): a data prevista lembrada escolhe a linha entre as de mesmo valor (valor fixo). Sem
+            # linha nessa data (o lembrado já foi recebido em outro aparelho ou mudou), nada é proposto: outro lançamento de mesmo
+            # valor, ou um recebimento novo, contaria o mesmo pagamento duas vezes.
             hinted = [r for r in matches if r.get("due_on") and _day(r["due_on"], ref) == state[_DUE_HINT_KEY]]
-            matches = hinted if len(hinted) == 1 else matches
+            if not hinted and len(matches) <= 1:
+                return _result(f"O pagamento lembrado, previsto para {state[_DUE_HINT_KEY]}, não está mais a receber com esse valor: ele já foi "
+                               "registrado ou mudou. Nada foi lançado. Confira em “Esperando você”.", intent="register_received")
+            matches = hinted or matches
         if matches:
             if len(matches) == 1:
                 return _propose("Achei esse valor nos pagamentos a receber. Confira para registrar a entrada sem duplicar.", notes,

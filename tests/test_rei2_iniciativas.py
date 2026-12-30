@@ -177,6 +177,20 @@ class ReceivedButtonTest(unittest.TestCase):
         self.assertIsNone(result['proposal'])
         self.assertIn('mais de um pagamento', result['reply'])
 
+    def test_reminded_line_received_elsewhere_does_not_pick_another(self):
+        """r2-chat-07: o lembrado (20/12) já foi recebido em outro aparelho; o [Já recebi] ainda na tela não monta o cartão do
+        outro lançamento de mesmo valor (21/12), o que contaria um pagamento duas vezes."""
+        state = self.same_value_state('2026-12-21', 'pending')
+        value = rei_messages.compose_day(state, 8)['options'][0]['value']
+        self.assertEqual(value, 'recebi R$ 200,00 de Clínica Sol previsto para 20/12')
+        for entry in state['ledger']:
+            if entry['id'] == 'e1':
+                entry.update(status='received', received_on=TODAY)
+        result = chat_rules.interpret(value, with_due(state))
+        self.assertIsNone(result['proposal'], result['proposal'])
+        self.assertIn('20/12', result['reply'])
+        self.assertIn('Nada foi lançado', result['reply'])
+
     def test_not_yet_records_nothing(self):
         state = receivable_state()
         not_yet = rei_messages.compose_day(state, 8)['options'][1]
