@@ -1660,7 +1660,7 @@ def _apply_message(d, msg, weak=False, filling=False):
     """Preenche o rascunho com tudo o que a mensagem trouxer. Devolve True se algo foi aproveitado."""
     asked, answer = (d.get("asked") if filling else None), msg.plain.strip(" .!")
     short_answer = asked == "source" and len(msg.plain) <= 60 and len(msg.plain.split()) <= 6
-    whole = short_answer and not re.search(r"\d", msg.plain) and not _launch_intent(msg)[0]
+    whole = short_answer and not re.search(r"\d", msg.plain) and not _launch_intent(msg)[0] and not _guided_reserved(msg.plain)
     found = msg.source("place" if d["intent"] in ("pending", "scheduled") else "from", whole=whole)
     # Nome de empresa nova ("Restaurante Extra", "Bar do Freela"): as palavras do nome não dizem o tipo de renda nem a que a data se refere.
     name_span = found.get("span") if found else None
@@ -1769,6 +1769,8 @@ def _question(d, field, index=(), ref=None):
     """Pergunta de um campo que falta."""
     ref = ref or d.get("day")
     if field == "source":
+        if d.get("maybe"):
+            return f"Já existe “{d['maybe']['known']}”. É ela ou uma {_place_word(d)} nova, “{d['maybe']['typed']}”?"
         if d.get("typing_source"):
             avoid = f" Use um nome diferente de “{d['avoid']}”." if d.get("avoid") else ""
             return f"Qual o nome d{'o' if d.get('category') == 'project' else 'a'} {_place_word(d)}?{avoid}"
@@ -1896,6 +1898,8 @@ def _draft_options(d, field, msg):
     state = msg.state
     if field == "source":
         # Pedido 1: "Outra empresa" é sempre o último botão (até 7 nomes); depois dele, o Rei só espera o nome digitado.
+        if d.get("maybe"):
+            return [_option(d["maybe"]["known"]), _option("Empresa nova", "empresa nova")]
         return [] if d.get("typing_source") else _with_other(_known_companies(d, state, msg.index), d)
     if field in ("mode", "rate", "term", "type_conflict"):
         return _terms_options(d, field)
@@ -2111,8 +2115,9 @@ def _evaluate(d, msg):
         recap = "" if (missing[0] == "date" and intent == "received") or missing[0] == "category" else _recap(d, ref)
         return _result(_clip(recap + _question(d, missing[0], msg.index, ref)), draft=d, intent="register_incomplete", options=_draft_options(d, missing[0], msg))
     notes = []
-    if d.get("note_known"):
-        notes.append(f"“{d.pop('note_known')}” já está cadastrado; usei o cadastro.")
+    if isinstance(d.get("note_known"), list) and len(d["note_known"]) == 2:
+        name, registered = d["note_known"]  # fica no rascunho até o cartão (a pergunta "é do trabalho de DD/MM?" vem antes)
+        notes.append(f"“{name}” já está cadastrado; usei o cadastro." if registered else f"“{name}” já está no histórico; usei esse nome.")
     if d.get("source_guess"):
         notes.append(f"Usei {d['source']}, única origem de {CATEGORY_LABELS[category]} no histórico. Se for outra, toque em Corrigir.")
     if d.get("multi_day"):
@@ -2333,6 +2338,10 @@ def _direct_answer(d, msg):
         answered = _terms_answer(d, msg)
         if answered:
             return answered
+    if asked == "source" and d.get("maybe"):
+        picked = _maybe_answer(d, msg)
+        if picked:
+            return "consumed"
     if asked == "source" and not d.get("typing_source") and _OTHER_PICK.fullmatch(text):
         # Botão "Outra empresa" (ou "outra" digitado): o Rei pede o nome; nada é escolhido sozinho.
         d["typing_source"], d["candidates"] = True, []
@@ -2555,7 +2564,8 @@ _SAME_COMPANY = re.compile(r"(?:sim,? )?(?:e |eh )?(?:ela|essa|a mesma|mesma|iss
 # Rótulos dos botões e respostas fechadas do passo a passo: nunca viram o nome de uma empresa.
 _RESERVED_ANSWERS = frozenset("""salario|projeto|freelance|freela|ja recebi|trabalho feito, vao me pagar|trabalho feito|trabalho futuro combinado|trabalho futuro|por hora
 |valor fixo por trabalho|valor fixo por entrega|valor fixo|varia a cada trabalho|varia a cada entrega|hoje|ontem|amanha|sem descricao|outra data|outra empresa|empresa nova|no dia do trabalho|confirmar lancamento
-|confirmar|editar|corrigir|desfazer|descartar|sim|nao|quanto falta|so vim conferir|fazer um registro|lancar|ultimos lancamentos|cancelar ultimo|a receber""".replace("\n", "").split("|"))
+|confirmar|editar|corrigir|desfazer|descartar|sim|nao|quanto falta|so vim conferir|fazer um registro|lancar|ultimos lancamentos|cancelar ultimo|a receber
+|trabalho agendado|e um trabalho agendado|agendado|vou receber depois|outro cliente|outro local|pular|no mesmo dia|varia""".replace("\n", "").split("|"))
 # Com o cartão do passo a passo esperando a escolha: o que a pessoa escreve em vez de tocar em um dos três botões.
 _CARD_DISCARD = re.compile(r"(?:quero |queria |pode |vou |melhor )?(?:desfazer|desfaz|desfaca|descartar|descarta|descarte|apagar|apaga|apague)"
                            r"(?: (?:isso|esse|esse registro|o registro|esse lancamento|o lancamento|o cartao|esse cartao|tudo))?")
@@ -3479,6 +3489,8 @@ def _short_reply(d, msg, slot):
             return msg, None
         # Na pergunta do dia do trabalho, como na da data, "sexta" e "segunda" são dias da semana, nunca a 6ª ou a 2ª opção.
         sense = "date" if asked == "work_date" else asked
+        if asked == "amount" and d.get("commission"):
+            sense = "commission"  # Rei 3 (A11): "o primeiro" escolhe um dos dois totais da pergunta da comissão
         answer = rei_language.short_answer(msg.norm, sense, options)
         if not options and asked != "amount" and not re.fullmatch(r"\d+", msg.plain.strip(" .!")) \
                 and rei_language.short_answer(msg.norm, sense, ["-"] * MAX_OPTIONS)["kind"] == "option":
@@ -3957,9 +3969,32 @@ def _typed_source(d, msg):
     exact = _entry_for(raw, msg.index)
     if exact and (exact["has_rows"] or exact["workplace_id"]):
         d["source"], d["source_known"], d["typing_source"] = exact["name"], True, False
-        d["note_known"] = exact["name"]
+        d["note_known"] = [exact["name"], bool(exact["workplace_id"])]
+        return True
+    found = msg.source(whole=True)
+    near = found.get("name") if found and found.get("known") else None
+    if near:
+        # Nome que contém ou começa como um conhecido ("Bar Exemplo Centro", "central"): pode ser outro. O Rei pergunta, como o
+        # passo a passo, em vez de trocar ou cadastrar sozinho. (A busca por erro de digitação é da S2, rei_names.)
+        d["maybe"], d["typing_source"] = {"known": near, "typed": _display(raw, 0, len(raw))}, False
         return True
     d["source"], d["source_known"], d["typing_source"] = _display(raw, 0, len(raw)), False, False
+    return True
+
+
+def _maybe_answer(d, msg):
+    """Resposta a "Já existe “X”. É ela ou uma empresa nova?": True, ou None quando não é essa resposta."""
+    maybe, answer = d.get("maybe") or {}, msg.plain.strip(" .!")
+    exact = _entry_for(msg.text.strip(" .!?"), msg.index)
+    if exact and _key(exact["name"]) == _key(maybe.get("known")) or _SAME_COMPANY.fullmatch(answer):
+        entry = _entry_for(maybe.get("known"), msg.index)
+        d["source"], d["source_known"] = (entry["name"], True) if entry else (maybe.get("known"), False)
+    elif _NEW_COMPANY.fullmatch(answer):
+        d["source"], d["source_known"] = maybe.get("typed"), False
+    else:
+        return None
+    d.pop("maybe", None)
+    d["candidates"] = []
     return True
 
 
