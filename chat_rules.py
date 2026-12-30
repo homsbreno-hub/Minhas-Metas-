@@ -1642,7 +1642,12 @@ def _apply_message(d, msg, weak=False, filling=False):
         d.pop("spoken", None)
     else:
         # Valor por extenso sem palavra de dinheiro ("trezentos e vinte"): não vira lançamento, vira o botão "R$ 320,00" na pergunta.
-        spoken = [h[0] for h in msg.spoken if not (name_span and h[1] < name_span[1] and h[2] > name_span[0])]
+        hints = [h for h in msg.spoken if not (name_span and h[1] < name_span[1] and h[2] > name_span[0])]
+        spoken = [h[0] for h in hints]
+        if _spoken_pair(hints, msg.blank):
+            # Decisão do dono (30/12/2026): dois números por extenso lado a lado ("duzentos reais e cinquenta", "duzentos
+            # cinquenta reais") ganham o botão da soma antes das partes. O botão só responde a pergunta; o cartão pede confirmação.
+            spoken = [hints[0][0] + hints[1][0]] + spoken
         if spoken:
             d["spoken"], used = list(dict.fromkeys(spoken))[:3], True
     if found and found.get("ambiguous"):
@@ -1783,6 +1788,18 @@ def _known_companies(d, state, index):
                 seen.add(key)
                 names.append(str(name).strip())
     return names[:MAX_OPTIONS]
+
+
+_SPOKEN_GAP = re.compile(r"\s+(?:e\s+)?")
+
+
+def _spoken_pair(hints, text):
+    """Exatamente dois valores por extenso sem marca, um logo depois do outro (só espaço ou " e " entre eles): a ambiguidade
+    "dez reais e cinquenta", "mil reais e duzentos", "duzentos cinquenta reais". Números longe um do outro não contam."""
+    if len(hints) != 2:
+        return False
+    (_, _, end), (_, start, _) = hints[0][:3], hints[1][:3]
+    return start > end and bool(_SPOKEN_GAP.fullmatch(text[end:start]))
 
 
 def _recent_amounts(d, state):

@@ -31,7 +31,7 @@ class GluedSpokenNumbersTest(unittest.TestCase):
             result = interpret(text)
             self.assertIsNone(result['proposal'], (text, card_amount(result)))
             self.assertIn('Qual o valor?', result['reply'], text)
-            self.assertEqual([o['label'] for o in result['options']][:2], parts, text)
+            self.assertEqual([o['label'] for o in result['options']][1:3], parts, text)
 
     def test_find_extenso_unmarks_both_parts(self):
         norm = chat_rules._norm('recebi duzentos cinquenta reais')
@@ -85,11 +85,59 @@ class ReaisAndHundredTest(unittest.TestCase):
                             ('recebi cem reais e vinte da clínica lua hoje', ['R$ 100,00', 'R$ 20,00'])):
             result = interpret(text)
             self.assertIsNone(result['proposal'], (text, card_amount(result)))
-            self.assertEqual([o['label'] for o in result['options']][:2], parts, text)
+            self.assertEqual([o['label'] for o in result['options']][1:3], parts, text)
 
     def test_reais_alone_still_makes_the_card(self):
         self.assertEqual(card_amount(interpret('recebi mil reais da clínica lua hoje')), ['1000.00'])
         self.assertEqual(card_amount(interpret('recebi mil e duzentos reais da clínica lua hoje')), ['1200.00'])
+
+
+class SpokenPairSumButtonTest(unittest.TestCase):
+    """Decisão do dono (30/12/2026): na pergunta do valor por ambiguidade de dois números por extenso, o botão da SOMA vem antes
+    dos botões das partes. O botão só responde a pergunta; o cartão continua pedindo confirmação."""
+
+    CASES = (('recebi duzentos reais e cinquenta da clínica lua hoje', ['R$ 250,00', 'R$ 200,00', 'R$ 50,00']),
+             ('recebi mil reais e duzentos da clínica lua hoje', ['R$ 1.200,00', 'R$ 1.000,00', 'R$ 200,00']),
+             ('recebi dez reais e cinquenta da clínica lua hoje', ['R$ 60,00', 'R$ 10,00', 'R$ 50,00']),
+             ('recebi dez reais e cinquenta de gorjeta da clínica lua hoje', ['R$ 60,00', 'R$ 10,00', 'R$ 50,00']),
+             ('recebi duzentos cinquenta reais da clínica lua hoje', ['R$ 250,00', 'R$ 200,00', 'R$ 50,00']),
+             ('recebi cem e cinquenta reais da clínica lua hoje', ['R$ 150,00', 'R$ 100,00', 'R$ 50,00']),
+             ('recebi vinte cinco reais da clínica lua hoje', ['R$ 25,00', 'R$ 20,00', 'R$ 5,00']))
+
+    def test_sum_comes_before_the_parts(self):
+        for text, labels in self.CASES:
+            result = interpret(text)
+            self.assertIsNone(result['proposal'], (text, card_amount(result)))
+            self.assertIn('Qual o valor?', result['reply'], text)
+            shown = [o['label'] for o in result['options']]
+            self.assertEqual(shown, labels + ['Outro valor'], text)
+            self.assertEqual(len(shown), len(set(shown)), f'botão repetido: {text}')
+
+    def test_sum_button_only_answers_the_question_and_the_card_still_asks(self):
+        state = corpus_state()
+        asked = interpret('recebi duzentos reais e cinquenta da clínica lua hoje', state)
+        button = asked['options'][0]
+        self.assertEqual(button['label'], 'R$ 250,00')
+        answered = interpret(button['value'], state, asked['draft'])
+        self.assertEqual(card_amount(answered), ['250.00'])
+        self.assertIn('as metas só mudam ao confirmar', answered['reply'])
+        self.assertNotEqual(answered['proposal'].get('status'), 'applied')
+        # A parte também continua respondendo: R$ 200,00.
+        self.assertEqual(card_amount(interpret(asked['options'][1]['value'], state, asked['draft'])), ['200.00'])
+
+    def test_no_sum_for_a_single_value_or_numbers_far_apart(self):
+        for text, labels in (('recebi duzentos e cinquenta da clinica lua hoje', ['R$ 250,00']),
+                             ('recebi trinta centavos da clínica lua hoje', ['R$ 0,30']),
+                             ('recebi trezentos do bar dois irmãos hoje', ['R$ 300,00'])):
+            result = interpret(text)
+            self.assertEqual([o['label'] for o in result['options']], labels + ['Outro valor'], text)
+
+    def test_pair_rule(self):
+        text = 'duzentos reais e cinquenta'
+        self.assertTrue(chat_rules._spoken_pair([(20000, 0, 14, False), (5000, 17, 26, False)], text))
+        self.assertFalse(chat_rules._spoken_pair([(20000, 0, 14, False)], text))
+        far = 'trezentos do bar dois'
+        self.assertFalse(chat_rules._spoken_pair([(30000, 0, 9, False), (200, 17, 21, False)], far))
 
 
 class CancelPickLastTest(unittest.TestCase):
