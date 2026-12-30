@@ -186,6 +186,16 @@
  }
  // Sem um ponto de origem (a tela abriu sozinha no carregamento), o foco vai para o título de "Esperando você" ou, fora do
  // Início, para a marca do topo; nunca para um botão de ação.
+ /* Foco perdido: o corpo da página, nada, ou um elemento que não dá para usar (o próprio diálogo já fechado ou algo dentro dele;
+  * no WebKit, logo depois do close, o foco ainda está no <dialog> fechado e só depois vai para o corpo da página). */
+ const lost=active=>!active||active===doc().body||!usable(active);
+ /* Devolve o foco a target se ele se perdeu: no fim da tarefa e de novo depois do próximo quadro, quando o WebKit já moveu o foco
+  * do diálogo fechado para o corpo da página. */
+ function refocus(target){
+  const go=()=>{if(target&&lost(doc().activeElement)&&usable(target))target.focus({preventScroll:true});};
+  setTimeout(go,0);
+  if(typeof root.requestAnimationFrame==='function')root.requestAnimationFrame(()=>setTimeout(go,120));
+ }
  function focusTarget(){return [returnFocus,byId('central-title'),doc().querySelector('.topbar .brand')].find(usable)||null;}
  function finish(choice){
   if(!shown)return;const missed=shown;
@@ -196,7 +206,7 @@
   if(choice==='adjust'){const current=hooks.current()||lastState;setTimeout(()=>{
    if(typeof openMonthlyGoal==='function'&&current)openMonthlyGoal(current.month);
    const form=byId('monthly-goal-dialog');
-   if(form&&target)form.addEventListener('close',()=>setTimeout(()=>{const active=doc().activeElement;if((!active||active===doc().body)&&usable(target))target.focus({preventScroll:true});},0),{once:true});
+   if(form&&target)form.addEventListener('close',()=>refocus(target),{once:true});
   },0);}
  }
 
@@ -241,7 +251,7 @@
   }finally{
    reminderSaving=false;for(const input of inputs)input.disabled=false;
    const active=doc().activeElement;
-   if(focused&&(!active||active===doc().body)){const checked=inputs.find(input=>input.checked);if(checked)checked.focus({preventScroll:true});}
+   if(focused&&lost(active)){const checked=inputs.find(input=>input.checked);if(checked)checked.focus({preventScroll:true});}
   }
  }
 
