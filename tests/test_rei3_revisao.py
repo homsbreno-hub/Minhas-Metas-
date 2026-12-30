@@ -221,5 +221,18 @@ class FreelaSpellingTest(unittest.TestCase):
         self.assertNotEqual(result['draft'].get('source'), 'Central Freela Exemplo', result['reply'])
 
 
+class CadastroQuitTest(unittest.TestCase):
+    """conversa-10: "não quero mais", "para" e "sair" encerram o cadastro em qualquer etapa; nunca viram nome de empresa."""
+
+    def test_quit_words_end_the_cadastro(self):
+        steps = (('cadastrar empresa', 'Freelance'), ('cadastrar empresa', 'Freelance', 'Padaria Fictícia'),
+                 ('cadastrar empresa', 'Freelance', 'Padaria Fictícia', 'valor fixo'))
+        for words in ('não quero mais', 'não quero', 'para', 'parar', 'sair', 'cancelar'):
+            for before in steps:
+                with self.subTest(words=words, step=len(before)):
+                    result = say(*before, words)
+                    self.assertEqual((result['reply'], result['draft'], result['proposal']), ('Tudo bem. Nada foi cadastrado.', None, None))
+
+
 if __name__ == '__main__':
     unittest.main()
