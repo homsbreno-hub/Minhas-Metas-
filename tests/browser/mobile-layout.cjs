@@ -872,7 +872,7 @@ const chatNoticeChecks=async(page,check,label,withPhotos)=>{
 const quickSheetChecks=async(page,check,label,mobile)=>{
  await page.locator('#quick-add').click();
  const shown=await page.evaluate(()=>[...document.querySelectorAll('#quick-add-dialog .quick-actions>*')].filter(__qa.visible).map(e=>e.id||e.textContent));
- check(shown.join(',')===['quick-receive','quick-salary','quick-project','quick-shift','quick-schedule','quick-place'].concat(mobile?[]:['EXPLORAR','Análises e projeções','Empresas e ajustes']).join(','),`${label}: the "+" sheet shows ${shown.join(', ')}`);
+ check(shown.join(',')===['quick-receive','quick-salary','quick-project','quick-shift','quick-schedule','quick-place','quick-rei-register'].concat(mobile?[]:['EXPLORAR','Análises e projeções','Empresas e ajustes']).join(','),`${label}: the "+" sheet shows ${shown.join(', ')}`);
  await page.locator('#quick-add-dialog .close-dialog').click();
 };
 const openMonthlyGoal=page=>page.evaluate(()=>{const button=[...document.querySelectorAll('#monthly-actions button')].find(b=>b.textContent.startsWith('Ajustar meta do m'));button?.click();return !!button;});

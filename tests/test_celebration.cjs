@@ -48,14 +48,15 @@ test('frase com e sem nome, sem marcador sobrando',()=>{
  assert.match(c.phrase({...base,previous_target_cents:200000,target_cents:300001},'Ana').text+'',/./);
 });
 
-test('tela: primeiro o que a pessoa fez, depois a frase e Continuar',()=>{
+test('tela: primeiro o que a pessoa fez, depois a frase e [Manter meta] [Subir meta] (Rei 3, C9)',()=>{
  const v=c.view(base,'Ana');
- assert.deepEqual(Object.keys(v),['eyebrow','label','value','target','phrase','button']);
+ assert.deepEqual(Object.keys(v),['eyebrow','label','value','target','phrase','keep','raise']);
  assert.equal(v.label,'Recebido em dezembro');
  assert.equal(v.value,c.cash(320000));
  assert.match(v.value,/^R\$\s3\.200,00$/);
  assert.match(v.target,/^Meta de dezembro: R\$\s3\.000,00, batida com dinheiro recebido\.$/);
- assert.equal(v.button,'Continuar');
+ assert.equal(v.keep,'Manter meta');
+ assert.equal(v.raise,'Subir meta');
  assert.equal(c.monthName('2027-01'),'janeiro');
  // Brabo! usa o recebido oficial, nunca a meta nem o previsto.
  const brabo=c.PHRASES.normal.findIndex(p=>p[0].startsWith('Brabo!'));assert.ok(brabo>=0);
