@@ -3331,6 +3331,13 @@ def _short_reply(d, msg, slot):
         if answer["kind"] in ("yes", "no"):
             return _Message("sim" if answer["kind"] == "yes" else "não", state), None
     if intent == "cancel_pick" and not re.fullmatch(r"\d+", msg.plain.strip(" .!")):
+        if re.fullmatch(r"(?:o |a )?ultim[oa](?: (?:lancamento|da lista|opcao))?", msg.plain.strip(" .!?")):
+            # A lista vem do mais novo para o mais antigo: "o último" pode ser o lançamento mais recente (o 1) ou o fim da lista.
+            # O Rei não escolhe por conta própria: mostra a lista de novo e pede o número.
+            ledger = {r["id"]: r for r in state.get("ledger") or [] if r.get("status") != "cancelled"}
+            rows = [ledger[i] for i in d.get("candidates") or [] if i in ledger]
+            if rows:
+                return msg, _cancel_pick(rows, state, "“Último” pode ser o mais recente (o 1) ou o fim da lista. Responda com o número.")
         picks = [str(i + 1) for i in range(len(d.get("candidates") or []))]
         answer = rei_language.short_answer(msg.norm, "pick", picks)
         if answer["kind"] == "option" and answer["value"]:

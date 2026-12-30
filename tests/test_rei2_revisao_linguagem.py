@@ -92,5 +92,26 @@ class ReaisAndHundredTest(unittest.TestCase):
         self.assertEqual(card_amount(interpret('recebi mil e duzentos reais da clínica lua hoje')), ['1200.00'])
 
 
+class CancelPickLastTest(unittest.TestCase):
+    """linguagem-5: na lista "Os 3 últimos lançamentos" (do mais novo para o mais antigo), "o último" não escolhe o 3º."""
+
+    def test_last_is_not_an_ordinal_in_the_cancel_list(self):
+        state = corpus_state()
+        listed = interpret('cancela o último lançamento', state)
+        self.assertEqual(listed['intent'], 'cancel_pick')
+        for answer in ('o último', 'último', 'a última'):
+            result = interpret(answer, state, listed['draft'])
+            self.assertIsNone(result['proposal'], (answer, result['proposal']))
+            self.assertIn('Responda com o número', result['reply'], answer)
+            self.assertEqual([o['value'] for o in result['options']], ['1', '2', '3'], answer)
+            self.assertEqual(result['draft']['intent'], 'cancel_pick', answer)
+
+    def test_numbers_and_other_ordinals_still_pick(self):
+        state = corpus_state()
+        listed = interpret('cancela o último lançamento', state)
+        self.assertEqual(interpret('o primeiro', state, listed['draft'])['proposal']['entry_id'], 'e1')
+        self.assertEqual(interpret('3', state, listed['draft'])['proposal']['entry_id'], 'e3')
+
+
 if __name__ == '__main__':
     unittest.main()
