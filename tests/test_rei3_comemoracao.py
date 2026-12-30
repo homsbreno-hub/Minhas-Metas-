@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import rei_events
+import rei_voice
 import rei_state
 from domain import Store
 
@@ -193,8 +194,16 @@ class ComebackTest(ExtraCase):
     def test_back_after_21_days(self):
         self.base('2026-12-30')  # 21 dias antes de 20/01
         watching, _ = self.watched('payment', 20000, TODAY, work=TODAY)
-        self.assertEqual(watching.extra, {'kind': 'comeback', 'text': 'Que bom ver trabalho novo por aqui. Bora seguir!'})
+        self.assertEqual(watching.extra['kind'], 'comeback')
+        # Desde a integração da S3, a frase vem do catálogo (rei_voice.pick, sorteio estável pelo dia); sem ele, a padrão.
+        self.assertEqual(watching.extra['text'], rei_voice.pick('comeback', TODAY, {'place': 'Clínica Sol'}))
         self.assertNotRegex(watching.extra['text'], r'dias|parad|sumi|tempo')
+
+    def test_back_after_21_days_without_catalog_uses_the_default(self):
+        self.base('2026-12-30')
+        with patch('rei_voice.pick', return_value=''):
+            watching, _ = self.watched('payment', 20000, TODAY, work=TODAY)
+        self.assertEqual(watching.extra, {'kind': 'comeback', 'text': 'Que bom ver trabalho novo por aqui. Bora seguir!'})
 
     def test_less_than_21_days_or_short_history_or_future_work(self):
         self.base('2026-12-31')  # 20 dias

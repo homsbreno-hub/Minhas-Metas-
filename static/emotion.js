@@ -23,7 +23,7 @@ function playConfirmSound(){if(preference.get('sound','off')!=='on')return false
 function closeCelebration(){clearTimeout(celebrationTimer);$('celebration-dialog').close();}
 // A resposta de /api/apply ou /api/action trouxe `celebrate` (app.js): a tela abre no próximo desenho, já com o estado novo.
 function queueCelebration(celebrate){if(celebrate&&celebrate.kind==='month'){pendingCelebration=celebrate;const active=document.activeElement;celebrationOrigin=active&&active!==document.body?active:null;}}
-function celebrationParts(month){for(const id of ['celebration-eyebrow','celebration-title','celebration-value','celebration-description','celebration-detail'])$(id).hidden=month;$('celebration-month').hidden=!month;$('celebration-dialog').classList.toggle('month-celebration',month);$('skip-celebration').textContent=month?'Continuar':'Voltar às metas';}
+function celebrationParts(month){for(const id of ['celebration-eyebrow','celebration-title','celebration-value','celebration-description','celebration-detail'])$(id).hidden=month;$('celebration-month').hidden=!month;$('celebration-dialog').classList.toggle('month-celebration',month);$('skip-celebration').textContent=month?MetaCelebration.KEEP:'Voltar às metas';}
 // Tela cheia da meta do mês batida: primeiro o recebido e a meta (números do servidor), depois a frase e [Continuar]. Fica aberta
 // até a pessoa fechar (Continuar ou Esc), sem tempo; o confete (duas rajadas) só sem movimento reduzido.
 function showMonthCelebration(celebrate){

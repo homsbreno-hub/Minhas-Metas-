@@ -125,7 +125,7 @@ test('cartão "Lançamento": [Confirmar] [Corrigir] e o link "Descartar" (B5); C
 test('cartão de cadastro (kind workplace, P5): resumo, nada gravado sem Confirmar, Corrigir manda só o que mudou',async()=>{
  const proposal={id:'w1',kind:'workplace',status:'pending',category:'freelance',name:'Bar Exemplo Centro',mode:'hourly',amount:'80.00',payment_days:15,pay_day:null,revision:2};
  const s=page(base());const root=s.renderStructuredProposal(proposal,true);
- assert.deepEqual(texts(root).slice(0,3),['Cadastro novo','Cadastro novo · Freelance · Bar Exemplo Centro · Por hora: R$ 80,00/h · prazo habitual: 15 dias depois do trabalho. Nenhum valor é lançado.','Nada é gravado até você confirmar.']);
+ assert.deepEqual(texts(root).slice(0,3),['Cadastro novo','Cadastro novo · Freelance · Bar Exemplo Centro · Por hora: R$ 80,00/h · Paga 15 dias depois do trabalho. Nenhum valor é lançado.','Nada é gravado até você confirmar.']);
  const [confirm,fix,discard]=buttons(root);assert.deepEqual([confirm.textContent,fix.textContent,discard.textContent],['Confirmar','Corrigir','Descartar']);
  assert.deepEqual(s.calls.posted,[]);assert.deepEqual(s.calls.applied,[]);
  confirm.click();assert.deepEqual(s.calls.applied,['w1']);
@@ -148,7 +148,7 @@ test('opção que é link de painel (#esperando-voce) abre a tela e não envia a
  assert.ok(link.classList.contains('panel-link'));link.click();
  assert.deepEqual(s.calls.views,['confirmations']);assert.deepEqual(s.calls.sent,[]);
  notYet.click();assert.deepEqual(s.calls.sent,['ainda não recebi']);
- assert.equal(p.panelLink('#outra-coisa'),null);assert.equal(p.panelLink('recebi'),null);
+ assert.equal(p.panelLink('#novo-lancamento'),'new-entry');assert.equal(p.panelLink('#outra-coisa'),null);assert.equal(p.panelLink('recebi'),null);
 });
 
 test('rascunho pela metade (C3): aviso no fim com [Terminar] e [Descartar], sem gravar mensagem',()=>{

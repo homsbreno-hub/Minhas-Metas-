@@ -432,13 +432,12 @@
     const name=String(q.name||'').trim().replace(/\s+/g,' ')||'nome a conferir',cents=moneyCents(q.amount===undefined||q.amount===null?'':String(q.amount));
     const parts=['Cadastro novo',{freelance:'Freelance',project:'Projeto',salary:'Salário'}[category],name];
     if(category==='salary'){
-      parts.push(cents>0?brlText(cents)+' por mês':'valor varia a cada mês');
-      parts.push(Number.isInteger(q.pay_day)&&q.pay_day>=1&&q.pay_day<=31?'costuma cair no dia '+q.pay_day:'dia do pagamento varia');
+      parts.push(cents>0?brlText(cents)+' por mês':'valor varia');
+      parts.push(Number.isInteger(q.pay_day)&&q.pay_day>=1&&q.pay_day<=31?'costuma cair no dia '+q.pay_day:'dia varia');
     }else{
       const mode=q.mode==='hourly'?'hourly':'fixed';
       parts.push(clientPayLabel({mode,category,amount_cents:cents>0?cents:0}));
-      const days=q.payment_days;
-      if(Number.isInteger(days)&&days>=0&&days<=365)parts.push('prazo habitual: '+(days===0?'paga no dia do trabalho':days+(days===1?' dia':' dias')+' depois do trabalho'));
+      parts.push(agreementLabel(q.payment_days));  // o mesmo rótulo da tela de Acordos (rei_cadastro.term_label)
     }
     return parts.join(' · ')+'. Nenhum valor é lançado.';
   };
@@ -465,7 +464,7 @@
       ring:known?percent+'% da meta de '+name+' recebidos':'Meta de '+name+' ainda não definida'};
   };
   // Opção que é link de painel (seção 9.3): valor começando com "#". O cliente navega; nada vai ao chat.
-  const PANEL_LINKS=Object.freeze({'#esperando-voce':'confirmations'});
+  const PANEL_LINKS=Object.freeze({'#esperando-voce':'confirmations','#novo-lancamento':'new-entry'});  // new-entry: o menu ＋ (C1, [Abrir formulário])
   const panelLink=value=>typeof value==='string'&&value.startsWith('#')?(PANEL_LINKS[value]||null):null;
   // Bom dia em até 3 bolhas: uma por linha; o que passar da terceira fica na última. Linhas vazias saem.
   const bubbleLines=text=>{const lines=String(text??'').split('\n').map(s=>s.trim()).filter(Boolean);return lines.length<=3?lines:[lines[0],lines[1],lines.slice(2).join(' ')];};

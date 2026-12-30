@@ -10,8 +10,8 @@ fixado pelo teste (``self.clock``). Confere:
 - prazo do cliente novo no lançamento (D2);
 - Visão atual (D4, C7, C9), rascunho pela metade (C3) e a frase extra ``rei_extra``.
 
-As funções das outras fatias que ainda são stubs nesta branch (S1, S2 e S5) são trocadas, só nos testes, por versões de
-referência escritas a partir do contrato (``Rei3Case.reference``). O que se testa aqui é o servidor: rotas, gravações e estado.
+Desde a integração, rodam com as funções reais das outras fatias (S1, S2 e S5); na S4 elas eram trocadas por versões de
+referência escritas a partir do contrato. O que se testa aqui é o servidor: rotas, gravações e estado.
 """
 import copy
 import json
@@ -46,93 +46,8 @@ CONFIG = json.loads((ROOT / 'config.example.json').read_text())
 DAY = '2027-01-12'  # terça-feira fictícia
 
 
-# ------------------------------------------------------------------ versões de referência das outras fatias (só nos testes)
-def ref_alias_ok(term):
-    """rei_names.alias_ok (S2, seção 6.2): 3 letras ou mais, sem dígito, fora das reservadas."""
-    clean = place_key(term)
-    return len([c for c in clean if c.isalpha()]) >= 3 and not any(c.isdigit() for c in clean) and clean not in rei_names.RESERVED
-
-
-def ref_asks_progress(text):
-    """chat_rules.asks_progress (S1, seção 6.1), só para os testes."""
-    clean = place_key(text)
-    return 'quanto falta' in clean or ('meta' in clean and ('como' in clean or 'batida' in clean))
-
-
-def ref_half_draft_text(draft, state):
-    return 'Aquele lançamento ficou pela metade. Quer terminar?' if draft.get('amount') or draft.get('source') else None
-
-
-def ref_resume_draft(draft, state):
-    result = chat_rules._result('Qual a origem do pagamento?', draft={**draft, 'turns': draft.get('turns', 0) + 1}, intent='resume_draft')
-    result['proposal'] = None
-    return result
-
-
-def ref_payday_items(state):
-    """rei_initiatives.payday_items (S5, seção 4.1)."""
-    return [row for row in state.get('ledger') or [] if row.get('status') == 'pending' and row.get('due_on') == state['date']
-            and row.get('amount_cents', 0) > 0 and not row.get('checked_today')]
-
-
-def _slot_at(day, slot):
-    return datetime.combine(date.fromisoformat(day), time(int(slot)), tzinfo=TZ)
-
-
-def ref_payday_schedule(day, opening_at, now, done_slots, has_items, reminders):
-    """rei_initiatives.payday_schedule (S5, seção 4.2) em função pura."""
-    slots = [(slot, _slot_at(day, slot)) for slot in rei_initiatives.PAYDAY_SLOTS]
-    passed = [(slot, at) for slot, at in slots if now is not None and at <= now]
-    slot, at = passed[-1] if passed else (None, None)
-    live = reminders == 'all' and has_items and opening_at is not None
-    due = bool(live and slot and at > opening_at and slot not in done_slots)
-    upcoming = next(((s, t) for s, t in slots if now is not None and t > now and opening_at is not None and t > opening_at), (None, None)) if live else (None, None)
-    return {'slot': slot, 'due': due, 'next_slot': upcoming[0], 'next_at': upcoming[1],
-            'after_last': opening_at is not None and opening_at >= slots[-1][1]}
-
-
-def ref_compose_payday(state, slot, carry=None):
-    """rei_messages.compose_payday (S5, seção 4.4), simplificada: um botão por item, [Ainda não] e os de ``carry`` sem repetir."""
-    items = ref_payday_items(state)
-    if not items:
-        return None
-    lines = ' e '.join(f"{domain.brl(r['amount_cents'])} de {r['source']}" for r in items)
-    options = [{'label': f"Recebi {domain.brl(r['amount_cents'])} · {r['source']}"[:40],
-                'value': rei_messages.received_value(r, state['date'])} for r in items]
-    options.append({'label': 'Ainda não', 'value': rei_messages.NOT_YET_VALUE})
-    for option in carry or []:
-        if option['value'] not in {o['value'] for o in options}:
-            options.append(option)
-    return {'reply': f'Hoje tem {len(items)} para receber: {lines}. Já caiu?', 'options': options[:8], 'entry_ids': [r['id'] for r in items]}
-
-
-def ref_payday_buttons_valid(state, reminders):
-    return list(state.get('chat_options') or []) if reminders == 'all' and ref_payday_items(state) else []
-
-
-def ref_overview_receivables(state, month):
-    return [{'entry_id': r['id'], 'label': 'Caiu!', 'value': 'recebi', 'aria': r['source']} for r in state.get('ledger') or []
-            if r.get('status') == 'pending' and str(r.get('due_on') or '')[:7] == month][:5]
-
-
-def ref_summary(payload):
-    return f"Cadastro novo · {payload['name']}. Nenhum valor é lançado."
-
-
 class Rei3Case(unittest.TestCase):
-    """Base dos testes da S4 (sem testes próprios): servidor numa porta livre, relógio fixo e as referências das outras fatias."""
-
-    reference = {
-        (rei_names, 'alias_ok'): ref_alias_ok,
-        (chat_rules, 'asks_progress'): ref_asks_progress,
-        (chat_rules, 'half_draft_text'): ref_half_draft_text,
-        (chat_rules, 'resume_draft'): ref_resume_draft,
-        (rei_initiatives, 'payday_items'): ref_payday_items,
-        (rei_initiatives, 'payday_schedule'): ref_payday_schedule,
-        (rei_messages, 'compose_payday'): ref_compose_payday,
-        (rei_messages, 'payday_buttons_valid'): ref_payday_buttons_valid,
-        (rei_messages, 'overview_receivables'): ref_overview_receivables,
-    }
+    """Base dos testes da S4 (sem testes próprios): servidor numa porta livre e relógio fixo, com as funções reais das outras fatias."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -141,10 +56,6 @@ class Rei3Case(unittest.TestCase):
         for target, fake in (('domain.now', lambda: self.clock), ('domain.today', lambda: self.clock.date().isoformat()),
                              ('server.today', lambda: self.clock.date().isoformat())):
             patcher = patch(target, side_effect=fake)
-            patcher.start()
-            self.addCleanup(patcher.stop)
-        for (module, name), fake in self.reference.items():
-            patcher = patch.object(module, name, fake)
             patcher.start()
             self.addCleanup(patcher.stop)
         env = patch.dict(os.environ)
@@ -391,12 +302,12 @@ class WorkplaceCardTest(Rei3Case):
         self.assertIn('Salário de Bar Exemplo Sul guardado: R$ 3.000,00 por mês, costuma cair no dia 5.', self.apply(ident, 2)['message'])
 
     def test_guided_card_message_follows_the_correction(self):
-        with patch('rei_cadastro.summary', ref_summary):
-            ident = self.store.proposal({'kind': 'workplace', 'category': 'freelance', 'name': 'Bar Exemplo', 'mode': 'fixed', 'amount': '0', 'guided': True})
-            self.store.message('assistant', 'Cadastro novo · Bar Exemplo.', proposal_id=ident)
-            self.store.edit_proposal(ident, {'name': 'Bar Exemplo Norte'}, 0)
+        ident = self.store.proposal({'kind': 'workplace', 'category': 'freelance', 'name': 'Bar Exemplo', 'mode': 'fixed', 'amount': '0', 'guided': True})
+        self.store.message('assistant', 'Cadastro novo · Bar Exemplo.', proposal_id=ident)
+        self.store.edit_proposal(ident, {'name': 'Bar Exemplo Norte'}, 0)
         card = next(m for m in self.state()['messages'] if m.get('proposal_id') == ident)
-        self.assertEqual(card['text'], 'Cadastro novo · Bar Exemplo Norte. Nenhum valor é lançado.')
+        self.assertEqual(card['text'], 'Cadastro novo · Freelance · Bar Exemplo Norte · Valor fixo por trabalho: varia a cada trabalho · '
+                                       'Prazo habitual não informado. Nenhum valor é lançado.')
 
 
 # ---------------------------------------------------------------------- salário guardado (D3)
@@ -643,7 +554,7 @@ class OverviewTest(Rei3Case):
 class HalfDraftTest(Rei3Case):
     def park(self, minutes=31, day=None):
         """Rascunho do passo a passo gravado ``minutes`` antes do relógio, com valor."""
-        draft = {'v': chat_rules.DRAFT_VERSION, 'day': day or self.today(), 'turns': 1, 'intent': 'launch', 'amount': 20000, 'asked_message_id': 1}
+        draft = chat_rules.interpret('lança 200', {**self.state(), 'date': day or self.today()})['draft']  # o rascunho real: valor, sem origem
         with self.store.connection() as db:
             for key, value in (('chat_draft', json.dumps(draft)), ('chat_draft_at', (self.clock - timedelta(minutes=minutes)).isoformat())):
                 db.execute('INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', (key, value))
@@ -657,7 +568,7 @@ class HalfDraftTest(Rei3Case):
         self.assertIsNone(self.state()['rei']['half_draft'])  # ainda vivo: é o passo a passo, não o aviso
         self.park(minutes=31)
         half = self.state()['rei']['half_draft']
-        self.assertEqual(half['text'], 'Aquele lançamento ficou pela metade. Quer terminar?')
+        self.assertEqual(half['text'], 'Aquele lançamento de R$ 200,00 ficou pela metade. Quer terminar?')
         self.assertEqual(half['since'], (self.clock - timedelta(minutes=31)).isoformat())
         frozen = (self.meta(), self.table('messages'))
         self.state()
@@ -668,7 +579,8 @@ class HalfDraftTest(Rei3Case):
     def test_resume_drop_and_nothing_to_resume(self):
         self.park()
         body = self.chat(chat_rules.RESUME_VALUE)
-        self.assertEqual(body['state']['messages'][-1]['text'], 'Qual a origem do pagamento?')
+        self.assertEqual(body['state']['messages'][-1]['text'], 'Vamos terminar. Anotei: R$ 200,00. De qual empresa?')
+        self.assertEqual(body['state']['chat_options'][-1], {'label': chat_rules.OTHER_COMPANY, 'value': chat_rules.OTHER_VALUE})
         self.assertTrue(body['state']['rei']['draft']['active'])
         self.assertEqual(self.meta()['chat_draft_at'], self.clock.isoformat())
         self.assertIsNone(body['state']['rei']['half_draft'])

@@ -1,7 +1,7 @@
 """Rei 3 (3.16.0, fatias S4 e S5): rota dos pagamentos do dia. Contrato em docs/rei3/contratos.md, seções 4, 5.1, 7.2, 7.3 e 10.
 
 Pelas rotas de verdade, com o relógio fixado pelo teste. As regras dos itens, dos horários e do texto são da S5 e entram aqui
-pelas versões de referência de ``test_rei3_dados.Rei3Case``; o que se confere é o servidor: quando grava, o que grava, a trava, o
+pelas funções reais (na S4 eram versões de referência de ``test_rei3_dados.Rei3Case``); o que se confere é o servidor: quando grava, o que grava, a trava, o
 estado (``rei.payday``, selo, ``next_expiry_at``) e o primeiro acesso a partir das 19h (D7).
 """
 import json
@@ -70,7 +70,7 @@ class SlotsTest(PaydayCase):
         state = body['state']
         self.assertEqual(state['messages'][-1]['id'], body['message_id'])
         # Os botões da mensagem e, depois, os do bom dia, que era a última mensagem (carry, 4.4).
-        self.assertEqual([o['label'] for o in state['chat_options']], ['Recebi R$ 200,00 · Clínica Sol', 'Ainda não', 'Fazer um registro',
+        self.assertEqual([o['label'] for o in state['chat_options']], ['Já recebi', 'Ainda não', 'Fazer um registro',
                                                                        'Só vim conferir', 'Quanto falta?'])
         self.assertEqual((state['rei']['payday']['due'], state['rei']['payday']['message_id'], state['rei']['payday']['next_slot']),
                          (False, body['message_id'], '13'))

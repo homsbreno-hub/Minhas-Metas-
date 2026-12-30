@@ -4505,6 +4505,31 @@ def _rei3_before(d, msg):
             return start
     if not d and plain == _NOT_YET_KEY:
         return _not_yet(msg)
+    idle = _idle_place_answer(d, msg, plain)
+    if idle:
+        return idle
+    return None
+
+
+# ---------------------------------------------------------------- botões do local sem trabalho recente (A7)
+
+_READY_MESSAGE = re.compile(r"^mensagem pronta para (?P<place>\S.*)$", re.I)
+IDLE_READY_LEAD = "Se quiser, copie e mande para lá:"
+IDLE_READY_TAIL = "O app não envia nada a ninguém. Nada foi gravado."
+IDLE_LATER_REPLY = "Tudo bem. Nada foi gravado."
+
+
+def _idle_place_answer(d, msg, plain):
+    # Os dois botões do lembrete do local sem trabalho recente (A7, seção 6.6): o texto de ``rei_messages.place_message``
+    # para a pessoa copiar, ou só um "tudo bem". Nada é gravado e o app não envia nada.
+    found = _READY_MESSAGE.match(msg.text.strip())
+    if found:
+        import rei_messages  # na hora: rei_messages importa este módulo
+        text = _safe(rei_messages.place_message, found.group("place").strip(" .!?"), default="")
+        if text:
+            return _result(f"{IDLE_READY_LEAD}\n“{text}”\n{IDLE_READY_TAIL}", draft=d, intent="idle_place")
+    if not d and plain == "agora nao":
+        return _result(IDLE_LATER_REPLY, intent="idle_place")
     return None
 
 

@@ -16,7 +16,6 @@ from datetime import date, datetime, time
 from fractions import Fraction
 from zoneinfo import ZoneInfo
 
-from operations import place_key
 
 # Mês em que a Rei 2 é publicada. A primeira tela de mês não batido possível é a do mês seguinte (fevereiro de 2027).
 REI2_DEPLOY_MONTH = "2027-01"
@@ -24,6 +23,13 @@ MISSED_MONTH_LAST_DAY = 7  # a tela só aparece do dia 1 ao dia 7
 
 # Ordem = prioridade no bom dia (D4 da Rei 2; Rei 3, A7: o local sem trabalho recente vem por último).
 REMINDER_KINDS = ("receivable", "missing_shift", "idle_place")
+
+
+def place_key(name):
+    """``operations.place_key`` (seção 5.1), importado na hora: ``operations`` importa ``rei_state``, que importa
+    ``REMINDER_KINDS`` deste módulo; o import no topo fechava um ciclo quando este módulo era o primeiro a ser carregado."""
+    from operations import place_key as key
+    return key(name)
 
 
 # ---------------------------------------------------------------- porte de static/presentation.js (paridade)

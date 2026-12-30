@@ -206,7 +206,10 @@ function renderStructuredMessages(){
 // Rei 3 (seção 9.3): um valor que começa com "#" é link de painel; o botão abre a tela ("Esperando você") e nada vai ao chat.
 const REI_RESUME_VALUE='terminar o lançamento',REI_DROP_HALF_VALUE='descartar o lançamento';
 function openPanelLink(value){
- const view=MetaPresentation.panelLink(value);if(!view||typeof showView!=='function')return false;
+ const view=MetaPresentation.panelLink(value);if(!view)return false;
+ // [Abrir formulário] da ajuda (C1): abre o menu ＋ ("Seu próximo passo"), de onde sai cada formulário. Nada é gravado.
+ if(view==='new-entry'){const add=typeof document!=='undefined'&&$('quick-add');if(!add)return false;if(document.documentElement&&document.documentElement.dataset.displayMode==='mobile'&&typeof toggleAssistant==='function'&&assistantOpen)toggleAssistant(false,false);add.click();return true;}
+ if(typeof showView!=='function')return false;
  if(typeof document!=='undefined'&&document.documentElement&&document.documentElement.dataset.displayMode==='mobile'&&typeof toggleAssistant==='function'&&assistantOpen)toggleAssistant(false,false);
  showView(view);const title=$('central-title');if(title)title.focus({preventScroll:false});return true;
 }
