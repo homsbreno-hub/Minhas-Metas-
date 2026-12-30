@@ -17,9 +17,13 @@
  * enviar nada.
  *
  * Lembretes do Rei (D3): duas opções (Todos e Sem lembretes, decisão do dono de 30/12/2026) dentro de .experience-settings (criada
- * por emotion.js), gravadas por POST /api/rei-reminders. O bom dia sempre aparece; "Sem lembretes" tira só o lembrete de pendência.
+ * por emotion.js), gravadas por POST /api/rei-reminders. O bom dia sempre aparece; "Sem lembretes" tira o lembrete de pendência e,
+ * desde a Rei 3, as mensagens dos pagamentos do dia (9h, 13h e 19h).
  * O valor antigo 'opening_only' (nunca publicado) é mostrado como "Sem lembretes". A seção só aparece quando o servidor manda
  * state.rei (Rei 2 no ar).
+ *
+ * Nomes que o Rei conhece (Rei 3, D9): lista de state.aliases nos Ajustes, logo depois dos Lembretes, com [Remover] e
+ * confirmação na própria linha (POST /api/rei-alias). Contrato em docs/rei3/contratos.md, seção 9.5.
  *
  * Quem chama check(state,{open}): ReiSync.apply depois de cada estado aplicado (S5). check é idempotente e barato. A cada estado,
  * ele só acompanha: Lembretes, números da tela aberta e fechar a tela que outro aparelho fechou. Abrir a tela só com open
@@ -31,9 +35,12 @@
  const MONTHS=['janeiro','fevereiro','março','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro'];
  const DIALOG_ID='rei-missed-dialog';
  const STORAGE_KEY='meta-ui:rei-missed-pending';
+ // Rei 3 (seção 9.5 do contrato da Rei 3): o texto cita os três tipos de aviso. O bom dia leva no máximo um lembrete; os
+ // pagamentos com data de hoje vêm em mensagem própria às 9h, 13h e 19h (D5 a D7); o local sem trabalho recente vale a partir
+ // de 08/01/2027 (A7), sempre dentro do bom dia.
  const REMINDERS=[
-  ['all','Todos','Bom dia e, quando houver, um lembrete por dia: recebimento previsto que já venceu ou turno que faltou lançar.'],
-  ['off','Sem lembretes','Só o bom dia, sem o lembrete de pendência.'],
+  ['all','Todos','Bom dia com, no máximo, um lembrete (recebimento previsto que já venceu, turno que faltou lançar ou local sem trabalho recente) e, enquanto houver pagamento com data de hoje sem confirmar, uma mensagem às 9h, às 13h e às 19h.'],
+  ['off','Sem lembretes','Só o bom dia, sem lembretes de pendência e sem as mensagens dos pagamentos do dia.'],
  ];
  const REMINDER_VALUES=REMINDERS.map(r=>r[0]);
  // 'opening_only' (a terceira opção de antes) é lido como 'off'; sem valor ou valor desconhecido, 'all'.
@@ -255,6 +262,119 @@
   }
  }
 
+ /* ---------- Nomes que o Rei conhece (Rei 3, D9 e seção 9.5) ----------
+  * Lista dos apelidos ativos de state.aliases (o servidor só manda os ativos; um item com removed_at, se vier, é ignorado aqui
+  * também). Cada linha tem [Remover], que pede confirmação na própria linha antes de enviar POST /api/rei-alias {key,
+  * request_key}. O servidor grava removed_at (nunca apaga) e devolve o estado. Remover não muda nenhum lançamento: o Rei só
+  * volta a perguntar "Você quis dizer…?" quando esse nome aparecer. A seção só aparece com state.rei e state.aliases (Rei 3 no
+  * ar). */
+ const ALIAS_TEXT={
+  title:'Nomes que o Rei conhece',
+  intro:'Quando você responde [Sim, sempre] à pergunta “Você quis dizer…?”, o Rei guarda o nome aqui. Remover não muda nenhum lançamento: o Rei só volta a perguntar.',
+  empty:'Nenhum nome guardado ainda.',
+  ask:term=>`Remover “${term}”? Depois disso, o Rei volta a perguntar quando você escrever esse nome.`,
+  saving:'Removendo…',
+  done:term=>`“${term}” saiu da lista. O Rei volta a perguntar quando você escrever esse nome.`,
+  failed:'Não foi possível remover. Confira a conexão e tente de novo.',
+ };
+ const clip=(value,limit)=>{const text=String(value||'').replace(/\s+/g,' ').trim();return text.length>limit?text.slice(0,limit-1)+'…':text;};
+ /* Linhas da lista: só ativos, com chave e textos válidos, em ordem alfabética do nome escrito. */
+ function aliasRows(next){
+  const list=next&&Array.isArray(next.aliases)?next.aliases:[];
+  return list.filter(a=>a&&typeof a==='object'&&!a.removed_at&&typeof a.key==='string'&&a.key&&typeof a.alias==='string'&&a.alias.trim()&&typeof a.target==='string'&&a.target.trim())
+   .map(a=>({key:a.key,alias:clip(a.alias,60),target:clip(a.target,100)}))
+   .sort((x,y)=>x.alias.localeCompare(y.alias,'pt-BR',{sensitivity:'base'})||x.key.localeCompare(y.key));
+ }
+ let aliasAsking=null,aliasSaving=null,aliasSignature=null;
+ function mountAliases(){
+  if(!doc())return null;let box=byId('rei-aliases');if(box)return box;
+  const host=doc().querySelector('.experience-settings');if(!host)return null;
+  box=make('section','rei-aliases',undefined,'rei-aliases');box.hidden=true;box.setAttribute('aria-labelledby','rei-aliases-title');
+  const title=make('h3','rei-aliases-title',ALIAS_TEXT.title,'rei-aliases-title');title.tabIndex=-1;
+  box.append(title,make('p','rei-aliases-intro',ALIAS_TEXT.intro),make('ul','rei-aliases-list',undefined,'rei-aliases-list'),make('p','rei-aliases-empty',ALIAS_TEXT.empty,'rei-aliases-empty'));
+  const status=make('p','rei-aliases-status','','rei-aliases-status');status.setAttribute('role','status');box.append(status);
+  // Esc dentro da confirmação: o mesmo que [Manter].
+  box.addEventListener('keydown',event=>{if(event.key==='Escape'&&aliasAsking&&!aliasSaving){event.preventDefault();event.stopPropagation();cancelAlias();}});
+  const reminders=byId('rei-reminders');if(reminders)reminders.after(box);else host.append(box);
+  return box;
+ }
+ function aliasRow(row){
+  const item=make('li','rei-alias');item.dataset.key=row.key;
+  if(aliasAsking===row.key){
+   item.classList.add('asking');
+   const question=make('p','rei-alias-question',ALIAS_TEXT.ask(row.alias));question.id='rei-alias-question';
+   const actions=make('div','rei-alias-actions'),yes=make('button','button rei-alias-confirm','Remover'),no=make('button','button quiet rei-alias-keep','Manter');
+   yes.type='button';no.type='button';yes.setAttribute('aria-describedby','rei-alias-question');
+   const busy=aliasSaving===row.key;yes.disabled=busy;no.disabled=busy;
+   yes.addEventListener('click',()=>confirmAlias(row));no.addEventListener('click',cancelAlias);
+   actions.append(yes,no);item.append(question,actions);return item;
+  }
+  const label=make('p','rei-alias-text');
+  label.append(make('strong','rei-alias-term','“'+row.alias+'”'),doc().createTextNode(' quer dizer '),make('span','rei-alias-target',row.target));
+  const remove=make('button','button quiet rei-alias-remove','Remover');remove.type='button';remove.setAttribute('aria-label',`Remover “${row.alias}”`);
+  remove.addEventListener('click',()=>askAlias(row.key));
+  item.append(label,remove);return item;
+ }
+ function renderAliases(rows,focus){
+  const box=mountAliases();if(!box)return;
+  if(aliasAsking&&!rows.some(r=>r.key===aliasAsking)){aliasAsking=null;aliasSaving=null;}
+  const list=byId('rei-aliases-list');list.replaceChildren(...rows.map(aliasRow));
+  list.hidden=!rows.length;byId('rei-aliases-empty').hidden=!!rows.length;
+  aliasSignature=JSON.stringify([rows,aliasAsking,aliasSaving]);
+  if(focus)focusAlias(focus);
+ }
+ function focusAlias(where){
+  const at=key=>key&&[...doc().querySelectorAll('#rei-aliases-list li')].find(li=>li.dataset.key===key);
+  let target=null;
+  if(where.kind==='keep')target=at(where.key)?.querySelector('.rei-alias-keep');
+  else if(where.kind==='remove')target=at(where.key)?.querySelector('.rei-alias-remove');
+  else if(where.kind==='after'){
+   // Depois de remover: o [Remover] da linha seguinte, ou da anterior, ou o título da seção.
+   const buttons=[...doc().querySelectorAll('#rei-aliases-list .rei-alias-remove')];
+   target=buttons[Math.min(where.index,buttons.length-1)]||byId('rei-aliases-title');
+  }
+  if(target)target.focus({preventScroll:false});
+ }
+ const currentRows=()=>aliasRows(hooks.current()||lastState);
+ function askAlias(key){
+  if(aliasSaving)return;aliasAsking=key;byId('rei-aliases-status').textContent='';
+  renderAliases(currentRows(),{kind:'keep',key});
+ }
+ function cancelAlias(){
+  if(aliasSaving)return;const key=aliasAsking;aliasAsking=null;
+  renderAliases(currentRows(),{kind:'remove',key});
+ }
+ async function confirmAlias(row){
+  if(aliasSaving)return;
+  const before=currentRows(),index=Math.max(0,before.findIndex(r=>r.key===row.key));
+  aliasSaving=row.key;renderAliases(before);
+  const status=byId('rei-aliases-status');status.textContent=ALIAS_TEXT.saving;
+  try{
+   const result=await hooks.send('/api/rei-alias',{key:row.key,request_key:hooks.key()});
+   aliasSaving=null;aliasAsking=null;
+   if(result&&result.state){lastState={...(lastState||{}),...result.state};hooks.apply(result.state,'action');}
+   // A linha sai mesmo que o estado da resposta demore a chegar ao painel.
+   const rows=currentRows().filter(r=>r.key!==row.key);
+   renderAliases(rows,{kind:'after',index});status.textContent=ALIAS_TEXT.done(row.alias);
+  }catch{
+   aliasSaving=null;aliasAsking=null;
+   renderAliases(currentRows(),{kind:'remove',key:row.key});status.textContent=ALIAS_TEXT.failed;
+  }
+ }
+ function syncAliases(next){
+  const box=mountAliases();if(!box)return;
+  const on=!!(next&&next.rei&&Array.isArray(next.aliases));box.hidden=!on;if(!on||aliasSaving)return;
+  const rows=aliasRows(next);
+  if(JSON.stringify([rows,aliasAsking&&rows.some(r=>r.key===aliasAsking)?aliasAsking:null,null])===aliasSignature)return;
+  // Outro aparelho mudou a lista: redesenha sem roubar o foco; se a linha com foco sumiu, o foco vai para o título.
+  const active=doc().activeElement,inside=!!(active&&box.contains(active)),key=inside?active.closest('li')?.dataset.key:null;
+  renderAliases(rows);
+  if(inside&&lost(doc().activeElement)){
+   const same=key&&[...doc().querySelectorAll('#rei-aliases-list li')].find(li=>li.dataset.key===key);
+   (same?.querySelector('button')||byId('rei-aliases-title')).focus({preventScroll:true});
+  }
+ }
+
  /* ---------- Entrada ---------- */
  /* Acompanha o estado e, com open (padrão), abre a tela quando ele traz um mês não batido que não foi fechado. Devolve true
   * quando abriu. */
@@ -263,7 +383,7 @@
   if(!next||typeof next!=='object')return false;
   lastState=next;reconcile(next);
   if(!doc())return false;
-  syncReminders(next);
+  syncReminders(next);syncAliases(next);
   const due=next.rei&&next.rei.due,missed=valid(due&&due.missed_month);
   if(isOpen()){
    // Tempo real: os números acompanham o servidor; se o mês já não vem (fechado em outro aparelho, ou o prazo de 7 dias
@@ -276,7 +396,7 @@
   if(blocked()){deferred=true;return false;}
   deferred=false;open(missed,next);return true;
  }
- function configure(custom){hooks={...defaults,...(custom||{})};pending=readPending();closedHere.clear();inflight=new Map();lastState=null;shown=null;deferred=false;}
+ function configure(custom){hooks={...defaults,...(custom||{})};pending=readPending();closedHere.clear();inflight=new Map();lastState=null;shown=null;deferred=false;aliasAsking=null;aliasSaving=null;aliasSignature=null;}
 
  if(root.document&&typeof root.addEventListener==='function'){
   // A tela que ficou esperando abre quando o diálogo da frente fecha (o evento close não sobe; a captura pega).
@@ -288,12 +408,12 @@
   root.addEventListener('online',()=>{retry();});
   root.document.addEventListener('visibilitychange',()=>{if(root.document.visibilityState==='visible')retry();});
   // A seção dos Ajustes é criada por emotion.js no DOMContentLoaded; monta depois de todos os ouvintes desse evento.
-  root.document.addEventListener('DOMContentLoaded',()=>setTimeout(()=>{if(mountReminders())syncReminders(hooks.current()||lastState);},0));
+  root.document.addEventListener('DOMContentLoaded',()=>setTimeout(()=>{if(mountReminders())syncReminders(hooks.current()||lastState);if(mountAliases())syncAliases(hooks.current()||lastState);},0));
  }
 
  /* Uma tela cheia do Rei está aberta ou esperando outra fechar: a abertura do dia não abre o chat sozinha (S5, openDay). */
  function isShowing(){return isOpen()||deferred;}
- const api={check,retry,configure,isShowing,view,valid,missedText,monthName,REMINDERS,reminderValue,STORAGE_KEY,DIALOG_ID,
+ const api={check,retry,configure,isShowing,view,valid,missedText,monthName,REMINDERS,reminderValue,STORAGE_KEY,DIALOG_ID,aliasRows,ALIAS_TEXT,
   _pending:()=>({...pending}),_suppressed:suppressed,_dismiss:dismiss};
  if(typeof module!=='undefined'&&module.exports)module.exports=api;
  else root.ReiScreens=api;
