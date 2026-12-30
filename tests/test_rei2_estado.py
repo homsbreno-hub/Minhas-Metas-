@@ -804,6 +804,9 @@ class ReiRoutesTest(ReiCase):
         self.assertEqual(set(seen) - set(mark), {'seen_at'})
         self.assertEqual(set(after) - set(middle), {'rei_reminders'})
         allowed = ('rei_initiative:', 'rei_missed_shown:', 'rei_celebrated:', 'rei_reminders', 'chat_', 'day_opening', 'opening_message:',
+                   # Rei 3 (D1, D7): a partir das 19h, o primeiro acesso grava também os pagamentos de hoje (o lançamento acima vence
+                   # hoje); este teste roda no relógio real, então a chave aparece ou não conforme a hora
+                   'rei_payday:base:',
                    # já gravadas pelas operações antes da Rei 2
                    'action_request:', 'income_category:', 'shift_entries:', 'same_job_answer:', 'monthly_goal')
         self.assertEqual(sorted(k for k in set(after) - set(before) if not k.startswith(allowed)), [])
