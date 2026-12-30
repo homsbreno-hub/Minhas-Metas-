@@ -224,7 +224,7 @@ window.showReiBadge                     // alias temporário até a S5 tirar a c
 - `renderStructuredMessages` (`static/assistant.js:34`) deixa de usar `replaceChildren` (`:35`): incremental, com chave por id, preservando `.proposal-editor` e campos em edição (P10). `#messages` ganha `aria-relevant="additions"`.
 - Agrupamento: mesmo papel com menos de 3 min entre mensagens; avatar de 28 px e hora 1x, na última bolha do grupo.
 - `live_message`: troca o texto no lugar, num span com `aria-live="off"`. `as_of`: nota "valores de HH:MM · atuais no fim da conversa". Cartão stale: "Este lançamento mudou", com Descartar.
-- "Visão atual" (`static/assistant.js:40`): "Próximo passo · mês" passa a max(0, meta − recebido) (D5; hoje `monthly_gap_cents`). O "A receber" de hoje mostra `state.pending_cents` (o a receber da meta geral), não o do mês: **ponto em aberto**, ver seção 7. Com `state.__optimistic`, mantém o último valor oficial (P13).
+- "Visão atual" (`static/assistant.js:40`): "Próximo passo · mês" passa a max(0, meta − recebido) (D5; hoje `monthly_gap_cents`). "A receber" mostra o a receber do mês (`state.monthly_pending_cents`, decisão do dono de 30/12/2026; antes, `state.pending_cents`, da meta geral). "No bolso" continua com `state.received_cents`. Com `state.__optimistic`, mantém o último valor oficial (P13).
 - Ao abrir o chat: `POST /api/rei-seen {kind: 'initiative', message_id, request_key}` se `rei.initiative.seen === false`.
 
 ### 5.3 `window.ReiScreens` (S7, `static/rei-screens.js`; stub já no repositório)
@@ -265,6 +265,6 @@ ReiScreens.check(state) -> boolean   // true quando abriu a tela
 12. O retrato usa duas conexões, mas a primeira já é uma transação (`domain.py:221-222`, `BEGIN`); a segunda é só `payment_checks` (`domain.py:337-338`).
 13. O plano usa `MAX(ledger.changed_at)` em `version`, mas a tabela `ledger` não tem essa coluna (`domain.py:118-123`); no retrato, `changed_at` é calculado (`domain.py:260`, a partir de `action_events` e `created_at`), e status e valores editados ficam em `entry_versions`. A S2 define os agregados (seção 2.2).
 14. `deploy/versao-3.14.0/publicacao.json` não existe em `81e1277` (a 3.13.1 tem o dela). O pacote da 3.15.0 parte da 3.14.0 publicada e precisa desse registro, como a 3.14.0 precisou do da 3.13.1. **Efeito imediato:** sem esse registro, `tests/test_deploy_3140.py::ListTest::test_list_covers_every_module_and_file_the_app_loads` lê `static/` da árvore (`tests/test_deploy_370.py:150-163`) e falha com qualquer arquivo novo em `static/` (já com os stubs `rei-sync.js` e `rei-screens.js`). Com o registro da 3.14.0 (commit e sha256 reais da publicação, vindos do dono), o teste passa a ler o commit publicado e volta a passar. Não inventar o registro.
-15. Ponto em aberto (não decidir sem o dono, muda número exibido): na "Visão atual" do chat, "A receber" mostra `state.pending_cents` (meta geral) ao lado de "Próximo passo · mês". D5 fala do mês; a S6 mantém `pending_cents` até a coordenação confirmar se passa a `monthly_pending_cents`.
+15. Resolvido pelo dono em 30/12/2026: na "Visão atual" do chat, "A receber" passa de `state.pending_cents` (meta geral) a `state.monthly_pending_cents` (o a receber do mês), ao lado de "Próximo passo · mês".
 
 Números de linha conferidos em `81e1277`; cada fatia confere de novo no próprio código antes de editar.

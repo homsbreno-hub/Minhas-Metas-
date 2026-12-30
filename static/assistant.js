@@ -46,9 +46,11 @@ function reiGroups(messages){
 // D5: falta no mês = meta − recebido (nunca abaixo de zero); o a receber fica à parte. Sem meta do mês: null ("A definir").
 function reiMonthGap(s){if(!s||!s.monthly_target_cents)return null;return Math.max(0,s.monthly_target_cents-(Number(s.monthly_received_cents)||0));}
 // P13: durante a atualização otimista (state.__optimistic) a "Visão atual" mantém os últimos números oficiais.
+// "A receber" é o a receber do mês (monthly_pending_cents, decisão do dono de 30/12/2026), ao lado de "Próximo passo · mês":
+// a mesma definição do mês do resto do app (programado pela data prevista no mês; o que vence no mês seguinte não entra).
 let reiOfficialNumbers=null;
 function reiOverviewNumbers(s){
- const fresh={received:s.received_cents,pending:s.pending_cents,gap:reiMonthGap(s)};
+ const fresh={received:s.received_cents,pending:Number(s.monthly_pending_cents)||0,gap:reiMonthGap(s)};
  if(s.__optimistic&&reiOfficialNumbers)return reiOfficialNumbers;
  if(!s.__optimistic)reiOfficialNumbers=fresh;
  return fresh;

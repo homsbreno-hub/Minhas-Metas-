@@ -182,16 +182,17 @@ test('cartão que mudou (P7/P8): "Este lançamento mudou", só Descartar, e Desc
 });
 
 test('Visão atual (D5): falta no mês = meta − recebido, sem o previsto; sem meta "A definir"; otimista mantém o oficial (P13)',()=>{
- const state=baseState({messages:[msg(1,'assistant','Oi',at(9,0))]});
+ // "A receber" é o do mês (monthly_pending_cents, decisão do dono de 30/12/2026), não o da meta geral (pending_cents).
+ const state=baseState({messages:[msg(1,'assistant','Oi',at(9,0))],pending_cents:150000,monthly_pending_cents:40000});
  const s=page(state);const numbers=()=>card(s,1).querySelector('.assistant-numbers').children.map(n=>n.children.map(c=>c.textContent));
  s.renderStructuredMessages();
- assert.deepEqual(numbers(),[['No bolso','R$ 1000,00'],['A receber','R$ 1500,00'],['Próximo passo · mês','R$ 2000,00']]);
+ assert.deepEqual(numbers(),[['No bolso','R$ 1000,00'],['A receber','R$ 400,00'],['Próximo passo · mês','R$ 2000,00']]);
  assert.equal(s.reiMonthGap({monthly_target_cents:300000,monthly_received_cents:350000,monthly_pending_cents:10}),0,'nunca abaixo de zero');
  assert.equal(s.reiMonthGap({monthly_target_cents:0,monthly_received_cents:0}),null);assert.equal(s.reiMonthGap({monthly_target_cents:null}),null);
- Object.assign(state,{__optimistic:true,received_cents:999900,monthly_received_cents:299900});s.renderStructuredMessages();
- assert.deepEqual(numbers()[0],['No bolso','R$ 1000,00'],'otimista: último oficial');assert.deepEqual(numbers()[2],['Próximo passo · mês','R$ 2000,00']);
- delete state.__optimistic;Object.assign(state,{received_cents:130000,monthly_received_cents:130000,monthly_target_cents:null});s.renderStructuredMessages();
- assert.deepEqual(numbers(),[['No bolso','R$ 1300,00'],['A receber','R$ 1500,00'],['Próximo passo · mês','A definir']]);
+ Object.assign(state,{__optimistic:true,received_cents:999900,monthly_received_cents:299900,monthly_pending_cents:0});s.renderStructuredMessages();
+ assert.deepEqual(numbers()[0],['No bolso','R$ 1000,00'],'otimista: último oficial');assert.deepEqual(numbers()[1],['A receber','R$ 400,00']);assert.deepEqual(numbers()[2],['Próximo passo · mês','R$ 2000,00']);
+ delete state.__optimistic;Object.assign(state,{received_cents:130000,monthly_received_cents:130000,monthly_pending_cents:25000,monthly_target_cents:null});s.renderStructuredMessages();
+ assert.deepEqual(numbers(),[['No bolso','R$ 1300,00'],['A receber','R$ 250,00'],['Próximo passo · mês','A definir']]);
 });
 
 test('selo: 0 sem selo; 1 e 2 com o nome no singular e no plural; "9+" acima de 9; pop só quando sobe',()=>{

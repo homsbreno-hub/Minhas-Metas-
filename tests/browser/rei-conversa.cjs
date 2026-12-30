@@ -50,8 +50,10 @@ const neutralRei=()=>({waiting:{count:0,items:[]},draft:{active:false,asked_mess
      check(groups.slice(0,-2).every(g=>!/group-cont/.test(g.cls)&&g.date)&&!/group-cont/.test(rei[0].cls)&&/group-cont/.test(rei[1].cls)&&!rei[0].date&&!rei[0].avatar&&rei[1].date&&rei[1].avatar&&rei[1].avatar.w===28&&rei[1].avatar.h===28&&rei[1].avatar.alt===''&&rei[1].avatar.shown,`${tag}: grupo do Rei ${JSON.stringify(groups)}`);
      // Visão atual (D5): meta − recebido, sem o previsto.
      const overview=await page.evaluate(()=>{const n=[...document.querySelectorAll('#messages .assistant-numbers .mini-number')].map(e=>e.querySelector('strong').textContent);
-      return {shown:n,expected:state.monthly_target_cents?cash(Math.max(0,state.monthly_target_cents-state.monthly_received_cents)):'A definir'};});
+      return {shown:n,expected:state.monthly_target_cents?cash(Math.max(0,state.monthly_target_cents-state.monthly_received_cents)):'A definir',pending:cash(state.monthly_pending_cents||0)};});
      check(overview.shown[2]===overview.expected,`${tag}: Próximo passo · mês ${JSON.stringify(overview)}`);
+     // "A receber" é o do mês (decisão do dono de 30/12/2026), o mesmo do painel do mês.
+     check(overview.shown[1]===overview.pending,`${tag}: A receber do mês ${JSON.stringify(overview)}`);
      // Editor aberto: sobrevive à atualização e aos 60 s, com o valor digitado e o foco.
      const card=page.locator(`#messages [data-rei-key="m${withCard.id}"] .structured-proposal`);
      await card.locator('.proposal-actions button',{hasText:/^Editar$/}).click();
