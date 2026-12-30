@@ -31,11 +31,16 @@ recebi receber recebido recebida recebimento lanca lancar lancei lancamento lanc
 anota anotar cancelar cancela cancelei desfazer agendar agenda agendado corrigir editar confirmar confirmo descartar
 sim nao ok pular pula varia talvez ajuda oi ola rei obrigado obrigada valeu
 quanto quanta falta faltam total valor valores reais real pix dinheiro meta metas
-salario freela freelance freelas projeto projetos empresa empresas local locais cliente clientes trabalho trabalhos turno turnos
+salario salarios freela freelance freelas freelances frela frelas frila frilas freella freellas freelancer freelancers frelance
+projeto projetos empresa empresas local locais cliente clientes trabalho trabalhos turno turnos
 comanda comandas pagamento pagamentos parcela adiantamento novo nova mes semana dia dias ano
 janeiro fevereiro marco abril maio junho julho agosto setembro outubro novembro dezembro
 segunda terca quarta quinta sexta sabado domingo
 """.split())
+
+# Palavras de tipo: dentro de um nome ("Central Freela Exemplo") não servem para aproximar, e um termo que é uma delas, ou que
+# difere dela por uma letra ("frela", "frila", "projetu"), nunca vira nome parecido nem apelido (conversa-06).
+TYPE_WORDS = frozenset("freela freelance salario projeto empresa local cliente".split())
 
 # Respostas e botões do próprio chat que nunca são o nome de um cadastro novo.
 RESERVED_PHRASES = frozenset(("outra empresa", "outro local", "outro cliente", "outro nome", "empresa nova", "nova empresa", "novo local",
@@ -167,13 +172,22 @@ def _prefix_match(words, key_words):
     return True
 
 
+def type_like(word):
+    """A palavra é uma palavra de tipo, uma forma dela já reservada ("frila") ou difere dela por uma letra ("frela")."""
+    word = place_key(word)
+    if word in TYPE_WORDS or (word in RESERVED and word.startswith(("fr", "sal", "proj"))):
+        return True
+    return len(word) >= 4 and any(osa(word, kind) <= 1 for kind in TYPE_WORDS)
+
+
 def _approx_distance(term_key, words, source):
     """Menor distância entre o termo e o nome inteiro ou um trecho de palavras seguidas do mesmo tamanho; None se os números
-    não forem os mesmos."""
+    não forem os mesmos. Os trechos não usam as palavras de tipo do nome ("freela" em "Central Freela Exemplo")."""
     key_words = [w for w in _words(source["key"]) if w not in _CONNECTORS]
     windows = [" ".join(key_words)]
     if len(words) < len(key_words):
-        windows += [" ".join(key_words[i:i + len(words)]) for i in range(len(key_words) - len(words) + 1)]
+        windows += [" ".join(part) for part in (key_words[i:i + len(words)] for i in range(len(key_words) - len(words) + 1))
+                    if any(w not in TYPE_WORDS for w in part)]
     best = None
     for window in windows:
         if _digits(window) != _digits(term_key):
@@ -213,7 +227,7 @@ def resolve(term, sources, aliases):
     if len(glued) == 1:
         return one("exact", glued[0])
     # Só palavras do próprio chat ("outra", "hoje", "salário"): nunca vira apelido, prefixo nem aproximado de um nome.
-    if all(w in RESERVED for w in words):
+    if all(w in RESERVED or type_like(w) for w in words):
         return none
     # 2. apelido ativo, com alvo conhecido
     for alias in aliases or []:
@@ -262,7 +276,7 @@ def alias_ok(term):
     words = _words(key)
     if not words or _digits(key) or _letters(key) < _ALIAS_MIN_LETTERS:
         return False
-    return not reserved_name(term) and any(w not in RESERVED and w not in _CONNECTORS for w in words)
+    return not reserved_name(term) and any(w not in RESERVED and w not in _CONNECTORS and not type_like(w) for w in words)
 
 
 def learnable(term, match):

@@ -46,7 +46,7 @@ _PLACEHOLDER_PLACES = frozenset(("local a definir",))
 # Palavras que aparecem em nomes de empresas, mas não distinguem uma da outra.
 _GENERIC = frozenset("bar bares restaurante empresa evento eventos buffet casa agencia shows show de do da dos das e o a os as em no na".split())
 # Vocabulário do próprio chat: nunca serve, sozinho, para reconhecer uma empresa.
-_COMMON = frozenset("""projeto salario freela freelance extra trabalho turno pagamento parcela adiantamento pix meta metas mes semana
+_COMMON = frozenset("""projeto salario freela freelance frela frila freella freelancer extra trabalho turno pagamento parcela adiantamento pix meta metas mes semana
  hoje ontem amanha anteontem agora dia dias valor total reais real recebi receber recebido lancamento lancamentos ultimo ultima
  cancelar cancela agendar agenda quanto falta ajuda comanda comandas novo nova para pela pelo com que nao sim""".split())
 # Começos que mostram que o trecho depois da preposição não é o nome de uma empresa.
@@ -86,7 +86,7 @@ _PAY_MARK = re.compile(r"\b(?:pag\w+|cai|caem|cair|vence\w*|previs\w+|recebo|rec
 _PAY_PREP = re.compile(r"\b(?:para|pra|ate)\s+(?:[oa]\s+)?(?:dia\s+)?$")
 _PREP_RE = re.compile(r"\b(d[aeo]s?|n[ao]s?|com(?:\s+[ao]s?)?|pel[ao]s?|para(?:\s+[ao]s?)?|pr[ao]s?)\s+")
 _CANDIDATE_STOP = re.compile(r"[,;:!?()\"]|\.(?:\s|$)|\s(?:dia|dias|pag\w*|vao|vai|cai|caiu|que|quando|ainda|ja|agora|total|me|eles|elas|n[ao]s?|para|pra|pro|ate|em|por|e\s+(?:pagam|vao|eles|elas))\b")
-_TYPE_PREFIX = re.compile(r"(?:(?:o|a|os|as|meu|minha)\s+)?(?:projeto|salario|adiantamento|freela|freelance|extra|trabalho|parcela|turno|pagamento|pix)\b\s*(?:(?:d[aeo]s?|n[ao]s?|com(?:\s+[ao])?)\s+)?")
+_TYPE_PREFIX = re.compile(r"(?:(?:o|a|os|as|meu|minha)\s+)?(?:projeto|salario|adiantamento|freela|freelance|frela|frila|freella|freelancer|extra|trabalho|parcela|turno|pagamento|pix)\b\s*(?:(?:d[aeo]s?|n[ao]s?|com(?:\s+[ao])?)\s+)?")
 _GIVE_UP = re.compile(r"\b(?:deixa (?:pra|para) la|deixa quieto|esquece|desisto|nao precisa|cancela isso)\b")
 _CANCEL_ALONE = re.compile(r"(?:(?:quero|queria|gostaria de|preciso|pode) )?cancela(?:r)?[.!]*")
 _EXAMPLE = re.compile(r"\bpor exemplo\b|\bexemplo:|\b(?:um|de|como|so) exemplo\b|\bposso (?:escrever|mandar|digitar)\b|\"[^\"]*\b(?:recebi|agendar|fiz|trabalhei|caiu)\b[^\"]*\"")
@@ -132,7 +132,7 @@ _CANCEL_REPORTED = re.compile(r"\b(?:cancelou|cancelaram|cancelad[oa]s?|desmarco
 _CANCEL_ASKED = re.compile(r"\b(?:seja|ser|sejam)\s+cancelad[oa]s?\b|\b(?:cancela|cancelar|cancele|cancelo|desfaz|desfazer|desfaca|apaga|apagar|apague|remove|remover|remova|exclui|excluir|exclua|deleta|deletar|delete|estorna|estornar|estorne)\b")
 _INCENTIVE = re.compile(r"\bdesanimad\w*|\bmotiva\w*|\bforca\b|\banimo\b|\bcansad\w*|\bta dificil\b|\bvale a pena\b|\bcomo (?:to|tou|estou) indo\b|\b(?:sera (?:que|q)|vou) consig\w+")
 _CATEGORY_WORDS = (("salary", re.compile(r"\b(?:salario|holerite|decimo terceiro)\b")), ("project", re.compile(r"\bprojetos?\b")),
-                   ("freelance", re.compile(r"\b(?:freelas?|freelances?|(?<!hora )(?<!horas )extras?|diarias?|bico)\b")))
+                   ("freelance", re.compile(r"\b(?:freelas?|freelances?|frelas?|frilas?|freellas?|freelancers?|(?<!hora )(?<!horas )extras?|diarias?|bico)\b")))
 # Pistas fracas: nunca decidem o tipo sozinhas; só entram como sugestão na pergunta.
 _WEAK_CATEGORY = (("salary", re.compile(r"\badiantamento\b|\bhoras? extras?\b")), ("project", re.compile(r"\bparcelas?\b")))
 
@@ -5431,7 +5431,7 @@ _CAD_MONEY_WORDS = frozenset("reais real mil k centavos centavo conto contos pil
 _CAD_TIED = re.compile(r"\s*(?:reais |real )?(?:por hora|a hora|/\s*h\b|por (?:trabalho|entrega|mes)|fix[oa]\b)")
 _CAD_TIED_BEFORE = re.compile(r"(?:por hora|a hora|fix[oa]|por (?:trabalho|entrega|mes))\s*(?:de\s+)?,?\s*$")
 _CAD_TYPES = {"salario": "salary", "salarios": "salary", "projeto": "project", "projetos": "project", "freela": "freelance",
-              "freelas": "freelance", "freelance": "freelance", "freelances": "freelance"}
+              "freelas": "freelance", "freelance": "freelance", "freelances": "freelance", "frela": "freelance", "frila": "freelance"}
 
 
 def _cad_name_span(words):

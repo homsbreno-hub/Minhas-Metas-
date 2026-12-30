@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.join(ROOT, 'tests'))
 
 import chat_rules  # noqa: E402
 import rei_cadastro  # noqa: E402
+import rei_names  # noqa: E402
 from test_chat_rules import row  # noqa: E402
 from test_rei3_conversa import PRINT, labels, like_rows, say, state  # noqa: E402
 from test_rei3_dados import Rei3Case  # noqa: E402
@@ -189,6 +190,35 @@ class CadastroThousandCommaTest(unittest.TestCase):
                 self.assertIsNone(result['proposal'])
                 self.assertEqual(result['draft']['step'], step, result['reply'])
                 self.assertIsNone(result['draft']['rate'] if step == 'rate' else result['draft']['salary_amount'])
+
+
+class FreelaSpellingTest(unittest.TestCase):
+    """conversa-06: "frela" e "frila" são a palavra de tipo, nunca um nome parecido com "Central Freela Exemplo" nem um apelido."""
+
+    def test_type_word_variants_never_ask_did_you_mean(self):
+        for word in ('frela', 'frila', 'freella', 'freelancer'):
+            with self.subTest(word=word):
+                result = say(f'recebi 200 do {word} hoje')
+                self.assertNotIn('Você quis dizer', result['reply'])
+                self.assertNotIn('Sim, sempre', labels(result))
+                self.assertNotIn('Primeira vez que vejo', result['reply'])
+                self.assertEqual(result['draft'].get('category'), 'freelance', result['reply'])
+
+    def test_names_module_refuses_type_word_variants(self):
+        sources = rei_names.sources_from_state(state())
+        for word in ('frela', 'frila', 'frelas', 'freelancer', 'salarios', 'projetu'):
+            with self.subTest(word=word):
+                self.assertNotEqual(rei_names.resolve(word, sources, [])['kind'], 'approx')
+                self.assertFalse(rei_names.alias_ok(word))
+        # O nome de verdade continua aproximado pela palavra distintiva.
+        self.assertEqual(rei_names.resolve('centrall', sources, [])['match']['name'], 'Central Freela Exemplo')
+
+    def test_saved_type_word_alias_is_ignored(self):
+        st = state()
+        st['aliases'] = [{'key': 'frela', 'alias': 'Frela', 'target': 'Central Freela Exemplo', 'target_key': 'central freela exemplo'}]
+        result = say('recebi 300 de frela ontem', st=st)
+        self.assertIsNone(result['proposal'])
+        self.assertNotEqual(result['draft'].get('source'), 'Central Freela Exemplo', result['reply'])
 
 
 if __name__ == '__main__':
