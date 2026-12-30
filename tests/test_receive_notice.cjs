@@ -39,10 +39,15 @@ test('recebido do mês acima da meta: "Meta de dezembro batida."',()=>{
 test('abaixo da meta: continua dizendo quanto falta',()=>{
  assert.equal(notice(base({monthly_received_cents:700000,monthly_gap_cents:100000})),'R$ 1.000,00 confirmado. Faltam R$ 1.000,00 para fechar dezembro.');
 });
-test('falta zerada só com o previsto: não diz que a meta foi batida',()=>{
+// D5 (Rei 2, 3.15.0): falta = meta menos recebido; o a receber do mês vem numa frase à parte e nunca zera a falta.
+test('falta zerada só com o previsto: não diz que a meta foi batida e mostra o a receber à parte',()=>{
  const text=notice(base({monthly_received_cents:700000,monthly_pending_cents:100000,monthly_gap_cents:0}));
- assert.equal(text,'R$ 1.000,00 confirmado. Faltam R$ 0,00 para fechar dezembro.');
+ assert.equal(text,'R$ 1.000,00 confirmado. Faltam R$ 1.000,00 para fechar dezembro. R$ 1.000,00 a receber.');
  assert.doesNotMatch(text,/batida/);
+});
+test('D5: falta pela meta menos o recebido, com o a receber à parte e sem frase de a receber quando é zero',()=>{
+ assert.equal(notice(base({monthly_received_cents:500000,monthly_pending_cents:200000,monthly_gap_cents:100000})),'R$ 1.000,00 confirmado. Faltam R$ 3.000,00 para fechar dezembro. R$ 2.000,00 a receber.');
+ assert.equal(notice(base({monthly_received_cents:500000,monthly_pending_cents:0,monthly_gap_cents:300000})),'R$ 1.000,00 confirmado. Faltam R$ 3.000,00 para fechar dezembro.');
 });
 test('sem meta do mês: o texto de sempre, sem "batida"',()=>{
  const text=notice(base({monthly_target_cents:0,monthly_received_cents:900000,monthly_gap_cents:null}));

@@ -534,11 +534,12 @@ class GreetingTest(HttpCase):
             db.execute("UPDATE users SET preferred_name='Apelido trocado' WHERE id=1")
         self.assertEqual(self.request('/api/state', cookie=cookie)['body']['owner'], 'Apelido trocado')
 
-    def test_chat_answer_has_no_state_to_rename(self):
+    def test_chat_answer_state_is_renamed_too(self):
+        # Rei 2: a resposta do chat passa a trazer o estado; o apelido da sessão vale nele também.
         cookie = self.login()
         answer = self.request('/api/chat', {'text': 'oi', 'photo_ids': [], 'request_key': 'saudacao-chat'}, cookie)
         self.assertEqual(answer['status'], 200)
-        self.assertNotIn('state', answer['body'])
+        self.assertEqual(answer['body']['state']['owner'], APELIDO)
         self.assertEqual(self.request('/api/state', cookie=cookie)['body']['owner'], APELIDO)
 
 

@@ -11,6 +11,7 @@ import os
 import re
 import sqlite3
 import threading
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -22,12 +23,13 @@ from urllib.parse import urlsplit
 
 from monthly_goals import MonthlyGoalError
 from general_goals import GeneralGoalError
-from domain import Store, TZ, brl, money, today
+from domain import EntryChanged, Store, TZ, brl, money, today
 from operations import ActionValidationError, place_key
 from calculations import income_category
 from ai_agent import AnswerRefused, LocalAgent, SCHEMA, checked_answer, memory, photo_paths
 import chat_rules
 import rei_events
+import rei_messages
 import xlsx
 
 ROOT = Path(__file__).resolve().parent
@@ -113,6 +115,19 @@ def offline(text, state, photo_ids):
 
 AI_FAILED_NOTE = "A IA não respondeu agora; respondi só com as regras."
 STALE_DRAFT_NOTE = "Deixei de lado o registro incompleto parado há mais de 30 minutos."
+# Rei 2 (P6): rascunho descartado porque outra pergunta do Rei veio depois dele (não por tempo).
+TOPIC_CHANGED_NOTE = "Retomei do começo, porque a conversa mudou de assunto."
+
+
+def with_note(note, reply):
+    """Aviso de uma linha antes da resposta; a resposta perde as últimas linhas inteiras para o aviso caber em REPLY_LIMIT."""
+    lines = reply.split("\n")
+    while len(lines) > 1 and len(note) + 1 + len("\n".join(lines)) > chat_rules.REPLY_LIMIT:
+        lines.pop()
+    if len(note) + 1 + len("\n".join(lines)) <= chat_rules.REPLY_LIMIT:
+        return note + "\n" + "\n".join(lines)
+    return reply
+VERSION_CACHE_SECONDS = 1.0  # /api/version: cache em memória por processo
 # Reenvio da mesma mensagem enquanto ela ainda é respondida (neste ou em outro processo): resposta imediata, sem esperar.
 # Uma reserva deixada por um processo que morreu deixa de valer em domain.CHAT_RESERVATION.
 CHAT_BUSY = "Essa mensagem ainda está sendo respondida. Aguarde uns segundos; se não aparecer, envie de novo."
@@ -291,6 +306,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed(): return
         path = urlsplit(self.path).path
         store = self.server.store
+        if path == "/api/version":
+            # Rei 2: consulta barata para as abas e aparelhos saberem se algo mudou (só agregados, cache de 1 s por processo).
+            return self.respond(self.server_version_info(store))
         if path == "/api/state":
             state = store.snapshot()
             state.update(self.server.agent.status())
@@ -311,7 +329,7 @@ class Handler(BaseHTTPRequestHandler):
                 row = db.execute("SELECT * FROM photos WHERE id=?", (path.rsplit("/", 1)[-1],)).fetchone()
             if row:
                 return self.respond((store.folder / "photos" / row["filename"]).read_bytes(), content_type=row["mime"])
-        allowed_files = {"/monthly.js": "monthly.js", "/general.js": "general.js", "/display-mode.js": "display-mode.js", "/display-mode.css": "display-mode.css", "/": "index.html", "/style.css": "style.css", "/tokens.css": "tokens.css", "/presentation.js": "presentation.js", "/app.js": "app.js", "/central.js":"central.js", "/experience.js":"experience.js", "/experience.css":"experience.css", "/insights.js":"insights.js", "/work.js":"work.js", "/analysis.js":"analysis.js", "/assistant.js":"assistant.js", "/emotion.js":"emotion.js", "/earnings.js":"earnings.js", "/earnings.css":"earnings.css", "/lion-real.png": "lion-real.png", "/rei.webp": "rei.webp", "/celebration.js": "celebration.js", "/vendor/canvas-confetti-1.9.4.js": "vendor/canvas-confetti-1.9.4.js", "/vendor/canvas-confetti-LICENSE.txt": "vendor/canvas-confetti-LICENSE.txt"}
+        allowed_files = {"/monthly.js": "monthly.js", "/general.js": "general.js", "/display-mode.js": "display-mode.js", "/display-mode.css": "display-mode.css", "/": "index.html", "/style.css": "style.css", "/tokens.css": "tokens.css", "/presentation.js": "presentation.js", "/app.js": "app.js", "/central.js":"central.js", "/experience.js":"experience.js", "/experience.css":"experience.css", "/insights.js":"insights.js", "/work.js":"work.js", "/analysis.js":"analysis.js", "/assistant.js":"assistant.js", "/emotion.js":"emotion.js", "/earnings.js":"earnings.js", "/earnings.css":"earnings.css", "/lion-real.png": "lion-real.png", "/rei.webp": "rei.webp", "/celebration.js": "celebration.js", "/vendor/canvas-confetti-1.9.4.js": "vendor/canvas-confetti-1.9.4.js", "/vendor/canvas-confetti-LICENSE.txt": "vendor/canvas-confetti-LICENSE.txt", "/rei-sync.js": "rei-sync.js", "/rei-screens.js": "rei-screens.js", "/rei-screens.css": "rei-screens.css"}
         if path in allowed_files:
             file = ROOT / "static" / allowed_files[path]
             return self.respond(file.read_bytes(), content_type=mimetypes.guess_type(file.name)[0] or "application/octet-stream")
@@ -331,6 +349,9 @@ class Handler(BaseHTTPRequestHandler):
             a = json.loads(self.rfile.read(length))
             if not isinstance(a, dict): raise ValueError("Envio inválido.")
             self.route_post(urlsplit(self.path).path, a)
+        except EntryChanged as error:
+            # Rei 2 (P7): o lançamento do cartão mudou depois do cartão. Nada foi gravado.
+            self.respond({"error": str(error)}, 409)
         except (ValueError, KeyError, TypeError) as error:
             # Pergunta "É o mesmo trabalho?" (issue #58): a tela mostra e reenvia com same_job.
             self.respond({"error": str(error)[:300], **({"question": error.question} if getattr(error, "question", None) else {})}, 400)
@@ -343,6 +364,16 @@ class Handler(BaseHTTPRequestHandler):
         """Responde uma mensagem do chat já reservada: resposta, cartão, botões e rascunho."""
         before = store.snapshot()
         draft = store.chat_draft()
+        # Rei 2 (P6): o rascunho só vale como resposta da última pergunta do Rei. Se outra mensagem do Rei veio depois (as mensagens
+        # de sistema das ações do painel não contam), a conversa mudou de assunto: a mensagem é lida do zero, com um aviso próprio.
+        # Rascunho válido de antes da Rei 2, sem asked_message_id, sai com o aviso de rascunho antigo.
+        dropped = None
+        if draft is not None and chat_rules._valid_draft(draft, before) is not None:
+            asked_id = draft.get("asked_message_id")
+            if type(asked_id) is not int:
+                draft, dropped = None, STALE_DRAFT_NOTE
+            elif asked_id != store.last_question_id():
+                draft, dropped = None, TOPIC_CHANGED_NOTE
         answer = ask_model(text, before, photos, store, self.server.agent, draft)
         reply, proposal, mode, new_draft = answer
         options = store._clean_options(getattr(answer, "options", None))
@@ -351,12 +382,14 @@ class Handler(BaseHTTPRequestHandler):
             with single_transaction(store) as saving:
                 # Rascunho parado há mais de 30 minutos (chat_draft já o ignorou: a mensagem foi lida do zero): ele sai junto com a
                 # resposta, que avisa, uma vez, que o registro antigo ficou de lado. Se a resposta falhar, a repetição avisa de novo.
-                if draft is None and saving.drop_stale_chat_draft():
-                    lines = reply.split("\n")
-                    while len(lines) > 1 and len(STALE_DRAFT_NOTE) + 1 + len("\n".join(lines)) > chat_rules.REPLY_LIMIT:
-                        lines.pop()  # a resposta perde as últimas linhas inteiras para o aviso caber
-                    if len(STALE_DRAFT_NOTE) + 1 + len("\n".join(lines)) <= chat_rules.REPLY_LIMIT:
-                        reply = STALE_DRAFT_NOTE + "\n" + "\n".join(lines)
+                note = None
+                if dropped:
+                    saving.drop_chat_draft()
+                    note = dropped
+                elif draft is None and saving.drop_stale_chat_draft():
+                    note = STALE_DRAFT_NOTE
+                if note:
+                    reply = with_note(note, reply)
                 # A proposta vem antes das mensagens: se for recusada, nada é gravado e o rascunho antigo continua.
                 proposal_id = saving.proposal(proposal) if proposal else None
                 asked = saving.message("user", text or "Fotos das comandas", photos, request_key=request_key)
@@ -369,33 +402,56 @@ class Handler(BaseHTTPRequestHandler):
                     # "cancelar" escrito com o cartão do passo a passo aberto descarta esse cartão; se ele já não esperava nada, o chat diz.
                     reply = "Esse registro já tinha sido confirmado ou descartado. Nada mudou."
                 answered = saving.message("assistant", reply, proposal_id=proposal_id)
-                # Os botões de resposta valem para esta resposta; sem botões, os da resposta anterior deixam de existir.
-                saving.set_chat_options(answered, options)
+                keeps = isinstance(new_draft, dict) and new_draft != draft
+                if keeps:
+                    # Rei 2 (P6): o rascunho fica preso à resposta que fez a pergunta.
+                    new_draft = {**new_draft, "asked_message_id": answered}
+                # Os botões de resposta valem para esta resposta; sem botões, os da resposta anterior deixam de existir. Os do passo
+                # a passo (com rascunho) deixam de aparecer quando o rascunho expira ou é descartado (P5).
+                saving.set_chat_options(answered, options, draft_bound=isinstance(new_draft, dict))
                 if getattr(answer, "intent", None) == "day_browse":
                     saving.mark_opening_messages([asked, answered])  # "só vim conferir" faz parte da abertura do dia: some com ela
-                if new_draft != draft:
+                if keeps or (new_draft is None and draft is not None):
                     saving.set_chat_draft(new_draft)
         except _AlreadyAnswered:
-            return self.respond({"ok": True, "repeated": True})
+            return self.respond({"ok": True, "repeated": True, "state": store.snapshot()})
         body = {"ok": True, "mode": mode}
         if options:
             body["options"] = options
         if getattr(answer, "close", False):
             body["close"] = True
+        body["state"] = store.snapshot()
         return self.respond(body)
 
-    def celebration(self, store, before, state, request=None):
-        """Meta do mês batida nesta escrita (#88, bloco B): ``{"celebrate": ...}`` só para quem gravou a marca. A escrita já foi
-        confirmada; uma falha ao gravar a marca (banco ocupado) não pode transformar o sucesso em erro: fica sem comemoração."""
-        if before is None:
-            return {}
-        try:
-            found = rei_events.celebrate(store, before, state, datetime.now(TZ).isoformat(), request)
-        except sqlite3.Error:
-            return {}
+    def celebration(self, watching, store, state, request=None):
+        """Meta do mês batida nesta escrita (#88, bloco B; Rei 2: todas as rotas de ``rei_events.ROUTES``): ``{"celebrate": ...}``
+        só para quem gravou a marca. A escrita já foi confirmada; ``settle`` nunca levanta ``sqlite3.Error`` (banco ocupado: fica
+        sem comemoração)."""
+        found = watching.settle(store, state, request, datetime.now(TZ).isoformat())
         return {"celebrate": found} if found else {}
 
+    def server_version_info(self, store):
+        """``{version, generated_at}`` com cache em memória de 1 s por processo. Um POST neste processo limpa o cache."""
+        cache = getattr(self.server, "version_cache", None)
+        clock = time.monotonic()
+        day = today()
+        if cache and cache["day"] == day and clock - cache["clock"] < VERSION_CACHE_SECONDS:
+            return cache["value"]
+        moment = datetime.now(TZ)
+        value = {"version": store.version(day), "generated_at": moment.isoformat(timespec="microseconds")}
+        self.server.version_cache = {"day": day, "clock": clock, "value": value}
+        return value
+
     def route_post(self, path, a):
+        # Qualquer envio pode gravar: o cache de /api/version sai antes e depois (uma consulta feita durante a escrita pode ter
+        # guardado a versão de antes). Vale para a prévia e para a nuvem, que chama route_post direto.
+        self.server.version_cache = None
+        try:
+            return self._route_post(path, a)
+        finally:
+            self.server.version_cache = None
+
+    def _route_post(self, path, a):
         store = self.server.store
         if path == "/api/monthly-goal":
             try:
@@ -412,14 +468,15 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/action":
             # Meta do mês batida (#88, bloco B): o recebido do mês antes e depois da escrita. A resposta traz o estado do momento
             # da resposta (se o dia virou durante a escrita, o dia novo); rei_events compara no dia de depois.
-            before = rei_events.watch_action(store, a, today())
-            try:
-                result = store.command(a)
-            except ActionValidationError as error:
-                return self.respond({"error":str(error)},400)
-            state = store.snapshot()
-            request = a.get("request_key")
-            return self.respond({**result, "state":state, **self.celebration(store, before, state, "action:"+str(request) if request else None)})
+            with rei_events.watch_route(store, path, a, today()) as watching:
+                try:
+                    result = store.command(a)
+                except ActionValidationError as error:
+                    return self.respond({"error":str(error)},400)
+                state = store.snapshot()
+                request = a.get("request_key")
+                celebrate = self.celebration(watching, store, state, "action:"+str(request) if request else None)
+            return self.respond({**result, "state":state, **celebrate})
         if path == "/api/report":
             return self.respond(store.report(a))
         if path == "/api/earnings":
@@ -428,38 +485,53 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/earnings/xlsx":
             name, data, _ = store.earnings_spreadsheet(a)
             return self.respond(data, content_type=xlsx.MIME, extra={"Content-Disposition": f'attachment; filename="{name}"'})
-        if path == "/api/client-agreement":
-            return self.respond({**store.edit_agreement(a), "state": store.snapshot()})
+        if path in ("/api/client-agreement", "/api/workplace-edit", "/api/proposal-edit"):
+            # Rei 2: gancho de escrita com a comemoração da S4 (rei_events.ROUTES). A resposta traz o estado e, se houver, celebrate.
+            write = {"/api/client-agreement": lambda: store.edit_agreement(a), "/api/workplace-edit": lambda: store.edit_workplace(a),
+                     "/api/proposal-edit": lambda: store.edit_proposal(a.get('id'), a.get('changes'), a.get('revision'))}[path]
+            with rei_events.watch_route(store, path, a, today()) as watching:
+                result = write()
+                state = store.snapshot()
+                celebrate = self.celebration(watching, store, state)
+            return self.respond({**result, "state": state, **celebrate})
         if path == "/api/goal-start":
-            return self.respond(store.update_goal_start(a["date"], a.get("estimated", False)))
+            return self.respond({**store.update_goal_start(a["date"], a.get("estimated", False)), "state": store.snapshot()})
         if path == "/api/workplaces":
-            return self.respond({"id": store.add_workplace(a)})
-        if path == "/api/workplace-edit":
-            return self.respond({**store.edit_workplace(a), "state": store.snapshot()})
+            return self.respond({"id": store.add_workplace(a), "state": store.snapshot()})
         if path == "/api/propose":
             ident = store.proposal(a)
             store.message("assistant", "Confira os dados do lançamento.", proposal_id=ident, request_key="proposal:"+ident)
-            return self.respond({"ok": True, "id": ident})
-        if path == "/api/proposal-edit":
-            return self.respond(store.edit_proposal(a.get('id'),a.get('changes'),a.get('revision')))
+            return self.respond({"ok": True, "id": ident, "state": store.snapshot()})
+        if path == "/api/rei-seen":
+            # Rei 2: bom dia visto (D2) ou tela do mês não batido fechada. Idempotente; request_key obrigatória e não gravada.
+            done = store.rei_seen(a.get("kind"), a.get("request_key"), a.get("message_id"), a.get("month"))
+            return self.respond({**done, "state": store.snapshot()})
+        if path == "/api/rei-reminders":
+            # Rei 2 (D3): Lembretes do Rei, Todos ou Sem lembretes.
+            done = store.set_rei_reminders(a.get("reminders"), a.get("request_key"))
+            return self.respond({**done, "state": store.snapshot()})
         if path == "/api/apply":
             with store.connection() as db:
                 version=db.execute('SELECT revision FROM proposal_versions WHERE proposal_id=?',(a['id'],)).fetchone()
             if version and version['revision'] and 'revision' not in a: raise ValueError('Esta proposta foi revisada. Atualize e confira antes de confirmar.')
-            before = rei_events.watch(store, today())
-            message = store.apply(a["id"], a.get("amounts"),a.get('revision'),same_job=a.get('same_job'),same_job_entry=a.get('same_job_entry'),same_job_token=a.get('same_job_token'))
-            with store.connection() as db:
-                event = db.execute("SELECT id,undo_until FROM action_events WHERE request_key=?", (a["id"],)).fetchone()
-            state = store.snapshot()
+            with rei_events.watch_route(store, path, a, today()) as watching:
+                message = store.apply(a["id"], a.get("amounts"),a.get('revision'),same_job=a.get('same_job'),same_job_entry=a.get('same_job_entry'),same_job_token=a.get('same_job_token'))
+                with store.connection() as db:
+                    event = db.execute("SELECT id,undo_until FROM action_events WHERE request_key=?", (a["id"],)).fetchone()
+                state = store.snapshot()
+                celebrate = self.celebration(watching, store, state, "apply:"+str(a["id"]))
             return self.respond({"message":message, "state":state, **({"event_id":event["id"],"undo_until":event["undo_until"]} if event else {}),
-                                 **self.celebration(store, before, state, "apply:"+str(a["id"]))})
+                                 **celebrate})
         if path == "/api/discard":
             store.discard(a["id"])
-            return self.respond({"ok": True})
+            return self.respond({"ok": True, "state": store.snapshot()})
         if path == "/api/day-open":
-            # Abertura do dia: só o primeiro acesso da conta em cada data (fuso de São Paulo) recebe a saudação.
+            # Abertura do dia: só o primeiro acesso da conta em cada data (fuso de São Paulo) recebe a saudação. Rei 2: o bom dia
+            # com no máximo um lembrete (D4), conforme os Lembretes do Rei (D3); a marca rei_initiative entra na mesma transação.
             with self.server.chat_lock:
-                return self.respond({"ok": True, **store.open_day(chat_rules.day_opening)})
+                reminders = store.rei_reminders()
+                opened = store.open_day(lambda state, hour: rei_messages.compose_day(state, hour, reminders))
+                return self.respond({"ok": True, **opened, "state": store.snapshot()})
         if path == "/api/chat":
             text = str(a.get("text", "")).strip()[:5000]
             photos = a.get("photo_ids", [])

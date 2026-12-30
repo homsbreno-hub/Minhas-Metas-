@@ -50,20 +50,24 @@ function endMonthCelebration(){
 function renderEmotion(){
  if(!emotionReady||!state||!productInsights)return;
  if(!visitRecorded){const previous=preference.get('last-visit');returningVisit=previous&&MetaInsights.day(state.date)-MetaInsights.day(previous)>3;preference.set('last-visit',state.date);visitRecorded=true;}
- const awards=MetaInsights.achievements(state,productInsights),storedHistory=readPreferenceJSON('phrases',[]),history=Array.isArray(storedHistory)?storedHistory:[];const justReceived=!centralBusy&&committedProgress&&state.received_cents>committedProgress.received_cents;if(justReceived)receiptDay=state.date;
+ // Rei 2 (C8): redesenho de uma mudança que não veio desta aba (consulta, outra aba, relógio; ReiSync.passive): os números mudam,
+ // mas sem frase de recebimento, reação nem comemoração. Quem recebeu foi outra aba ou outro aparelho, e lá a reação já aconteceu.
+ const passive=typeof ReiSync!=='undefined'&&ReiSync.passive();
+ const awards=MetaInsights.achievements(state,productInsights),storedHistory=readPreferenceJSON('phrases',[]),history=Array.isArray(storedHistory)?storedHistory:[];const justReceived=!passive&&!centralBusy&&committedProgress&&state.received_cents>committedProgress.received_cents;if(justReceived)receiptDay=state.date;
  const selected=MetaInsights.phrase(state,productInsights,Array.isArray(history)?history:[],{receipt:receiptDay===state.date,returned:returningVisit});text('context-phrase',selected.text);if(!history.some?.(h=>h.day===selected.day&&h.id===selected.id)){const keep=(Array.isArray(history)?history:[]).filter(h=>h.day>=MetaInsights.addDays(state.date,-30));keep.push({id:selected.id,day:selected.day,index:selected.index,context:selected.context});preference.set('phrases',JSON.stringify(keep));}
  renderAchievements(awards);for(const section of document.querySelectorAll('main section'))section.setAttribute('aria-busy',String(centralBusy&&section.id==='due-section'));
  if(centralBusy)return;
  const key=state.goal_start+':'+state.deadline;let highest=null;for(const mark of awards.milestones){const id='milestone:'+key+':'+mark.percent;if(!mark.earned)preference.set(id,'unseen');else if(preference.get(id)!=='seen'){highest=mark.percent;preference.set(id,'seen');}}
  // Meta do mês batida (#88, bloco B): só quando o servidor mandou `celebrate` na resposta da escrita que a bateu com valor
  // recebido. O marco da meta geral alcançado no mesmo recebimento fica marcado como visto (no laço acima) e não abre por cima.
+ // pendingCelebration só existe na aba que fez a escrita (vem na resposta dela, app.js): a outra aba nunca comemora.
  const celebrate=pendingCelebration;pendingCelebration=null;
  if($('celebration-dialog').open&&celebrationState?.kind!=='month'&&state.received_cents<celebrationThreshold)closeCelebration();
  // "Desfazer" com a tela aberta: o recebido do mês voltou para baixo da meta comemorada, então a tela fecha (a marca fica no servidor).
  const shown=celebrationState?.kind==='month'?celebrationState.celebrate:null;
  if($('celebration-dialog').open&&shown&&shown.month===state.month&&state.monthly_received_cents<shown.target_cents)closeCelebration();
  if(celebrate&&celebrate.month===state.month)showMonthCelebration(celebrate);
- else if(highest&&!($('celebration-dialog').open&&celebrationState?.kind==='month'))showCelebration(highest===100?'goal':'milestone',highest,awards);
+ else if(highest&&!passive&&!($('celebration-dialog').open&&celebrationState?.kind==='month'))showCelebration(highest===100?'goal':'milestone',highest,awards);
  committedProgress={received_cents:state.received_cents,monthly_received_cents:state.monthly_received_cents,month:state.month};
 }
 function renderAchievements(awards){

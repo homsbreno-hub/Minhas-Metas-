@@ -190,7 +190,7 @@ function initializeEarnings(){
   event.preventDefault();const client=agreementEditing,button=event.submitter;if(!client)return;button.disabled=true;
   try{
    const result=await api('/api/client-agreement',{id:client.id,payment_days:$('agreement-days').value,notes:$('agreement-notes').value,expected:{payment_days:client.payment_days,notes:client.agreement_notes||''},request_key:agreementKey});
-   state={...state,...result.state};render();$('agreement-dialog').close();
+   syncApply(result.state,'action');$('agreement-dialog').close();
    toast(result.changed?'Acordo de '+client.name+' salvo. Os lançamentos já feitos continuam iguais.':'Nada mudou no acordo de '+client.name+'.');
    await loadEarnings();
    // O foco volta ao "Editar acordo" do mesmo cliente, redesenhado pela consulta (e não fica no corpo da página).

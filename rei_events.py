@@ -20,13 +20,17 @@ Regra (decisões do dono de 28 e 29/12/2026):
   escrita, a repetição não comemora, nem se outro recebimento tiver levado o mês de volta à meta (revisão da 3.14.0);
 - sem meta do mês, não há comemoração mensal (a meta geral segue o marco que já existe em ``static/emotion.js``).
 
-Rotas que comemoram nesta versão: ``/api/apply`` (cartões do chat e de "Esperando você", e os formulários que lançam pelo
+Rotas que comemoram na 3.14.0: ``/api/apply`` (cartões do chat e de "Esperando você", e os formulários que lançam pelo
 mesmo caminho) e ``/api/action`` com recebimento, edição, criação, confirmação ou conclusão. Desfazer, cancelar, notas e
-remarcar nunca comemoram. As outras rotas que mudam o recebido (edição de proposta, de local, acordo do cliente, metas)
-ficam para a Rei 2: limitação registrada no CHANGELOG.
+remarcar nunca comemoram. Na Rei 2 (3.15.0), ``watch_route`` (fim do arquivo) leva a mesma regra a ``/api/proposal-edit``,
+``/api/workplace-edit`` e ``/api/client-agreement``. Metas (``/api/monthly-goal``, ``/api/general-goal``) não comemoram: mudar
+a meta não é receber.
 """
 import json
+import sqlite3
+from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 
 from calculations import counts_in_monthly, goal_totals
 
@@ -175,3 +179,82 @@ def celebrate(store, before, state, moment, request=None):
         return None
     return {'kind': 'month', 'month': month, 'target_cents': target, 'received_cents': received,
             'previous_target_cents': previous, 'again': again}
+
+
+# ---------------------------------------------------------------- Rei 2 (3.15.0): gancho de escrita das rotas
+# Contrato em docs/rei2/contratos.md, seção 3. As funções acima (``watch``, ``watch_action``, ``celebrate``) continuam como
+# estão: os testes da 3.14.0 dependem delas, e o gancho só as chama (pelo nome do módulo, para os testes poderem trocá-las).
+#
+# Regra de cada rota (a mesma da 3.14.0, que vale para todas): comemora só quando a escrita leva o recebido do mês de abaixo da
+# meta para a meta ou acima E algum lançamento recebido no mês, até o dia do painel, que conta na meta do mês, foi criado ou
+# mudou (``_touched_receipt``: passou a recebido, ou mudou valor, data, tipo de renda ou revisão estando recebido). Previsto,
+# salário, mês anterior e mês já batido nunca comemoram; uma vez por meta e mês (marca ``rei_celebrated:``).
+#
+# No código da 3.14.0, ``/api/proposal-edit`` (só edita cartão pendente), ``/api/workplace-edit`` e ``/api/client-agreement``
+# ("vale só para o que for lançado depois") não mudam nenhum lançamento: o gancho fica nelas para que, se um dia mudarem o
+# recebido, a regra já valha, e nunca comemoram por conta própria. Limitação conhecida (a mesma de /api/action e /api/apply na
+# 3.14.0): com duas escritas ao mesmo tempo, em abas diferentes, a marca garante uma comemoração só, mas ela pode sair na
+# resposta da outra rota, se essa terminar no meio da escrita de recebimento.
+ROUTES = ('/api/action', '/api/apply', '/api/proposal-edit', '/api/workplace-edit', '/api/client-agreement')
+
+
+def _before_route(store, route, payload, day):
+    """Leitura de antes de cada rota. /api/action: só as ações que podem confirmar um recebimento (``watch_action``). As outras
+    rotas da lista: sempre. Rota fora da lista: nada (nunca comemora)."""
+    if route == '/api/action':
+        return watch_action(store, payload, day)
+    if route in ROUTES:
+        return watch(store, day)
+    return None
+
+
+def request_of(route, payload):
+    """O pedido que identifica a escrita para a repetição idempotente, no formato que a 3.14.0 grava na marca: ``action:<request_key>``
+    em /api/action e ``apply:<id>`` em /api/apply. As outras rotas não repetem comemoração: None."""
+    if not isinstance(payload, dict):
+        return None
+    if route == '/api/action' and payload.get('request_key'):
+        return 'action:' + str(payload['request_key'])
+    if route == '/api/apply' and payload.get('id'):
+        return 'apply:' + str(payload['id'])
+    return None
+
+
+@dataclass
+class RouteWatch:
+    """O que a rota observou. ``result`` é o ``celebrate`` da resposta (o mesmo formato de ``celebrate``), ou None."""
+    route: str
+    payload: dict = None
+    before: Watch = None
+    result: dict = None
+
+    def settle(self, store, state, request=None, moment=None):
+        """Depois da escrita, com o estado oficial de depois (``store.snapshot()`` no momento da resposta): grava a marca e guarda
+        em ``result`` o que a tela mostra. ``request`` vazio: o de ``request_of`` (mesmo formato). Nunca levanta
+        ``sqlite3.Error``: a escrita já foi confirmada e uma falha na marca (banco ocupado) só deixa a resposta sem comemoração."""
+        self.result = None
+        if self.before is None or not isinstance(state, dict):
+            return None
+        if request is None:
+            request = request_of(self.route, self.payload)
+        if moment is None:
+            from domain import TZ  # import tardio: domain não depende deste módulo, e os testes de regra não precisam dele
+            moment = datetime.now(TZ).isoformat()
+        try:
+            self.result = celebrate(store, self.before, state, moment, request)
+        except sqlite3.Error:
+            self.result = None
+        return self.result
+
+
+@contextmanager
+def watch_route(store, route, payload=None, day=None):
+    """``with rei_events.watch_route(store, route, payload, today()) as w:`` em volta da escrita. Lê o estado oficial de antes (o
+    mesmo ``watch`` da 3.14.0). Se essa leitura falhar com ``sqlite3.Error``, a escrita segue sem comemoração (a leitura de
+    antes nunca impede uma escrita). Uma exceção da escrita sai do ``with`` como veio, e ``result`` fica None."""
+    payload = payload if isinstance(payload, dict) else None
+    try:
+        before = _before_route(store, route, payload, day)
+    except sqlite3.Error:
+        before = None
+    yield RouteWatch(route=route, payload=payload, before=before)

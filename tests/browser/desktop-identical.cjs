@@ -59,7 +59,9 @@ async function capture(browser,origin,width,roundTrip){
  shots.set('evolution-chart.svg',Buffer.from(await page.evaluate(()=>document.querySelector('#evolution-chart svg')?.outerHTML||'')));
  await page.locator('.view-nav [data-open-view="home"]').click();
  for(const [name,open] of DIALOGS){
-  await open(page);await page.waitForTimeout(200);
+  // 700 ms: WebKit draws a photo shown at several sizes (the lion of the header, the chat and the footer) in low quality and
+  // redraws it in high quality 500 ms later; under 500 ms the capture depends on timing, not on layout.
+  await open(page);await page.waitForTimeout(700);
   if(await page.locator('dialog[open]').count())await shot('dialog-'+name,false);
   await page.evaluate(()=>{for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();});
  }

@@ -595,13 +595,17 @@ class DraftTest(unittest.TestCase):
     def test_draft_only_holds_structured_fields(self):
         draft = run('recebi 180 ontem, segredo ficticio 12345')['draft']
         self.assertNotIn('segredo', repr(draft))
-        self.assertLess(len(repr(draft)), 600)
+        # Rei 2: os botões da pergunta (asked_options, até 8 com 40 caracteres) ficam à parte; o resto continua pequeno.
+        self.assertLess(len(repr({k: v for k, v in draft.items() if k != 'asked_options'})), 600)
+        self.assertEqual([o['value'] for o in draft['asked_options']], [o['value'] for o in run('recebi 180 ontem')['options']])
 
     def test_free_launch_asks_company_value_and_situation(self):
         # Com algum dado na frase, o lançamento continua pelo texto livre ("quero lançar", sem nada, abre o passo a passo).
         first = run('quero lançar um trabalho de 200')
         self.assertEqual(first['reply'], 'Anotei: R$ 200,00. De qual empresa?')
-        self.assertEqual(first['options'], [])
+        # Rei 2: a pergunta da empresa traz como botões as empresas já usadas (lançamentos ativos e clientes cadastrados).
+        self.assertEqual([o['label'] for o in first['options']],
+                         ['Bar Exemplo', 'Evento Alfa', 'Buffet Gama', 'Restaurante Delta', 'Empresa Beta', 'Agencia Sigma'])
         second = interpret('Bar Exemplo', make_state(), first['draft'])
         self.assertIn('Você já recebeu, vai receber depois ou é um trabalho agendado?', second['reply'])
         self.assertEqual([o['label'] for o in second['options']], ['Já recebi', 'Vou receber depois', 'É um trabalho agendado'])
@@ -1549,13 +1553,18 @@ class GuidedReviewTest(unittest.TestCase):
         self.assertEqual(interpret('cancelar', after_question, None)['discard'], 'cartao-ficticio')
         old = self.card_state(done['proposal'], later=[('user', 'oi'), ('assistant', 'Olá!')] * 4)  # cartão antigo: "cancelar" volta a ser sobre lançamentos
         self.assertEqual((interpret('cancelar', old, None)['intent'], interpret('cancelar', old, None)['discard']), ('cancel_confirm', None))
-        for card in ({**done['proposal'], 'id': 'x', 'status': 'applied'}, {**done['proposal'], 'id': 'x', 'status': 'discarded'},
-                     {k: v for k, v in done['proposal'].items() if k != 'guided'}):
+        for card in ({**done['proposal'], 'id': 'x', 'status': 'applied'}, {**done['proposal'], 'id': 'x', 'status': 'discarded'}):
             with self.subTest(card=card.get('status')):
                 other = self.card_state(card)
                 other['messages'][-1]['proposal'] = {**card, 'status': card.get('status', 'pending'), 'id': 'x'}
                 self.assertEqual((interpret('cancelar', other, None)['intent'], interpret('cancelar', other, None)['discard']), ('cancel_confirm', None))
                 self.assertEqual(interpret('confirmar', other, None)['intent'], 'unknown')
+        # Rei 2 (K01): cartão de lançamento fora do passo a passo, na última mensagem do Rei e esperando: "cancelar" o descarta.
+        loose = {k: v for k, v in done['proposal'].items() if k != 'guided'}
+        other = self.card_state(loose)
+        other['messages'][-1]['proposal'] = {**loose, 'status': 'pending', 'id': 'x'}
+        self.assertEqual((interpret('cancelar', other, None)['intent'], interpret('cancelar', other, None)['discard']), ('card_discard', 'x'))
+        self.assertEqual(interpret('confirmar', other, None)['intent'], 'unknown')
         self.assertEqual((run('cancelar')['intent'], run('deixa pra lá')['intent'], run('desfazer')['discard']), ('cancel_confirm', 'no_launch', None))
         # Com um rascunho aberto, "cancelar" encerra o rascunho e não toca no cartão.
         draft = talk(START, 'Freelance')['draft']

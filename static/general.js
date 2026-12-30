@@ -193,7 +193,7 @@ async function submitGeneral(event,prefix,withMonth=true){
  }
  const buttons=[...form.querySelectorAll('button')];for(const b of buttons)b.disabled=true;
  try{
-  const result=await api('/api/general-goal',payload);state={...state,...result.state};activeFilters=null;setDefaultFilters();activeFilters=readFilters();updateEverywhere();$(prefix+'-dialog').close();
+  const result=await api('/api/general-goal',payload);activeFilters=null;syncApply(result.state,'action');setDefaultFilters();activeFilters=readFilters();updateEverywhere();$(prefix+'-dialog').close();
   // Após encerrar, o próximo passo é a nova meta; o aviso só aparece quando não há diálogo a cobrir.
   if(payload.action==='close'&&state.general_can_create&&state.general_goals[state.general_goals.length-1].id===payload.id){openGeneralGoal();text('general-goal-heading','Meta encerrada. Qual é a próxima?');}
   else if(next)toast(withMonth?'Metas confirmadas: a geral e a de '+generalMonthName(next.month)+'. Seus recebimentos permanecem iguais.':('Meta geral confirmada. '+generalSkipNote(next.month,state.date,true)).trim());

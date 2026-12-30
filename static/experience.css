@@ -112,10 +112,22 @@ html[data-display-mode="mobile"] #messages .message{font-size:15px}
 #messages .typing-dots i{width:7px;height:7px;border-radius:50%;background:var(--color-chat-meta);opacity:.9}
 @media(prefers-reduced-motion:no-preference){#messages .typing-dots i{animation:rei-typing 1s ease-in-out infinite}#messages .typing-dots i:nth-child(2){animation-delay:.15s}#messages .typing-dots i:nth-child(3){animation-delay:.3s}}
 @keyframes rei-typing{0%,80%,100%{opacity:.35;transform:translateY(0)}40%{opacity:1;transform:translateY(-3px)}}
-/* Selo "1" do Rei no botão de abrir o chat (aria-hidden; o nome do botão diz "1 mensagem nova"). */
+/* Rei 2 (3.15.0): bolhas agrupadas. O mesmo papel com menos de 3 minutos entre mensagens forma um grupo: a bolha que continua o
+   grupo fica mais perto da anterior (8 px) e não repete o nome; a hora (com o leão de 28 px nas do Rei) só na última do grupo. */
+#messages .message.group-cont{margin-top:calc(8px - var(--space-4))}
+#messages .message-meta{display:flex;align-items:center;gap:8px;margin-top:10px}
+#messages .message-meta .message-date{margin-top:0}
+#messages .message-avatar{width:28px;height:28px;flex:0 0 28px;border-radius:50%;object-fit:cover}
+/* Valores de um horário anterior (D6/P3) e cartão cujo registro mudou em outra ação (P7/P8): texto discreto, sem vermelho. */
+#messages .message-as-of{display:block;margin-top:6px;font-size:12px;color:var(--color-chat-meta)}
+#messages .message-revised{display:block;margin-top:6px;font-size:12px;color:var(--color-chat-meta)}
+.proposal-stale>strong{display:block}
+/* Selo do Rei no botão de abrir o chat: o número do que o Rei pergunta ("9+" acima de 9), aria-hidden; o nome do botão diz quantas
+   perguntas esperam resposta. */
 .has-rei-badge:not(#assistant-fab){position:relative}
 .has-rei-badge{overflow:visible}
 .rei-badge{position:absolute;top:-6px;right:-6px;min-width:18px;height:18px;padding:0 4px;box-sizing:border-box;border-radius:9px;background:var(--color-rei-badge-bg);color:var(--color-rei-badge-text);border:1px solid var(--color-rei-badge-text);font-size:11px;font-weight:700;line-height:16px;text-align:center;pointer-events:none;z-index:2}
+.rei-badge{white-space:nowrap;font-variant-numeric:tabular-nums}
 @media(prefers-reduced-motion:no-preference){.rei-badge-pop{animation:rei-badge-pop 240ms ease-out 1}}
 @keyframes rei-badge-pop{from{transform:scale(.6)}to{transform:scale(1)}}
 /* "Rei · parceiro de metas" numa linha só no celular estreito (menos de 360 px): o cabeçalho do chat não cresce e o aviso com
