@@ -668,6 +668,30 @@ class ReminderButtonsTest(ReiCase):
         self.assertEqual([o['label'] for o in state['chat_options']], ['Já recebi', 'Ainda não'])
 
 
+class CancelListLastTest(ReiCase):
+    """Decisão do dono (30/12/2026): na lista de cancelamento (do mais novo para o mais antigo), "o último" continua pedindo o
+    número, pela rota de verdade: nenhum cartão, nenhum lançamento mudado; o número escolhe."""
+
+    def test_last_in_the_cancel_list_asks_the_number(self):
+        for cents in (10000, 20000, 30000):
+            self.launch('payment', cents)
+        ledger = self.table('ledger')
+        listed = self.chat('cancela o último lançamento')
+        self.assertEqual([o['value'] for o in listed['options']], ['1', '2', '3'])
+        for answer in ('o último', 'último'):
+            body = self.chat(answer)
+            self.assertIn('Responda com o número', self.last_text(body['state']), answer)
+            self.assertEqual([o['value'] for o in body['state']['chat_options']], ['1', '2', '3'], answer)
+            self.assertEqual(body['state']['pending_proposals'], [], answer)
+            self.assertIsNone(body['state']['messages'][-1].get('proposal'), answer)
+        self.assertEqual(self.table('ledger'), ledger)
+        body = self.chat('1')  # o número escolhe o mais novo (R$ 300,00); só o cartão, nada aplicado
+        proposal = body['state']['messages'][-1].get('proposal') or {}
+        self.assertEqual((proposal.get('kind'), proposal.get('status')), ('cancel_entry', 'pending'), proposal)
+        self.assertIn('300', json.dumps(proposal))
+        self.assertEqual(self.table('ledger'), ledger)
+
+
 class AsOfAndMemoryTest(ReiCase):
     def test_as_of_marks_rei_messages_with_money_older_than_the_last_change(self):
         self.store.message('assistant', 'Você tem R$ 100,00 recebidos.')
