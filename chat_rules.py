@@ -2003,6 +2003,10 @@ def _evaluate(d, msg):
         # O valor igual na lista de a receber identifica o lançamento quando não há dia do trabalho para o painel perguntar: sem o dia
         # dito, ou com o dia dito e um lançamento em aberto sem dia (lançado sem data do trabalho). O cartão confirma esse recebimento.
         matches = [] if _same_day_rows(d, state, category) else [r for r in _matching_open_rows(d, state) if not d.get("work_date") or not r.get("work_on")]
+        if len(matches) > 1 and state.get(_DUE_HINT_KEY):
+            # Botão [Já recebi] do bom dia (J01): a data prevista lembrada escolhe a linha entre as de mesmo valor (valor fixo).
+            hinted = [r for r in matches if r.get("due_on") and _day(r["due_on"], ref) == state[_DUE_HINT_KEY]]
+            matches = hinted if len(hinted) == 1 else matches
         if matches:
             if len(matches) == 1:
                 return _propose("Achei esse valor nos pagamentos a receber. Confira para registrar a entrada sem duplicar.", notes,
@@ -3385,6 +3389,11 @@ def _orphan(msg):
                    intent="orphan_short_answer", options=_START_OPTIONS)
 
 
+# Valor do botão [Já recebi] do bom dia (``rei_messages.received_value``): "recebi R$ 200,00 de Clínica Sol previsto para 27/12".
+DUE_HINT = re.compile(r"(\s*recebi R\$ [0-9.]+,[0-9]{2} de \S.*?) previsto para ([0-9]{2}/[0-9]{2}(?:/[0-9]{4})?)\s*")
+_DUE_HINT_KEY = "_rei_due_hint"
+
+
 def _interpret(text, state, draft):
     result = _respond(text, state, draft)
     _finish_draft(result, _valid_draft(draft, state))
@@ -3395,6 +3404,10 @@ def _respond(text, state, draft):
     d = _valid_draft(draft, state)
     if len(text) > MAX_TEXT:
         return {**_unknown(state), "draft": d}
+    hint = DUE_HINT.fullmatch(text)
+    if hint:
+        # Botão [Já recebi] do bom dia: "previsto para 27/12" marca a linha lembrada e nunca vira a data do recebimento.
+        text, state = hint[1], {**state, _DUE_HINT_KEY: hint[2]}
     text = rei_language.fix_verb_typos(text, _norm(text))[0]  # "recbi", "agnda", "fata": tabela fechada, sem busca aproximada
     launch = _is_launch_draft(d)
     if launch and d.get("asked"):

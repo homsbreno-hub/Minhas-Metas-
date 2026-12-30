@@ -42,18 +42,20 @@ def reminder_line(reminder, today):
             f"ainda está sem registro. Ele aparece em “Esperando você”.")
 
 
-def received_value(reminder):
-    """Texto do botão [Já recebi]: valor e empresa, sem data.
+def received_value(reminder, today):
+    """Texto do botão [Já recebi]: valor, empresa e a data prevista do lançamento lembrado (J01, C12).
 
-    O interpretador lê uma data escrita como a data do recebimento: "de 27/12" registraria o dinheiro no dia previsto, que a
-    pessoa não informou. Sem data, ele propõe o cartão com a data de hoje e avisa ("Usei a data de hoje... toque em Editar"),
-    como o botão "Recebi" da lista "Esperando você". Nada é gravado sem o Confirmar do cartão."""
-    return f"recebi {chat_rules._brl(reminder['amount_cents'])} de {' '.join(str(reminder['source']).split())}"
+    "previsto para 27/12" no fim é o marcador da linha, não a data do recebimento: o interpretador tira o marcador antes de
+    ler a mensagem (``chat_rules.DUE_HINT``) e o usa só para escolher entre lançamentos em aberto da mesma empresa com o mesmo
+    valor (cliente de valor fixo). O cartão sai com a data de hoje e avisa ("Usei a data de hoje... toque em Editar"), como o
+    botão "Recebi" da lista "Esperando você". Nada é gravado sem o Confirmar do cartão."""
+    return (f"recebi {chat_rules._brl(reminder['amount_cents'])} de {' '.join(str(reminder['source']).split())} "
+            f"previsto para {chat_rules._day(reminder['due_on'], today)}")
 
 
-def _reminder_options(reminder):
+def _reminder_options(reminder, today):
     if reminder["kind"] == "receivable":
-        return [chat_rules._option("Já recebi", received_value(reminder)), chat_rules._option("Ainda não", NOT_YET_VALUE)]
+        return [chat_rules._option("Já recebi", received_value(reminder, today)), chat_rules._option("Ainda não", NOT_YET_VALUE)]
     return None  # turno que faltou: os botões de sempre
 
 
@@ -82,7 +84,7 @@ def compose_day(state, hour, reminders="all"):
         return plain
     if len(reply) > LIMIT:
         return plain
-    options = _reminder_options(reminder) or opening["options"]
+    options = _reminder_options(reminder, state["date"]) or opening["options"]
     return {"greeting": opening["greeting"], "reply": reply, "options": options,
             "initiative": {"kind": "opening", "reminder_kind": reminder["kind"]}}
 

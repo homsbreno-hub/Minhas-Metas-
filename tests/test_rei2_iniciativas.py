@@ -130,7 +130,7 @@ class ReceivedButtonTest(unittest.TestCase):
         state = receivable_state()
         day = rei_messages.compose_day(state, 8)
         value = day['options'][0]['value']
-        self.assertEqual(value, 'recebi R$ 200,00 de Clínica Sol')
+        self.assertEqual(value, 'recebi R$ 200,00 de Clínica Sol previsto para 20/12')
         result = chat_rules.interpret(value, state)
         self.assertEqual(result['proposal']['kind'], 'receive', 'nunca grava direto: o botão monta o cartão')
         self.assertEqual(result['proposal']['entry_id'], 'e1')
@@ -139,8 +139,42 @@ class ReceivedButtonTest(unittest.TestCase):
     def test_the_button_does_not_turn_the_due_date_into_the_receipt_date(self):
         state = receivable_state()
         value = rei_messages.compose_day(state, 8)['options'][0]['value']
-        self.assertNotRegex(value, r'\d{2}/\d{2}')
-        self.assertEqual(chat_rules.interpret(value, state)['proposal']['date'], TODAY)
+        result = chat_rules.interpret(value, state)
+        self.assertEqual(result['proposal']['date'], TODAY, 'a data prevista só escolhe a linha; o recebimento é de hoje')
+        self.assertNotIn('work_date', result['proposal'])
+
+    def same_value_state(self, second_due, second_status):
+        """Cliente de valor fixo: o mesmo valor em todo trabalho (revisão da integração, dados-01)."""
+        state = base_state()
+        state['ledger'] += [row('e1', 'Clínica Sol', 20000, 'pending', due_on='2026-12-20', work_on='2026-12-15'),
+                            row('e2', 'Clínica Sol', 20000, second_status, due_on=second_due, work_on='2026-12-16')]
+        return with_due(state)
+
+    def test_two_overdue_with_the_same_value_the_card_is_for_the_reminded_line(self):
+        state = self.same_value_state('2026-12-21', 'pending')
+        day = rei_messages.compose_day(state, 8)
+        self.assertIn('previsto para 20/12. Já caiu?', day['reply'])
+        result = chat_rules.interpret(day['options'][0]['value'], state)
+        self.assertIsNotNone(result['proposal'], result['reply'])
+        self.assertEqual((result['proposal']['kind'], result['proposal']['entry_id'], result['proposal']['date']), ('receive', 'e1', TODAY))
+
+    def test_overdue_and_a_future_scheduled_with_the_same_value_the_card_is_for_the_overdue(self):
+        state = self.same_value_state('2026-12-28', 'scheduled')
+        result = chat_rules.interpret(rei_messages.compose_day(state, 8)['options'][0]['value'], state)
+        self.assertIsNotNone(result['proposal'], result['reply'])
+        self.assertEqual((result['proposal']['kind'], result['proposal']['entry_id']), ('receive', 'e1'))
+
+    def test_typed_without_the_due_date_still_asks_to_choose_in_the_list(self):
+        state = self.same_value_state('2026-12-21', 'pending')
+        result = chat_rules.interpret('recebi R$ 200,00 de Clínica Sol', state)
+        self.assertIsNone(result['proposal'])
+        self.assertIn('mais de um pagamento', result['reply'])
+
+    def test_due_date_that_matches_no_line_does_not_pick_one(self):
+        state = self.same_value_state('2026-12-21', 'pending')
+        result = chat_rules.interpret('recebi R$ 200,00 de Clínica Sol previsto para 19/12', state)
+        self.assertIsNone(result['proposal'])
+        self.assertIn('mais de um pagamento', result['reply'])
 
     def test_not_yet_records_nothing(self):
         state = receivable_state()
