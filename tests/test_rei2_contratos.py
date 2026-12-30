@@ -38,6 +38,16 @@ class SignaturesTest(unittest.TestCase):
         self.assertEqual(params(rei_messages.compose_opening_live), ['state'])
         self.assertEqual(params(rei_messages.missed_month_text), ['missed', 'owner'])
 
+    def test_received_button_text_in_the_contract_matches_the_code(self):
+        """[Já recebi] manda "... previsto para DD/MM" (não "... de DD/MM"): o contrato traz o texto que o código monta."""
+        reminder = {'kind': 'receivable', 'entry_id': 1, 'source': 'Clínica Sol', 'amount_cents': 20000, 'due_on': '2026-12-27'}
+        sent = rei_messages.received_value(reminder, '2026-12-29')
+        self.assertEqual(sent, 'recebi R$ 200,00 de Clínica Sol previsto para 27/12')
+        text = (ROOT / 'docs' / 'rei2' / 'contratos.md').read_text(encoding='utf-8')
+        self.assertIn(f'[Já recebi] envia "{sent}"', text)
+        self.assertIn('previsto para DD/MM', text)
+        self.assertNotIn('Clínica Sol de 27/12', text)
+
     def test_rei_initiatives(self):
         self.assertEqual(rei_initiatives.REI2_DEPLOY_MONTH, '2027-01')
         self.assertEqual(params(rei_initiatives.agenda_needs_action), ['job', 'ledger', 'workplaces'])
