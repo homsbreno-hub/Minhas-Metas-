@@ -990,6 +990,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
                 if self._effective_entry(db,target)['status']=='cancelled': raise ValueError('Este lançamento está cancelado. Ele continua no histórico.')
             if payload['kind']=='workplace':
                 self._workplace_clash(db, payload)
+            elif self._registers_place(db, payload):
+                self._salary_name_clash(db, payload.get('source'))
             if payload.get("kind")=="tickets" and not payload.get("shift_id"):
                 opened=db.execute("SELECT id FROM shifts WHERE status='open'").fetchone()
                 if opened: payload={**payload,"shift_id":opened["id"]}
@@ -1308,6 +1310,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
                 place = place or next((r for r in db.execute('SELECT * FROM workplaces ORDER BY name').fetchall() if place_key(r['name']) == place_key(source)), None)
                 source = place['name'] if place else source
                 registering = self._registers_place(db, a)
+                if registering:
+                    self._salary_name_clash(db, source)
                 if place and category in clients.CLIENT_CATEGORIES and clients.place_category(place) != category:
                     # Um tipo por nome. Sem cliente escolhido, horas ou cadastro novo, o lançamento segue como sempre, sem condições.
                     if chosen or a.get('hours') not in (None, '') or isinstance(a.get('new_workplace'), dict):
@@ -1947,6 +1951,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
         clash = next((r["name"] for r in db.execute("SELECT name FROM workplaces").fetchall() if place_key(r["name"]) == place_key(name)), None)
         if clash:
             raise ValueError(NAME_CLASH.format(clash))
+        Store._salary_name_clash(db, name)
         ident = uuid.uuid4().hex
         db.execute("INSERT INTO workplaces(id,name,mode,amount_cents,commission_divisor,category) VALUES(?,?,?,?,NULL,?)", (ident, name, mode, amount, category))
         return ident
@@ -2004,6 +2009,14 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
         except ValueError:
             return None
         return value if isinstance(value, dict) else None
+
+    @staticmethod
+    def _salary_name_clash(db, name):
+        """Um tipo por nome: o nome de um salário guardado ativo (D3) não vira cliente de freelance ou projeto, nem pelo formulário
+        nem pelo cadastro junto com o lançamento."""
+        salary = Store._salary_row(db, place_key(name))
+        if salary and not salary.get("removed_at"):
+            raise ValueError(NAME_CLASH.format(salary.get("name")))
 
     def _workplace_clash(self, db, payload):
         """Um tipo por nome (a mensagem do formulário): o nome do cadastro novo não pode ser o de um cliente cadastrado nem, para

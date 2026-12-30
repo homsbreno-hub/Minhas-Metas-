@@ -558,7 +558,8 @@ def _sources(state):
         if not key:
             return None
         entry = entries.setdefault(key, {"key": key, "name": str(name).strip(), "category": None, "has_rows": False, "workplace_id": None,
-                                         "cancelled_category": None, "place_category": None, "place_mode": None, "place_amount": None, "place_commission": None})
+                                         "cancelled_category": None, "place_category": None, "place_mode": None, "place_amount": None, "place_commission": None,
+                                         "salary_saved": False})
         for field, value in extra.items():
             if value and not entry[field]:
                 entry[field] = value
@@ -579,6 +580,11 @@ def _sources(state):
     for job in state.get("schedule") or []:
         if _key(job.get("place")) not in _PLACEHOLDER_PLACES:
             add(job.get("place"))
+    for salary in state.get("salary_sources") or []:
+        # Rei 3 (D3): salário guardado pelo Rei é um nome conhecido, de tipo salário (um tipo por nome), mesmo sem lançamento.
+        entry = add(salary.get("name"), salary_saved=True) if isinstance(salary, dict) else None
+        if entry and not entry["category"]:
+            entry["category"] = "salary"
     index = sorted(entries.values(), key=lambda e: (-len(e["key"]), e["key"]))
     for entry in index:
         entry["tokens"] = set(_tokens(entry["key"]))
@@ -2891,7 +2897,7 @@ def _guided_known(entry):
     Só com lançamentos cancelados (por exemplo, um registro desfeito) ou só na agenda, ela volta a ser nova: o chat avisa e,
     em freelance, pergunta de novo como ela paga.
     """
-    return bool(entry and (entry["has_rows"] or entry["workplace_id"]))
+    return bool(entry and (entry["has_rows"] or entry["workplace_id"] or entry.get("salary_saved")))
 
 
 def _guided_set_source(d, name, known, entry=None):
@@ -2903,6 +2909,11 @@ def _guided_set_source(d, name, known, entry=None):
         d.pop("maybe", None)
         other = "freelance" if entry["place_category"] == "freelance" else "projeto"
         return f"“{entry['name']}” está cadastrado como {other}. Escolha outro cliente ou outro nome."
+    if not registered and entry and entry.get("salary_saved") and d["category"] != "salary":
+        # Salário guardado pelo Rei (D3): o nome já tem tipo, e ele não vira local nem cliente.
+        d["source"], d["typing"] = None, False
+        d.pop("maybe", None)
+        return f"“{entry['name']}” está cadastrada como salário. Escolha outro nome ou recomece o registro como salário."
     if not registered and entry and entry.get("has_rows") and entry.get("category") not in (None, d["category"]):
         # Rei 3 (C6): nome que só existe no histórico com outro tipo ("Empresa Beta" de salário) nunca vira este tipo em silêncio.
         d["source"], d["typing"] = None, False
@@ -3839,7 +3850,7 @@ def _is_new_source(d, index):
     if not d.get("source"):
         return False
     entry = _entry_for(d["source"], index)
-    return not (entry and (entry["has_rows"] or entry["workplace_id"]))
+    return not (entry and (entry["has_rows"] or entry["workplace_id"] or entry["salary_saved"]))
 
 
 def _terms_field(d, category, index):
@@ -3882,6 +3893,8 @@ def _type_conflict(d, index, state):
     if entry["workplace_id"] and said in ("freelance", "project"):
         # Cliente cadastrado: o tipo do cadastro vale (um tipo por nome, como o formulário).
         return ("cadastro", entry["place_category"]) if entry["place_category"] not in (None, said) else None
+    if entry["salary_saved"] and said != "salary":
+        return "cadastro", "salary"  # salário guardado pelo Rei (D3): um tipo por nome
     history = _history_category(d["source"], state, index)
     if history and history != said:
         return "historico", history
@@ -4007,7 +4020,7 @@ def _typed_source(d, msg):
     if len(words) > 6 or words[0] in _NOT_COMPANY or (len(words) == 1 and words[0] in _GENERIC | _COMMON) or not any(c.isalpha() for c in raw):
         return None
     exact = _entry_for(raw, msg.index)
-    if exact and (exact["has_rows"] or exact["workplace_id"]):
+    if exact and (exact["has_rows"] or exact["workplace_id"] or exact["salary_saved"]):
         d["source"], d["source_known"], d["typing_source"] = exact["name"], True, False
         d["note_known"] = [exact["name"], bool(exact["workplace_id"])]
         return True

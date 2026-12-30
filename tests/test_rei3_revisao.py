@@ -1,0 +1,92 @@
+"""Rei 3 (3.16.0): achados confirmados da terceira revisão (30/12/2026), um bloco por achado.
+
+Cada classe trava um achado do registro de erros (``docs/registro-de-erros.md``). Dados fictícios; a conversa usa o retrato de
+``tests/test_rei3_conversa.state()`` (23/12/2026) e o servidor usa ``Rei3Case`` (rotas de verdade e relógio fixado).
+"""
+import copy
+import os
+import sys
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, 'tests'))
+
+import chat_rules  # noqa: E402
+from test_chat_rules import row  # noqa: E402
+from test_rei3_conversa import PRINT, labels, say, state  # noqa: E402
+from test_rei3_dados import Rei3Case  # noqa: E402
+
+SALARY = {'key': 'empresa exemplo sa', 'name': 'Empresa Exemplo SA', 'amount_cents': 350000, 'pay_day': 5}
+
+
+def with_salary(salary=SALARY):
+    st = state()
+    st['salary_sources'] = [dict(salary)]
+    return st
+
+
+class SavedSalaryIsAKnownNameTest(unittest.TestCase):
+    """dados-01: o salário guardado pelo Rei é um nome conhecido, de tipo salário, em todos os caminhos do chat."""
+
+    def test_written_freelance_with_the_salary_name_asks_instead_of_new(self):
+        for texts in ((PRINT, 'outra', 'Empresa Exemplo SA'), ('fiz um freela de 200 na Empresa Exemplo SA hoje',)):
+            with self.subTest(texts=texts):
+                result = say(*texts, st=with_salary())
+                self.assertNotIn('é nova', result['reply'])
+                self.assertIn('Empresa Exemplo SA', result['reply'])
+                self.assertIn('salário', result['reply'].lower())
+                self.assertIsNone(result['proposal'])
+
+    def test_free_sentence_uses_the_saved_salary_type(self):
+        result = say('recebi 3500 da Empresa Exemplo SA hoje', st=with_salary())
+        self.assertNotIn('Primeira vez que vejo', result['reply'])
+        self.assertEqual((result['proposal'] or {}).get('income_category'), 'salary', result['reply'])
+        self.assertNotIn('new_workplace', result['proposal'])
+
+    def test_guided_freelance_refuses_the_salary_name(self):
+        result = say('fazer um registro', 'Freelance', 'outra', 'Empresa Exemplo SA', st=with_salary())
+        self.assertNotIn('é nova', result['reply'])
+        self.assertIn('salário', result['reply'].lower())
+
+    def test_salary_sentence_finds_the_saved_salary_even_with_a_type_word_in_the_name(self):
+        """Pendência da integração: "recebi o salário da empresa salário exemplo" acha o salário guardado e oferece o valor (D3)."""
+        st = with_salary({'key': 'empresa salario exemplo', 'name': 'Empresa Salário Exemplo', 'amount_cents': 280000, 'pay_day': 5})
+        result = say('recebi o salário da empresa salário exemplo', st=st)
+        self.assertEqual(result['draft'].get('source'), 'Empresa Salário Exemplo', result['reply'])
+        self.assertEqual(labels(result)[0], 'R$ 2.800,00 (cadastro)')
+
+
+class SalaryNameOnTheServerTest(Rei3Case):
+    """dados-01: o servidor recusa cadastrar como cliente o nome de um salário guardado ativo (formulário e lançamento)."""
+
+    def setUp(self):
+        super().setUp()
+        self.apply(self.propose({'kind': 'workplace', 'category': 'salary', 'name': 'Empresa Exemplo SA', 'mode': None,
+                                 'amount': '3500.00', 'payment_days': None, 'pay_day': 5}))
+
+    def test_form_refuses_the_salary_name(self):
+        before = self.table('workplaces')
+        status, body = self.post('/api/workplaces', {'name': 'empresa exemplo sa', 'mode': 'fixed', 'amount': '200', 'category': 'freelance'})
+        self.assertEqual(status, 400, body)
+        self.assertIn('Cada nome tem um tipo só', body['error'])
+        self.assertEqual(self.table('workplaces'), before)
+
+    def test_payment_with_new_workplace_refuses_the_salary_name(self):
+        before = (self.table('workplaces'), self.table('ledger'))
+        status, body = self.post('/api/propose', {'kind': 'payment', 'source': 'Empresa Exemplo SA', 'amounts': ['200.00'], 'date': self.today(),
+                                                  'income_category': 'freelance', 'new_workplace': {'mode': 'fixed', 'amount': '200.00'},
+                                                  'label': 'Freela fictício', 'request_key': 'k-salario-nome'})
+        self.assertEqual(status, 400, body)
+        self.assertIn('Cada nome tem um tipo só', body['error'])
+        self.assertEqual((self.table('workplaces'), self.table('ledger')), before)
+
+    def test_removed_salary_frees_the_name(self):
+        key = 'empresa exemplo sa'
+        self.ok('/api/salary-source', {'action': 'remove', 'key': key, 'request_key': 'k-remove'})
+        status, body = self.post('/api/workplaces', {'name': 'Empresa Exemplo SA', 'mode': 'fixed', 'amount': '200', 'category': 'freelance'})
+        self.assertEqual(status, 200, body)
+
+
+if __name__ == '__main__':
+    unittest.main()
