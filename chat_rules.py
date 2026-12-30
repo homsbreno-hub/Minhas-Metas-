@@ -4301,6 +4301,12 @@ def _query_source(msg, receivable=False):
         total = _option("Total do mês", f"quanto recebi em {MONTH_LABELS[msg.ref.month - 1]}")
         if period and period != _UNKNOWN_PERIOD:
             total = _option("Total do período", "quanto recebi " + period[2])
+    near = _approx_name(name, msg.state)  # Rei 3 (A4, S2): erro de digitação pergunta, com o botão que refaz a consulta
+    span = found.get("span")
+    if near and span and len(msg.text) == len(msg.norm):
+        again = msg.text[:span[0]] + near + msg.text[span[1]:]
+        return None, _result(_clip(f"Não achei “{name}”. Você quis dizer {near}?"), intent="q_which",
+                             options=[_option(near, again), total])
     return None, _result(f"Não achei “{name}” entre suas empresas e locais. Quer o total sem filtrar a empresa?", intent="q_unknown_source",
                          options=[total])
 

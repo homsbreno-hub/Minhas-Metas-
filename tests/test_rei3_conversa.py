@@ -686,6 +686,14 @@ class NamesWiringTest(unittest.TestCase):
             asked = say('recebi 300', 'outra', 'bar exemplu')
         self.assertIn('Já existe “Bar Exemplo”. É ela ou uma empresa nova, “Bar Exemplu”?', asked['reply'])
 
+    def test_query_with_typo_asks_and_resends_the_whole_question(self):
+        with fake_names():
+            asked = say('quanto recebi do restaurante dleta esse mês?')
+        self.assertIsNone(asked['proposal'])
+        self.assertEqual(asked['reply'], 'Não achei “Restaurante Dleta”. Você quis dizer Restaurante Delta?')
+        self.assertEqual(asked['options'][0], {'label': 'Restaurante Delta', 'value': 'quanto recebi do Restaurante Delta esse mês?'})
+        self.assertIn('Restaurante Delta você recebeu', say(asked['options'][0]['value'])['reply'])
+
     def test_stub_or_error_keeps_the_conversation(self):
         def broken(*args):
             raise RuntimeError('falha fictícia')
