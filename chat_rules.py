@@ -4930,14 +4930,20 @@ def _like_build(row, day, msg):
     if place and place.get("commission_divisor"):
         return _result(f"O trabalho de {when} em {source} tem comissão por comanda: para lançar, use o contador (“entrei …” e “saí …”) "
                        "ou mande as comandas. Nada foi lançado.", intent="like_counter")
-    hourly = bool(row.get("shift_id")) or bool(place and place.get("mode") == "hourly")
+    # A forma de um trabalho já lançado vem do próprio trabalho (#45): turno de valor fixo (aberto por versão anterior) não é por
+    # hora; sem turno, vale a forma do cadastro.
+    shift = row.get("shift_detail") if isinstance(row.get("shift_detail"), dict) else None
+    if row.get("shift_id"):
+        hourly, why = not (shift and shift.get("fixed_cents") and not shift.get("rate_cents")), "esse trabalho foi por hora"
+    else:
+        hourly, why = bool(place and place.get("mode") == "hourly"), "esse local paga por hora"
     d = _new_draft(None, state)
     d.update(source=source, source_known=True, category=row.get("income_category") or "freelance", ask_date=True,
              like_note=f"Copiei de {_clip(source, 48)} · {when}.")
     if not hourly:
         d["amount"] = _money_str(row["amount_cents"])
     result = _evaluate(d, msg)
-    lead = f"Copiei de {source} · {when}" + (": esse local paga por hora, então o valor deste trabalho é outro." if hourly else ".")
+    lead = f"Copiei de {source} · {when}" + (f": {why}, então o valor deste trabalho é outro." if hourly else ".")
     result["reply"] = _clip(lead + " " + result["reply"])
     return result
 

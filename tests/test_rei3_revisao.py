@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.join(ROOT, 'tests'))
 
 import chat_rules  # noqa: E402
 from test_chat_rules import row  # noqa: E402
-from test_rei3_conversa import PRINT, labels, say, state  # noqa: E402
+from test_rei3_conversa import PRINT, labels, like_rows, say, state  # noqa: E402
 from test_rei3_dados import Rei3Case  # noqa: E402
 
 SALARY = {'key': 'empresa exemplo sa', 'name': 'Empresa Exemplo SA', 'amount_cents': 350000, 'pay_day': 5}
@@ -86,6 +86,31 @@ class SalaryNameOnTheServerTest(Rei3Case):
         self.ok('/api/salary-source', {'action': 'remove', 'key': key, 'request_key': 'k-remove'})
         status, body = self.post('/api/workplaces', {'name': 'Empresa Exemplo SA', 'mode': 'fixed', 'amount': '200', 'category': 'freelance'})
         self.assertEqual(status, 200, body)
+
+
+class LikeFixedShiftTest(unittest.TestCase):
+    """dados-02: "lança igual ao de sexta" decide pela forma do próprio trabalho; turno antigo de valor fixo não é por hora."""
+
+    FRIDAY = '2026-12-18'
+
+    def friday(self, **shift):
+        job = row('e-cf', 'Central Freela Exemplo', 30000, 'received', received_on=self.FRIDAY, work_on=self.FRIDAY)
+        job['shift_id'] = 'turno-antigo'
+        job['shift_detail'] = {'rate_cents': 0, 'fixed_cents': 30000, 'hourly_cents': 0, **shift}
+        return job
+
+    def test_fixed_shift_copies_the_value(self):
+        with like_rows(self.friday()):
+            asked = say('lança igual ao de sexta passada na Central Freela Exemplo')
+        self.assertNotIn('paga por hora', asked['reply'])
+        self.assertEqual(asked['draft'].get('amount'), '300.00')
+        self.assertTrue(asked['reply'].startswith('Copiei de Central Freela Exemplo · 18/12.'), asked['reply'])
+
+    def test_hourly_shift_still_asks_the_value(self):
+        with like_rows(self.friday(rate_cents=4000, fixed_cents=0, hourly_cents=30000)):
+            asked = say('lança igual ao de sexta passada na Central Freela Exemplo')
+        self.assertIn('esse trabalho foi por hora', asked['reply'])
+        self.assertIsNone(asked['draft'].get('amount'))
 
 
 if __name__ == '__main__':
