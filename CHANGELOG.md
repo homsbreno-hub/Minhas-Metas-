@@ -1,8 +1,16 @@
 # Histórico de versões
 
-## 3.15.0 (em preparação)
+## 3.16.0 (em preparação)
 
-Em preparação na branch `feat/rei2`, sobre a 3.14.0 publicada (merge `81e1277`, 29/12/2026). **Nada publicado.** O plano de deploy vai ao dono antes (D8). Rei 2 (#88), pelo plano técnico da Rei 2 e com as decisões do dono D1 a D8 de 29/12/2026. Contratos entre as partes em `docs/rei2/contratos.md`. Pedido do dono: o selo mostra o número do que o Rei pergunta, e o Rei acompanha em tempo real o que acontece na plataforma.
+Em preparação na branch `feat/rei3`, sobre a 3.15.0 publicada (merge `dd89b60`, 30/12/2026). **Nada publicado.** Rei 3 (#88), pelo plano v2 da Rei 3 e com as decisões do dono D1 a D12 de 30/12/2026 (tudo entra; deploy previsto para 05/01/2027, com aprovação do dono). Contratos entre as partes em `docs/rei3/contratos.md`.
+
+- **Contratos e stubs (S0):** `docs/rei3/contratos.md` (decisões, arquivos e itens por fatia, regra dos horários dos pagamentos do dia, gravações autorizadas, interfaces, estado e rotas); §6 de `docs/rei2/contratos.md` com as chaves autorizadas pela D1 (`rei_payday:base:`, `rei_alias:base:`, `salary_source:base:`, `rei_record:base:`, `created_workplace_card:base:`) e a exceção do Desfazer de 10 s do cadastro. Módulos novos só com stubs, sem mudar comportamento: `rei_names.py`, `rei_cadastro.py`, `rei_habits.py`, `rei_voice.py`; stubs também em `chat_rules.py`, `rei_initiatives.py`, `rei_messages.py`, `rei_events.py` e constantes em `rei_state.py`. Teste: `tests/test_rei3_contratos.py`.
+
+## 3.15.0 (publicada em 30/12/2026)
+
+Publicada em 30/12/2026 às 13h02 (horário de Brasília), sobre a 3.14.0 (merge `81e1277`), pelo merge `dd89b60` (PR #101), pacote `minhas-metas-3.15.0-dd89b60.zip` (sha256 `101521c1…`). Homologação na hospedagem aprovada, troca de 57 arquivos (21 alterados e 7 novos), financeiro e esquema iguais, sem migração, acesso só conferido. Conferência visual do dono pendente. Registro: `deploy/versao-3.15.0/publicacao.json`.
+
+Preparada na branch `feat/rei2`, sobre a 3.14.0 publicada (merge `81e1277`, 29/12/2026). O plano de deploy foi ao dono antes (D8). Rei 2 (#88), pelo plano técnico da Rei 2 e com as decisões do dono D1 a D8 de 29/12/2026. Contratos entre as partes em `docs/rei2/contratos.md`. Pedido do dono: o selo mostra o número do que o Rei pergunta, e o Rei acompanha em tempo real o que acontece na plataforma.
 
 - **Estado do Rei no servidor (`rei_state.py`, novo; `domain.py`, `server.py`):** `rei_state.enrich` roda uma vez no fim de `Store.snapshot`, na mesma transação de leitura (o `payment_checks` entrou nela), com `generated_at` (microssegundos, fuso de São Paulo) gravado antes do primeiro SELECT. Acrescenta `version`, `generated_at`, `state.rei` (selo, rascunho, iniciativa, mês não batido, bom dia ao vivo, `as_of`, cartões que mudaram, lembretes e `next_expiry_at`) e `state.chat_memory`. Os campos que já existiam não mudam; os números continuam vindo só de `calculations.goal_totals` e `monthly_goals.monthly_state`.
   - **`version`:** agregados das tabelas que o retrato lê (sem os campos que dependem do relógio, como os minutos do turno aberto); muda em toda rota que grava e não muda em GET. `GET /api/version` devolve `{version, generated_at}` sem montar o retrato, com cache de 1 s por processo, limpo em todo POST. Custo medido na base fictícia grande: p95 de 22,5 ms; CPU estimada com 2 aparelhos consultando a cada 8 s, 24 h: 472 s/dia sem o cache.
@@ -91,7 +99,7 @@ Publicada em 29/12/2026 às 08h43 (horário de Brasília), sobre a 3.12.0 (merge
 
 ## 3.12.0 (publicada em 29/12/2026)
 
-Publicada em 29/12/2026 às 04h59 (horário de Brasília), sobre a 3.11.0 (merge `ac92db0`), pelo merge `dca2de7` (PR #96), pacote `minhas-metas-3.12.0-dca2de7.zip` (sha256 `f6b84995…`). Homologação na hospedagem aprovada (10 de 10; a avaliação do navegador em Node ficou sem verificação na hospedagem, sem o Node, e passou no CI), troca de 11 arquivos, financeiro e esquema iguais, sem migração, acesso só conferido. Conferência visual do dono pendente. Registro: `deploy/versao-3.12.0/publicacao.json`.
+Publicada em 29/12/2026 às 04h59 (horário de Brasília), sobre a 3.11.0 (merge `ac92db0`), pelo merge `dca2de7` (PR #96), pacote `minhas-metas-3.12.0-dca2de7.zip` (sha256 `f6b84995…`). Homologação na hospedagem aprovada (10 de 10; a avaliação do navegador em Node ficou sem verificação na hospedagem, sem o Node, e passou no CI), troca de 11 arquivos, financeiro e esquema iguais, sem migração, acesso só conferido. Conferência visual do dono feita em 29/12/2026. Registro: `deploy/versao-3.12.0/publicacao.json`.
 
 - **#88 (Rei 1, bloco A) O chat vira o Rei.** Sem confetes, sem tela cheia e sem nada novo no banco (decisão do dono).
   - **Nome:** "Rei · parceiro de metas" no cabeçalho do chat (com o leão) e "Rei" nos botões de abrir, com "Abrir o Rei, parceiro de metas" para leitores de tela; as mensagens do chat são assinadas "Rei". No celular o botão do cabeçalho fica "Rei" (antes "Chat").
@@ -105,7 +113,7 @@ Publicada em 29/12/2026 às 04h59 (horário de Brasília), sobre a 3.11.0 (merge
 
 ## 3.11.0 (publicada em 29/12/2026)
 
-Publicada em 29/12/2026 às 03h30 (horário de Brasília), sobre a 3.10.1 (merge `721d32e`), pelo merge `ac92db0` (PR #95), pacote `minhas-metas-3.11.0-ac92db0.zip` (sha256 `97941232…`). Homologação na hospedagem aprovada (10 de 10; a avaliação do navegador em Node ficou sem verificação na hospedagem, sem o Node, e passou no CI), troca de 11 arquivos, financeiro e esquema iguais, sem migração, acesso só conferido. Conferência visual do dono pendente. Registro: `deploy/versao-3.11.0/publicacao.json`.
+Publicada em 29/12/2026 às 03h30 (horário de Brasília), sobre a 3.10.1 (merge `721d32e`), pelo merge `ac92db0` (PR #95), pacote `minhas-metas-3.11.0-ac92db0.zip` (sha256 `97941232…`). Homologação na hospedagem aprovada (10 de 10; a avaliação do navegador em Node ficou sem verificação na hospedagem, sem o Node, e passou no CI), troca de 11 arquivos, financeiro e esquema iguais, sem migração, acesso só conferido. Conferência visual do dono feita em 29/12/2026. Registro: `deploy/versao-3.11.0/publicacao.json`.
 
 - **#91 (fatia A) Projetos na meta do mês a partir de janeiro de 2027.** Decisão do dono: a partir do mês avaliado 2027-01, projetos e freelances contam na meta do mês; salário nunca conta; a meta geral não muda.
   - **Regra:** `counts_in_monthly(tipo, mês avaliado)` com a constante única `PROJETOS_NA_META_DO_MES_DESDE = '2027-01'` em `calculations.py`, e a mesma em `static/presentation.js` (`countsInMonthly`), com teste de paridade. O corte é pelo mês da meta, nunca pela data de hoje: dezembro de 2026 e os meses anteriores ficam só com freelance, também abertos ou encerrados em janeiro, e o retrato de uma meta encerrada não é recalculado. O mês de cada valor segue o critério de sempre (recebido pela data do recebimento, programado pela data prevista): um projeto trabalhado em dezembro e recebido ou previsto em janeiro conta em janeiro.

@@ -227,6 +227,7 @@ class RouteWatch:
     payload: dict = None
     before: Watch = None
     result: dict = None
+    extra: dict = None  # Rei 3 (seção 6.8): frase extra da escrita (recorde, primeiro local, volta). Stub: sempre None.
 
     def settle(self, store, state, request=None, moment=None):
         """Depois da escrita, com o estado oficial de depois (``store.snapshot()`` no momento da resposta): grava a marca e guarda
@@ -258,3 +259,10 @@ def watch_route(store, route, payload=None, day=None):
     except sqlite3.Error:
         before = None
     yield RouteWatch(route=route, payload=payload, before=before)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# Rei 3 (3.16.0): stub da S0 (docs/rei3/contratos.md, seção 6.8). A S5 é dona e substitui; nada aqui é chamado ainda.
+def extras(store, before, state, request=None, moment=None):
+    """Frase extra da escrita: ``{"kind": "record"|"first_place"|"comeback", "text"}`` ou None. Stub: None."""
+    return None

@@ -176,3 +176,28 @@ def missed_month_text(missed, owner=None):
                      f"{label.capitalize()} não foi tão fácil, mas o Rei acredita muito no seu potencial.",
                      "O mês novo pode ser melhor. Vamos juntos nessa."))
     return chat_rules._clip(text, LIMIT)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# Rei 3 (3.16.0): stubs da S0 (docs/rei3/contratos.md, seções 4.4 e 6.7). A S5 é dona e substitui; nada aqui é chamado ainda.
+PANEL_LINK = "#esperando-voce"
+
+
+def compose_payday(state, slot, carry=None):
+    """Mensagem dos pagamentos do dia (pedido 6). Stub: sem mensagem."""
+    return None
+
+
+def payday_buttons_valid(state, reminders):
+    """Botões ainda válidos da mensagem de payday. Stub: nenhum."""
+    return []
+
+
+def place_message(place):
+    """Mensagem pronta do local sem trabalho recente (A7). Stub: vazia."""
+    return ""
+
+
+def overview_receivables(state, month):
+    """Linhas "A receber" com [Caiu!] da Visão atual (C12). Stub: nenhuma."""
+    return []

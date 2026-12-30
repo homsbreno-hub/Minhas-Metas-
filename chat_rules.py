@@ -3630,3 +3630,36 @@ def interpret(text, state, draft=None):
     result["close"] = bool(result.get("close"))
     result["discard"] = result.get("discard") if isinstance(result.get("discard"), str) and result.get("discard") else None
     return result
+
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# Rei 3 (3.16.0): stubs da S0 (docs/rei3/contratos.md, seção 6.1). A S1 é dona e substitui. Ninguém de fora chama ainda:
+# o comportamento do chat não muda.
+OTHER_COMPANY = "Outra empresa"
+OTHER_PLACE = "Outro local"
+OTHER_CLIENT = "Outro cliente"
+OTHER_VALUE = "outra"
+RESUME_VALUE = "terminar o lançamento"
+DROP_HALF_VALUE = "descartar o lançamento"
+
+
+def asks_progress(text):
+    """Pergunta de meta ("quanto falta?", "como estou na meta?", "meta batida?"), para a Visão atual (D4). Stub: False."""
+    return False
+
+
+def draft_summary(draft, state):
+    """Resumo do rascunho parado ("R$ 200,00 da Central Freela Exemplo"), ou None. Stub: None."""
+    return None
+
+
+def half_draft_text(draft, state):
+    """Texto do aviso de rascunho pela metade (C3), ou None. Stub: None."""
+    return None
+
+
+def resume_draft(draft, state):
+    """Retoma o rascunho parado refazendo a pergunta em aberto; mesmo formato de ``interpret``. Stub: nada a retomar."""
+    result = _result("Não há lançamento pela metade agora.", intent="resume_draft")
+    result["proposal"] = None
+    return result

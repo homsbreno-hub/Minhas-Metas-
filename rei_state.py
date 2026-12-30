@@ -31,6 +31,14 @@ REMINDER_KINDS = ("receivable", "missing_shift")
 PANEL_KEYS = ("proposal:", "discard:", "apply:")
 # Cartões que apontam para um lançamento: ficam velhos (P8) quando a linha muda ou deixa de estar em aberto.
 ENTRY_CARDS = ("receive", "not_received", "cancel_entry")
+# Rei 3 (3.16.0): chaves autorizadas pela D1 (docs/rei3/contratos.md, seção 5.1), só por acréscimo. Constantes da S0; a S4 é dona.
+PAYDAY_PREFIX = "rei_payday:base:"                      # rei_payday:base:AAAA-MM-DD:09|13|19
+ALIAS_PREFIX = "rei_alias:base:"                        # rei_alias:base:<place_key do termo>
+SALARY_PREFIX = "salary_source:base:"                   # salary_source:base:<place_key>
+RECORD_PREFIX = "rei_record:base:"                      # rei_record:base:AAAA-MM
+CREATED_CARD_PREFIX = "created_workplace_card:base:"    # created_workplace_card:base:<proposal_id>
+# Kinds de proposta que mexem em valores: depois de confirmados, a Visão atual aparece (D4, C9 da crítica: com ticket_delete).
+VALUE_KINDS = ("payment", "pending", "scheduled", "receive", "cancel_entry", "tickets", "ticket_delete", "close")
 
 # Tabelas grandes que só recebem linhas (ou mudam só uma coluna conhecida): agregados baratos em ``compute_version``.
 # As demais tabelas da base entram linha a linha no hash. Uma tabela nova entra sozinha, linha a linha.

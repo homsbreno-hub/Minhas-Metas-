@@ -165,3 +165,24 @@ def missed_month(state, shown_months, deploy_month=REI2_DEPLOY_MONTH):
     if not isinstance(received, int) or isinstance(received, bool) or received >= target:
         return None
     return {"month": month, "target_cents": target, "received_cents": received, "source": source}
+
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# Rei 3 (3.16.0): stubs da S0 (docs/rei3/contratos.md, seções 4 e 6.6). A S5 é dona e substitui; nada aqui é chamado ainda.
+PAYDAY_SLOTS = ("09", "13", "19")
+IDLE_PLACE_FROM = "2027-01-08"
+
+
+def payday_items(state):
+    """Pagamentos do dia (D5): só "a receber" com data de hoje, sem ``checked_today``. Stub: nenhum."""
+    return []
+
+
+def payday_schedule(day, opening_at, now, done_slots, has_items, reminders):
+    """Horário elegível do payday (seção 4.2), em função pura. Stub: nenhum horário."""
+    return {"slot": None, "due": False, "next_slot": None, "next_at": None, "after_last": False}
+
+
+def idle_place(state, recent_place_keys):
+    """Local sem trabalho recente (A7), a partir de 08/01/2027. Stub: nenhum."""
+    return None
