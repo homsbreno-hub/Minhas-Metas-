@@ -258,15 +258,23 @@ async function newPage(browser,size,theme,server,sim,errors,extra={}){
      const {made,page}=await newPage(browser,SIZES[0],'escuro',server,sim,errors);
      await until(page,()=>!!document.getElementById('rei-missed-dialog')?.open,null,15000);
      const before=await goals(page);
-     await page.locator('#rei-missed-adjust').click();
+     // Pelo teclado (a tela abriu sozinha no carregamento): Tab até [Ajustar] e Enter.
+     await page.keyboard.press('Tab');
+     check(await page.evaluate(()=>document.activeElement?.id)==='rei-missed-adjust',`${label}: Tab leva a [Ajustar]`);
+     await page.keyboard.press('Enter');
      await until(page,()=>!!document.getElementById('monthly-goal-dialog')?.open,null,5000).catch(()=>{});
      const form=await page.evaluate(()=>({open:[...document.querySelectorAll('dialog[open]')].map(d=>d.id),month:document.getElementById('monthly-goal-month')?.value,heading:document.getElementById('monthly-goal-heading')?.textContent}));
      check(form.open.length===1&&form.open[0]==='monthly-goal-dialog'&&form.month==='2027-02',`${label}: formulário da meta de fevereiro ${JSON.stringify(form)}`);
      await page.waitForTimeout(300);
      check(sim.seen.length===1&&sim.seen[0].month==='2027-01',`${label}: marca pedida ${JSON.stringify(sim.seen)}`);
      check(sim.goalPosts.length===0&&await goals(page)===before,`${label}: nada gravado na meta`);
-     await page.evaluate(()=>document.getElementById('monthly-goal-dialog').close());await page.waitForTimeout(300);
+     await page.keyboard.press('Escape');
+     await until(page,()=>!document.getElementById('monthly-goal-dialog').open,null,5000).catch(()=>{});await page.waitForTimeout(300);
      check(!(await isOpen(page)),`${label}: não volta depois do formulário`);
+     // Revisão da integração: fechado o formulário, o foco volta à página (título de "Esperando você" ou marca do topo), nunca
+     // ao corpo da página.
+     const focus=await page.evaluate(()=>({id:document.activeElement?.id||document.activeElement?.tagName,inside:!!document.activeElement?.closest('dialog')}));
+     check(focus.id!=='BODY'&&!focus.inside,`${label}: foco depois do formulário em ${JSON.stringify(focus)}`);
      await made.close();
     });
     check(errors.length===0,`${label}: erros na página ${JSON.stringify(errors)}`);

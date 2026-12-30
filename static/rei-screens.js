@@ -175,15 +175,23 @@
  function closeDialog(restore){
   const dialog=byId(DIALOG_ID);if(dialog&&dialog.open)dialog.close();shown=null;
   if(!restore){returnFocus=null;return;}
-  // Sem um ponto de origem (a tela abriu sozinha no carregamento), o foco vai para o título de "Esperando você" ou, fora do
-  // Início, para a marca do topo; nunca para um botão de ação.
-  const target=[returnFocus,byId('central-title'),doc().querySelector('.topbar .brand')].find(usable)||null;returnFocus=null;
+  const target=focusTarget();returnFocus=null;
   setTimeout(()=>{if(target)target.focus({preventScroll:true});},0);
  }
+ // Sem um ponto de origem (a tela abriu sozinha no carregamento), o foco vai para o título de "Esperando você" ou, fora do
+ // Início, para a marca do topo; nunca para um botão de ação.
+ function focusTarget(){return [returnFocus,byId('central-title'),doc().querySelector('.topbar .brand')].find(usable)||null;}
  function finish(choice){
   if(!shown)return;const missed=shown;
+  // [Ajustar] abre o formulário da meta, que devolve o foco ao que estava focado antes dele (o botão desta tela, já fechada):
+  // o destino é guardado aqui e usado quando o formulário fecha.
+  const target=choice==='adjust'?focusTarget():null;
   closeDialog(choice==='keep');dismiss(missed);
-  if(choice==='adjust'){const current=hooks.current()||lastState;setTimeout(()=>{if(typeof openMonthlyGoal==='function'&&current)openMonthlyGoal(current.month);},0);}
+  if(choice==='adjust'){const current=hooks.current()||lastState;setTimeout(()=>{
+   if(typeof openMonthlyGoal==='function'&&current)openMonthlyGoal(current.month);
+   const form=byId('monthly-goal-dialog');
+   if(form&&target)form.addEventListener('close',()=>setTimeout(()=>{const active=doc().activeElement;if((!active||active===doc().body)&&usable(target))target.focus({preventScroll:true});},0),{once:true});
+  },0);}
  }
 
  /* ---------- Lembretes do Rei (Ajustes) ---------- */
