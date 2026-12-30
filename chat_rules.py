@@ -395,7 +395,9 @@ _MONEY_EDGES = re.compile(r"^r\$\s*|\s*\b(?:reais|real|contos?|pilas?)$")
 _DIGIT_CENTS = re.compile(r"(?<![\w.,/])(r\$\s*)?(\d{1,3}(?:\.\d{3})+|\d+)(?:,00)?(?![\d.,/])(\s*(?:mil|k)\b)?(\s*(?:reais|real)\b)?"
                           r"(\s+e\s+|\s*,\s*(?:e\s+)?|\s+)(\d{1,2}|[a-z]+(?: e [a-z]+)?)\s+centavos?\b")
 _REAIS_AND = re.compile(r"\b(?:reais|real|contos?|pilas?) e ")
-_THOUSAND_AND_ONE = re.compile(r"(?:um|uma)\b(?!\s+(?:" + "|".join(sorted(rei_language.QUANTITY_WORDS)) + r")\b)(?:\s*(?:reais|real|contos?|pilas?)\b)?")
+# "2 mil e um": o "um" só é a unidade do milhar no fim, antes de pontuação, de palavra de dinheiro ou de empresa e data. "3 mil e um
+# pouco", "2 mil e um vale" ficam sem marca e o Rei pergunta (antes somavam R$ 1,00 inventado).
+_THOUSAND_AND_ONE = re.compile(r"(?:um|uma)(?:\s*(?:reais|real|contos?|pilas?)\b|(?=\s*(?:$|[.,;!?)]|(?:de|da|do|dos|das|hoje|ontem|dia)\b)))")
 _DIGIT_THOUSAND_AND = re.compile(r"(?<![\w.,/])(r\$\s*)?" + _NUM + r"\s*mil\s+e\s+")
 
 

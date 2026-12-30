@@ -320,5 +320,25 @@ class DigitThousandCentsTest(unittest.TestCase):
         self.assertNotEqual(card_amount(result), ['200.00'])
 
 
+class ThousandAndOneWordTest(unittest.TestCase):
+    """r2-chat-04: "3 mil e um pouco" não soma R$ 1,00 inventado: "um" só é a unidade do milhar no fim, antes de pontuação,
+    de palavra de dinheiro ou de empresa e data; nos outros casos o Rei pergunta."""
+
+    def test_um_before_a_word_asks(self):
+        for text in ('recebi 3 mil e um pouco da clínica lua hoje', 'recebi 2 mil e um vale da clínica lua hoje',
+                     'recebi 2 mil e um adiantamento da clínica lua hoje', 'recebi 2 mil e um bocado da clínica lua hoje',
+                     'recebi 2 mil e um pouquinho da clínica lua hoje'):
+            result = interpret(text)
+            self.assertIsNone(result['proposal'], (text, card_amount(result)))
+            self.assertIn('Qual o valor?', result['reply'], text)
+            self.assertFalse(any(o['label'].endswith('001,00') for o in result['options']), text)
+
+    def test_um_as_the_unit_still_counts(self):
+        for text in ('recebi 2 mil e um da clínica lua hoje', 'recebi 2 mil e uma reais da clínica lua hoje',
+                     'recebi 2 mil e um hoje da clínica lua', 'recebi 2 mil e um, da clínica lua hoje'):
+            self.assertEqual(card_amount(interpret(text)), ['2001.00'], text)
+        self.assertIn('R$ 2.001,00', interpret('recebi 2 mil e um')['reply'])
+
+
 if __name__ == '__main__':
     unittest.main()
