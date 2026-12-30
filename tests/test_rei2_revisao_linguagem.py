@@ -60,5 +60,21 @@ class DigitThousandTest(unittest.TestCase):
         self.assertIn('Qual o valor?', result['reply'])
 
 
+class CentsAfterReaisTest(unittest.TestCase):
+    """linguagem-3: centavos depois de "reais" em forma mista entram no valor; nunca somem calados."""
+
+    def test_mixed_forms_keep_the_cents(self):
+        for text, amount in (('recebi duzentos e cinquenta reais e 30 centavos da clínica lua hoje', '250.30'),
+                             ('recebi 250 reais e cinquenta centavos da clínica lua hoje', '250.50'),
+                             ('recebi 250 reais e 50 centavos da clínica lua hoje', '250.50'),
+                             ('recebi R$ 250 e cinquenta centavos da clínica lua hoje', '250.50'),
+                             ('recebi 250 e cinquenta centavos da clínica lua hoje', '250.50'),
+                             ('recebi duzentos reais e cinquenta centavos da clínica lua hoje', '200.50')):
+            self.assertEqual(card_amount(interpret(text)), [amount], text)
+
+    def test_extenso_reads_digit_cents(self):
+        self.assertEqual(rei_language.parse_extenso(chat_rules._norm('duzentos reais e 5 centavos')), 20005)
+
+
 if __name__ == '__main__':
     unittest.main()

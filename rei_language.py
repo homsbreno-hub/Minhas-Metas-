@@ -123,8 +123,11 @@ def _one_needs_money(words, i, j):
 
 
 def _cents_tail(words, j):
-    """Depois da palavra de dinheiro: "e cinquenta centavos" (ou "cinquenta centavos"). (centavos, próximo índice) ou None."""
+    """Depois da palavra de dinheiro: "e cinquenta centavos", "cinquenta centavos" ou "e 30 centavos". (centavos, próximo índice)
+    ou None."""
     k = j + 1 if j < len(words) and words[j] == "e" else j
+    if k + 1 < len(words) and re.fullmatch(r"\d{1,2}", words[k]) and words[k + 1] in CENT_WORDS and 0 < int(words[k]) <= 99:
+        return int(words[k]), k + 2  # "duzentos reais e 30 centavos"
     part = _tens(words, k)
     if part and 0 < part[0] <= 99 and part[1] < len(words) and words[part[1]] in CENT_WORDS:
         return part[0], part[1] + 1

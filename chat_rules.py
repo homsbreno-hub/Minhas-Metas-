@@ -389,6 +389,8 @@ def _mask_non_money(norm, date_spans):
 
 
 _MONEY_EDGES = re.compile(r"^r\$\s*|\s*\b(?:reais|real|contos?|pilas?)$")
+_DIGIT_CENTS = re.compile(r"(?<![\w.,/])(r\$\s*)?(\d{1,3}(?:\.\d{3})+|\d+)(?![\d.,/])(\s*(?:reais|real)\b)?\s+e\s+"
+                          r"(\d{1,2}|[a-z]+(?: e [a-z]+)?)\s+centavos?\b")
 _THOUSAND_AND_ONE = re.compile(r"(?:um|uma)\b(?!\s+(?:" + "|".join(sorted(rei_language.QUANTITY_WORDS)) + r")\b)(?:\s*(?:reais|real|contos?|pilas?)\b)?")
 _DIGIT_THOUSAND_AND = re.compile(r"(?<![\w.,/])(r\$\s*)?" + _NUM + r"\s*mil\s+e\s+")
 
@@ -427,12 +429,27 @@ def _spoken(work, slot=False):
     return values, hints
 
 
+def _digit_cents(work):
+    """"250 reais e cinquenta centavos", "R$ 250 e 50 centavos": os centavos entram no valor escrito com algarismos (antes o
+    valor saía sem eles). [(centavos, início, fim, True)]."""
+    found = []
+    for m in _DIGIT_CENTS.finditer(work):
+        base = _parse_number(m[2])
+        cents = int(m[4]) if m[4].isdigit() else rei_language.parse_extenso(m[4] + " centavos")
+        if base is not None and cents and 0 < cents <= 99:
+            found.append((base + cents, m.start(), m.end(), True))
+    return found
+
+
 def _amounts(norm, spans, slot=False, hints=None):
     """Valores em reais encontrados fora dos trechos mascarados: [(centavos, início, fim, marcado)].
 
     ``hints``, quando é uma lista, recebe os valores por extenso sem palavra de dinheiro (ver ``_spoken``)."""
     work = _blank(norm, spans)
+    joined = _digit_cents(work)
+    work = _blank(work, [(a[1], a[2]) for a in joined])
     found, unmarked = _spoken(work, slot)
+    found = joined + found
     if isinstance(hints, list):
         hints.extend(unmarked)
     work = _blank(work, [(a[1], a[2]) for a in found + unmarked])
