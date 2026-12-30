@@ -2528,6 +2528,8 @@ def _with_draft(d, msg):
         return None
     if d["intent"] == "like_pick":
         return _like_pick_answer(d, msg)
+    if d["intent"] == "q_pick":
+        return _q_pick_answer(d, msg)
     if d["intent"] == "shift_pick":
         if _OTHER_PICK.fullmatch(answer):
             # Pedido 1: "Outro local". O contador só funciona num local cadastrado que paga por hora; nada é gravado aqui.
@@ -3198,6 +3200,8 @@ def _guided_aside(d, msg):
             or (_result(_incentive(msg.state), intent="incentive") if _INCENTIVE.search(msg.blank) and not msg.amounts else None) or _small_talk(msg)
     if not result:
         return None
+    if result["draft"] and result["draft"].get("intent") == "q_pick":
+        result = {**result, "draft": None}  # o "Qual delas?" de uma consulta no meio do passo a passo não tira o registro do lugar
     if result["draft"]:
         # Uma lista para escolher o cancelamento ocupa o lugar do registro: o chat avisa que ele ficou de lado.
         notice = "Deixei de lado o registro em andamento."
@@ -4306,7 +4310,11 @@ def _query_source(msg, receivable=False):
                     text = text[:m.start()] + name + text[m.end():]
                     break
             options.append(_option(name, text))
-        return None, _result(_clip("Qual delas: " + " ou ".join(names) + "?"), intent="q_which", options=options)
+        # conversa-09: a pergunta deixa um rascunho curto para que o nome digitado (inteiro ou em parte) e o ordinal refaçam a
+        # consulta, como os botões. Qualquer outra mensagem segue o caminho normal, sem ele.
+        pick = {"v": DRAFT_VERSION, "intent": "q_pick", "day": msg.state["date"], "turns": 0, "misses": 0, "candidates": names,
+                "values": [o["value"] for o in options]}
+        return None, _result(_clip("Qual delas: " + " ou ".join(names) + "?"), draft=pick, intent="q_which", options=options)
     name = found["name"]
     if receivable:
         total = _option("Tudo a receber", "o que tenho a receber?")
@@ -4926,6 +4934,25 @@ def _like_pick_answer(d, msg):
     if row is None:
         return None
     return _like_build(row, d.get("like_day") or row.get("work_on"), msg)
+
+
+def _q_pick_answer(d, msg):
+    """Resposta digitada ao "Qual delas?" de uma consulta (conversa-09): o nome, uma parte dele ou o ordinal refaz a consulta
+    guardada no botão; outra coisa devolve None e a mensagem segue sem o rascunho."""
+    names, values = list(d.get("candidates") or []), list(d.get("values") or [])
+    if not names or len(names) != len(values) or not all(isinstance(v, str) for v in values):
+        return None
+    answer = rei_language.short_answer(msg.norm, "pick", [str(i + 1) for i in range(len(names))])
+    picked = None
+    if answer["kind"] == "option" and answer["value"] and answer["value"].isdigit():
+        picked = int(answer["value"]) - 1
+    else:
+        said = set(_tokens(msg.plain.strip(" .!?"))) - _CONNECTORS
+        hits = [i for i, name in enumerate(names) if said and said <= set(_tokens(_key(name)))]
+        picked = hits[0] if len(hits) == 1 else None
+    if picked is None or not 0 <= picked < len(values):
+        return None
+    return _respond(values[picked], msg.state, None)
 
 
 def _like_build(row, day, msg):

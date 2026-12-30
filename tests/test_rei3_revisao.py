@@ -282,5 +282,37 @@ class NotYetOnGoodMorningTest(unittest.TestCase):
         self.assertEqual(self.answer('payday:2026-12-23:09'), 'Certo, nada foi lançado. Pergunto de novo às 9h.')
 
 
+def clinics():
+    """Retrato com Clínica Sol (recebido em 21/12) e Clínica Lua (a receber), como nos roteiros da revisão."""
+    st = state()
+    st['workplaces'] += [{'id': 'cs', 'name': 'Clínica Sol', 'mode': 'fixed', 'amount_cents': 20000, 'commission_divisor': None, 'category': 'freelance'},
+                         {'id': 'cl', 'name': 'Clínica Lua', 'mode': 'fixed', 'amount_cents': 15000, 'commission_divisor': None, 'category': 'freelance'}]
+    st['ledger'] = [row('e-cs', 'Clínica Sol', 20000, 'received', received_on='2026-12-21', work_on='2026-12-21', created='2026-12-21T10:00:00-03:00'),
+                    row('e-cl', 'Clínica Lua', 15000, 'pending', due_on='2026-12-30', work_on='2026-12-20', created='2026-12-20T10:00:00-03:00')] + st['ledger']
+    return st
+
+
+class QueryWhichTypedTest(unittest.TestCase):
+    """conversa-09: o "Qual delas?" da consulta aceita o nome digitado, parte dele e o ordinal, e refaz a consulta inteira."""
+
+    def test_typed_answers_redo_the_query(self):
+        asked = say('quanto recebi da clinica em dezembro?', st=clinics())
+        self.assertTrue(asked['reply'].startswith('Qual delas'), asked['reply'])
+        self.assertTrue(all('dezembro' in o['value'] for o in asked['options']), asked['options'])
+        by_button = say('quanto recebi da Clínica Sol em dezembro?', st=clinics())['reply']
+        first = labels(asked)[0]
+        for typed in ('Clínica Sol', 'sol', 'clinica sol'):
+            with self.subTest(typed=typed):
+                self.assertEqual(say('quanto recebi da clinica em dezembro?', typed, st=clinics())['reply'], by_button)
+        ordinal = say('quanto recebi da clinica em dezembro?', 'a primeira', st=clinics())['reply']
+        self.assertEqual(ordinal, say(asked['options'][0]['value'], st=clinics())['reply'])
+        self.assertIn(first, ordinal)
+
+    def test_other_message_drops_the_question(self):
+        result = say('quanto recebi da clinica em dezembro?', 'quanto falta?', st=clinics())
+        self.assertIn('alta', result['reply'])
+        self.assertIsNone(result['draft'])
+
+
 if __name__ == '__main__':
     unittest.main()
