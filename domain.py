@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import calendar
+import copy
 import hashlib
 import json
 import logging
@@ -17,7 +18,10 @@ from calculations import calendar_progress, goal_totals, shift_amounts, commissi
 import chat_rules
 import clients
 import earnings
+import rei_cadastro
+import rei_initiatives
 import rei_messages
+import rei_names
 import rei_state
 
 TZ = ZoneInfo("America/Sao_Paulo")
@@ -27,6 +31,13 @@ CHAT_RESERVATION = timedelta(minutes=2)  # mensagem do chat em processamento em 
 DRAFT_LIMIT = 2000  # maior rascunho guardado (caracteres do JSON)
 DRAFT_OPTION_CHARS = 40  # Rei 2: rótulo e valor de cada botão guardado no rascunho (asked_options)
 DRAFT_TRAIL = 5  # Rei 2: passos guardados para o "voltar"
+UNDO_WINDOW = timedelta(seconds=10)  # Desfazer de uma confirmação (o mesmo prazo de Operations._record_change)
+# Rei 3 (pedido 5, D2/D3): cartão de cadastro pelo Rei. Campos aceitos no payload e no Corrigir.
+WORKPLACE_FIELDS = ("kind", "category", "name", "mode", "amount", "payment_days", "pay_day")
+WORKPLACE_EDIT = frozenset(("name", "category", "mode", "amount", "payment_days", "pay_day"))
+WORKPLACE_CATEGORIES = ("freelance", "project", "salary")
+NAME_CLASH = "Já existe um cadastro chamado “{}”. Cada nome tem um tipo só; use outro nome."
+WORKPLACE_IN_USE = "Esse cadastro já está em uso. Ajuste em Empresas e ajustes."
 LOG = logging.getLogger("minhas_metas")
 
 
@@ -92,6 +103,26 @@ class SameJobQuestion(ValueError):
         if stale:
             ask = "Os lançamentos desse dia mudaram depois da pergunta (outra ação ou outro aparelho), e nada foi gravado. Confira de novo: " + ask
         super().__init__(ask)
+
+
+class _SameTransaction:
+    """Conexão já dentro de uma transação (``BEGIN IMMEDIATE`` de quem chama): os ``BEGIN`` internos viram parte dela e o
+    ``commit`` fica para o fim. Mesma ideia de ``server._NestedTransaction``, para um método do Store montar o retrato (que abre a
+    própria conexão) dentro da transação de escrita que vai usá-lo."""
+
+    def __init__(self, db):
+        self._db = db
+
+    def execute(self, sql, *args):
+        if sql.strip().upper().startswith("BEGIN"):
+            return None
+        return self._db.execute(sql, *args)
+
+    def commit(self):
+        """A transação de fora confirma no fim."""
+
+    def __getattr__(self, name):
+        return getattr(self._db, name)
 
 
 def brl(cents):
@@ -376,7 +407,11 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
                      "owner": self.config["owner"], "chat_options": chat_options,
                      **period, **totals, **cycles, **general, "monthly_target_cents": target,
                      "ledger": ledger, "active_shift": active, "messages": messages, "monthly_goals":monthly_goals}
-            if chat_options and not rei_messages.reminder_buttons_valid(state, rei_state.read_reminders(db)):
+            if chat_options and str(messages[-1].get("request_key") or "").startswith("payday:"):
+                # Rei 3 (seção 4.4): os botões da mensagem dos pagamentos do dia valem só enquanto o item deles continua no dia
+                # (recebido ou removido, o botão sai; sem item, saem todos). A regra é da S5 (payday_buttons_valid).
+                state["chat_options"] = self._clean_options(rei_messages.payday_buttons_valid(state, rei_state.read_reminders(db)))
+            elif chat_options and not rei_messages.reminder_buttons_valid(state, rei_state.read_reminders(db)):
                 state["chat_options"] = []  # o lembrete do bom dia saiu da tela: os botões dele também
             # Rei 2: version, generated_at, rei e chat_memory, lidos na mesma transação.
             return rei_state.enrich(state, db, moment)
@@ -575,13 +610,19 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
 
         ``compose(retrato, hora)`` devolve ``{"greeting", "reply", "options"}``. Quem chega depois no mesmo dia (outro aparelho,
         outra aba) recebe ``first: False`` e nada é gravado de novo.
+
+        Rei 3 (D7, seção 4.2 do contrato): primeiro acesso a partir das 19h, com pagamento de hoje e Lembretes em 'all': logo depois
+        do bom dia, na mesma transação, entra a mensagem dos pagamentos do horário 19, com a marca ``rei_payday:base:<dia>:19``. Ela
+        leva os botões do bom dia (``carry``), e os botões guardados passam a ser os dela. A resposta ganha ``payday``.
         """
         day, moment = today(), now()
         with self.connection() as db:
             if self._day_opened(db, day):
                 return {"first": False}
-        opening = compose(self.snapshot(day), moment.hour)
+        state = self.snapshot(day)
+        opening = compose(state, moment.hour)
         options = self._clean_options(opening.get("options"))
+        payday = self._opening_payday(state, moment, self.rei_reminders(), options)
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             if self._day_opened(db, day):
@@ -597,9 +638,120 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
             # Rei 2 (D4): o bom dia é a iniciativa do dia. Marca autorizada, só acréscimo (INSERT OR IGNORE), na mesma transação.
             initiative = opening.get("initiative") if isinstance(opening.get("initiative"), dict) else {}
             reminder = initiative.get("reminder_kind") if initiative.get("reminder_kind") in rei_state.REMINDER_KINDS else None
-            db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)", (rei_state.INITIATIVE_PREFIX + day, json.dumps(
-                {"kind": "opening", "message_id": ident, "reminder_kind": reminder, "at": moment.isoformat()}, ensure_ascii=False)))
-        return {"first": True, "greeting": str(opening.get("greeting") or ""), "text": str(opening["reply"])[:400], "options": options}
+            mark = {"kind": "opening", "message_id": ident, "reminder_kind": reminder, "at": moment.isoformat()}
+            if reminder == "idle_place" and isinstance(initiative.get("place_key"), str) and initiative["place_key"]:
+                # Rei 3 (A7, seção 5.2): o local sugerido fica na marca, para não ser sugerido de novo nos 7 dias seguintes.
+                mark["place_key"] = place_key(initiative["place_key"])
+            db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)", (rei_state.INITIATIVE_PREFIX + day, json.dumps(mark, ensure_ascii=False)))
+            later = self._write_payday(db, day, "19", payday, moment) if payday else None
+        opened = {"first": True, "greeting": str(opening.get("greeting") or ""), "text": str(opening["reply"])[:400], "options": options}
+        if later:
+            opened["payday"] = later
+        return opened
+
+    @staticmethod
+    def _opening_payday(state, moment, reminders, carry):
+        """Mensagem dos pagamentos do horário 19 no primeiro acesso a partir das 19h (D7), ou None. Quem decide o horário é
+        ``rei_initiatives.payday_schedule`` (``after_last``, seção 4.2), e o texto e os botões, ``rei_messages.compose_payday``."""
+        if reminders != "all":
+            return None
+        items = rei_initiatives.payday_items(state) or []
+        schedule = rei_initiatives.payday_schedule(state["date"], moment, moment, frozenset(), bool(items), reminders)
+        if not items or not isinstance(schedule, dict) or not schedule.get("after_last"):
+            return None
+        composed = rei_messages.compose_payday(state, "19", carry or None)
+        return composed if isinstance(composed, dict) and str(composed.get("reply") or "").strip() else None
+
+    def _write_payday(self, db, day, slot, composed, moment):
+        """Grava, dentro da transação de quem chama, a mensagem dos pagamentos do dia (``request_key`` ``payday:<dia>:<HH>``), a
+        marca ``rei_payday:base:<dia>:<HH>`` (D1, só acréscimo) e os botões dela. Horário já marcado: nada é gravado (None).
+        Devolve ``{"message_id", "text", "options"}``."""
+        if slot not in rei_initiatives.PAYDAY_SLOTS or not isinstance(composed, dict) or not str(composed.get("reply") or "").strip():
+            return None
+        key = rei_state.PAYDAY_PREFIX + day + ":" + slot
+        if db.execute("SELECT 1 FROM meta WHERE key=?", (key,)).fetchone():
+            return None
+        text = str(composed["reply"])[:400]
+        done = db.execute("INSERT OR IGNORE INTO messages(role,text,photo_ids,proposal_id,created_at,request_key) VALUES('assistant',?,'[]',NULL,?,?)",
+                          (text, moment.isoformat(), f"payday:{day}:{slot}"))
+        if not done.rowcount:
+            return None
+        ident = done.lastrowid
+        options = self._clean_options(composed.get("options"))
+        entries = [str(e) for e in composed.get("entry_ids") or [] if isinstance(e, str)]
+        db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)", (key, json.dumps(
+            {"message_id": ident, "entry_ids": entries, "at": moment.isoformat(), "seen_at": None, "user": None}, ensure_ascii=False)))
+        value = {"message_id": ident, "options": options, "day": day, "draft_bound": False}
+        if options:
+            db.execute("INSERT INTO meta(key,value) VALUES('chat_options',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                       (json.dumps(value, ensure_ascii=False),))
+        else:
+            db.execute("DELETE FROM meta WHERE key='chat_options'")
+        return {"message_id": ident, "text": text, "options": options}
+
+    def _within(self, db):
+        """Cópia do Store cujos métodos usam a conexão ``db``, já dentro de uma transação de escrita (``_SameTransaction``)."""
+        shared = _SameTransaction(db)
+
+        @contextmanager
+        def same_connection():
+            yield shared
+
+        twin = copy.copy(self)
+        twin.connection = same_connection
+        return twin
+
+    def rei_payday(self, request_key):
+        """``POST /api/rei-payday`` (pedido 6, seções 4.2 e 4.3): grava a mensagem do horário devido, uma vez por dia e horário.
+
+        Tudo numa transação ``BEGIN IMMEDIATE``: o retrato que decide e a gravação são do mesmo instante, e duas chamadas ao mesmo
+        tempo gravam uma mensagem e uma marca. Não interrompe: com rascunho vivo, cartão do Rei esperando resposta ou mensagem da
+        pessoa há menos de 2 minutos, nada é gravado e a resposta traz ``retry_at``. Fora do horário, sem item ou com "Sem
+        lembretes", nada é gravado. ``request_key`` é obrigatória e não é gravada."""
+        self._rei_request_key(request_key)
+        day, moment = today(), now()
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            state = self._within(db).snapshot(day)
+            payday = state["rei"]["payday"]
+            if not payday.get("due") or payday.get("slot") not in rei_initiatives.PAYDAY_SLOTS:
+                return {"created": False}
+            if self._payday_waits(state, moment):
+                return {"created": False, "retry_at": (moment + rei_state.PAYDAY_QUIET).isoformat()}
+            messages, initiative = state["messages"], state["rei"].get("initiative")
+            # carry (4.4): a última mensagem é o bom dia de hoje e os botões dele ainda valem (o retrato já tirou os que não valem).
+            carry = state["chat_options"] if messages and initiative and messages[-1]["id"] == initiative.get("message_id") and state["chat_options"] else None
+            written = self._write_payday(db, day, payday["slot"], rei_messages.compose_payday(state, payday["slot"], carry), moment)
+        return {"created": True, "message_id": written["message_id"]} if written else {"created": False}
+
+    @staticmethod
+    def _payday_waits(state, moment):
+        """A mensagem dos pagamentos esperaria a conversa (C4, seção 4.3): rascunho vivo, cartão pendente na última mensagem do Rei
+        ou mensagem da pessoa há menos de 2 minutos."""
+        rei = state["rei"]
+        if rei["draft"]["active"]:
+            return True
+        said = [m for m in state["messages"] if m.get("role") == "assistant" and not rei_state.panel_message(m)]
+        if said and any(item["kind"] == "card" and item["message_id"] == said[-1]["id"] for item in rei["waiting"]["items"]):
+            return True
+        person = [m for m in state["messages"] if m.get("role") == "user"]
+        if person:
+            try:
+                return moment - datetime.fromisoformat(person[-1]["created_at"]) < rei_state.PAYDAY_QUIET
+            except (TypeError, ValueError):
+                return False
+        return False
+
+    def recent_place_keys(self, day=None, days=7):
+        """Locais sugeridos pelo bom dia (A7, ``place_key`` das marcas ``rei_initiative:*``) nos ``days`` dias antes de ``day``."""
+        day = date.fromisoformat(iso_day(day or today()))
+        first = (day - timedelta(days=days)).isoformat()
+        keys = set()
+        with self.connection() as db:
+            for suffix, value in rei_state.prefixed(db, rei_state.INITIATIVE_PREFIX):
+                if first <= suffix < day.isoformat() and isinstance(value, dict) and isinstance(value.get("place_key"), str):
+                    keys.add(value["place_key"])
+        return tuple(sorted(keys))
 
     def last_question_id(self):
         """Id da última mensagem do Rei, sem as mensagens de sistema das ações do painel (P6)."""
@@ -655,6 +807,18 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
                 if isinstance(mark, dict) and not mark.get("seen_at") and (message_id is None or mark.get("message_id") == message_id):
                     mark["seen_at"] = now().isoformat()
                     db.execute("UPDATE meta SET value=? WHERE key=?", (json.dumps(mark, ensure_ascii=False), key))
+            return {"ok": True}
+        if kind == "payday":
+            # Rei 3 (seção 4.4): a mensagem dos pagamentos do dia foi vista. Só ``seen_at``, só se ainda não houver.
+            if type(message_id) is not int:
+                raise ValueError("Mensagem inválida.")
+            prefix = rei_state.PAYDAY_PREFIX + today() + ":"
+            with self.connection() as db:
+                db.execute("BEGIN IMMEDIATE")
+                for slot, mark in rei_state.prefixed(db, prefix):
+                    if isinstance(mark, dict) and mark.get("message_id") == message_id and not mark.get("seen_at"):
+                        mark["seen_at"] = now().isoformat()
+                        db.execute("UPDATE meta SET value=? WHERE key=?", (json.dumps(mark, ensure_ascii=False), prefix + slot))
             return {"ok": True}
         if kind == "missed_month":
             if not isinstance(month, str) or not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month):
@@ -760,7 +924,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
     def proposal(self, payload):
         if 'income_category' in payload and payload['income_category'] not in INCOME_CATEGORIES:
             raise ValueError('Escolha Salário, Projeto ou Freelance.')
-        if payload.get("kind") not in ("tickets", "ticket_delete", "start", "close", "receive", "payment", "pending", "scheduled", "not_received", "cancel_entry"):
+        if payload.get("kind") not in ("tickets", "ticket_delete", "start", "close", "receive", "payment", "pending", "scheduled", "not_received", "cancel_entry",
+                                       "workplace"):
             raise ValueError("Tipo de lançamento não reconhecido.")
         key=payload.get('request_key')
         if key is not None and (not isinstance(key,str) or not 1<=len(key)<=100):
@@ -768,6 +933,13 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
         ident = hashlib.sha256(('manual:'+key).encode()).hexdigest() if key else uuid.uuid4().hex
         # A resposta de "É o mesmo trabalho?" (issue #58) só vale na confirmação, com a prova da pergunta: nunca gravada na proposta.
         payload={k:v for k,v in payload.items() if k not in ('id','status','revision','request_key','same_job','same_job_entry','same_job_token')}
+        if payload['kind']=='workplace':
+            # Rei 3 (pedido 5): cadastro pelo Rei, sem lançamento. Conferido como o formulário; gravado só no Confirmar.
+            payload=self._workplace_payload(payload)
+        if 'alias' in payload:
+            # Rei 3 (D9): apelido ensinado por [Sim, sempre]. Só é gravado no Confirmar, junto com o lançamento.
+            if payload['kind'] not in ('payment','pending','scheduled','receive'): raise ValueError('O apelido só vale junto com um lançamento.')
+            payload={**payload,'alias':self._alias_payload(payload['alias'])}
         if payload['kind']=='cancel_entry':
             # Cartão de cancelamento: só identifica o lançamento. Sem valores nem datas editáveis.
             payload={k:payload.get(k) for k in ('kind','entry_id','entry_revision','source','amount_cents','entry_date')}
@@ -797,7 +969,9 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
             raw=str(place.get('amount') or '0').strip()
             cents=0 if raw in ('0','0.00','0,00') else money(raw)
             if place['mode']=='hourly' and not cents: raise ValueError('Informe o valor da hora desse cliente.')
-            payload={**payload,'new_workplace':{'mode':place['mode'],'amount':f'{cents//100}.{cents%100:02d}'}}
+            # Rei 3 (D2): prazo habitual opcional do cliente novo (0 a 365 dias), gravado no acordo dele na confirmação.
+            days=earnings._payment_days(place.get('payment_days'))
+            payload={**payload,'new_workplace':{'mode':place['mode'],'amount':f'{cents//100}.{cents%100:02d}',**({'payment_days':days} if days is not None else {})}}
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
             existing=db.execute('SELECT id,payload FROM proposals WHERE id=?',(ident,)).fetchone()
@@ -814,6 +988,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
                 target=db.execute('SELECT * FROM ledger WHERE id=?',(payload['entry_id'],)).fetchone()
                 if not target: raise ValueError('Lançamento não encontrado.')
                 if self._effective_entry(db,target)['status']=='cancelled': raise ValueError('Este lançamento está cancelado. Ele continua no histórico.')
+            if payload['kind']=='workplace':
+                self._workplace_clash(db, payload)
             if payload.get("kind")=="tickets" and not payload.get("shift_id"):
                 opened=db.execute("SELECT id FROM shifts WHERE status='open'").fetchone()
                 if opened: payload={**payload,"shift_id":opened["id"]}
@@ -861,7 +1037,10 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
             opened = db.execute("SELECT * FROM shifts WHERE status='open'").fetchone()
             now = datetime.now(TZ).isoformat()
             day = today() if kind in ("tickets", "ticket_delete") else iso_day(a.get("date") or today())
-            if kind == "start":
+            if kind == "workplace":
+                # Rei 3 (pedido 5): cadastro de freelance, projeto ou salário pelo Rei. Nenhum valor é lançado.
+                result = self._apply_workplace(db, a, proposal_id)
+            elif kind == "start":
                 if opened:
                     raise ValueError("Já existe um turno em andamento. Encerre-o antes de iniciar outro.")
                 started = local_time(day, a.get("start_time"))
@@ -1090,6 +1269,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
                     # passa vai para os outros a receber do mesmo trabalho; a conta do trabalho é refeita, com o aviso do que mudou.
                     done = self._receive_line(db, original, value, day, proposal_id, extra)
                     result = done.get("message") or f"{brl(value)} recebidos."
+                    self._teach_alias(db, a.get("alias"), row["source"], None, proposal_id)
             elif kind == "not_received":
                 row = db.execute("SELECT * FROM ledger WHERE id=?", (a.get("entry_id"),)).fetchone()
                 if row: row = self._effective_entry(db, row)
@@ -1158,7 +1338,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
                     minutes = hours_minutes(a['hours'])
                     value = shift_amounts(minutes, terms_place['amount_cents'], 0, 0, None)['total_cents']
                     if edited_amounts is not None and (not isinstance(edited_amounts, list) or len(edited_amounts) != 1 or money(edited_amounts[0]) != value):
-                        raise ValueError(f"Este lançamento é por horas ({minutes // 60}h{minutes % 60:02} = {brl(value)}). Para mudar o valor, toque em Editar no cartão e corrija as horas ou o valor.")
+                        raise ValueError(f"Este lançamento é por horas ({minutes // 60}h{minutes % 60:02} = {brl(value)}). Para mudar o valor, toque em Corrigir no cartão e corrija as horas ou o valor.")
                 else:
                     amounts = edited_amounts if edited_amounts is not None else a.get("amounts", [])
                     if not isinstance(amounts, list) or len(amounts) != 1:
@@ -1211,11 +1391,18 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
                         terms_place['id'] = place_id
                         # O cliente nasceu com este lançamento: se a confirmação for desfeita, ele sai junto (ver Operations._undo).
                         db.execute("INSERT INTO meta(key,value) VALUES(?,?)", ('created_workplace:' + entry_id, place_id))
+                        if new.get('payment_days') is not None:
+                            # Rei 3 (D2): prazo habitual dito no passo a passo, no acordo do cliente novo, na mesma transação.
+                            # O Desfazer do lançamento apaga o acordo junto com o cliente (_remove_created_workplace).
+                            db.execute("INSERT INTO client_agreements(workplace_id,payment_days,notes,updated_at) VALUES(?,?,'',?)",
+                                       (place_id, earnings._payment_days(new['payment_days']), now))
                         result = result[:-1] + f", e {source} entrou no cadastro de {'locais' if category == 'freelance' else 'clientes'}."
                     if terms_place:
                         # Condições deste lançamento novo: cliente, forma de pagamento e valor da época e, quando houver, as horas.
                         clients.record_terms(db, entry_id, terms_place, minutes)
                     earnings.record_details(db, entry_id, service, duration, proposal_id)
+                # Rei 3 (D9): o apelido ensinado por [Sim, sempre] entra na mesma transação do lançamento confirmado.
+                self._teach_alias(db, a.get("alias"), source, place, proposal_id)
             db.execute("UPDATE proposals SET status='applied' WHERE id=?", (proposal_id,))
             if same_job is not None:
                 # Resposta que valeu: outra aba ou aparelho que responder depois é avisado do que foi gravado.
@@ -1582,7 +1769,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
     def _chosen_place(db, payload):
         """Cliente escolhido na lista (``workplace_id``) de um lançamento, ou None.
 
-        Só vale quando a origem do cartão é o nome desse cadastro (ou está vazia). A origem corrigida no Editar vale mais do
+        Só vale quando a origem do cartão é o nome desse cadastro (ou está vazia). A origem corrigida no Corrigir vale mais do
         que um ``workplace_id`` que sobrou no cartão, e um ``workplace_id`` que não existe com a origem preenchida é ignorado,
         como antes desta issue: o lançamento segue pela origem. Sem origem, o cliente sumido é recusado.
         """
@@ -1636,7 +1823,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
 
     def edit_proposal(self,ident,changes,expected_revision=None):
         allowed={'amounts','source','label','date','work_date','workplace_id','start_time','end_time','fixed_amount','expected_end','income_category','hours','service','duration'}
-        if not isinstance(changes,dict) or not set(changes)<=allowed: raise ValueError('Campos de revisão inválidos.')
+        if not isinstance(changes,dict) or not set(changes)<=allowed|WORKPLACE_EDIT: raise ValueError('Campos de revisão inválidos.')
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
             row=db.execute('SELECT * FROM proposals WHERE id=?',(ident,)).fetchone()
@@ -1644,7 +1831,12 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
             version=db.execute('SELECT revision FROM proposal_versions WHERE proposal_id=?',(ident,)).fetchone()
             revision=version['revision'] if version else 0
             if expected_revision is not None and expected_revision!=revision: raise ValueError('A proposta mudou. Atualize e confira os dados.')
-            payload=json.loads(row['payload']);draft={**payload,**changes}
+            payload=json.loads(row['payload'])
+            if payload.get('kind')=='workplace':
+                # Rei 3 (pedido 5): o Corrigir do cadastro aceita nome, tipo, forma, valor, prazo e dia (seção 7.4).
+                return self._edit_workplace_card(db,ident,payload,changes,revision)
+            if not set(changes)<=allowed: raise ValueError('Campos de revisão inválidos.')
+            draft={**payload,**changes}
             if payload['kind']=='cancel_entry': raise ValueError('O cancelamento não pode ser editado. Descarte e peça de novo.')
             if 'income_category' in changes and changes['income_category'] not in INCOME_CATEGORIES:
                 raise ValueError('Escolha Salário, Projeto ou Freelance.')
@@ -1690,6 +1882,9 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
                 rate=self._hourly_rate(db,draft)
                 if rate is None: raise ValueError(f"{draft.get('source') or 'Esse cliente'} não cobra por hora. Corrija o valor do cartão junto com a troca. Nada foi alterado.")
                 cents=shift_amounts(hours_minutes(draft['hours']),rate,0,0,None)['total_cents'];draft['amounts']=[f'{cents//100}.{cents%100:02d}']
+            if 'alias' in draft and any(f in changes and changes[f]!=payload.get(f) for f in ('source','workplace_id')):
+                # Rei 3 (D9): mudar a origem no Corrigir tira o apelido ensinado; ele não é gravado na confirmação.
+                draft.pop('alias')
             if draft.get('guided') and draft['kind'] in ('payment','pending','scheduled'):
                 # A descrição automática ("Freelance a receber") acompanha o tipo de renda corrigido no cartão; a digitada fica como está.
                 draft['label']=chat_rules.relabel_after_edit(payload,draft)
@@ -1702,6 +1897,25 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
                 db.execute('UPDATE messages SET text=? WHERE proposal_id=?',(chat_rules.proposal_summary(shown,today(),dict(entry) if entry else None),ident))
             db.execute('INSERT INTO proposal_versions VALUES(?,?) ON CONFLICT(proposal_id) DO UPDATE SET revision=excluded.revision',(ident,revision+1))
         return {'id':ident,'revision':revision+1}
+
+    def _edit_workplace_card(self, db, ident, payload, changes, revision):
+        """Corrigir do cartão kind 'workplace', dentro da transação de ``edit_proposal``. Trocar para salário tira forma e prazo;
+        trocar de salário para freelance ou projeto tira o dia. As conferências são as do cartão novo (``_workplace_payload``)."""
+        if not set(changes) <= WORKPLACE_EDIT:
+            raise ValueError('Campos de revisão inválidos.')
+        draft = {**payload, **changes}
+        if draft.get('category') == 'salary':
+            draft.update({k: None for k in ('mode', 'payment_days') if k not in changes})
+        elif payload.get('category') == 'salary' and 'pay_day' not in changes:
+            draft['pay_day'] = None
+        draft = self._workplace_payload(draft)
+        self._workplace_clash(db, draft)
+        db.execute('UPDATE proposals SET payload=? WHERE id=?', (json.dumps(draft), ident))
+        summary = rei_cadastro.summary(draft) if draft.get('guided') else None
+        if isinstance(summary, str) and summary.strip():
+            db.execute('UPDATE messages SET text=? WHERE proposal_id=?', (summary[:400], ident))
+        db.execute('INSERT INTO proposal_versions VALUES(?,?) ON CONFLICT(proposal_id) DO UPDATE SET revision=excluded.revision', (ident, revision + 1))
+        return {'id': ident, 'revision': revision + 1}
 
     @staticmethod
     def _client_amount(mode, raw):
@@ -1724,12 +1938,232 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
         amount = self._client_amount(mode, a.get("amount"))
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
-            clash = next((r["name"] for r in db.execute("SELECT name FROM workplaces").fetchall() if place_key(r["name"]) == place_key(name)), None)
-            if clash:
-                raise ValueError(f"Já existe um cadastro chamado “{clash}”. Cada nome tem um tipo só; use outro nome.")
-            ident = uuid.uuid4().hex
-            db.execute("INSERT INTO workplaces(id,name,mode,amount_cents,commission_divisor,category) VALUES(?,?,?,?,NULL,?)", (ident, name, mode, amount, category))
+            return self._insert_workplace(db, name, mode, amount, category)
+
+    @staticmethod
+    def _insert_workplace(db, name, mode, amount, category):
+        """Cadastro de cliente compartilhado pelo formulário e pelo cartão do Rei (pedido 5), dentro da transação de quem chama:
+        mesma conferência de nome (um tipo por nome, pela chave do local) e mesma linha de ``workplaces``. Devolve o id."""
+        clash = next((r["name"] for r in db.execute("SELECT name FROM workplaces").fetchall() if place_key(r["name"]) == place_key(name)), None)
+        if clash:
+            raise ValueError(NAME_CLASH.format(clash))
+        ident = uuid.uuid4().hex
+        db.execute("INSERT INTO workplaces(id,name,mode,amount_cents,commission_divisor,category) VALUES(?,?,?,?,NULL,?)", (ident, name, mode, amount, category))
         return ident
+
+    # ----------------------------------------------------------------------------------------------------------------------
+    # Rei 3 (3.16.0, fatia S4): cadastro pelo Rei (pedido 5, D2, D3), apelidos (D9) e salários guardados (D3).
+    def _workplace_payload(self, raw):
+        """Confere e normaliza o cartão kind 'workplace' (seção 7.4 do contrato), com as regras do formulário: nome de 1 a 100
+        caracteres; freelance e projeto com forma (por hora, valor obrigatório e maior que 0; fixo, 0 = varia) e prazo opcional de 0
+        a 365 dias; salário com o valor do mês (0 = varia) e o dia opcional de 1 a 31, sem forma. Comissão não existe aqui (D2)."""
+        if not isinstance(raw, dict) or set(raw) - set(WORKPLACE_FIELDS) - {"guided"}:
+            raise ValueError("Confira os dados do cadastro.")
+        category = raw.get("category")
+        if category not in WORKPLACE_CATEGORIES:
+            raise ValueError("Escolha Freelance, Projeto ou Salário.")
+        name = str(raw.get("name") or "").strip() if isinstance(raw.get("name"), str) else ""
+        if not name:
+            raise ValueError("Informe o nome do cadastro.")
+        if len(name) > 100:
+            raise ValueError("O nome pode ter até 100 caracteres.")
+        payload = {"kind": "workplace", "category": category, "name": name}
+        if category == "salary":
+            if raw.get("mode") not in (None, "") or raw.get("payment_days") not in (None, ""):
+                raise ValueError("Salário guarda só o valor do mês e o dia do pagamento.")
+            cents = self._client_amount("fixed", raw.get("amount"))
+            payload.update(mode=None, amount=f"{cents // 100}.{cents % 100:02d}", payment_days=None, pay_day=self._pay_day(raw.get("pay_day")))
+        else:
+            if raw.get("mode") not in ("hourly", "fixed"):
+                raise ValueError("Confira como esse cliente paga: por hora ou valor fixo.")
+            if raw.get("pay_day") not in (None, ""):
+                raise ValueError("O dia do pagamento só vale para salário.")
+            if raw["mode"] == "hourly" and str(raw.get("amount") or "").strip() in ("", "0", "0,00", "0.00"):
+                raise ValueError("Informe o valor da hora.")
+            cents = self._client_amount(raw["mode"], raw.get("amount"))
+            payload.update(mode=raw["mode"], amount=f"{cents // 100}.{cents % 100:02d}", payment_days=earnings._payment_days(raw.get("payment_days")), pay_day=None)
+        if raw.get("guided") is True:
+            payload["guided"] = True
+        return payload
+
+    @staticmethod
+    def _pay_day(value):
+        """Dia do mês em que o salário costuma cair: 1 a 31, ou None (varia)."""
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        if isinstance(value, bool) or not isinstance(value, (int, str)) or not str(value).strip().isdigit() or not 1 <= int(str(value).strip()) <= 31:
+            raise ValueError("Informe o dia do pagamento, de 1 a 31.")
+        return int(str(value).strip())
+
+    @staticmethod
+    def _salary_row(db, key):
+        """Salário guardado com essa chave (ativo ou removido), ou None."""
+        row = db.execute("SELECT value FROM meta WHERE key=?", (rei_state.SALARY_PREFIX + key,)).fetchone()
+        try:
+            value = json.loads(row["value"]) if row else None
+        except ValueError:
+            return None
+        return value if isinstance(value, dict) else None
+
+    def _workplace_clash(self, db, payload):
+        """Um tipo por nome (a mensagem do formulário): o nome do cadastro novo não pode ser o de um cliente cadastrado nem, para
+        freelance e projeto, o de um salário guardado ativo. Salário já guardado com o mesmo nome também é recusado (para mudar,
+        [Editar] em Empresas e ajustes)."""
+        key = place_key(payload["name"])
+        clash = next((r["name"] for r in db.execute("SELECT name FROM workplaces").fetchall() if place_key(r["name"]) == key), None)
+        if clash:
+            raise ValueError(NAME_CLASH.format(clash))
+        salary = self._salary_row(db, key)
+        if salary and not salary.get("removed_at"):
+            if payload["category"] == "salary":
+                raise ValueError(f"O salário de “{salary.get('name')}” já está guardado. Para mudar, use Editar em Empresas e ajustes. Nada foi gravado.")
+            raise ValueError(NAME_CLASH.format(salary.get("name")))
+
+    def _apply_workplace(self, db, a, proposal_id):
+        """Confirmar do cartão kind 'workplace' (pedido 5), dentro da transação do ``apply``. Nenhum valor é lançado.
+
+        Freelance e projeto: a linha de ``workplaces`` (mesma função do formulário), o acordo com o prazo (se houver), a marca
+        ``created_workplace_card:base:<proposta>`` e o evento ``workplace_new`` (Desfazer de 10 s, C5). Salário (D3): a chave
+        ``salary_source:base:<nome>`` (recadastrar um removido reativa e guarda o anterior em ``history``) e o evento ``salary_new``.
+        """
+        payload = self._workplace_payload({k: v for k, v in a.items() if k in WORKPLACE_FIELDS or k == "guided"})
+        self._workplace_clash(db, payload)
+        moment = datetime.now(TZ)
+        at = moment.isoformat()
+        name, category = payload["name"], payload["category"]
+        cents = money(payload["amount"]) if payload["amount"] != "0.00" else 0
+        if category != "salary":
+            ident = self._insert_workplace(db, name, payload["mode"], cents, category)
+            if payload["payment_days"] is not None:
+                db.execute("INSERT INTO client_agreements(workplace_id,payment_days,notes,updated_at) VALUES(?,?,'',?)", (ident, payload["payment_days"], at))
+            db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)", (rei_state.CREATED_CARD_PREFIX + proposal_id, json.dumps(
+                {"workplace_id": ident, "category": category, "at": at, "user": None}, ensure_ascii=False)))
+            after = {"id": ident, "name": name, "mode": payload["mode"], "amount_cents": cents, "category": category, "payment_days": payload["payment_days"]}
+            db.execute("INSERT INTO action_events VALUES(?,?,?,?,?,?,?,?,?,0)", (uuid.uuid4().hex, proposal_id, "workplace_new", ident, None,
+                                                                                json.dumps(after, ensure_ascii=False), 0, at, (moment + UNDO_WINDOW).isoformat()))
+            return f"{name} entrou no cadastro de {'locais' if category == 'freelance' else 'clientes'}. Nenhum valor foi lançado."
+        key = place_key(name)
+        previous = self._salary_row(db, key)
+        value = {"name": name, "amount_cents": cents or None, "pay_day": payload["pay_day"], "proposal_id": proposal_id, "created_at": at,
+                 "user": None, "removed_at": None, "history": []}
+        if previous is None:
+            db.execute("INSERT INTO meta(key,value) VALUES(?,?)", (rei_state.SALARY_PREFIX + key, json.dumps(value, ensure_ascii=False)))
+        else:
+            # Removido antes (o ativo foi recusado em _workplace_clash): reativa, com o anterior em history. Nunca DELETE.
+            kept = previous.get("history") if isinstance(previous.get("history"), list) else []
+            value["history"] = kept + [{k: previous.get(k) for k in ("name", "amount_cents", "pay_day", "proposal_id", "created_at", "removed_at")}]
+            db.execute("UPDATE meta SET value=? WHERE key=?", (json.dumps(value, ensure_ascii=False), rei_state.SALARY_PREFIX + key))
+        db.execute("INSERT INTO action_events VALUES(?,?,?,?,?,?,?,?,?,0)", (uuid.uuid4().hex, proposal_id, "salary_new", key,
+                                                                            json.dumps(previous, ensure_ascii=False) if previous is not None else None,
+                                                                            json.dumps(value, ensure_ascii=False), 0, at, (moment + UNDO_WINDOW).isoformat()))
+        said = f"{brl(cents)} por mês" if cents else "valor que varia"
+        if payload["pay_day"]:
+            said += f", costuma cair no dia {payload['pay_day']}"
+        return f"Salário de {name} guardado: {said}. Nenhum valor foi lançado."
+
+    def _alias_payload(self, raw):
+        """Apelido do cartão (D9): ``{"term", "target", "target_key", "workplace_id"}``. O termo precisa poder ser apelido
+        (``rei_names.alias_ok``: 3 letras ou mais, sem dígito, fora das palavras reservadas) e ser outro nome que não o alvo."""
+        if not isinstance(raw, dict):
+            raise ValueError("Confira o nome do lançamento.")
+        term, target = raw.get("term"), raw.get("target")
+        term = term.strip() if isinstance(term, str) else ""
+        target = target.strip() if isinstance(target, str) else ""
+        ident = raw.get("workplace_id")
+        if not term or not target or len(term) > 100 or len(target) > 100 or (ident is not None and not isinstance(ident, str)):
+            raise ValueError("Confira o nome do lançamento.")
+        if not rei_names.alias_ok(term) or place_key(term) == place_key(target):
+            raise ValueError("Esse nome não pode virar apelido. Nada foi gravado.")
+        return {"term": term, "target": target, "target_key": place_key(target), "workplace_id": ident}
+
+    def _teach_alias(self, db, alias, source, place, proposal_id):
+        """Grava o apelido ensinado por [Sim, sempre] (D9), dentro da transação do lançamento confirmado. ``INSERT OR IGNORE``: um
+        apelido ativo nunca é sobrescrito; um removido é reativado, com o anterior em ``history``. Sem efeito quando o lançamento
+        foi confirmado com outra origem (o Corrigir tira o apelido) ou quando o termo é o nome de um cadastro (o nome exato vence)."""
+        if not isinstance(alias, dict) or not isinstance(alias.get("term"), str) or place_key(source) != alias.get("target_key"):
+            return False
+        term_key = place_key(alias["term"])
+        places = db.execute("SELECT id,name FROM workplaces").fetchall()
+        if any(place_key(r["name"]) == term_key for r in places):
+            return False
+        target = place if place is not None else next((r for r in places if place_key(r["name"]) == place_key(source)), None)
+        key = rei_state.ALIAS_PREFIX + term_key
+        value = {"alias": alias["term"], "target": source, "target_key": place_key(source), "workplace_id": target["id"] if target is not None else None,
+                 "proposal_id": proposal_id, "created_at": datetime.now(TZ).isoformat(), "user": None, "removed_at": None, "history": []}
+        row = db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        if row is None:
+            return db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)", (key, json.dumps(value, ensure_ascii=False))).rowcount > 0
+        try:
+            previous = json.loads(row["value"])
+        except ValueError:
+            return False
+        if not isinstance(previous, dict) or not previous.get("removed_at"):
+            return False
+        kept = previous.get("history") if isinstance(previous.get("history"), list) else []
+        value["history"] = kept + [{k: previous.get(k) for k in ("alias", "target", "target_key", "workplace_id", "proposal_id", "created_at", "removed_at")}]
+        db.execute("UPDATE meta SET value=? WHERE key=?", (json.dumps(value, ensure_ascii=False), key))
+        return True
+
+    def remove_rei_alias(self, key, request_key):
+        """``POST /api/rei-alias`` ([Remover] em "Nomes que o Rei conhece"): grava ``removed_at`` no apelido ativo. Sem apelido
+        ativo com essa chave, nada muda. Nunca DELETE (D1)."""
+        self._rei_request_key(request_key)
+        if not isinstance(key, str) or not 1 <= len(key) <= 200:
+            raise ValueError("Apelido não encontrado. Atualize a página.")
+        meta_key = rei_state.ALIAS_PREFIX + key
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT value FROM meta WHERE key=?", (meta_key,)).fetchone()
+            try:
+                value = json.loads(row["value"]) if row else None
+            except ValueError:
+                value = None
+            if isinstance(value, dict) and not value.get("removed_at"):
+                value["removed_at"] = now().isoformat()
+                db.execute("UPDATE meta SET value=? WHERE key=?", (json.dumps(value, ensure_ascii=False), meta_key))
+        return {"ok": True}
+
+    def salary_source(self, a):
+        """``POST /api/salary-source`` (D3): [Editar] (valor do mês e dia; o anterior vai para ``history``) e [Remover]
+        (``removed_at``) do salário guardado em Empresas e ajustes. Editar com os mesmos dados e remover um já removido não mudam
+        nada. Nunca DELETE (D1). Nenhum lançamento é lido ou alterado."""
+        self._rei_request_key(a.get("request_key"))
+        action, key = a.get("action"), a.get("key")
+        if action not in ("edit", "remove"):
+            raise ValueError("Escolha Editar ou Remover.")
+        if not isinstance(key, str) or not 1 <= len(key) <= 200:
+            raise ValueError("Salário não encontrado. Atualize a página.")
+        if action == "edit":
+            cents = self._client_amount("fixed", a.get("amount"))
+            pay_day = self._pay_day(a.get("pay_day"))
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            value = self._salary_row(db, key)
+            if action == "remove":
+                if value is not None and not value.get("removed_at"):
+                    value["removed_at"] = now().isoformat()
+                    db.execute("UPDATE meta SET value=? WHERE key=?", (json.dumps(value, ensure_ascii=False), rei_state.SALARY_PREFIX + key))
+                return {"ok": True}
+            if value is None or value.get("removed_at"):
+                raise ValueError("Esse salário não está mais guardado. Atualize a página.")
+            if (value.get("amount_cents"), value.get("pay_day")) == (cents or None, pay_day):
+                return {"ok": True, "changed": False}
+            kept = value.get("history") if isinstance(value.get("history"), list) else []
+            value["history"] = kept + [{"amount_cents": value.get("amount_cents"), "pay_day": value.get("pay_day"), "until": now().isoformat()}]
+            value["amount_cents"], value["pay_day"] = cents or None, pay_day
+            db.execute("UPDATE meta SET value=? WHERE key=?", (json.dumps(value, ensure_ascii=False), rei_state.SALARY_PREFIX + key))
+        return {"ok": True, "changed": True}
+
+    def half_chat_draft(self):
+        """Rascunho do chat qualquer que seja a idade dele (C3: o rascunho pela metade, que ``chat_draft`` já não devolve), ou
+        None. Só leitura."""
+        with self.connection() as db:
+            row = db.execute("SELECT value FROM meta WHERE key='chat_draft'").fetchone()
+        try:
+            draft = json.loads(row["value"]) if row else None
+        except ValueError:
+            return None
+        return draft if isinstance(draft, dict) else None
 
     def edit_workplace(self, a):
         """Muda a forma de pagamento de um cliente (Ajustes). Vale só para o que for lançado depois.

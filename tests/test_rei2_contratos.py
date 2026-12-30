@@ -90,8 +90,9 @@ class EnrichOnlyAddsTest(unittest.TestCase):
         self.assertTrue(set(out) >= {'version', 'generated_at', 'rei', 'chat_memory'})
         self.assertTrue(out['version'].startswith('v1:'))
         rei = out['rei']
+        # Rei 3 (docs/rei3/contratos.md, seção 7.2): payday, overview e half_draft entram ao lado dos campos da Rei 2.
         self.assertEqual(set(rei), {'waiting', 'draft', 'initiative', 'due', 'live_message', 'as_of', 'cards', 'reminders',
-                                    'next_expiry_at'})
+                                    'next_expiry_at', 'payday', 'overview', 'half_draft'})
         self.assertEqual(set(rei['waiting']), {'count', 'items'})
         self.assertIn(rei['reminders'], rei_state.REMINDERS)
 

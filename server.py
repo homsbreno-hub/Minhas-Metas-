@@ -5,6 +5,7 @@ import argparse
 import base64
 import copy
 import hashlib
+import inspect
 import json
 import mimetypes
 import os
@@ -117,6 +118,9 @@ AI_FAILED_NOTE = "A IA não respondeu agora; respondi só com as regras."
 STALE_DRAFT_NOTE = "Deixei de lado o registro incompleto parado há mais de 30 minutos."
 # Rei 2 (P6): rascunho descartado porque outra pergunta do Rei veio depois dele (não por tempo).
 TOPIC_CHANGED_NOTE = "Retomei do começo, porque a conversa mudou de assunto."
+# Rei 3 (C3, seção 6.1 do contrato): respostas de [Terminar] e [Descartar] do rascunho pela metade.
+HALF_DRAFT_DROPPED = "Certo, deixei de lado. Nada foi lançado."
+NO_HALF_DRAFT = "Não há lançamento pela metade agora."
 
 
 def with_note(note, reply):
@@ -360,6 +364,20 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             self.respond({"error": "Não foi possível concluir. Seus registros anteriores foram preservados."}, 500)
 
+    @staticmethod
+    def half_draft_answer(store, before, text):
+        """[Terminar] e [Descartar] do rascunho pela metade (C3, seção 6.1): ``(resposta, ação)``, ou None quando a mensagem não é um
+        desses dois botões. ``rei.half_draft`` do retrato decide se há rascunho parado; ``resume_draft`` (S1) refaz a pergunta."""
+        if text not in (chat_rules.RESUME_VALUE, chat_rules.DROP_HALF_VALUE):
+            return None
+        half = store.half_chat_draft() if (before.get("rei") or {}).get("half_draft") else None
+        if half is None:
+            return ChatAnswer.of(NO_HALF_DRAFT, None, "rules", None, {"intent": "half_draft"}), None
+        if text == chat_rules.DROP_HALF_VALUE:
+            return ChatAnswer.of(HALF_DRAFT_DROPPED, None, "rules", None, {"intent": "half_draft"}), "drop"
+        rules = chat_rules.resume_draft(half, before)
+        return ChatAnswer.of(rules["reply"], rules.get("proposal"), "rules", rules.get("draft"), rules), "resume"
+
     def chat_reply(self, store, text, photos, request_key):
         """Responde uma mensagem do chat já reservada: resposta, cartão, botões e rascunho."""
         before = store.snapshot()
@@ -374,7 +392,10 @@ class Handler(BaseHTTPRequestHandler):
                 draft, dropped = None, STALE_DRAFT_NOTE
             elif asked_id != store.last_question_id():
                 draft, dropped = None, TOPIC_CHANGED_NOTE
-        answer = ask_model(text, before, photos, store, self.server.agent, draft)
+        # Rei 3 (C3): sem rascunho vivo, [Terminar] e [Descartar] respondem ao rascunho pela metade, sem o aviso de rascunho antigo.
+        half = self.half_draft_answer(store, before, text) if draft is None and dropped is None and not photos else None
+        half_action = half[1] if half else None
+        answer = half[0] if half else ask_model(text, before, photos, store, self.server.agent, draft)
         reply, proposal, mode, new_draft = answer
         options = store._clean_options(getattr(answer, "options", None))
         # Cartão, mensagens, botões e rascunho numa única transação: uma falha no meio não deixa o cartão fora da conversa.
@@ -386,6 +407,10 @@ class Handler(BaseHTTPRequestHandler):
                 if dropped:
                     saving.drop_chat_draft()
                     note = dropped
+                elif half_action == "drop":
+                    saving.drop_chat_draft()  # [Descartar]: o rascunho pela metade sai, sem aviso (a resposta já diz)
+                elif half_action == "resume":
+                    pass  # [Terminar]: o rascunho volta a valer abaixo, com chat_draft_at novo
                 elif draft is None and saving.drop_stale_chat_draft():
                     note = STALE_DRAFT_NOTE
                 if note:
@@ -426,9 +451,16 @@ class Handler(BaseHTTPRequestHandler):
     def celebration(self, watching, store, state, request=None):
         """Meta do mês batida nesta escrita (#88, bloco B; Rei 2: todas as rotas de ``rei_events.ROUTES``): ``{"celebrate": ...}``
         só para quem gravou a marca. A escrita já foi confirmada; ``settle`` nunca levanta ``sqlite3.Error`` (banco ocupado: fica
-        sem comemoração)."""
+        sem comemoração).
+
+        Rei 3 (seção 7.3): a frase extra da escrita (recorde, primeiro local, volta), que ``settle`` deixa em ``watching.extra``
+        (S5), vai na chave irmã ``rei_extra`` ``{"kind", "text"}``; ``celebrate`` não muda de formato (testes da 3.14.0)."""
         found = watching.settle(store, state, request, datetime.now(TZ).isoformat())
-        return {"celebrate": found} if found else {}
+        body = {"celebrate": found} if found else {}
+        extra = getattr(watching, "extra", None)
+        if isinstance(extra, dict) and extra.get("kind") in ("record", "first_place", "comeback") and isinstance(extra.get("text"), str) and extra["text"].strip():
+            body["rei_extra"] = {"kind": extra["kind"], "text": extra["text"]}
+        return body
 
     def server_version_info(self, store):
         """``{version, generated_at}`` com cache em memória de 1 s por processo. Um POST neste processo limpa o cache."""
@@ -510,6 +542,20 @@ class Handler(BaseHTTPRequestHandler):
             # Rei 2 (D3): Lembretes do Rei, Todos ou Sem lembretes.
             done = store.set_rei_reminders(a.get("reminders"), a.get("request_key"))
             return self.respond({**done, "state": store.snapshot()})
+        if path == "/api/rei-payday":
+            # Rei 3 (pedido 6, seção 7.3): mensagem dos pagamentos do dia no horário devido. Sob a trava do chat, para não entrar
+            # no meio de uma resposta; a regra de quando grava está em Store.rei_payday.
+            with self.server.chat_lock:
+                done = store.rei_payday(a.get("request_key"))
+                return self.respond({**done, "state": store.snapshot()})
+        if path == "/api/rei-alias":
+            # Rei 3 (D9): [Remover] em "Nomes que o Rei conhece" (removed_at; nunca DELETE).
+            done = store.remove_rei_alias(a.get("key"), a.get("request_key"))
+            return self.respond({**done, "state": store.snapshot()})
+        if path == "/api/salary-source":
+            # Rei 3 (D3): [Editar] e [Remover] do salário guardado, em Empresas e ajustes.
+            done = store.salary_source(a)
+            return self.respond({**done, "state": store.snapshot()})
         if path == "/api/apply":
             with store.connection() as db:
                 version=db.execute('SELECT revision FROM proposal_versions WHERE proposal_id=?',(a['id'],)).fetchone()
@@ -530,7 +576,8 @@ class Handler(BaseHTTPRequestHandler):
             # com no máximo um lembrete (D4), conforme os Lembretes do Rei (D3); a marca rei_initiative entra na mesma transação.
             with self.server.chat_lock:
                 reminders = store.rei_reminders()
-                opened = store.open_day(lambda state, hour: rei_messages.compose_day(state, hour, reminders))
+                compose = opening_composer(reminders, store.recent_place_keys())
+                opened = store.open_day(compose)
                 return self.respond({"ok": True, **opened, "state": store.snapshot()})
         if path == "/api/chat":
             text = str(a.get("text", "")).strip()[:5000]
@@ -578,6 +625,14 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute("INSERT INTO photos VALUES(?,?,?,?,?)", (ident, digest, file.name, mime, datetime.now(TZ).isoformat()))
             return self.respond({"id": ident, "duplicate": False})
         raise ValueError("Ação não encontrada.")
+
+
+def opening_composer(reminders, recent_place_keys=()):
+    """O bom dia de ``rei_messages.compose_day`` com os Lembretes e, quando a S5 já recebe o parâmetro (seção 6.7), os locais
+    sugeridos nos últimos 7 dias (A7), para o mesmo local não ser sugerido de novo."""
+    if "recent_place_keys" in inspect.signature(rei_messages.compose_day).parameters:
+        return lambda state, hour: rei_messages.compose_day(state, hour, reminders, tuple(recent_place_keys))
+    return lambda state, hour: rei_messages.compose_day(state, hour, reminders)
 
 
 class PreviewServer(ThreadingHTTPServer):

@@ -6,6 +6,10 @@ acrescenta ``version``, ``generated_at``, ``rei`` e ``chat_memory``. Regras:
   ``Store.snapshot``);
 - nenhum número novo: o que é dinheiro vem do retrato (cálculo oficial); previsto nunca vira recebido;
 - só lê o banco. As marcas ``rei_initiative:*``, ``rei_missed_shown:*`` e ``rei_reminders`` são gravadas por ``domain.py``.
+
+Rei 3 (3.16.0, ``docs/rei3/contratos.md``, seção 7): ``state.aliases`` e ``state.salary_sources`` na raiz e, em ``rei``,
+``payday`` (pagamentos do dia, com o selo e o próximo horário em ``next_expiry_at``), ``overview`` (Visão atual, D4) e
+``half_draft`` (rascunho pela metade, C3). Continua só leitura: as chaves da D1 são gravadas por ``domain.py``.
 """
 from __future__ import annotations
 
@@ -24,8 +28,9 @@ DEFAULT_REMINDERS = "all"
 # Marcas autorizadas (seção 6 do contrato). rei_celebrated:* já existe (rei_events.py, 3.14.0).
 INITIATIVE_PREFIX = "rei_initiative:"      # rei_initiative:AAAA-MM-DD
 MISSED_SHOWN_PREFIX = "rei_missed_shown:"  # rei_missed_shown:AAAA-MM
-WAITING_KINDS = ("question", "card", "initiative")
-REMINDER_KINDS = ("receivable", "missing_shift")
+WAITING_KINDS = ("question", "card", "initiative", "payday")
+# A mesma lista das iniciativas (Rei 3: com 'idle_place', que a S5 acrescenta lá): uma lista só, sem cópia que possa divergir.
+from rei_initiatives import REMINDER_KINDS  # noqa: E402  (rei_initiatives é puro: não importa este módulo nem o domain)
 # Mensagens do assistente gravadas por ações do painel, e não pelo Rei: o cartão de /api/propose, o aviso de /api/discard e o
 # resultado de /api/apply. Elas não contam como "a última pergunta do Rei" (P6) nem como "a última mensagem do Rei".
 PANEL_KEYS = ("proposal:", "discard:", "apply:")
@@ -39,6 +44,8 @@ RECORD_PREFIX = "rei_record:base:"                      # rei_record:base:AAAA-M
 CREATED_CARD_PREFIX = "created_workplace_card:base:"    # created_workplace_card:base:<proposal_id>
 # Kinds de proposta que mexem em valores: depois de confirmados, a Visão atual aparece (D4, C9 da crítica: com ticket_delete).
 VALUE_KINDS = ("payment", "pending", "scheduled", "receive", "cancel_entry", "tickets", "ticket_delete", "close")
+# Pagamentos do dia (seção 4.3): a mensagem não entra se a pessoa escreveu há menos disto; a resposta pede nova tentativa depois.
+PAYDAY_QUIET = timedelta(minutes=2)
 
 # Tabelas grandes que só recebem linhas (ou mudam só uma coluna conhecida): agregados baratos em ``compute_version``.
 # As demais tabelas da base entram linha a linha no hash. Uma tabela nova entra sozinha, linha a linha.
@@ -74,7 +81,16 @@ def neutral_rei(reminders=DEFAULT_REMINDERS):
         "cards": {},
         "reminders": normalize_reminders(reminders),
         "next_expiry_at": None,
+        # Rei 3 (seção 7.2): pagamentos do dia, Visão atual e rascunho pela metade.
+        "payday": neutral_payday(),
+        "overview": None,
+        "half_draft": None,
     }
+
+
+def neutral_payday(day=None):
+    """``rei.payday`` sem horário devido (seção 7.2)."""
+    return {"date": day, "slot": None, "due": False, "next_slot": None, "next_at": None, "items": [], "message_id": None, "seen": False}
 
 
 def compute_version(db, day):
@@ -198,6 +214,142 @@ def _local(moment, tz):
     return moment.astimezone(tz)
 
 
+# ---------------------------------------------------------------------------------------------------------------------------
+# Rei 3 (3.16.0, fatia S4): leituras das chaves da D1 (seção 5.1 do contrato). Só leitura; quem grava é o domain.
+def prefixed(db, prefix):
+    """``[(sufixo da chave, valor lido do JSON)]`` das linhas de ``meta`` com o prefixo, na ordem da chave."""
+    rows = db.execute("SELECT key,value FROM meta WHERE substr(key,1,?)=? ORDER BY key", (len(prefix), prefix))
+    return [(row[0][len(prefix):], _json(row[1])) for row in rows]
+
+
+def read_aliases(db):
+    """``state.aliases`` (seção 7.1): só os apelidos ativos (sem ``removed_at``)."""
+    found = []
+    for key, value in prefixed(db, ALIAS_PREFIX):
+        if isinstance(value, dict) and not value.get("removed_at") and isinstance(value.get("alias"), str) and isinstance(value.get("target"), str):
+            found.append({"key": key, "alias": value["alias"], "target": value["target"], "target_key": value.get("target_key"),
+                          "workplace_id": value.get("workplace_id"), "created_at": value.get("created_at")})
+    return found
+
+
+def read_salary_sources(db):
+    """``state.salary_sources`` (seção 7.1): só os salários guardados ativos (D3)."""
+    found = []
+    for key, value in prefixed(db, SALARY_PREFIX):
+        if isinstance(value, dict) and not value.get("removed_at") and isinstance(value.get("name"), str):
+            found.append({"key": key, "name": value["name"], "amount_cents": value.get("amount_cents"), "pay_day": value.get("pay_day"),
+                          "created_at": value.get("created_at")})
+    return found
+
+
+def payday_marks(db, day):
+    """Marcas ``rei_payday:base:<dia>:<HH>`` do dia: ``{"09": marca, ...}`` (só horários válidos e marcas legíveis)."""
+    import rei_initiatives
+    marks = {}
+    for suffix, value in prefixed(db, PAYDAY_PREFIX + day + ":"):
+        if suffix in rei_initiatives.PAYDAY_SLOTS and isinstance(value, dict):
+            marks[suffix] = value
+    return marks
+
+
+def opening_at(db, day):
+    """Instante do bom dia de hoje (o ``at`` da marca ``rei_initiative:<dia>``), ou None sem bom dia hoje."""
+    mark = _json(_meta(db, INITIATIVE_PREFIX + day))
+    return _when(mark.get("at")) if isinstance(mark, dict) else None
+
+
+def _payday(state, db, now, reminders):
+    """``rei.payday`` (seção 7.2) e o próximo horário que ainda pode ficar devido (para ``next_expiry_at``). As regras dos itens e
+    dos horários são da S5 (``rei_initiatives.payday_items`` e ``payday_schedule``, seção 4); aqui só entram o relógio e as marcas.
+    Sem bom dia hoje, não há horário devido (o primeiro acesso abre o dia antes)."""
+    import rei_initiatives
+    day = state["date"]
+    result = neutral_payday(day)
+    marks = payday_marks(db, day)
+    items = [row["id"] for row in rei_initiatives.payday_items(state) or [] if isinstance(row, dict) and row.get("id")]
+    result["items"] = items
+    if marks:
+        latest = marks[max(marks)]
+        result["message_id"] = latest.get("message_id") if type(latest.get("message_id")) is int else None
+        result["seen"] = bool(latest.get("seen_at"))
+    opened = opening_at(db, day)
+    if opened is None:
+        return result, None
+    schedule = rei_initiatives.payday_schedule(day, opened, now, frozenset(marks), bool(items), reminders)
+    if not isinstance(schedule, dict):
+        return result, None
+    slot = schedule.get("slot") if schedule.get("slot") in rei_initiatives.PAYDAY_SLOTS else None
+    following = schedule.get("next_slot") if schedule.get("next_slot") in rei_initiatives.PAYDAY_SLOTS else None
+    upcoming = schedule.get("next_at") if isinstance(schedule.get("next_at"), datetime) and schedule["next_at"].tzinfo else None
+    # A trava fica também aqui (defesa): horário já marcado, sem item ou com os Lembretes desligados nunca está devido.
+    due = bool(schedule.get("due")) and slot is not None and slot not in marks and bool(items) and reminders == "all"
+    result.update(slot=slot, due=due, next_slot=following, next_at=upcoming.isoformat() if upcoming else None)
+    return result, (upcoming if following and reminders == "all" else None)
+
+
+def _overview_month(proposal, state, messages):
+    """Mês da meta do lançamento confirmado (C7): a data do recebimento, a prevista no a receber e no agendado e ``entry_date`` no
+    cancelamento; comandas e turno, o mês de hoje. Sem data no cartão, o dia em que ele foi confirmado (mensagem ``apply:``)."""
+    kind = proposal.get("kind")
+    day = None
+    if kind in ("payment", "pending", "scheduled", "receive"):
+        day = proposal.get("date")
+    elif kind == "cancel_entry":
+        day = proposal.get("entry_date")
+    else:
+        return state["month"]
+    if not (isinstance(day, str) and len(day) >= 10 and day[4] == "-" and day[7] == "-" and day[:4].isdigit() and day[5:7].isdigit()):
+        confirmed = next((m for m in messages if m.get("request_key") == "apply:" + str(proposal.get("id"))), None)
+        moment = _when(confirmed.get("created_at")) if confirmed else None
+        day = _local(moment, _clock()[2]).date().isoformat() if moment else state["date"]
+    return day[:7]
+
+
+def _overview(state, db, rei, messages, last_rei):
+    """``rei.overview`` (D4, seção 7.2): a Visão atual vai só na última mensagem do Rei quando ela é o cartão de uma proposta
+    confirmada que mexeu em valores (``VALUE_KINDS``, com ``ticket_delete``) e não foi desfeita, ou quando ela responde a uma
+    pergunta de meta da pessoa (``chat_rules.asks_progress``). Nunca durante as perguntas do lançamento. Derivado: nada é gravado."""
+    import chat_rules
+    import rei_messages
+    if last_rei is None or rei["draft"]["active"]:
+        return None
+    proposal = last_rei.get("proposal")
+    if isinstance(proposal, dict):
+        if proposal.get("status") != "applied" or proposal.get("kind") not in VALUE_KINDS:
+            return None
+        if db.execute("SELECT 1 FROM action_events WHERE request_key=? AND undone=1 LIMIT 1", (proposal.get("id"),)).fetchone():
+            return None
+        month, reason = _overview_month(proposal, state, messages), "confirmed"
+    else:
+        index = next((i for i, m in enumerate(messages) if m.get("id") == last_rei.get("id")), 0)
+        asked = messages[index - 1] if index > 0 else None
+        if not asked or asked.get("role") != "user" or not chat_rules.asks_progress(str(asked.get("text") or "")):
+            return None
+        month, reason = state["month"], "question"
+    receivables = rei_messages.overview_receivables(state, month)
+    return {"message_id": last_rei["id"], "month": month, "reason": reason,
+            "receivables": [r for r in receivables if isinstance(r, dict)] if isinstance(receivables, list) else []}
+
+
+def _half_draft(state, db, now, rei, local_day):
+    """``rei.half_draft`` (C3, seção 6.1): rascunho parado há mais de DRAFT_IDLE, gravado hoje, com valor ou origem (o texto vem de
+    ``chat_rules.half_draft_text``, que devolve None sem eles), sem rascunho ativo e sem cartão esperando. Some à meia-noite."""
+    import chat_rules
+    idle, _, tz = _clock()
+    if rei["draft"]["active"] or any(item["kind"] == "card" for item in rei["waiting"]["items"]):
+        return None
+    draft = _json(_meta(db, "chat_draft"))
+    at = _when(_meta(db, "chat_draft_at"))
+    if not isinstance(draft, dict) or at is None or now - at <= idle or _local(at, tz).date().isoformat() != local_day:
+        return None
+    if chat_rules._valid_draft(draft, state) is None:
+        return None
+    text = chat_rules.half_draft_text(draft, state)
+    if not isinstance(text, str) or not text.strip():
+        return None
+    return {"text": text, "since": at.isoformat()}
+
+
 def enrich(state, db, now):
     """Acrescenta ao retrato de ``Store.snapshot`` os campos da Rei 2 e devolve o mesmo dicionário.
 
@@ -207,6 +359,9 @@ def enrich(state, db, now):
     reminders = read_reminders(db)
     state["version"] = compute_version(db, state.get("date")) if db is not None else VERSION_PREFIX + "0" * 16
     state["generated_at"] = now.isoformat(timespec="microseconds") if now is not None else None
+    # Rei 3 (seção 7.1): apelidos e salários guardados ativos, na raiz do retrato.
+    state["aliases"] = read_aliases(db) if db is not None else []
+    state["salary_sources"] = read_salary_sources(db) if db is not None else []
     if db is None or now is None or not state.get("date"):
         state["rei"], state["chat_memory"] = neutral_rei(reminders), None
         return state
@@ -280,6 +435,17 @@ def _build(state, db, now, reminders):
     initiative = rei["initiative"]
     if initiative and initiative["visible"] and not initiative["seen"]:
         items.append({"kind": "initiative", "message_id": initiative["message_id"]})
+    # Rei 3 (seção 4.4): pagamentos do dia. Selo enquanto a mensagem do último horário de hoje não foi vista, aparece e ainda tem
+    # algum dos itens dela em aberto.
+    payday, payday_next = _payday(state, db, now, reminders)
+    rei["payday"] = payday
+    if payday_next is not None:
+        expiries.append(payday_next)
+    if payday["message_id"] is not None and not payday["seen"] and payday["message_id"] in shown_ids and payday["items"]:
+        marks = payday_marks(db, day)
+        listed = marks[max(marks)].get("entry_ids") if marks else None
+        if not isinstance(listed, list) or set(listed) & set(payday["items"]):
+            items.append({"kind": "payday", "message_id": payday["message_id"]})
     items.sort(key=lambda item: (item["message_id"], WAITING_KINDS.index(item["kind"])))
     rei["waiting"] = {"count": len(items), "items": items}
 
@@ -308,6 +474,10 @@ def _build(state, db, now, reminders):
         # A frase vem pronta do catálogo da S3 (a tela da S7 recompõe a mesma frase se ela faltar).
         missed = {**missed, "text": rei_messages.missed_month_text(missed, state.get("owner"))}
     rei["due"] = {"missed_month": missed if isinstance(missed, dict) else None}
+
+    # Rei 3: Visão atual (D4) e rascunho pela metade (C3), derivados.
+    rei["overview"] = _overview(state, db, rei, messages, last_rei)
+    rei["half_draft"] = _half_draft(state, db, now, rei, local_day)
 
     memory, memory_ends = _chat_memory(db, state, now)
     if memory_ends:
