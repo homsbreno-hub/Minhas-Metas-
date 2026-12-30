@@ -14,7 +14,7 @@
  */
 (function(root){
  'use strict';
- const ORIGINS=['action','chat','poll','broadcast','day','seen','expiry'];
+ const ORIGINS=['action','chat','poll','broadcast','day','seen','expiry','payday'];
  // Origens desta aba: a pessoa fez algo aqui. As outras só acompanham o que mudou em outro lugar ou com o relógio.
  const OWN=new Set(['action','chat']),RELAYED=new Set(['poll','broadcast']);
  const POLL_MS=8000,CHANNEL='minhas-metas',STORAGE_KEY='meta-sync:state-changed',DAY_MS=86400000;
@@ -43,11 +43,16 @@
   visible:()=>{const d=doc();return !d||d.visibilityState!=='hidden';},
   now:()=>Date.now(),
   setTimer:(fn,ms)=>setTimeout(fn,ms),
-  clearTimer:id=>clearTimeout(id)
+  clearTimer:id=>clearTimeout(id),
+  // Rei 3 (P6): pedido dos pagamentos do dia. O servidor decide se cria a mensagem (seção 4 do contrato da Rei 3).
+  postPayday:body=>typeof root.api==='function'?root.api('/api/rei-payday',body):Promise.reject(Error('sem api')),
+  requestKey:()=>{try{return root.crypto&&root.crypto.randomUUID?root.crypto.randomUUID():'payday-'+String(Math.random()).slice(2);}catch{return 'payday-'+String(Math.random()).slice(2);}}
  };
  let hooks={...defaults},queued=null,applying=null,knownVersion=null,lastCount=null;
  let expiryTimer=null,expiryAt=null,expiryFired=-Infinity,retries=0,owed=null;
  let stopped=false,unsupported=false,live=false,inflight=false,pendingBroadcast=false,started=false;
+ // Pagamentos do dia: (data:horário) já pedidos nesta aba, o pedido em andamento e a nova tentativa marcada (retry_at).
+ let paydayAsked=new Set(),paydayInflight=false,paydayTimer=null;
  const stamp=s=>s&&typeof s.generated_at==='string'?s.generated_at:null;
  // Mais velho ou igual pelo generated_at (texto ISO, mesmo fuso). Sem generated_at (servidor antes da Rei 2), aplica.
  const older=(next,current)=>{const a=stamp(next),b=stamp(current);return !!(a&&b&&a<=b);};
@@ -83,6 +88,37 @@
   if(turn){try{hooks.openDay();}catch{}}
   try{hooks.screens(s,{open:turn});}catch{}
   schedule(s.rei&&s.rei.next_expiry_at);
+  payday(s);
+ }
+ /* Rei 3 (P6, seção 9.1 do contrato): com state.rei.payday.due verdadeiro, POST /api/rei-payday uma vez por (data, horário) nesta
+  * aba. A resposta passa por apply(…,'payday'), que só acompanha (sem frase, reação nem confete). Com created false e retry_at
+  * (rascunho vivo, cartão esperando, mensagem recente), nova tentativa nesse instante. Falha de rede: nova tentativa em 30 s.
+  * Ação ou envio do chat em andamento: espera 5 s, para não interromper. Lembretes desligados ou sem horário vencido: nada. */
+ const PAYDAY_WAIT_MS=5000,PAYDAY_FAIL_MS=30000;
+ const paydayKeyOf=s=>{
+  const rei=s&&s.rei,p=rei&&rei.payday;
+  if(!p||p.due!==true||rei.reminders==='off'||!/^\d{4}-\d{2}-\d{2}$/.test(String(p.date||''))||!['09','13','19'].includes(p.slot))return null;
+  return p.date+':'+p.slot;
+ };
+ function paydayLater(ms){
+  if(paydayTimer!==null)hooks.clearTimer(paydayTimer);
+  paydayTimer=hooks.setTimer(()=>{paydayTimer=null;payday(hooks.getState());},Math.max(1000,Math.min(DAY_MS,ms)));
+ }
+ function payday(s){
+  const key=paydayKeyOf(s);
+  if(!key||paydayAsked.has(key)||paydayInflight)return 'none';
+  if(hooks.isBusy()||hooks.chatBusy()){paydayLater(PAYDAY_WAIT_MS);return 'wait';}
+  paydayAsked.add(key);paydayInflight=true;
+  let request;
+  try{request=Promise.resolve(hooks.postPayday({request_key:hooks.requestKey()}));}catch(error){request=Promise.reject(error);}
+  request.then(result=>{
+   paydayInflight=false;
+   // Primeiro o estado (com a chave ainda marcada, o redesenho não pede de novo); depois, se for o caso, a nova tentativa.
+   if(result&&result.state)apply(result.state,'payday');
+   const retry=result&&result.created===false&&typeof result.retry_at==='string'?Date.parse(result.retry_at):NaN;
+   if(Number.isFinite(retry)){paydayAsked.delete(key);paydayLater(retry-hooks.now()+500);}
+  },()=>{paydayInflight=false;paydayAsked.delete(key);paydayLater(PAYDAY_FAIL_MS);});
+  return 'asked';
  }
  // Volta a um retrato tirado antes de uma ação recusada (central.js): sem mescla e sem conferir generated_at, porque o retrato é
  // o estado que estava na tela. Não avisa as outras abas: nada mudou no servidor.
@@ -189,8 +225,10 @@
   hooks={...defaults,...(custom||{})};queued=null;applying=null;knownVersion=null;lastCount=null;
   if(expiryTimer!==null)defaults.clearTimer(expiryTimer);
   expiryTimer=null;expiryAt=null;expiryFired=-Infinity;retries=0;owed=null;stopped=false;unsupported=false;live=false;inflight=false;pendingBroadcast=false;
+  if(paydayTimer!==null)defaults.clearTimer(paydayTimer);
+  paydayAsked=new Set();paydayInflight=false;paydayTimer=null;
  }
- const api={apply,flush,restore,refreshNow,poll,wake,receive,start,configure,tabId,ORIGINS,POLL_MS,CHANNEL,
+ const api={apply,flush,restore,refreshNow,poll,wake,receive,start,configure,payday,tabId,ORIGINS,POLL_MS,CHANNEL,
   origin:()=>applying,
   // Redesenho de uma mudança que não veio desta aba (consulta, outra aba, relógio, retrato restaurado).
   passive:()=>applying!==null&&!OWN.has(applying),

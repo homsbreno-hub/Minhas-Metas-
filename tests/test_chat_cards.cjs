@@ -91,11 +91,12 @@ test('nome da origem entra como texto, nunca como marcacao',()=>{
  assert(texts(root).includes('<img src=x onerror=alert(1)>'));
  assert.equal(flat(root).some(n=>n.tag==='img'),false);
 });
-test('cartoes de lancamento continuam com Confirmar, Editar e Cancelar (#88)',()=>{
+test('cartoes de lancamento: Confirmar, Corrigir e o link Descartar (#88; Rei 3, B5)',()=>{
  const sandbox=page({date:'2026-12-23',ledger:[],workplaces:[],active_shift:null});
  const root=sandbox.renderStructuredProposal({id:'p2',kind:'payment',status:'pending',source:'Bar Exemplo',amounts:['180.00'],date:'2026-12-22',income_category:'freelance',label:'Recebimento informado no chat',revision:0});
- assert.deepEqual(buttons(root).map(b=>b.textContent),['Confirmar','Editar','Cancelar']);
- assert(texts(root).includes('Novo recebimento'));
+ assert.deepEqual(buttons(root).map(b=>b.textContent),['Confirmar','Corrigir','Descartar']);
+ assert(texts(root).includes('Lançamento'));assert(texts(root).includes('Freelance recebido · só entra ao confirmar'));
+ assert.equal(buttons(root)[2].className,'link-button','Descartar tem cara de link');
  const tickets=sandbox.renderStructuredProposal({id:'p3',kind:'tickets',status:'pending',amounts:['152.00'],photo_ids:[],ticket_refs:[],revision:0});
  assert(texts(tickets).includes('Comandas do turno'));
 });
@@ -161,7 +162,7 @@ test('issue #46: o chat nao cita IA no cabecalho, sem faixa, sem "Saiba mais" e 
   for(const banned of ['sem IA','Saiba mais','Sobre seus dados','privacy-dialog','chat-note','nada é enviado a serviços de IA','renderAssistantPrivacy'])
    assert.equal(source.includes(banned),false,name+' ainda tem '+banned);
  }
- assert(read('app.js').includes("offline:'Assistente por regras'"),'subtítulo só "Assistente por regras"');
+ assert(read('app.js').includes("offline:'Responde na hora'"),'subtítulo só "Responde na hora" (Rei 3, C13; antes "Assistente por regras")');
  assert(read('index.html').includes('<h2 id="chat-title">Rei · parceiro de metas</h2>'),'o nome do chat fica');
 });
 test('issue #46: bloco de Ajustes so existe com a IA configurada',()=>{
