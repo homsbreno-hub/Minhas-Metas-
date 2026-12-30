@@ -76,5 +76,21 @@ class CentsAfterReaisTest(unittest.TestCase):
         self.assertEqual(rei_language.parse_extenso(chat_rules._norm('duzentos reais e 5 centavos')), 20005)
 
 
+class ReaisAndHundredTest(unittest.TestCase):
+    """linguagem-4: "mil reais e duzentos" é ambíguo como "cem reais e vinte": pergunta, nunca R$ 1.000,00 calado."""
+
+    def test_reais_and_a_hundred_asks(self):
+        for text, parts in (('recebi mil reais e duzentos da clínica lua hoje', ['R$ 1.000,00', 'R$ 200,00']),
+                            ('recebi dois mil reais e quinhentos da clínica lua hoje', ['R$ 2.000,00', 'R$ 500,00']),
+                            ('recebi cem reais e vinte da clínica lua hoje', ['R$ 100,00', 'R$ 20,00'])):
+            result = interpret(text)
+            self.assertIsNone(result['proposal'], (text, card_amount(result)))
+            self.assertEqual([o['label'] for o in result['options']][:2], parts, text)
+
+    def test_reais_alone_still_makes_the_card(self):
+        self.assertEqual(card_amount(interpret('recebi mil reais da clínica lua hoje')), ['1000.00'])
+        self.assertEqual(card_amount(interpret('recebi mil e duzentos reais da clínica lua hoje')), ['1200.00'])
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -391,6 +391,7 @@ def _mask_non_money(norm, date_spans):
 _MONEY_EDGES = re.compile(r"^r\$\s*|\s*\b(?:reais|real|contos?|pilas?)$")
 _DIGIT_CENTS = re.compile(r"(?<![\w.,/])(r\$\s*)?(\d{1,3}(?:\.\d{3})+|\d+)(?![\d.,/])(\s*(?:reais|real)\b)?\s+e\s+"
                           r"(\d{1,2}|[a-z]+(?: e [a-z]+)?)\s+centavos?\b")
+_REAIS_AND = re.compile(r"\b(?:reais|real|contos?|pilas?) e ")
 _THOUSAND_AND_ONE = re.compile(r"(?:um|uma)\b(?!\s+(?:" + "|".join(sorted(rei_language.QUANTITY_WORDS)) + r")\b)(?:\s*(?:reais|real|contos?|pilas?)\b)?")
 _DIGIT_THOUSAND_AND = re.compile(r"(?<![\w.,/])(r\$\s*)?" + _NUM + r"\s*mil\s+e\s+")
 
@@ -420,8 +421,8 @@ def _spoken(work, slot=False):
             hints.append((base, m.start(), m.end() + word.end(), False))
     work = _blank(work, [(v[1], v[2]) for v in values + hints])
     for cents, start, end, marked in rei_language.find_extenso(work):
-        if _MONEY_EDGES.sub("", work[start:end]).strip() == "mil":
-            continue
+        if _MONEY_EDGES.sub("", work[start:end]).strip() == "mil" and (marked or not _REAIS_AND.search(work[start:end] + work[end:end + 3])):
+            continue  # "mil" sozinho é do _MIL_RE; "mil reais e duzentos" é ambíguo e fica sem marca, como "cem reais e vinte"
         if marked or slot:
             values.append((cents, start, end, True))
         else:

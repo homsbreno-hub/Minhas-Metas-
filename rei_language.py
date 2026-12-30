@@ -162,8 +162,8 @@ def _parse_at(words, i):
     tail = _cents_tail(words, j)
     if tail:
         return reais * 100 + tail[0], tail[1], True
-    if j + 1 < len(words) and words[j] == "e" and _tens(words, j + 1):
-        return reais * 100, j, False  # "dez reais e cinquenta": ambíguo, sem marca
+    if j + 1 < len(words) and words[j] == "e" and _group(words, j + 1):
+        return reais * 100, j, False  # "dez reais e cinquenta", "mil reais e duzentos": ambíguo, sem marca
     return reais * 100, j, True
 
 
