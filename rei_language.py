@@ -215,6 +215,13 @@ def find_extenso(norm):
                 start, marked = tokens[i - 1][1], True
             found.append((cents, start, end, bool(marked)))
         i = j
+    # "duzentos cinquenta reais", "cem e cinquenta reais": um número sem marca colado (só espaço ou "e") a um marcado. A palavra
+    # de dinheiro pode ser da soma ou só da parte final; como em "dez reais e cinquenta", nenhum dos dois fica marcado e o chat
+    # pergunta o valor, em vez de lançar só a parte final.
+    for k in range(len(found) - 1):
+        first, second = found[k], found[k + 1]
+        if not first[3] and second[3] and norm[first[2]:second[1]].strip() in ("", "e"):
+            found[k + 1] = (*second[:3], False)
     return found
 
 
