@@ -107,6 +107,8 @@ function reiMessageCard(old,m,group,lastAssistantId){
    list.append(miniNumber('No bolso',cash(numbers.received),'received'),miniNumber('A receber',cash(numbers.pending),'confirmed'),miniNumber('Próximo passo · mês',numbers.gap===null?'A definir':cash(numbers.gap)));
    box.append(node('small','muted-note','Visão atual dos registros'),list);return box;}),
   reiTextPart(card,m,live),
+  // P9: cartão fora do passo a passo editado depois de escrito. O texto gravado fica como estava; a nota traz o valor atual.
+  reiSlot(card,'revised',m.role==='assistant'&&typeof m.revised_note==='string'&&m.revised_note.trim()?m.revised_note:null,()=>node('small','message-revised',m.revised_note)),
   reiSlot(card,'asof',typeof asOf==='string'&&/^\d{2}:\d{2}$/.test(asOf)?asOf:null,()=>node('small','message-as-of','valores de '+asOf+' · atuais no fim da conversa')),
   reiSlot(card,'meta',stamp||(group.last&&m.role==='assistant')?m.role+stamp:null,()=>{const meta=node('div','message-meta');
    if(m.role==='assistant'){const image=node('img','message-avatar');image.src='/lion-real.png';image.alt='';image.width=28;image.height=28;meta.append(image);}

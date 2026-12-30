@@ -151,6 +151,19 @@ test('bom dia vivo: o texto é trocado no mesmo span (aria-live off) e messages.
  state.rei={as_of:{'5':'8h'}};s.renderStructuredMessages();assert.equal(card(s,5).querySelector('.message-as-of'),null,'hora fora do formato não vira nota');
 });
 
+test('P9: cartão editado fora do passo a passo mostra a nota "(revisado: R$ X)" na bolha; o texto gravado não muda',()=>{
+ const proposal={id:'p9',kind:'receive',status:'pending',entry_id:'e1',date:'2026-12-29',amounts:['150.00'],revision:1};
+ const text='Parcial do trabalho de 27/12 (Clínica Exemplo): R$ 100,00 recebidos, R$ 100,00 continuam a receber.';
+ const state=baseState({ledger:[{id:'e1',source:'Clínica Exemplo',amount_cents:20000,status:'pending',due_on:'2026-12-27',revision:0}],
+  messages:[msg(1,'assistant',text,at(9,0),{proposal,revised_note:'(revisado: R$ 150,00)'}),msg(2,'user','ok',at(9,1)),msg(3,'assistant','Certo.',at(9,2))]});
+ const s=page(state);s.renderStructuredMessages();
+ const note=card(s,1).querySelector('.message-revised');assert.ok(note,'a nota aparece');assert.equal(note.textContent,'(revisado: R$ 150,00)');
+ assert.equal(state.messages[0].text,text);
+ assert.equal(card(s,3).querySelector('.message-revised'),null,'sem nota, nada');
+ state.messages[0].revised_note='(revisado: R$ 180,00)';s.renderStructuredMessages();
+ assert.equal(card(s,1).querySelector('.message-revised').textContent,'(revisado: R$ 180,00)','a nota acompanha a revisão');
+});
+
 test('cartão que mudou (P7/P8): "Este lançamento mudou", só Descartar, e Descartar chama /api/discard',async()=>{
  const ledger=[{id:'e1',source:'Clínica Exemplo',amount_cents:25000,status:'received',received_on:'2026-12-28',due_on:'2026-12-27',revision:2}];
  const proposal={id:'p7',kind:'receive',status:'pending',entry_id:'e1',date:'2026-12-29',revision:0};

@@ -6,6 +6,7 @@
  *  - bom dia vivo (live_message): o texto muda no mesmo nó, com aria-live="off";
  *  - "valores de HH:MM · atuais no fim da conversa" com contraste de 4,5:1 ou mais;
  *  - cartão que mudou: "Este lançamento mudou", só Descartar;
+ *  - cartão editado fora do passo a passo: a nota "(revisado: R$ X)" na bolha (P9);
  *  - "Próximo passo · mês" = meta − recebido (D5).
  * O selo (0, 1, 2 e 9+, nome do botão, some quando respondido, não volta no reload nem no segundo aparelho) está em rei-badge.cjs.
  * Uso: NODE_PATH="$HOME/Library/Caches/metas-browser/node_modules" node tests/browser/rei-conversa.cjs
@@ -73,6 +74,11 @@ const neutralRei=()=>({waiting:{count:0,items:[]},draft:{active:false,asked_mess
      check(note&&note.text==='valores de 09:11 · atuais no fim da conversa'&&note.ratio>=4.5&&note.font>=12,`${tag}: nota do horário ${JSON.stringify(note)}`);
      const stale=await card.evaluate(e=>({text:e.textContent,buttons:[...e.querySelectorAll('button')].map(b=>b.textContent.trim())}));
      check(/Este lançamento mudou/.test(stale.text)&&JSON.stringify(stale.buttons)==='["Descartar"]',`${tag}: cartão que mudou ${JSON.stringify(stale)}`);
+     // P9: a nota "(revisado: R$ X)" do cartão editado aparece na bolha, legível (revisão da integração).
+     withCard.revised_note='(revisado: R$ 150,00)';await page.evaluate(()=>refresh());
+     const revised=await page.evaluate(id=>{const n=document.querySelector(`#messages [data-rei-key="m${id}"] .message-revised`);return n?{text:n.textContent,ratio:__rei.textContrast(n),font:parseFloat(getComputedStyle(n).fontSize)}:null;},withCard.id);
+     delete withCard.revised_note;
+     check(revised&&revised.text==='(revisado: R$ 150,00)'&&revised.ratio>=4.5&&revised.font>=12,`${tag}: nota de revisado na bolha ${JSON.stringify(revised)}`);
      const scroll=await page.evaluate(()=>{const l=document.querySelector('#messages');return {page:document.documentElement.scrollWidth-document.documentElement.clientWidth,list:l.scrollWidth-l.clientWidth};});
      check(scroll.page<=0&&scroll.list<=0,`${tag}: sem rolagem horizontal ${JSON.stringify(scroll)}`);
      check(errors.length===0,`${tag}: erros na página ${errors.join(' | ')}`);

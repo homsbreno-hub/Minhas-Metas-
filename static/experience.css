@@ -120,6 +120,7 @@ html[data-display-mode="mobile"] #messages .message{font-size:15px}
 #messages .message-avatar{width:28px;height:28px;flex:0 0 28px;border-radius:50%;object-fit:cover}
 /* Valores de um horário anterior (D6/P3) e cartão cujo registro mudou em outra ação (P7/P8): texto discreto, sem vermelho. */
 #messages .message-as-of{display:block;margin-top:6px;font-size:12px;color:var(--color-chat-meta)}
+#messages .message-revised{display:block;margin-top:6px;font-size:12px;color:var(--color-chat-meta)}
 .proposal-stale>strong{display:block}
 /* Selo do Rei no botão de abrir o chat: o número do que o Rei pergunta ("9+" acima de 9), aria-hidden; o nome do botão diz quantas
    perguntas esperam resposta. */
