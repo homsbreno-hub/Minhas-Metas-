@@ -149,5 +149,24 @@ class CancelThisThereTest(unittest.TestCase):
             self.assertIn('não anotei nada', result['reply'], text)
 
 
+class NoWithPendingCardTest(unittest.TestCase):
+    """linguagem-8: "não" com o cartão esperando não manda tocar em Confirmar; o "sim" continua com a orientação de sempre."""
+
+    def test_no_points_to_the_discard_button(self):
+        result = interpret('não', pending_card_state())
+        self.assertNotIn('Para gravar', result['reply'])
+        self.assertIn('“Cancelar” no cartão', result['reply'])
+        self.assertIsNone(result['proposal'])
+        self.assertIsNone(result['discard'], 'por mensagem, "não" sozinho não descarta: a pessoa toca no botão ou escreve "cancela"')
+
+    def test_no_on_a_guided_card_names_its_button(self):
+        state = pending_card_state()
+        state['messages'][-1]['proposal']['guided'] = True
+        self.assertIn('“Desfazer” no cartão', interpret('não', state)['reply'])
+
+    def test_yes_keeps_the_confirm_guidance(self):
+        self.assertIn('Para gravar, toque em “Confirmar” no cartão', interpret('sim', pending_card_state())['reply'])
+
+
 if __name__ == '__main__':
     unittest.main()
