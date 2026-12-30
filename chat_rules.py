@@ -3418,10 +3418,11 @@ def _guided_card_words(card, msg, gives_up):
         source = str(card.get("source") or (row or {}).get("source") or "").strip()
         what = " de ".join(part for part in (_brl(cents) if cents else "", _clip(source, 60)) if part)
         return _result(f"Descartei o registro{' de ' + what if what else ''} que esperava confirmação. Nada foi gravado.", intent="guided_discard", discard=card["id"])
+    confirm = "Confirmar" if card.get("kind") == "workplace" else "Confirmar lançamento"  # o cartão de cadastro mostra [Confirmar]
     if _CARD_CONFIRM.fullmatch(answer):
-        return _result("Para gravar, toque em “Confirmar lançamento” no cartão. Por mensagem não confirmo: você confere antes.", intent="guided_card")
+        return _result(f"Para gravar, toque em “{confirm}” no cartão. Por mensagem não confirmo: você confere antes.", intent="guided_card")
     if _CARD_EDIT.match(answer) and len(answer.split()) <= 8 and not _launch_intent(msg)[0]:
-        return _result("Para mudar algo, toque em “Corrigir” no cartão e depois em “Confirmar lançamento”.", intent="guided_card")
+        return _result(f"Para mudar algo, toque em “Corrigir” no cartão e depois em “{confirm}”.", intent="guided_card")
     return None
 
 
@@ -3663,11 +3664,11 @@ def _orphan(msg):
         # cancelamento, Confirmar cancela um lançamento gravado: quem diz "não" quer o “Manter”.
         if card.get("kind") == "cancel_entry":
             return _result("Se não quer cancelar, toque em “Manter” no cartão. O lançamento continua como está.", intent="orphan_short_answer")
-        button = "Desfazer" if card.get("guided") else "Cancelar"
+        # Rei 3: todo cartão mostra o link "Descartar" (static/assistant.js, discardLink), no lugar do "Cancelar"/"Desfazer" de antes.
         extra = " (ou escreva “cancela”)" if card.get("kind") in _DISCARDABLE else ""
-        return _result(f"Se não quer gravar, toque em “{button}” no cartão{extra}.", intent="orphan_short_answer")
+        return _result(f"Se não quer gravar, toque em “Descartar” no cartão{extra}.", intent="orphan_short_answer")
     if card:
-        button = "Confirmar lançamento" if card.get("guided") else "Confirmar"
+        button = "Confirmar lançamento" if card.get("guided") and card.get("kind") != "workplace" else "Confirmar"
         return _result(f"Para gravar, toque em “{button}” no cartão. Por mensagem não confirmo: você confere antes.", intent="orphan_short_answer")
     return _result("Não sei a que essa resposta se refere: não tenho pergunta em aberto. Quer fazer um registro ou saber quanto falta?",
                    intent="orphan_short_answer", options=_START_OPTIONS)

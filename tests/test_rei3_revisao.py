@@ -16,6 +16,7 @@ import chat_rules  # noqa: E402
 import rei_cadastro  # noqa: E402
 import rei_names  # noqa: E402
 from test_chat_rules import row  # noqa: E402
+from test_rei2_revisao_linguagem import pending_card_state  # noqa: E402
 from test_rei3_conversa import PRINT, labels, like_rows, say, state  # noqa: E402
 from test_rei3_dados import Rei3Case  # noqa: E402
 
@@ -232,6 +233,34 @@ class CadastroQuitTest(unittest.TestCase):
                 with self.subTest(words=words, step=len(before)):
                     result = say(*before, words)
                     self.assertEqual((result['reply'], result['draft'], result['proposal']), ('Tudo bem. Nada foi cadastrado.', None, None))
+
+
+class OrphanAnswerNamesTheRealButtonTest(unittest.TestCase):
+    """tela-chat-aponta-botao-cancelar-inexistente: "não" e "sim" com o cartão esperando citam os botões que o cartão mostra
+    (``static/assistant.js``: [Confirmar] ou [Confirmar lançamento], [Corrigir] e o link "Descartar")."""
+
+    def card(self, **extra):
+        st = copy.deepcopy(pending_card_state())
+        st['messages'][-1]['proposal'] = {**st['messages'][-1]['proposal'], **extra}
+        return st
+
+    def test_no_points_to_discard_on_every_card(self):
+        for extra in ({}, {'guided': True}, {'kind': 'workplace', 'guided': True}, {'kind': 'workplace'}):
+            with self.subTest(extra=extra):
+                reply = chat_rules.interpret('não', self.card(**extra), None)['reply']
+                self.assertIn('“Descartar” no cartão', reply)
+                self.assertNotIn('“Cancelar”', reply)
+                self.assertNotIn('“Desfazer”', reply)
+
+    def test_yes_names_the_confirm_button_of_the_card(self):
+        self.assertIn('“Confirmar lançamento”', chat_rules.interpret('sim', self.card(guided=True), None)['reply'])
+        self.assertIn('“Confirmar” no cartão', chat_rules.interpret('sim', self.card(kind='workplace', guided=True), None)['reply'])
+        self.assertIn('“Confirmar” no cartão', chat_rules.interpret('sim', self.card(), None)['reply'])
+
+    def test_client_labels_match(self):
+        client = open(os.path.join(ROOT, 'static', 'assistant.js'), encoding='utf-8').read()
+        self.assertIn("function discardLink(p,label='Descartar')", client)
+        self.assertIn("centralButton('Confirmar lançamento'", client)
 
 
 if __name__ == '__main__':
