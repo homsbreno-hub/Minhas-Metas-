@@ -113,5 +113,33 @@ class LikeFixedShiftTest(unittest.TestCase):
         self.assertIsNone(asked['draft'].get('amount'))
 
 
+class CadastroTypeWordInTheNameTest(unittest.TestCase):
+    """conversa-02: o tipo vem da palavra de tipo dita antes do nome; palavra de tipo dentro do nome não troca o tipo nem corta o nome."""
+
+    def test_freela_with_salary_word_in_the_name(self):
+        result = say('cadastrar freela empresa salário exemplo')
+        draft = result['draft']
+        self.assertEqual(draft['category'], 'freelance', result['reply'])
+        self.assertEqual(draft.get('name') or (draft.get('similar') or {}).get('typed'), 'Empresa Salário Exemplo', result['reply'])
+
+    def test_company_named_empresa(self):
+        result = say('cadastrar empresa Empresa Beta', 'Freelance')
+        draft = result['draft']
+        self.assertNotEqual(draft.get('name'), 'Beta', result['reply'])
+        self.assertIn('Empresa Beta', result['reply'])
+        self.assertNotIn('“Beta”', result['reply'])
+
+    def test_salary_named_empresa_keeps_the_whole_name(self):
+        result = say('cadastrar salário Empresa Gama dia 5 3500')
+        self.assertNotIn('“Gama”', result['reply'])
+        found = result['proposal'] or {}
+        typed = found.get('name') or result['draft'].get('name') or (result['draft'].get('similar') or {}).get('typed')
+        self.assertEqual(typed, 'Empresa Gama', result['reply'])
+
+    def test_two_different_type_words_ask_the_type(self):
+        result = say('cadastrar Padaria Exemplo, freela, salário')
+        self.assertEqual(result['draft']['step'], 'category', result['reply'])
+
+
 if __name__ == '__main__':
     unittest.main()

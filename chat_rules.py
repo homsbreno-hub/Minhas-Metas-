@@ -5424,14 +5424,58 @@ def _cadastro(d, msg):
     return _cadastro_ask(d, msg, outcome if isinstance(outcome, str) else "")
 
 
+_CAD_ARTICLES = frozenset("o a os as um uma meu minha".split())
+_CAD_NOUNS = frozenset("empresa cliente local lugar".split())
+_CAD_NEWS = frozenset("nova novo nov".split())
+_CAD_TYPES = {"salario": "salary", "salarios": "salary", "projeto": "project", "projetos": "project", "freela": "freelance",
+              "freelas": "freelance", "freelance": "freelance", "freelances": "freelance"}
+
+
+def _cad_name_span(words):
+    """Começo e fim (índices em ``words``) do nome dito no atalho, e o tipo dito antes dele (ou None).
+
+    Depois do verbo saem só o artigo, "nova"/"novo" e UM substantivo ("empresa", "cliente", "local") ou UMA palavra de tipo
+    ("freela", "salário", "projeto"), além de "de"/"chamado". O que vem depois é o nome, inteiro: "cadastrar empresa Empresa Beta"
+    é "Empresa Beta", e em "cadastrar freela empresa salário exemplo" o "salário" é parte do nome (conversa-02)."""
+    i, before, noun = 0, None, False
+    while i < len(words):
+        word = words[i][0]
+        if word in _CAD_ARTICLES or word in _CAD_NEWS:
+            i += 1
+        elif word in _CAD_TYPES and before is None and not noun:
+            before, i = _CAD_TYPES[word], i + 1
+        elif word in _CAD_NOUNS and not noun and before is None:
+            noun, i = True, i + 1
+        elif word == "fixo" and before is None and not noun:
+            i += 1
+        else:
+            break
+    while i < len(words) and words[i][0] in _CAD_LINK:
+        i += 1
+        if i < len(words) and words[i][0] in _CAD_TYPES and before is None and i + 1 < len(words):
+            before, i = _CAD_TYPES[words[i][0]], i + 1  # "cadastrar cliente de projeto Estúdio X"
+    start, end = i, i
+    for word, _, _ in words[i:]:
+        if word in ",;:" or re.match(r"r?\$?\d", word):
+            break
+        if word in _CAD_STOP and not (before and word in _CAD_TYPES):
+            break  # sem tipo antes do nome, a palavra de tipo depois dele diz o tipo ("bar exemplo centro freela")
+        end += 1
+    return start, end, before
+
+
 def _cad_parse(d, rest_norm, rest_text, whole, state):
     """Atalho: "cadastrar o bar exemplo centro, freela, 80 por hora" pula o que a frase já disse. Valor sem a forma (por hora ou
     fixo) não é presumido: a forma é perguntada e o valor também."""
-    if re.search(r"\bsalarios?\b", whole):
-        d["category"] = "salary"
-    elif re.search(r"\bprojetos?\b", whole):
-        d["category"] = "project"
-    elif re.search(r"\bfreela\w*\b|\b(?:novo|outro) (?:local|lugar)\b|\b(?:local|lugar) novo\b|^\s*cadastr\w* (?:um |o )?(?:local|lugar)\b", whole):
+    words = [(m.group(), m.start(), m.end()) for m in re.finditer(r"[^\s,;:]+|[,;:]", rest_norm)]
+    first, last, before = _cad_name_span(words)
+    # Tipo: o dito antes do nome; sem ele, o dito fora do nome. Dois tipos diferentes fora do nome: o Rei pergunta.
+    outside = {_CAD_TYPES[w] for k, (w, _, _) in enumerate(words) if w in _CAD_TYPES and not first <= k < last}
+    if before:
+        d["category"] = before
+    elif len(outside) == 1:
+        d["category"] = outside.pop()
+    elif not outside and re.search(r"\b(?:novo|outro) (?:local|lugar)\b|\b(?:local|lugar) novo\b|^\s*cadastr\w* (?:um |o )?(?:local|lugar)\b", whole):
         d["category"] = "freelance"
     hourly = bool(re.search(r"\bpor hora\b|\ba hora\b|/\s*h\b|\bhora\b", rest_norm))
     fixed = bool(re.search(r"\bfix[oa]\b|\bpor (?:trabalho|entrega)\b", rest_norm))
@@ -5457,24 +5501,8 @@ def _cad_parse(d, rest_norm, rest_text, whole, state):
             d["term"], d["term_done"] = int(term[1]), True
         elif re.search(r"\bno mesmo dia\b|\bno dia do trabalho\b", rest_norm):
             d["term"], d["term_done"] = 0, True
-    # Nome: depois do verbo, sem artigo nem tipo, até a vírgula, o tipo, o valor ou a forma.
-    words = [(m.group(), m.start(), m.end()) for m in re.finditer(r"[^\s,;:]+|[,;:]", rest_norm)]
-    i, nouns = 0, True
-    while i < len(words):
-        word = words[i][0]
-        if nouns and word in _CAD_SKIP:
-            i += 1
-        elif word in _CAD_LINK:
-            i, nouns = i + 1, False
-        else:
-            break
-    start = words[i][1] if i < len(words) else None
-    end = start
-    for word, w_start, w_end in words[i:]:
-        if word in ",;:" or word in _CAD_STOP or re.match(r"r?\$?\d", word):
-            break
-        end = w_end
-    if start is not None and end > start:
+    if last > first:
+        start, end = words[first][1], words[last - 1][2]
         raw = rest_text[start:end] if len(rest_text) == len(rest_norm) else rest_norm[start:end]
         raw = re.sub(r"\s+(?:de|do|da|e|com)$", "", raw.strip(), flags=re.I)
         if raw and _key(raw) not in _CAD_SKIP and not _guided_reserved(_key(raw)):
