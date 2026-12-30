@@ -115,13 +115,18 @@ test('selo: desenhado com state.rei.waiting a cada estado; o pop só quando o n�
  assert.deepEqual(box.badges.map(b=>[b.w.count,b.o.animate]),[[1,true],[1,false],[3,true],[0,false]]);
 });
 
-test('dia ou mês novo: abertura do dia e telas cheias; no mesmo dia, não',()=>{
+test('dia ou mês novo: abertura do dia; telas cheias (ReiScreens.check) a cada estado aplicado',()=>{
  const box=harness(null);
  sync.apply({generated_at:at(1),date:'2026-12-29',month:'2026-12'},'action');
  sync.apply({generated_at:at(2),date:'2026-12-29',month:'2026-12'},'poll');
  sync.apply({generated_at:at(3),date:'2026-12-30',month:'2026-12'},'expiry');
  sync.apply({generated_at:at(4),date:'2026-12-30',month:'2027-01'},'poll');
- assert.equal(box.days,3);assert.deepEqual(box.screens,['2026-12-29','2026-12-30','2026-12-30']);
+ assert.equal(box.days,3,'a abertura do dia só com dia ou mês novo');
+ // Revisão da integração: no mesmo dia, o estado de outro aparelho também passa pela tela (fecha a tela do mês não batido
+ // fechada lá e acerta os Lembretes do Rei).
+ assert.deepEqual(box.screens,['2026-12-29','2026-12-29','2026-12-30','2026-12-30']);
+ sync.apply({generated_at:at(4),date:'2026-12-30',month:'2027-01'},'poll');
+ assert.equal(box.screens.length,4,'estado velho ou igual não chega à tela');
 });
 
 test('next_expiry_at agenda uma releitura; o mesmo instante não dispara duas vezes',async()=>{

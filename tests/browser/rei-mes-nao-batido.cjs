@@ -15,7 +15,9 @@
  *  - uma tela cheia por vez: com a meta batida (3.14.0) aberta, esta espera ela fechar;
  *  - movimento reduzido (do sistema e do ajuste "Reduzir animações"): sem animação de entrada;
  *  - Lembretes do Rei: três opções, gravam por POST /api/rei-reminders, continuam no reload e no segundo aparelho; com falha,
- *    a opção volta para a anterior.
+ *    a opção volta para a anterior;
+ *  - dois aparelhos abertos ao mesmo tempo: a tela fechada num fecha no outro pela consulta de versão, sem pedir a marca de novo,
+ *    e o lembrete trocado num aparece marcado no outro.
  * WebKit e Chrome, celular de 390 px e computador de 1440 px, temas claro e escuro.
  *
  * Antes da integração da S2 (servidor sem state.rei e sem as rotas novas), o teste faz o papel do servidor só nessas partes,
@@ -337,6 +339,32 @@ async function newPage(browser,size,theme,server,sim,errors,extra={}){
      const other=await second.page.evaluate(()=>document.getElementById('rei-reminders-opening_only')?.checked);
      check(other===true,`${label}: continua no segundo aparelho`);
      await second.made.close();await made.close();
+    });
+    check(errors.length===0,`${label}: erros na página ${JSON.stringify(errors)}`);
+   }
+   /* 7. Tempo real entre aparelhos (revisão da integração): a tela fechada num aparelho fecha no outro pela consulta, sem pedir
+    * a marca de novo; o lembrete trocado num aparelho aparece marcado no outro. */
+   {
+    const label=`${engine} dois aparelhos`,errors=[];
+    await withServer(async(server,sim)=>{
+     const a=await newPage(browser,SIZES[0],'claro',server,sim,errors),b=await newPage(browser,SIZES[1],'claro',server,sim,errors);
+     for(const x of [a,b])await until(x.page,()=>!!document.getElementById('rei-missed-dialog')?.open,null,15000);
+     await a.page.locator('#rei-missed-keep').click();
+     await until(a.page,()=>localStorage.getItem('meta-ui:rei-missed-pending')===null,null,5000).catch(()=>{});
+     await b.page.evaluate(()=>ReiSync.poll());
+     await until(b.page,()=>!document.getElementById('rei-missed-dialog').open,null,5000).catch(()=>{});
+     const closed=await b.page.evaluate(()=>({open:!!document.getElementById('rei-missed-dialog')?.open,missed:state.rei&&state.rei.due&&state.rei.due.missed_month}));
+     check(!closed.open&&closed.missed===null,`${label}: a tela fecha no outro aparelho ${JSON.stringify(closed)}`);
+     check(sim.seen.length===1,`${label}: a marca foi pedida uma vez só ${JSON.stringify(sim.seen)}`);
+     for(const x of [a,b])await x.page.evaluate(()=>showView('settings'));
+     await a.page.locator('#rei-reminders-off').check();
+     await until(a.page,()=>state.rei&&state.rei.reminders==='off',null,5000).catch(()=>{});
+     await b.page.evaluate(()=>ReiSync.poll());
+     await until(b.page,()=>state.rei&&state.rei.reminders==='off',null,5000).catch(()=>{});
+     await b.page.waitForTimeout(200);
+     const radio=await b.page.evaluate(()=>({state:state.rei&&state.rei.reminders,checked:document.querySelector('#rei-reminders input:checked')?.value}));
+     check(radio.state==='off'&&radio.checked==='off',`${label}: o lembrete acompanha o outro aparelho ${JSON.stringify(radio)}`);
+     await a.made.close();await b.made.close();
     });
     check(errors.length===0,`${label}: erros na página ${JSON.stringify(errors)}`);
    }

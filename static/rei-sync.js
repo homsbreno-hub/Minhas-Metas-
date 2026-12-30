@@ -7,7 +7,7 @@
  * - O estado é mesclado no atual (as rotas de escrita não trazem os campos ai_*, que só GET /api/state acrescenta) e o painel é
  *   redesenhado pelo caminho de updateEverywhere (central.js): recalculate, render, empresas e relatório.
  * - Depois: o selo do Rei (placeReiBadge, assistant.js), o aviso às outras abas (só quando a mudança veio desta aba), a abertura
- *   do dia e as telas cheias (ReiScreens.check) quando a data ou o mês mudam, e o próximo vencimento.
+ *   do dia quando a data ou o mês mudam, as telas cheias (ReiScreens.check) a cada estado aplicado e o próximo vencimento.
  * - Atualização que veio de fora desta aba (consulta, outra aba, relógio): passive() é verdadeiro durante o redesenho, para o
  *   emotion.js não mostrar frase de recebimento, reação nem comemoração na aba que só acompanha.
  * Os ganchos (`hooks`) existem para os testes em Node; no navegador os padrões usam as funções globais do painel.
@@ -76,8 +76,10 @@
   }
   // Aviso às outras abas: não quando o estado veio de uma consulta ou de outra aba (elas já sabem, e não vira eco).
   if(!RELAYED.has(origin)){try{hooks.post({type:'state-changed',version:typeof s.version==='string'?s.version:null,from:tabId});}catch{}}
-  // P15: dia ou mês novo (também no primeiro estado): abertura do dia e telas cheias (mês não batido).
-  if(!previous||previous.date!==s.date||previous.month!==s.month){try{hooks.openDay();}catch{}try{hooks.screens(s);}catch{}}
+  // P15: dia ou mês novo (também no primeiro estado): abertura do dia. As telas cheias (ReiScreens.check, idempotente) veem todo
+  // estado aplicado: a tela do mês não batido fecha quando outro aparelho a fecha, e os Lembretes do Rei acompanham o servidor.
+  if(!previous||previous.date!==s.date||previous.month!==s.month){try{hooks.openDay();}catch{}}
+  try{hooks.screens(s);}catch{}
   schedule(s.rei&&s.rei.next_expiry_at);
  }
  // Volta a um retrato tirado antes de uma ação recusada (central.js): sem mescla e sem conferir generated_at, porque o retrato é
