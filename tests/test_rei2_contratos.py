@@ -48,6 +48,16 @@ class SignaturesTest(unittest.TestCase):
         self.assertIn('previsto para DD/MM', text)
         self.assertNotIn('Clínica Sol de 27/12', text)
 
+    def test_screens_rule_in_the_contract_matches_the_code(self):
+        """Segunda revisão (r2-tela-contrato-check-desatualizado): o contrato diz quando ReiScreens.check roda e quando a tela pode
+        abrir, como o código (static/rei-sync.js chama check a cada estado e só passa open na virada)."""
+        text = (ROOT / 'docs' / 'rei2' / 'contratos.md').read_text(encoding='utf-8')
+        sync = (ROOT / 'static' / 'rei-sync.js').read_text(encoding='utf-8')
+        self.assertNotIn('se `state.date` ou `state.month` mudou, `openDay()` e `ReiScreens.check(state)`', text)
+        self.assertIn('a cada estado aplicado, `ReiScreens.check(state, {open})`', text)
+        self.assertIn('ReiScreens.check(state, {open}) -> boolean', text)
+        self.assertIn('hooks.screens(s,{open:turn})', sync)
+
     def test_rei_initiatives(self):
         self.assertEqual(rei_initiatives.REI2_DEPLOY_MONTH, '2027-01')
         self.assertEqual(params(rei_initiatives.agenda_needs_action), ['job', 'ledger', 'workplaces'])
