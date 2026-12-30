@@ -390,8 +390,10 @@ def _mask_non_money(norm, date_spans):
 
 
 _MONEY_EDGES = re.compile(r"^r\$\s*|\s*\b(?:reais|real|contos?|pilas?)$")
-_DIGIT_CENTS = re.compile(r"(?<![\w.,/])(r\$\s*)?(\d{1,3}(?:\.\d{3})+|\d+)(?![\d.,/])(\s*(?:reais|real)\b)?\s+e\s+"
-                          r"(\d{1,2}|[a-z]+(?: e [a-z]+)?)\s+centavos?\b")
+# "250 e 50 centavos", "2 mil e 30 centavos", "2k e 30 centavos", "200,00 e 30 centavos", "200 reais 30 centavos" (sem o "e" só
+# depois de "reais"): grupos 2 = número, 3 = milhar, 4 = "reais", 5 = separador, 6 = centavos.
+_DIGIT_CENTS = re.compile(r"(?<![\w.,/])(r\$\s*)?(\d{1,3}(?:\.\d{3})+|\d+)(?:,00)?(?![\d.,/])(\s*(?:mil|k)\b)?(\s*(?:reais|real)\b)?"
+                          r"(\s+e\s+|\s*,\s*(?:e\s+)?|\s+)(\d{1,2}|[a-z]+(?: e [a-z]+)?)\s+centavos?\b")
 _REAIS_AND = re.compile(r"\b(?:reais|real|contos?|pilas?) e ")
 _THOUSAND_AND_ONE = re.compile(r"(?:um|uma)\b(?!\s+(?:" + "|".join(sorted(rei_language.QUANTITY_WORDS)) + r")\b)(?:\s*(?:reais|real|contos?|pilas?)\b)?")
 _DIGIT_THOUSAND_AND = re.compile(r"(?<![\w.,/])(r\$\s*)?" + _NUM + r"\s*mil\s+e\s+")
@@ -436,8 +438,10 @@ def _digit_cents(work):
     valor saía sem eles). [(centavos, início, fim, True)]."""
     found = []
     for m in _DIGIT_CENTS.finditer(work):
-        base = _parse_number(m[2])
-        cents = int(m[4]) if m[4].isdigit() else rei_language.parse_extenso(m[4] + " centavos")
+        if not m[4] and not re.fullmatch(r"\s+e\s+", m[5]):
+            continue  # sem "reais", só o "e" separa: "200 30 centavos" continua com a pergunta do valor
+        base = _parse_number(m[2], thousand=bool(m[3]))
+        cents = int(m[6]) if m[6].isdigit() else rei_language.parse_extenso(m[6] + " centavos")
         if base is not None and cents and 0 < cents <= 99:
             found.append((base + cents, m.start(), m.end(), True))
     return found

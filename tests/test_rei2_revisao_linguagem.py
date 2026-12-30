@@ -299,5 +299,26 @@ class SpokenThousandCentsTest(unittest.TestCase):
         self.assertEqual(card_amount(interpret('recebi dois mil reais e trinta centavos da clínica lua hoje')), ['2000.30'])
 
 
+class DigitThousandCentsTest(unittest.TestCase):
+    """r2-chat-02: centavos depois de "mil", de "k", de valor com ",00" ou de "reais" sem o "e" entram no valor."""
+
+    def test_cents_join_the_value(self):
+        for text, amount in (('recebi 2 mil e 30 centavos da clínica lua hoje', '2000.30'),
+                             ('recebi 2 mil e 50 centavos da clínica lua hoje', '2000.50'),
+                             ('recebi 2k e 30 centavos da clínica lua hoje', '2000.30'),
+                             ('recebi 2 mil reais e 30 centavos da clínica lua hoje', '2000.30'),
+                             ('recebi 2 mil e trinta centavos da clínica lua hoje', '2000.30'),
+                             ('recebi 200,00 e 30 centavos da clínica lua hoje', '200.30'),
+                             ('recebi 200 reais 30 centavos da clínica lua hoje', '200.30'),
+                             ('recebi 200 reais, 30 centavos da clínica lua hoje', '200.30'),
+                             ('recebi 2.000 e 30 centavos da clínica lua hoje', '2000.30'),
+                             ('recebi 200 reais e 30 centavos da clínica lua hoje', '200.30')):
+            self.assertEqual(card_amount(interpret(text)), [amount], text)
+
+    def test_cents_glued_without_reais_or_e_do_not_vanish(self):
+        result = interpret('recebi 200 30 centavos da clínica lua hoje')
+        self.assertNotEqual(card_amount(result), ['200.00'])
+
+
 if __name__ == '__main__':
     unittest.main()
