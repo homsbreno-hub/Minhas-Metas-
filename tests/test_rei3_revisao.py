@@ -141,5 +141,31 @@ class CadastroTypeWordInTheNameTest(unittest.TestCase):
         self.assertEqual(result['draft']['step'], 'category', result['reply'])
 
 
+class CadastroShortcutValueTest(unittest.TestCase):
+    """conversa-01: o atalho do cadastro lê o valor como o resto do chat; número do nome não vira valor e valor solto não é presumido."""
+
+    def test_number_inside_the_name(self):
+        result = say('cadastrar salário Loja 2 Irmãos 3500 dia 5')
+        self.assertEqual(result['proposal'], {'kind': 'workplace', 'category': 'salary', 'name': 'Loja 2 Irmãos', 'mode': None,
+                                              'amount': '3500.00', 'payment_days': None, 'pay_day': 5})
+
+    def test_hours_in_the_name_and_the_hour_value(self):
+        result = say('cadastrar freela Padaria 24 horas por hora 30', 'pular')
+        self.assertEqual((result['proposal']['name'], result['proposal']['mode'], result['proposal']['amount']), ('Padaria 24 horas', 'hourly', '30.00'))
+
+    def test_cents_are_cents(self):
+        result = say('cadastrar freela Doceria Fictícia por hora 30 centavos', 'pular')
+        self.assertEqual(result['proposal']['amount'], '0.30')
+
+    def test_thousand_comma_is_asked(self):
+        result = say('cadastrar freela Doceria Fictícia 1,200 por hora')
+        self.assertEqual((result['draft']['step'], result['draft']['rate']), ('rate', None), result['reply'])
+
+    def test_two_loose_numbers_are_not_guessed(self):
+        result = say('cadastrar salário Loja Fictícia 3500 4000 dia 5')
+        self.assertIsNone(result['proposal'])
+        self.assertEqual(result['draft']['step'], 'salary_amount')
+
+
 if __name__ == '__main__':
     unittest.main()

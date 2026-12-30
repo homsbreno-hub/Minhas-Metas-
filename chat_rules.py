@@ -5427,6 +5427,9 @@ def _cadastro(d, msg):
 _CAD_ARTICLES = frozenset("o a os as um uma meu minha".split())
 _CAD_NOUNS = frozenset("empresa cliente local lugar".split())
 _CAD_NEWS = frozenset("nova novo nov".split())
+_CAD_MONEY_WORDS = frozenset("reais real mil k centavos centavo conto contos pila pilas".split())
+_CAD_TIED = re.compile(r"\s*(?:reais |real )?(?:por hora|a hora|/\s*h\b|por (?:trabalho|entrega|mes)|fix[oa]\b)")
+_CAD_TIED_BEFORE = re.compile(r"(?:por hora|a hora|fix[oa]|por (?:trabalho|entrega|mes))\s*(?:de\s+)?,?\s*$")
 _CAD_TYPES = {"salario": "salary", "salarios": "salary", "projeto": "project", "projetos": "project", "freela": "freelance",
               "freelas": "freelance", "freelance": "freelance", "freelances": "freelance"}
 
@@ -5455,13 +5458,34 @@ def _cad_name_span(words):
         if i < len(words) and words[i][0] in _CAD_TYPES and before is None and i + 1 < len(words):
             before, i = _CAD_TYPES[words[i][0]], i + 1  # "cadastrar cliente de projeto Estúdio X"
     start, end = i, i
-    for word, _, _ in words[i:]:
+    for k, (word, _, _) in enumerate(words[i:], i):
         if word in ",;:" or re.match(r"r?\$?\d", word):
-            break
+            # Número no meio do nome ("Loja 2 Irmãos", "Padaria 24 horas"): o nome continua quando uma palavra vem logo depois.
+            after = words[k + 1][0] if k + 1 < len(words) else ""
+            if not (re.fullmatch(r"\d{1,4}", word) and end > start and re.fullmatch(r"[a-z]\w*", after)
+                    and after not in _CAD_STOP and after not in _CAD_LINK and after not in _CAD_MONEY_WORDS):
+                break
+            end += 1
+            continue
         if word in _CAD_STOP and not (before and word in _CAD_TYPES):
             break  # sem tipo antes do nome, a palavra de tipo depois dele diz o tipo ("bar exemplo centro freela")
         end += 1
     return start, end, before
+
+
+def _cad_amount(cut, name_span, category):
+    """Valor do atalho, lido como o resto do chat (``_amounts``: "30 centavos", "2 mil", "R$"), fora do nome. Vale só o valor com
+    marca (R$, reais, centavos, vírgula) ou ligado à forma ("30 por hora", "por hora 30", "fixo 150"); no salário, também um único
+    número solto. Dois candidatos, ou "1,200" (R$ 1,20 ou R$ 1.200,00?), ficam sem valor: o Rei pergunta (conversa-01)."""
+    work = _blank(cut, [name_span]) if name_span else cut
+    if re.search(r"\d,\d{3}(?!\d)", work):
+        return None
+    masked, _ = _mask_non_money(work, [])
+    found = _amounts(work, masked)
+    tied = [a for a in found if a[3] or _CAD_TIED.match(work, a[2]) or _CAD_TIED_BEFORE.search(work, 0, a[1])]
+    if not tied and category == "salary" and len(found) == 1:
+        tied = found
+    return tied[0][0] if len(tied) == 1 else None
 
 
 def _cad_parse(d, rest_norm, rest_text, whole, state):
@@ -5485,8 +5509,7 @@ def _cad_parse(d, rest_norm, rest_text, whole, state):
     for m in (pay_day, term):
         if m:
             cut = cut[:m.start()] + " " * (m.end() - m.start()) + cut[m.end():]
-    money = re.search(r"(?:r\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:,\d{1,2})?|\d+\.\d{1,2})(?:\s*(?:reais|real|mil))?", cut)
-    cents = _parse_number(money[1], "mil" in money[0]) if money else None
+    cents = _cad_amount(cut, (words[first][1], words[last - 1][2]) if last > first else None, d["category"])
     if d["category"] == "salary":
         if cents:
             d["salary_amount"], d["salary_done"] = _money_str(cents), True
