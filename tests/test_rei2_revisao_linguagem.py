@@ -389,6 +389,18 @@ class CancelCourtesyTest(unittest.TestCase):
     def test_give_up_without_a_card_is_unchanged(self):
         self.assertIn('Nada foi lançado', interpret('esquece')['reply'])
 
+    def test_erase_and_dont_want_discard_the_card(self):
+        # Decisão do dono (30/12/2026): "apaga isso" e "não quero mais" com o cartão esperando fazem o mesmo que "cancela isso".
+        for text in ('apaga isso', 'apaga', 'pode apagar', 'apaga isso aí por favor', 'não quero mais', 'não quero mais isso',
+                     'ah, não quero mais'):
+            result = interpret(text, pending_card_state())
+            self.assertEqual(result['discard'], 'p1', text)
+            self.assertIn('não anotei nada', result['reply'], text)
+
+    def test_erase_without_a_card_does_not_discard(self):
+        for text in ('apaga isso', 'não quero mais'):
+            self.assertFalse(interpret(text).get('discard'), text)
+
 
 if __name__ == '__main__':
     unittest.main()

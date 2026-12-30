@@ -3259,6 +3259,8 @@ _LAUNCH_INTENTS = (None, "received", "pending", "scheduled")
 _TRAIL_FIELDS = ("source", "amount", "intent", "done", "category", "date", "work_date")
 _LINEAGE = "_rei_lineage"  # marca de processamento: o rascunho da resposta continua o rascunho recebido (nunca é gravada)
 _SAME_PLACE_SPAN = re.compile(r"(?:\b(?:n[oa]|em|d[oa])\s+)?\bmesmo (?:lugar|local)\b|\bno mesmo\s*(?=$|[.,;!?])|\bla de novo\b")
+_DISCARD_CARD_ONLY = re.compile(r"(?:(?:pode|melhor) )?(?:apaga|apague|apagar)(?: (?:isso|esse|este|essa|esse cartao|o cartao))?(?: ai| dai)?(?:,? por favor)?[.!]*"
+                                r"|(?:(?:ah|ja|entao),? )?nao quero mais(?: isso| esse| esse cartao)?(?:,? por favor)?[.!]*")
 _CANCEL_THIS = re.compile(r"(?:(?:quero|queria|pode|melhor) )?(?:cancela|cancelar|cancele)(?: (?:isso|esse|este|essa|esse cartao|o cartao|esse registro))?(?: ai| dai)?(?:,? por favor)?[.!]*")
 _KEEP_ENTRY = re.compile(r"(?:pode )?(?:manter|mantem|mantenha|manter o lancamento|nao|n|deixa|deixa como esta|nao cancela|nao cancelar)")
 _CANCEL_ENTRY_WORDS = re.compile(r"(?:sim,? )?(?:quero )?(?:cancelar|cancela)(?: o)?(?: lancamento)?|sim|s")
@@ -3538,7 +3540,8 @@ def _respond(text, state, draft):
         return _guided(guided, msg)  # "não precisa" na pergunta da descrição é "sem descrição", não uma desistência
     alone = bool(_CANCEL_ALONE.fullmatch(msg.plain))
     # "esquece", "deixa pra lá" com o cartão esperando: descartam o cartão, como "cancela" (nunca "Nada foi lançado" com o Confirmar na tela).
-    if not d and (alone or _CANCEL_THIS.fullmatch(answer) or _GIVE_UP_ONLY.fullmatch(answer)):
+    # "apaga isso" e "não quero mais" (decisão do dono, 30/12/2026) só valem com um cartão esperando; sem cartão, nada muda.
+    if not d and (alone or _CANCEL_THIS.fullmatch(answer) or _GIVE_UP_ONLY.fullmatch(answer) or _DISCARD_CARD_ONLY.fullmatch(answer)):
         card = _last_rei_card(state)
         handled = _cancel_card(card, state) if card and not card.get("guided") else None
         if handled:

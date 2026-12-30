@@ -27,6 +27,7 @@ Em preparação na branch `feat/rei2`, sobre a 3.14.0 publicada (merge `81e1277`
   - "3 mil e um pouco" não soma mais R$ 1,00: o "um" depois do milhar só é unidade no fim, antes de pontuação, de "reais" ou de empresa e data; nos outros casos o Rei pergunta o valor (`chat_rules._THOUSAND_AND_ONE`).
   - "não" com o cartão de cancelamento esperando aponta o “Manter” (e o “Cancelar” nos cartões de turno e comandas), nunca o Confirmar (`chat_rules._orphan`).
   - "cancela isso por favor", "cancela isso daí", "esquece" e "deixa pra lá" com o cartão esperando descartam o cartão, como "cancela isso" (`chat_rules._CANCEL_THIS`, `_respond`).
+  - "apaga isso" e "não quero mais" com o cartão esperando também descartam o cartão (decisão do dono, 30/12/2026); sem cartão, nada muda (`chat_rules._DISCARD_CARD_ONLY`).
   - [Já recebi] do bom dia com o lembrado já recebido (por outro aparelho) não monta o cartão de outro lançamento de mesmo valor: o Rei diz que o lembrete já foi resolvido e nada é proposto.
   - A tela do mês não batido não abre mais no meio do uso (por exemplo, quando outro aparelho cancela um recebido do mês passado): ela só acompanha o estado e abre no próximo carregamento ou na virada do dia (`ReiScreens.check(state, {open})`, `static/rei-sync.js`).
   - Depois de [Ajustar], fechar o formulário da meta pelo "×" devolve o foco à página também no WebKit (`static/rei-screens.js`).
