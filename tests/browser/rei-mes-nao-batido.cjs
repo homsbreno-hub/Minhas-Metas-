@@ -338,7 +338,18 @@ async function newPage(browser,size,theme,server,sim,errors,extra={}){
      const second=await newPage(browser,size,'claro',server,sim,errors);await second.page.evaluate(()=>showView('settings'));
      const other=await second.page.evaluate(()=>document.getElementById('rei-reminders-opening_only')?.checked);
      check(other===true,`${label}: continua no segundo aparelho`);
-     await second.made.close();await made.close();
+     await second.made.close();
+     // Teclado (revisão da integração): a seta muda e salva, e o foco continua no grupo, no rádio marcado.
+     await page.locator('#rei-reminders-opening_only').focus();
+     const keys=[];
+     for(const [key,want]of [['ArrowDown','off'],['ArrowUp','opening_only']]){
+      await page.keyboard.press(key);
+      await until(page,w=>state.rei&&state.rei.reminders===w&&!document.querySelector('#rei-reminders input:disabled'),want,5000).catch(()=>{});
+      await page.waitForTimeout(100);
+      keys.push(await page.evaluate(()=>({focus:document.activeElement?.id||document.activeElement?.tagName,checked:document.querySelector('#rei-reminders input:checked')?.value,saved:state.rei&&state.rei.reminders})));
+     }
+     check(keys[0].focus==='rei-reminders-off'&&keys[0].saved==='off'&&keys[1].focus==='rei-reminders-opening_only'&&keys[1].saved==='opening_only',`${label}: foco no rádio marcado depois de salvar pelo teclado ${JSON.stringify(keys)}`);
+     await made.close();
     });
     check(errors.length===0,`${label}: erros na página ${JSON.stringify(errors)}`);
    }

@@ -212,6 +212,9 @@
  async function saveReminders(value){
   if(!REMINDER_VALUES.includes(value)||reminderSaving)return;
   const status=byId('rei-reminders-status'),inputs=[...doc().querySelectorAll('#rei-reminders input')];
+  // Os rádios ficam desabilitados durante o envio e o rádio com foco perde o foco: quem usa teclado ou leitor de tela volta
+  // para o rádio marcado no fim, em vez de ficar no corpo da página.
+  const focused=inputs.includes(doc().activeElement);
   reminderSaving=true;for(const input of inputs)input.disabled=true;status.textContent='Salvando…';
   try{
    const result=await hooks.send('/api/rei-reminders',{reminders:value,request_key:hooks.key()});
@@ -221,7 +224,11 @@
   }catch{
    reminderSaving=false;const current=hooks.current()||lastState,before=current&&current.rei&&current.rei.reminders;
    showReminders(REMINDER_VALUES.includes(before)?before:'all');status.textContent='Não foi possível salvar. Confira a conexão e tente de novo.';
-  }finally{reminderSaving=false;for(const input of inputs)input.disabled=false;}
+  }finally{
+   reminderSaving=false;for(const input of inputs)input.disabled=false;
+   const active=doc().activeElement;
+   if(focused&&(!active||active===doc().body)){const checked=inputs.find(input=>input.checked);if(checked)checked.focus({preventScroll:true});}
+  }
  }
 
  /* ---------- Entrada ---------- */
