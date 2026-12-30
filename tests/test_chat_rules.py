@@ -1058,7 +1058,7 @@ class GuidedFlowTest(unittest.TestCase):
         state['workplaces'] += [{'id': 'p-hora', 'name': 'Cliente Exemplo', 'mode': 'hourly', 'amount_cents': 8000, 'commission_divisor': None, 'category': 'project'},
                                 {'id': 'p-fixo', 'name': 'Estudio Fixo', 'mode': 'fixed', 'amount_cents': 150000, 'commission_divisor': None, 'category': 'project'}]
         asked = talk(START, 'Projeto', state=state)
-        self.assertEqual(labels(asked), ['Agencia Sigma', 'Cliente Exemplo', 'Estudio Fixo', 'Outra empresa'])
+        self.assertEqual(labels(asked), ['Agencia Sigma', 'Cliente Exemplo', 'Estudio Fixo', 'Outro cliente'])  # Rei 3 (pedido 1)
         self.assertNotIn('Cliente Exemplo', labels(talk(START, 'Freelance', state=state)), 'cliente de projeto não aparece em freelance')
         hourly = talk(START, 'Projeto', 'Cliente Exemplo', 'Por hora', 'R$ 80,00', 'Trabalho feito, vão me pagar', state=state)
         self.assertEqual((hourly['draft']['registered'], hourly['reply']), (True, 'Quantas horas, a R$ 80,00 por hora? Como 3:30 ou 3,5, ou o valor com R$.'))
@@ -1076,8 +1076,10 @@ class GuidedFlowTest(unittest.TestCase):
         for answer, names in table:
             with self.subTest(answer=answer):
                 asked = talk(START, answer)
-                self.assertEqual(asked['reply'], 'De qual empresa? Toque em uma ou em “Outra empresa”.')
-                self.assertEqual(asked['options'], [{'label': name, 'value': name} for name in names + ['Outra empresa']])
+                other = 'Outro cliente' if answer == 'Projeto' else 'Outra empresa'  # Rei 3 (pedido 1): "Outro cliente" em projeto
+                self.assertEqual(asked['reply'], 'De qual cliente? Toque em um ou em “Outro cliente”.' if answer == 'Projeto' else
+                                 'De qual empresa? Toque em uma ou em “Outra empresa”.')
+                self.assertEqual(asked['options'], [{'label': name, 'value': name} for name in names + [other]])
                 picked = interpret(names[0], make_state(), asked['draft'])
                 if answer == 'Projeto':
                     # Projeto com histórico, mas sem cadastro: pergunta como o cliente paga (issue #34).
@@ -2172,6 +2174,12 @@ class ReviewDraftTest(unittest.TestCase):
         for text, hint in table:
             with self.subTest(text=text):
                 result = run(text)
+                if result['draft']['missing'] == ['approx']:
+                    # Rei 3 (D9, S2): "Buffet Lima" parece "Buffet Gama" (2 letras trocadas num nome de 10): o Rei pergunta antes; "Empresa
+                    # nova" segue com o nome digitado, e a dica fraca continua sem decidir o tipo.
+                    self.assertIn('Você quis dizer Buffet Gama?', result['reply'])
+                    self.assertIsNone(result['proposal'])
+                    result = interpret('empresa nova', make_state(), result['draft'])
                 self.assertIsNone(result['proposal'])
                 self.assertEqual(result['draft']['missing'], ['category'])
                 self.assertIn('É Salário, Projeto ou Freelance?', result['reply'])

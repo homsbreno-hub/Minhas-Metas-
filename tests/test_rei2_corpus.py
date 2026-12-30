@@ -80,6 +80,14 @@ def corpus_state(case=None, memory=False):
     return state
 
 
+def rei3_expected(case_id):
+    """Rei 3 (D9, S2): com o resolvedor de nomes da S2 no lugar, "hospital exmplo" (T02) vira a pergunta "Você quis dizer Hospital
+    Exemplo?", sem cartão (o aproximado nunca vai direto ao cartão). Com o stub, segue o esperado da Rei 2 (pergunta o tipo)."""
+    if case_id == 'T02' and chat_rules._resolve_name('hospital exmplo', corpus_state())['kind'] == 'approx':
+        return {'proposta': None, 'pergunta': 'approx', 'nunca_amount_cents': [100], 'resposta_contem': ['Você quis dizer Hospital Exemplo?']}
+    return None
+
+
 def corpus_draft(ctx, state):
     """O rascunho do corpus no formato gravado (valor em texto, como chat_rules._money_str)."""
     if ctx is None:
@@ -192,7 +200,7 @@ class CorpusTest(unittest.TestCase):
                 continue
             with self.subTest(case=case['id'], entrada=case['entrada']):
                 result, state, before, after = run_case(case)
-                expected = DIVERGENCIAS[case['id']][1] if case['id'] in DIVERGENCIAS else case['esperado']
+                expected = rei3_expected(case['id']) or (DIVERGENCIAS[case['id']][1] if case['id'] in DIVERGENCIAS else case['esperado'])
                 self.assertEqual(problems(case, expected, result, state), [])
                 # Regras que valem para todo caso: interpret é pura, nunca devolve a marca interna e o rascunho fica nos limites.
                 self.assertEqual(before, after)

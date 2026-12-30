@@ -453,5 +453,395 @@ class PurityAndTextsTest(unittest.TestCase):
         self.assertLess(time.perf_counter() - start, 8.0)
 
 
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# Fatia S1b: ajuda em níveis (C1), [Ainda não] dos pagamentos do dia (D6), rascunho pela metade (C3), nomes (D9, A4, pela S2),
+# hábitos (D10, D3, pela S3), "igual ao de sexta passada" (A6), "oi rei" e "quase lá" (A9). As funções das outras fatias são
+# trocadas por imitações (patch) para testar a fiação pelo contrato com ou sem o código delas; os testes que dependem do código
+# real ficam marcados com skipUnless e rodam depois da integração.
+
+def assistant(text):
+    return {'id': 1, 'role': 'assistant', 'text': text, 'photo_ids': [], 'proposal': None}
+
+
+def user(text):
+    return {'id': 1, 'role': 'user', 'text': text, 'photo_ids': [], 'proposal': None}
+
+
+def source_of(name, key=None, category='freelance', origin='cadastro'):
+    return {'name': name, 'key': key or chat_rules._key(name), 'category': category, 'origin': origin}
+
+
+class HelpLevelsTest(unittest.TestCase):
+    """C1: o nível vem das respostas "não entendi" seguidas do Rei (state["messages"]), sem relógio e sem gravar."""
+
+    def asked(self, *history):
+        st = state()
+        st['messages'] = list(history)
+        return chat_rules.interpret('blablá xyz', st, None)
+
+    def test_first_time_is_a_short_question(self):
+        result = self.asked()
+        self.assertEqual(result['reply'], 'Ainda não sei responder isso. Você quer lançar um valor, saber quanto falta ou cancelar um '
+                                          'lançamento? Nada é gravado sem você confirmar no cartão.')
+        self.assertEqual(labels(result), ['Fazer um registro', 'Quanto falta?'])
+        self.assertFalse(result['understood'])
+
+    def test_second_time_in_a_row_shows_examples_with_real_names(self):
+        first = self.asked()
+        result = self.asked(user('blablá'), assistant(first['reply']))
+        self.assertTrue(result['reply'].startswith('Ainda não entendi. Tente assim'))
+        self.assertEqual(result['options'][0], {'label': 'Recebi de Bar Exemplo hoje', 'value': 'recebi de Bar Exemplo hoje'})
+        self.assertEqual(labels(result)[-2:], ['Quanto falta?', 'Fazer um registro'])
+        # O exemplo clicável nunca traz valor inventado: o Rei pergunta o valor, e o cartão continua obrigatório.
+        followed = chat_rules.interpret(result['options'][0]['value'], state(), None)
+        self.assertIsNone(followed['proposal'])
+        self.assertEqual(followed['draft']['asked'], 'amount')
+
+    def test_third_time_offers_the_form_and_stays_there(self):
+        first = self.asked()
+        second = self.asked(user('a'), assistant(first['reply']))
+        third = self.asked(user('a'), assistant(first['reply']), user('b'), assistant(second['reply']))
+        self.assertTrue(third['reply'].startswith('Ainda não entendi. Pelo formulário'))
+        self.assertEqual(third['options'], [{'label': 'Abrir formulário', 'value': chat_rules.FORM_LINK},
+                                            {'label': 'Fazer um registro', 'value': 'fazer um registro'}])
+        fourth = self.asked(user('a'), assistant(first['reply']), user('b'), assistant(second['reply']), user('c'), assistant(third['reply']))
+        self.assertTrue(fourth['reply'].startswith('Ainda não entendi. Pelo formulário'))
+
+    def test_an_understood_answer_in_between_resets_the_level(self):
+        first = self.asked()
+        result = self.asked(user('a'), assistant(first['reply']), user('quanto falta?'), assistant('Faltam R$ 100,00.'))
+        self.assertTrue(result['reply'].startswith('Ainda não sei responder isso.'))
+
+    def test_form_link_typed_is_answered_without_writing(self):
+        result = chat_rules.interpret(chat_rules.FORM_LINK, state(), None)
+        self.assertEqual((result['reply'], result['proposal']), (chat_rules.FORM_FALLBACK, None))
+        self.assertTrue(chat_rules.FORM_LINK.startswith('#') and len(chat_rules.FORM_LINK) <= 40)
+
+
+class NotYetTest(unittest.TestCase):
+    """D6: [Ainda não] não grava nada; com pagamento de hoje pendente e outro horário pela frente, diz quando pergunta de novo."""
+
+    def answer(self, payday):
+        st = state()
+        st['rei'] = {'payday': payday}
+        return chat_rules.interpret('ainda não recebi', st, None)
+
+    def test_next_slot_is_said(self):
+        for slot, said in (('13', 'Certo, nada foi lançado. Pergunto de novo às 13h.'), ('19', 'Certo, nada foi lançado. Pergunto de novo às 19h.')):
+            with self.subTest(slot=slot):
+                result = self.answer({'date': '2026-12-23', 'next_slot': slot, 'items': ['e-1']})
+                self.assertEqual((result['reply'], result['proposal'], result['draft']), (said, None, None))
+
+    def test_without_item_or_slot_nothing_is_promised(self):
+        for payday in ({'next_slot': None, 'items': ['e-1']}, {'next_slot': '13', 'items': []}, None):
+            with self.subTest(payday=payday):
+                self.assertEqual(self.answer(payday)['reply'], 'Certo, nada foi lançado.')
+        self.assertEqual(chat_rules.interpret('ainda não recebi', state(), None)['reply'], 'Certo, nada foi lançado.')
+
+
+class HalfDraftTest(unittest.TestCase):
+    """C3: resumo, texto do aviso e retomada do rascunho parado. Nada é gravado; o servidor decide quando o rascunho está parado."""
+
+    def draft(self, *texts):
+        return say(*texts)['draft']
+
+    def test_summary_and_text(self):
+        d = self.draft('lança 200 da Central Freela Exemplo')
+        self.assertEqual(chat_rules.draft_summary(d, state()), 'R$ 200,00 de Central Freela Exemplo')
+        self.assertEqual(chat_rules.half_draft_text(d, state()),
+                         'Aquele lançamento de R$ 200,00 de Central Freela Exemplo ficou pela metade. Quer terminar?')
+        only_amount = self.draft('recebi 300')
+        self.assertEqual(chat_rules.draft_summary(only_amount, state()), 'R$ 300,00')
+        cadastro = self.draft('cadastrar empresa', 'freela', 'Padaria Exemplo')
+        self.assertEqual(chat_rules.half_draft_text(cadastro, state()), 'Aquele cadastro de “Padaria Exemplo” ficou pela metade. Quer terminar?')
+
+    def test_nothing_to_summarize(self):
+        for draft in (None, {}, chat_rules._new_draft(None, state()), {'intent': 'cancel_pick', 'candidates': ['x']}, 'texto'):
+            with self.subTest(draft=draft):
+                self.assertIsNone(chat_rules.draft_summary(draft, state()))
+                self.assertIsNone(chat_rules.half_draft_text(draft, state()))
+
+    def test_resume_asks_the_open_question_again(self):
+        d = self.draft('lança 200 da Central Freela Exemplo')
+        resumed = chat_rules.resume_draft(d, state())
+        self.assertTrue(resumed['reply'].startswith('Vamos terminar. Anotei: Central Freela Exemplo · R$ 200,00.'))
+        self.assertEqual(resumed['draft']['asked'], d['asked'])
+        self.assertEqual(resumed['options'], chat_rules.interpret('lança 200 da Central Freela Exemplo', state(), None)['options'])
+        self.assertEqual(resumed['draft']['asked_options'], chat_rules._clean_asked_options(resumed['options']))
+        self.assertIsNone(resumed['proposal'])
+        guided = chat_rules.resume_draft(self.draft('fazer um registro', 'Freelance', 'Bar Exemplo'), state())
+        self.assertTrue(guided['reply'].startswith('Vamos terminar. Valor fixo ou por hora?'))
+        cadastro = chat_rules.resume_draft(self.draft('cadastrar empresa', 'freela', 'Padaria Exemplo'), state())
+        self.assertEqual(cadastro['reply'], 'Vamos terminar. Paga por hora ou valor fixo por trabalho?')
+
+    def test_resume_without_a_valid_draft(self):
+        for draft in (None, {'intent': 'cancel_pick'}, {**chat_rules._new_draft(None, state()), 'day': '2026-12-22', 'amount': '200.00'}):
+            with self.subTest(draft=draft):
+                result = chat_rules.resume_draft(draft, state())
+                self.assertEqual((result['reply'], result['proposal'], result['draft']), (chat_rules.NO_HALF_DRAFT, None, None))
+
+    def test_buttons_reaching_the_interpreter(self):
+        for value in (chat_rules.RESUME_VALUE, chat_rules.DROP_HALF_VALUE):
+            with self.subTest(value=value):
+                self.assertEqual(chat_rules.interpret(value, state(), None)['reply'], 'Não há lançamento pela metade agora.')
+        d = self.draft('lança 200 da Central Freela Exemplo')
+        dropped = chat_rules.interpret(chat_rules.DROP_HALF_VALUE, state(), d)
+        self.assertEqual((dropped['reply'], dropped['draft']), ('Certo, deixei de lado. Nada foi lançado.', None))
+        resumed = chat_rules.interpret(chat_rules.RESUME_VALUE, state(), d)
+        self.assertTrue(resumed['reply'].startswith('Vamos terminar.'))
+
+    def test_pure(self):
+        d = self.draft('lança 200 da Central Freela Exemplo')
+        st, frozen = state(), copy.deepcopy(d)
+        before = copy.deepcopy(st)
+        chat_rules.resume_draft(d, st)
+        chat_rules.half_draft_text(d, st)
+        self.assertEqual((d, st), (frozen, before))
+
+
+class FakeNames:
+    """Imitação do contrato 6.2 (rei_names): "hospital exmplo" e "bar exemplu" são aproximados; "barzinho" é apelido."""
+
+    @staticmethod
+    def resolve(term, sources, aliases):
+        key = chat_rules._key(term)
+        targets = {'bar exemplu': 'Bar Exemplo', 'restaurante dleta': 'Restaurante Delta', 'clinica sel': 'Bar Exemplo'}
+        if key in targets:
+            match = source_of(targets[key])
+            return {'kind': 'approx', 'match': match, 'candidates': [match]}
+        if key == 'barzinho' and aliases:
+            match = source_of('Bar Exemplo')
+            return {'kind': 'alias', 'match': match, 'candidates': [match]}
+        if key == 'centrl':
+            found = [source_of('Café Central'), source_of('Central Freela Exemplo')]
+            return {'kind': 'ambiguous', 'match': None, 'candidates': found}
+        return {'kind': 'none', 'match': None, 'candidates': []}
+
+    @staticmethod
+    def learnable(term, match):
+        return chat_rules._key(term) != 'clinica sel'
+
+
+def fake_names():
+    return patch.multiple(chat_rules.rei_names, resolve=FakeNames.resolve, learnable=FakeNames.learnable, create=True)
+
+
+class NamesWiringTest(unittest.TestCase):
+    """D9 e A4 pela S2: o aproximado sempre pergunta; [Sim, sempre] leva o apelido no cartão (gravado só no Confirmar)."""
+
+    def test_approx_asks_and_never_goes_to_the_card(self):
+        with fake_names():
+            asked = say('recebi 150 do restaurante dleta hoje')
+        self.assertIsNone(asked['proposal'])
+        self.assertEqual(asked['draft']['asked'], 'approx')
+        self.assertIn('Você quis dizer Restaurante Delta?', asked['reply'])
+        self.assertEqual(asked['options'], [{'label': 'Sim, sempre', 'value': 'sim, sempre'}, {'label': 'Só dessa vez', 'value': 'só dessa vez'},
+                                            {'label': 'Empresa nova', 'value': 'empresa nova'}])
+
+    def test_always_takes_the_alias_to_the_card(self):
+        with fake_names():
+            card = say('recebi 150 do restaurante dleta hoje', 'sim, sempre')
+        self.assertEqual(card['proposal']['source'], 'Restaurante Delta')
+        self.assertEqual(card['proposal']['alias'], {'term': 'Restaurante Dleta', 'target': 'Restaurante Delta', 'target_key': 'restaurante delta',
+                                                     'workplace_id': None})
+        self.assertIn('Da próxima vez, “Restaurante Dleta” será Restaurante Delta. Dá para remover em Ajustes.', card['reply'])
+
+    def test_just_once_and_new_company(self):
+        with fake_names():
+            once = say('recebi 150 do restaurante dleta hoje', 'só dessa vez')
+            new = say('recebi 150 do restaurante dleta hoje', 'empresa nova')
+            ordinal = say('recebi 150 do restaurante dleta hoje', 'o segundo')
+        self.assertEqual(once['proposal']['source'], 'Restaurante Delta')
+        self.assertNotIn('alias', once['proposal'])
+        self.assertEqual(ordinal['proposal']['source'], 'Restaurante Delta')
+        self.assertNotIn('alias', ordinal['proposal'])
+        self.assertIsNone(new['proposal'])
+        self.assertEqual((new['draft']['source'], new['draft']['asked']), ('Restaurante Dleta', 'category'))
+
+    def test_short_word_changed_has_no_always(self):
+        with fake_names():
+            asked = say('recebi 150 da clinica sel hoje')
+        self.assertEqual(labels(asked), ['Só dessa vez', 'Empresa nova'])
+
+    def test_known_alias_is_used_and_said(self):
+        st = state()
+        st['aliases'] = [{'key': 'barzinho', 'alias': 'barzinho', 'target': 'Bar Exemplo', 'target_key': 'bar exemplo', 'workplace_id': 'bar-exemplo',
+                          'created_at': '2026-12-20T10:00:00-03:00'}]
+        with fake_names():
+            result = say('recebi 150 do barzinho hoje', 'não', st=st)
+        self.assertEqual(result['proposal']['source'], 'Bar Exemplo')
+        self.assertNotIn('alias', result['proposal'])
+        self.assertIn('Usei Bar Exemplo, o nome que o Rei conhece por “Barzinho”.', result['reply'])
+
+    def test_two_close_names_ask_which(self):
+        with fake_names():
+            asked = say('recebi 150 do centrl hoje')
+        self.assertIsNone(asked['proposal'])
+        self.assertIn('Qual delas: Café Central ou Central Freela Exemplo?', asked['reply'])
+        self.assertEqual(labels(asked)[-1], 'Outra empresa')
+
+    def test_typo_after_other_company_asks_too(self):
+        with fake_names():
+            asked = say('recebi 300', 'outra', 'bar exemplu')
+        self.assertIn('Já existe “Bar Exemplo”. É ela ou uma empresa nova, “Bar Exemplu”?', asked['reply'])
+
+    def test_stub_or_error_keeps_the_conversation(self):
+        def broken(*args):
+            raise RuntimeError('falha fictícia')
+        with patch.object(chat_rules.rei_names, 'resolve', broken):
+            result = say('recebi 150 do restaurante dleta hoje')
+        self.assertNotEqual((result['draft'] or {}).get('asked'), 'approx')
+
+    @unittest.skipUnless(chat_rules._resolve_name('restaurante dleta', state())['kind'] == 'approx', 'resolvedor da S2 ainda é o stub')
+    def test_real_resolver(self):
+        asked = say('recebi 150 do restaurante dleta hoje')
+        self.assertEqual(asked['draft']['asked'], 'approx')
+        card = say('recebi 150 do restaurante dleta hoje', 'sim, sempre')
+        self.assertEqual(card['proposal']['alias']['target'], 'Restaurante Delta')
+
+
+class HabitsWiringTest(unittest.TestCase):
+    """D10 e D3 pela S3: valor e prazo de costume (e o salário guardado) só como primeiro botão; nada é presumido em silêncio."""
+
+    def habit(self, amount=None, term=None, term_from=None):
+        return patch.object(chat_rules.rei_habits, 'compute', lambda st, source: {'amount_cents': amount, 'amount_samples': 3 if amount else 0,
+                                                                                  'term_days': term, 'term_from': term_from})
+
+    def test_usual_amount_is_the_first_button(self):
+        with self.habit(amount=27500):
+            asked = say('fiz um freela no Bar Exemplo ontem, vão me pagar')
+        self.assertEqual(asked['draft']['asked'], 'amount')
+        self.assertEqual(asked['options'][0], {'label': 'R$ 275,00 (de costume)', 'value': 'R$ 275,00'})
+        self.assertEqual(labels(asked)[-1], 'Outro valor')
+        self.assertLessEqual(len(asked['options']), chat_rules.MAX_OPTIONS)
+
+    def test_usual_term_is_the_first_date_button_and_goes_to_the_card_note(self):
+        with self.habit(term=10, term_from='acordo'):
+            asked = say('fiz um freela de 275 no Bar Exemplo ontem, vão me pagar')
+            self.assertEqual(asked['draft']['asked'], 'date')
+            self.assertEqual(asked['options'][0], {'label': '01/01 (prazo do acordo)', 'value': '01/01'})
+            card = say('fiz um freela de 275 no Bar Exemplo ontem, vão me pagar', '01/01')
+        self.assertEqual(card['proposal']['date'], '2027-01-01')
+        self.assertIn('Usei o prazo do acordo com Bar Exemplo: 10 dias depois do trabalho.', card['reply'])
+        with self.habit(term=10, term_from='historico'):
+            other = say('fiz um freela de 275 no Bar Exemplo ontem, vão me pagar', 'amanhã')
+        self.assertNotIn('prazo', other['reply'])
+
+    def test_past_term_is_not_offered(self):
+        with self.habit(term=0, term_from='historico'):
+            asked = say('fiz um freela de 275 no Bar Exemplo dia 10/12, vão me pagar')
+        self.assertNotIn('prazo', ' '.join(labels(asked)))
+
+    def test_saved_salary_becomes_buttons(self):
+        st = state()
+        st['salary_sources'] = [{'key': 'empresa beta', 'name': 'Empresa Beta', 'amount_cents': 250000, 'pay_day': 5, 'created_at': 'x'}]
+        asked = say('recebi o salário da Empresa Beta', st=st)
+        self.assertEqual(asked['options'][0], {'label': 'R$ 2.500,00 (cadastro)', 'value': 'R$ 2.500,00'})
+        later = say('vou receber o salário da Empresa Beta de 2500', st=st)
+        self.assertEqual(later['draft']['asked'], 'date')
+        self.assertEqual(later['options'][0], {'label': '05/01 (dia de costume)', 'value': '05/01'})
+
+    def test_pay_day_dates(self):
+        self.assertEqual(chat_rules._pay_day_date('2026-12-23', 5, past=True).isoformat(), '2026-12-05')
+        self.assertEqual(chat_rules._pay_day_date('2026-12-23', 5, past=False).isoformat(), '2027-01-05')
+        self.assertEqual(chat_rules._pay_day_date('2027-02-10', 31, past=False).isoformat(), '2027-02-28')
+        self.assertEqual(chat_rules._pay_day_date('2027-01-03', 5, past=True).isoformat(), '2026-12-05')
+
+
+def like_rows(*rows):
+    return patch.object(chat_rules.rei_habits, 'like_entries', lambda st, day, key=None: [r for r in rows if r['work_on'] == day
+                                                                                         and (key is None or chat_rules._key(r['source']) == key)])
+
+
+class LikeLastFridayTest(unittest.TestCase):
+    """A6, regra da S0 (seção 6.4): copia só a origem e o valor de UM trabalho; situação e data sempre perguntadas."""
+
+    FRIDAY = '2026-12-18'  # a sexta passada de quarta, 23/12/2026
+
+    def test_copies_source_and_amount_and_asks_the_rest(self):
+        with like_rows(row('e-bar-180', 'Bar Exemplo', 18000, 'received', received_on=self.FRIDAY, work_on=self.FRIDAY)):
+            asked = say('lança igual ao de sexta passada')
+            self.assertIsNone(asked['proposal'])
+            self.assertEqual(asked['draft']['asked'], 'intent')
+            self.assertTrue(asked['reply'].startswith('Copiei de Bar Exemplo · 18/12.'))
+            self.assertEqual(labels(asked), ['Já recebi', 'Vou receber depois', 'É um trabalho agendado'])
+            received = say('lança igual ao de sexta passada', 'já recebi')
+            self.assertEqual(received['draft']['asked'], 'date')  # recebido: o dia também é perguntado
+            card = say('lança igual ao de sexta passada', 'já recebi', 'hoje', 'não')
+        self.assertEqual((card['proposal']['kind'], card['proposal']['source'], card['proposal']['amounts'], card['proposal']['date']),
+                         ('payment', 'Bar Exemplo', ['180.00'], '2026-12-23'))
+        self.assertIn('Copiei de Bar Exemplo · 18/12.', card['reply'])
+
+    def test_hourly_or_commission_never_copies_the_value(self):
+        with like_rows(row('e-rt', 'RT166', 20000, 'received', received_on='2026-12-20', work_on='2026-12-20')):
+            counter = say('lança igual ao de domingo')
+        self.assertIsNone(counter['proposal'])
+        self.assertIn('use o contador', counter['reply'])
+        st = state()
+        st['workplaces'].append({'id': 'h', 'name': 'Hotel Exemplo', 'mode': 'hourly', 'amount_cents': 4000, 'commission_divisor': None})
+        with like_rows(row('e-h', 'Hotel Exemplo', 16000, 'received', received_on=self.FRIDAY, work_on=self.FRIDAY)):
+            hourly = say('lança igual ao de sexta', st=st)
+        self.assertIsNone(hourly['draft'].get('amount'))
+        self.assertEqual(hourly['draft']['asked'], 'amount')
+
+    def test_none_and_several(self):
+        with like_rows():
+            none = say('lança igual ao de sexta passada')
+        self.assertEqual((none['reply'], none['proposal'], none['draft']), ('Não achei trabalho em 18/12. Nada foi lançado.', None, None))
+        rows = (row('a', 'Bar Exemplo', 18000, 'received', work_on=self.FRIDAY), row('b', 'Evento Alfa', 30000, 'received', work_on=self.FRIDAY))
+        with like_rows(*rows):
+            asked = say('lança igual ao de sexta passada')
+            self.assertEqual(asked['reply'], 'Em 18/12 há 2 trabalhos. Qual deles?')
+            self.assertEqual(asked['options'], [{'label': 'R$ 180,00 · Bar Exemplo', 'value': '1'}, {'label': 'R$ 300,00 · Evento Alfa', 'value': '2'}])
+            st = state()
+            st['ledger'] += [dict(r) for r in rows]
+            picked = say('lança igual ao de sexta passada', 'o segundo', st=st)
+            only_bar = say('repete o de sexta do Bar Exemplo')
+        self.assertTrue(picked['reply'].startswith('Copiei de Evento Alfa · 18/12.'))
+        self.assertTrue(only_bar['reply'].startswith('Copiei de Bar Exemplo · 18/12.'))
+
+    def test_same_work_twice_is_one_choice(self):
+        rows = (row('a', 'Bar Exemplo', 18000, 'received', work_on=self.FRIDAY), row('b', 'Bar Exemplo', 18000, 'pending', work_on=self.FRIDAY))
+        with like_rows(*rows):
+            self.assertTrue(say('lança igual ao de sexta passada')['reply'].startswith('Copiei de Bar Exemplo · 18/12.'))
+
+    def test_not_a_copy(self):
+        for text in ('recebi 200 igual ao de sexta', 'é igual?', 'recebi 200 no mesmo lugar', 'igual ao de amanhã'):
+            with self.subTest(text=text):
+                self.assertNotIn('Copiei de', say(text)['reply'])
+
+    def test_last_weekday_is_strictly_before(self):
+        self.assertEqual(chat_rules.rei_habits.last_weekday('2026-12-23', 4), '2026-12-18')
+        self.assertEqual(chat_rules.rei_habits.last_weekday('2026-12-25', 4), '2026-12-18')
+
+
+class VoiceTest(unittest.TestCase):
+    """A9: "oi rei" com o nome e o progresso e "quase lá", pelo catálogo da S3; sem catálogo, o texto de sempre."""
+
+    def test_greeting_with_catalog(self):
+        picks = {'greeting': 'Oi, Pessoa!', 'progress': 'Dezembro está em 19%: faltam R$ 2.430,00. Bora fechar? 📈'}
+        with patch.object(chat_rules.rei_voice, 'pick', lambda kind, day, ctx=None, salt='': picks.get(kind, '')), \
+                patch.object(chat_rules.rei_voice, 'near_goal', lambda st: False):
+            result = say('oi rei')
+        self.assertEqual(result['reply'], 'Oi, Pessoa! Dezembro está em 19%: faltam R$ 2.430,00. Bora fechar? 📈')
+        self.assertEqual(result['intent'], 'greeting')
+
+    def test_greeting_without_catalog(self):
+        with patch.object(chat_rules.rei_voice, 'pick', lambda *a, **k: ''):
+            self.assertEqual(say('oi rei')['reply'], 'Olá! Posso lançar um trabalho, cancelar o último lançamento ou dizer quanto falta.')
+
+    def test_near_goal_in_the_goal_answer(self):
+        with patch.object(chat_rules.rei_voice, 'pick', lambda kind, day, ctx=None, salt='': 'Quase lá!' if kind == 'near' else ''), \
+                patch.object(chat_rules.rei_voice, 'near_goal', lambda st: True):
+            self.assertTrue(say('como estou na meta?')['reply'].endswith(' Quase lá!'))
+        with patch.object(chat_rules.rei_voice, 'near_goal', lambda st: False):
+            self.assertNotIn('Quase', say('como estou na meta?')['reply'])
+
+    def test_who_never_says_without_ai(self):
+        with patch.object(chat_rules.rei_voice, 'pick', lambda *a, **k: 'Sou o Rei. Funciono por regras, sem IA.'):
+            self.assertEqual(say('quem é você?')['reply'], chat_rules.WHO_TEXT)
+
+
 if __name__ == '__main__':
     unittest.main()

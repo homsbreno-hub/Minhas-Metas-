@@ -12,7 +12,11 @@ import unicodedata
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
+import rei_cadastro  # Rei 3 (S2): conferências do cadastro pelo Rei; puro, não importa este módulo
+import rei_habits  # Rei 3 (S3): valor e prazo de costume, "igual ao de sexta"; puro
 import rei_language
+import rei_names  # Rei 3 (S2): resolvedor de nomes e apelidos; puro
+import rei_voice  # Rei 3 (S3): catálogo de frases; puro
 from calculations import counts_in_monthly, hours_minutes, projects_in_monthly, shift_amounts
 
 REPLY_LIMIT = 400
@@ -23,7 +27,7 @@ PICK_LIMIT = 3  # "cancelar o último": a pessoa escolhe entre os três últimos
 MAX_OPTIONS = 8
 NEAR_WORK_DAYS = 3  # pagamento adiantado com o dia do trabalho: trabalho em aberto da mesma empresa até 3 dias antes ou depois gera aviso
 MAX_TEXT = 600  # mensagens maiores não são um lançamento escrito à mão: ficam para a ajuda (ou para a IA, se houver)
-PROPOSAL_KINDS = ("payment", "pending", "scheduled", "receive", "start", "close", "tickets", "cancel_entry")
+PROPOSAL_KINDS = ("payment", "pending", "scheduled", "receive", "start", "close", "tickets", "cancel_entry", "workplace")  # Rei 3: cadastro pelo Rei
 _FALLBACK = "Não entendi. Escreva empresa, valor e data, por exemplo “recebi 180 de uma empresa ontem”. Nada foi gravado."
 
 MONTHS = ("janeiro", "fevereiro", "marco", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro")
@@ -779,8 +783,9 @@ def _help(state):
 
 
 def _unknown(state):
-    """Resposta para o que as regras não entendem: diz isso e mostra o que dá para fazer."""
-    return _result(_fit(["Ainda não sei responder isso."] + _help(state).split("\n")), understood=False, intent="unknown", options=_START_OPTIONS)
+    """Resposta para o que as regras não entendem. Rei 3 (C1): ajuda em níveis, pelo histórico da conversa (sem relógio e sem
+    gravar): na 1ª vez, uma pergunta curta; na 2ª seguida, exemplos clicáveis com nomes reais; na 3ª, o formulário."""
+    return _help_levels(state)
 
 
 def _month_days_left(state):
@@ -1561,12 +1566,17 @@ def _valid_draft(draft, state):
     if not isinstance(draft, dict) or draft.get("v") != DRAFT_VERSION or draft.get("day") != state["date"]:
         return None
     guided = draft.get("intent") == "guided"
-    if not isinstance(draft.get("turns"), int) or draft["turns"] > (GUIDED_MAX_TURNS if guided else MAX_TURNS):
+    long_flow = guided or draft.get("intent") == "cadastro"  # Rei 3: o cadastro pelo Rei tem tantas etapas quanto o passo a passo
+    if not isinstance(draft.get("turns"), int) or draft["turns"] > (GUIDED_MAX_TURNS if long_flow else MAX_TURNS):
         return None
     if guided:
         if draft.get("step") not in _GUIDED_STEPS or not isinstance(draft.get("misses"), int):
             return None
         return {**_guided_new(state), **_copy_draft(draft)}
+    if draft.get("intent") == "cadastro":
+        if draft.get("step") not in CADASTRO_STEPS or not isinstance(draft.get("misses"), int):
+            return None
+        return {**_cadastro_new(state), **_copy_draft(draft)}
     out = _copy_draft(draft)
     out.pop(_LINEAGE, None)
     # Campos da Rei 2 (opcionais, DRAFT_VERSION continua 1): só nos limites do contrato.
@@ -1702,6 +1712,11 @@ def _apply_message(d, msg, weak=False, filling=False):
             spoken = [hints[0][0] + hints[1][0]] + spoken
         if spoken:
             d["spoken"], used = list(dict.fromkeys(spoken))[:3], True
+    if found and found.get("name") and not found.get("known"):
+        # Rei 3 (D9, A4): nome novo que é apelido conhecido vira o nome dele; parecido com um conhecido vira a pergunta
+        # "Você quis dizer…?" (o aproximado nunca vai direto ao cartão).
+        found, asks = _named_source(d, found, msg)
+        used = used or asks
     if found and found.get("ambiguous"):
         d["candidates"], used = found["ambiguous"][:4], True
     elif found:
@@ -1750,7 +1765,7 @@ def _missing_fields(d, category):
     if not category and d.get("source"):
         missing.append("category")  # sem empresa ainda não dá para saber: o histórico dela pode responder
     if intent == "received":
-        if not d.get("date") and (d.get("rejected_date") or d.get("vague")):
+        if not d.get("date") and (d.get("rejected_date") or d.get("vague") or d.get("ask_date")):
             missing.append("date")  # "semana passada" ou "em novembro" não é hoje: o chat pergunta o dia
     elif intent == "pending":
         if category == "freelance" and not d.get("work_date") and not d.get("skip_work_date"):
@@ -1777,6 +1792,8 @@ def _question(d, field, index=(), ref=None):
         return "Qual delas: " + " ou ".join(d["candidates"]) + "?" if d.get("candidates") else "De qual empresa?"
     if field in ("mode", "rate", "term", "type_conflict"):
         return _terms_question(d, field, ref)
+    if field == "approx":
+        return _approx_question(d)
     if field == "amount" and d.get("commission"):
         base, extra = d["commission"]
         return f"Os {_brl(extra)} de comissão estão dentro dos {_brl(base)}?"
@@ -1903,6 +1920,8 @@ def _draft_options(d, field, msg):
         return [] if d.get("typing_source") else _with_other(_known_companies(d, state, msg.index), d)
     if field in ("mode", "rate", "term", "type_conflict"):
         return _terms_options(d, field)
+    if field == "approx":
+        return _approx_options(d)
     if field == "intent":
         return _intent_options(d, state["date"])
     if field == "amount" and d.get("commission"):
@@ -1916,11 +1935,12 @@ def _draft_options(d, field, msg):
             values.append(sum(d["amount_options"]))
         values += list(d.get("spoken") or []) + _recent_amounts(d, state)
         buttons = [_option(_brl(v)) for v in dict.fromkeys(v for v in values if isinstance(v, int) and v > 0)]
+        buttons = _habit_first(_amount_habit(d, state), buttons)  # Rei 3 (D10, D3): valor de costume ou do cadastro primeiro
         return buttons[:MAX_OPTIONS - 1] + [_option("Outro valor", "outro valor")]
     if field in ("date", "work_date"):
         if d.get("rejected_date"):
             return _date_buttons(d, field, state["date"]) + [_option("Agendar", "agendar")]
-        return _date_buttons(d, field, state["date"])
+        return _habit_first(_date_habit(d, field, state) if field == "date" else None, _date_buttons(d, field, state["date"]))
     return _question_options(field)
 
 
@@ -2067,8 +2087,9 @@ def _agenda_waiting(d, state, category):
                  and _key(job.get("place")) == _key(d["source"])), None)
 
 
-def _evaluate(d, msg):
-    """Decide o próximo passo do lançamento: perguntar o que falta ou montar a proposta."""
+def _evaluate_base(d, msg):
+    """Decide o próximo passo do lançamento: perguntar o que falta ou montar a proposta. (Rei 3: ``_evaluate`` envolve esta
+    função com o nome aproximado, o apelido, a cópia de outro dia e o prazo de costume.)"""
     state, ref = msg.state, msg.state["date"]
     _guess_source(d, msg.index)
     category = _category_of(d, msg.index)
@@ -2334,6 +2355,10 @@ def _register(msg):
 def _direct_answer(d, msg):
     """Respostas curtas à pergunta em aberto ("agendar", "já", "pular", "não sei", tipo de renda)."""
     text, asked = msg.plain.strip(" .!"), d.get("asked")
+    if asked == "approx":
+        answered = _approx_answer(d, msg)
+        if answered:
+            return answered
     if asked in ("mode", "rate", "term", "type_conflict"):
         answered = _terms_answer(d, msg)
         if answered:
@@ -2495,6 +2520,8 @@ def _with_draft(d, msg):
             row = next((r for r in msg.state.get("ledger") or [] if r["id"] == d["candidates"][int(answer) - 1] and r.get("status") != "cancelled"), None)
             return _cancel_proposal(row, msg.state) if row else _result("Esse lançamento mudou. Peça o cancelamento de novo.", intent="cancel")
         return None
+    if d["intent"] == "like_pick":
+        return _like_pick_answer(d, msg)
     if d["intent"] == "shift_pick":
         if _OTHER_PICK.fullmatch(answer):
             # Pedido 1: "Outro local". O contador só funciona num local cadastrado que paga por hora; nada é gravado aqui.
@@ -2647,6 +2674,10 @@ def proposal_summary(proposal, ref, row=None):
         rate, project = _cents_of(place.get("amount")), category == "project"
         fixed = f"valor fixo de {_brl(rate)}" + (" por entrega" if project else "") if rate else "valor a combinar"
         parts.append(("cliente novo: " if project else "local novo: ") + (f"{_brl(rate)} por hora" if place.get("mode") == "hourly" and rate else fixed))
+        days = place.get("payment_days")
+        if isinstance(days, int) and not isinstance(days, bool):
+            # Rei 3 (D2): o prazo combinado entra no acordo do cliente novo, junto com o cadastro.
+            parts.append("paga no mesmo dia" if days == 0 else f"paga {_plural(days, 'dia', 'dias')} depois d{'a entrega' if project else 'o trabalho'}")
     change = proposal.get("workplace_change")
     if isinstance(change, dict):
         rate = _cents_of(change.get("amount"))
@@ -2768,12 +2799,14 @@ def _guided_question(d, msg):
             return (f"Já existe “{maybe['known']}” no histórico. É ela ou uma empresa nova, “{maybe['typed']}”?",
                     [_option(maybe["known"]), _option("Empresa nova", "empresa nova")])
         if d["typing"]:
-            return "Qual o nome da empresa?", []
+            return ("Qual o nome do cliente?" if d["category"] == "project" else "Qual o nome da empresa?"), []
         if not names:
             d["typing"] = True
             return f"Ainda não há empresa de {CATEGORY_LABELS[d['category']]} no histórico. Qual o nome dela?", []
-        return ("De qual empresa? Toque em uma ou em “Outra empresa”.",
-                [_option(name) for name in names[:MAX_OPTIONS - 1]] + [_option(OTHER_COMPANY)])
+        other = OTHER_CLIENT if d["category"] == "project" else OTHER_COMPANY  # Rei 3 (pedido 1): "Outro cliente" em projeto
+        return ("De qual cliente? Toque em um ou em “Outro cliente”." if d["category"] == "project" else
+                "De qual empresa? Toque em uma ou em “Outra empresa”.",
+                [_option(name) for name in names[:MAX_OPTIONS - 1]] + [_option(other)])
     project = d["category"] == "project"
     if step == "mode":
         fixed = "Valor fixo por entrega" if project else "Valor fixo por trabalho"
@@ -2811,7 +2844,10 @@ def _guided_question(d, msg):
         place = _guided_place(d, msg.state) if d.get("registered") and d.get("mode") == d.get("place_mode") else None
         if place and place.get("commission_divisor"):
             question = question[:-1] + ", em reais, com a comissão?"
-        return question, [_option(_brl(usual))] if usual else []
+        if not usual:
+            habit = _amount_habit({"source": d["source"], "category": d["category"]}, msg.state)  # Rei 3 (D10)
+            return question, [habit] if habit else []
+        return question, [_option(_brl(usual))]
     if step == "work_date":
         if d["typing"]:
             return "Qual o dia do trabalho? Escreva como 28/12.", []
@@ -3283,7 +3319,8 @@ def _small_talk(msg):
         return who
     words = len(msg.plain.split())
     if words <= 5 and _GREETING.match(msg.plain):
-        return _result("Olá! Posso lançar um trabalho, cancelar o último lançamento ou dizer quanto falta.", intent="greeting", options=_START_OPTIONS)
+        hello = _hello(msg.state)  # Rei 3 (A9): "oi rei" com o nome e o progresso, pelo catálogo da voz
+        return _result(hello or "Olá! Posso lançar um trabalho, cancelar o último lançamento ou dizer quanto falta.", intent="greeting", options=_START_OPTIONS)
     if words <= 5 and _THANKS.search(msg.plain):
         return _result("Por nada!", intent="thanks")
     return None
@@ -3332,7 +3369,7 @@ def _launch_then_question(msg):
 
 def _without_draft(msg):
     """Precedência das regras para uma mensagem sem rascunho em aberto."""
-    for step in (_example_or_simulation, _help_request, _shift, _tickets, _cancel, _launch_then_question, _queries):
+    for step in (_example_or_simulation, _like_start, _help_request, _shift, _tickets, _cancel, _launch_then_question, _queries):
         result = step(msg)
         if result:
             return result
@@ -3652,6 +3689,9 @@ def _respond(text, state, draft):
     msg = _Message(text, state, slot)
     if not msg.plain.strip(" ."):
         return _result(_help(state), draft=d, understood=False, intent="help", options=_START_OPTIONS)
+    special = _rei3_before(d, msg)  # Rei 3: [Terminar]/[Descartar], [Ainda não], cadastro em andamento, link do formulário
+    if special:
+        return special
     place = None
     if rei_language.same_place(msg.norm):
         msg, place = _same_place(msg, slot)
@@ -3973,6 +4013,8 @@ def _typed_source(d, msg):
         return True
     found = msg.source(whole=True)
     near = found.get("name") if found and found.get("known") else None
+    if not near:
+        near = _approx_name(raw, msg.state)  # Rei 3 (A4): erro de digitação de um nome conhecido também pergunta
     if near:
         # Nome que contém ou começa como um conhecido ("Bar Exemplo Centro", "central"): pode ser outro. O Rei pergunta, como o
         # passo a passo, em vez de trocar ou cadastrar sozinho. (A busca por erro de digitação é da S2, rei_names.)
@@ -4050,12 +4092,13 @@ def _q_progress(msg):
         return f"{'Sim! ' if asked_done else ''}{label.capitalize()} batida: {have} recebidos de {target}."
     with_pending = max(0, p["target"] - p["have"] - p["pending"])
     lead = "Ainda não. " if asked_done else ""
+    near = _near_line(state, p) if p["monthly"] else ""
     line = f"{lead}Você está em {pct}% da {label}: {have} recebidos de {target}. Faltam {_brl(p['gap'])}"
     if p["pending"]:
         line += f"; contando o que está a receber, {_brl(with_pending)}." if with_pending else "; o que está a receber cobre o resto."
     else:
         line += "."
-    return line
+    return _clip(f"{line} {near}" if near else line)
 
 
 def _q_turns(msg):
@@ -4268,6 +4311,8 @@ def _who(msg):
     try:
         import rei_voice
         text = rei_voice.pick("who", msg.state["date"]) or WHO_TEXT
+        if "sem ia" in _norm(text):
+            text = WHO_TEXT  # S1b: com IA configurada no servidor, "sem IA" seria falso; fica o texto da S1
     except Exception:
         text = WHO_TEXT
     return _result(text, intent="who", options=_START_OPTIONS)
@@ -4414,20 +4459,1002 @@ def _intent_options(d, ref):
     return [received, later, scheduled]
 
 
-# ---------------------------------------------------------------- pedido 2 e rascunho pela metade (S1b completa)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# Rei 3 (3.16.0), fatia S1b (docs/rei3/contratos.md, seções 3 e 6.1): cadastro pelo Rei (pedido 5, D2, D3), ajuda em níveis (C1),
+# "igual ao de sexta passada" (A6), rascunho pela metade (C3), nomes (S2: D9, A4) e hábitos (S3: D10) pelas interfaces do
+# contrato, "oi rei" e "quase lá" (A9) e a resposta do [Ainda não] dos pagamentos do dia (D6). Tudo puro: nada é gravado aqui.
+# Os módulos das outras fatias são chamados só pelo contrato e sempre por _safe: um stub ou um erro nunca derruba a conversa.
+
+NO_HALF_DRAFT = "Não há lançamento pela metade agora."
+HALF_DROPPED = "Certo, deixei de lado. Nada foi lançado."
+FORM_LINK = "#novo-lancamento"  # [Abrir formulário]: link de painel (seção 9.3); a S6 abre o formulário do lançamento
+FORM_FALLBACK = "O formulário fica no painel: toque em “＋” e escolha o tipo. Nada foi gravado."
+_RESUME_KEY, _DROP_KEY, _NOT_YET_KEY = _key(RESUME_VALUE), _key(DROP_HALF_VALUE), "ainda nao recebi"
+_RESUMABLE = (None, "received", "pending", "scheduled", "guided", "cadastro")
+
+
+def _safe(fn, *args, default=None):
+    """Chama uma função de outra fatia; qualquer erro vira ``default`` (a conversa segue como antes)."""
+    try:
+        return fn(*args)
+    except Exception:
+        return default
+
+
+def _rei3_before(d, msg):
+    """Pedidos da Rei 3 que passam na frente das regras de sempre: [Terminar]/[Descartar] do rascunho pela metade, o link do
+    formulário digitado, o cadastro em andamento ou pedido agora e o [Ainda não] dos pagamentos do dia."""
+    plain = msg.plain.strip(" .!")
+    if plain in (_RESUME_KEY, _DROP_KEY):
+        return _half_answer(d, msg, plain)
+    if msg.text.strip() == FORM_LINK:
+        return _result(FORM_FALLBACK, draft=d, intent="help")
+    if d and d.get("intent") == "cadastro":
+        return _cadastro(d, msg)
+    if not d or d.get("intent") in _LAUNCH_INTENTS or d.get("intent") == "guided":
+        start = _cadastro_start(msg, d)
+        if start:
+            return start
+    if not d and plain == _NOT_YET_KEY:
+        return _not_yet(msg)
+    return None
+
+
+# ---------------------------------------------------------------- [Ainda não] dos pagamentos do dia (D6)
+
+def _not_yet(msg):
+    """[Ainda não] (``rei_messages.NOT_YET_VALUE``): nada é gravado. Com pagamento de hoje ainda pendente e outro horário pela
+    frente (``rei.payday.next_slot``), o Rei diz quando pergunta de novo."""
+    payday = ((msg.state.get("rei") or {}).get("payday") or {}) if isinstance(msg.state.get("rei"), dict) else {}
+    slot = payday.get("next_slot") if isinstance(payday, dict) else None
+    tail = f" Pergunto de novo às {int(slot)}h." if isinstance(payday, dict) and payday.get("items") and slot in ("09", "13", "19") else ""
+    return _result("Certo, nada foi lançado." + tail, intent="no_launch")
+
+
+# ---------------------------------------------------------------- ajuda em níveis (C1)
+
+_HELP_LEADS = ("Ainda não sei responder isso.", "Ainda não entendi. Tente assim", "Ainda não entendi. Pelo formulário")
+
+
+def _help_level(state):
+    """1, 2 ou 3: quantas respostas "não entendi" seguidas o Rei já deu (as mensagens da pessoa no meio não contam), mais um.
+    Sem relógio e sem gravar: vem só de ``state["messages"]``."""
+    level = 1
+    for message in reversed([m for m in state.get("messages") or [] if isinstance(m, dict)]):
+        if message.get("role") == "user":
+            continue
+        if any(lead in str(message.get("text") or "") for lead in _HELP_LEADS):
+            level += 1
+            continue
+        break
+    return min(level, 3)
+
+
+def _example_names(state, limit=2):
+    """Até dois nomes curtos da própria pessoa (cadastro primeiro, depois o histórico ativo), para os exemplos clicáveis."""
+    names, seen = [], set()
+    for name in [p.get("name") for p in state.get("workplaces") or []] + \
+                [r.get("source") for r in state.get("ledger") or [] if r.get("status") != "cancelled"]:
+        key = _key(name)
+        if key and key not in seen and key not in _PLACEHOLDER_PLACES and len(str(name).strip()) <= 20:
+            seen.add(key)
+            names.append(" ".join(str(name).split()))
+    return names[:limit]
+
+
+def _help_levels(state):
+    level = _help_level(state)
+    if level == 1:
+        return _result("Ainda não sei responder isso. Você quer lançar um valor, saber quanto falta ou cancelar um lançamento? "
+                       "Nada é gravado sem você confirmar no cartão.",
+                       understood=False, intent="unknown", options=_START_OPTIONS)
+    if level == 2:
+        names = _example_names(state)
+        options = []
+        if names:
+            options.append(_option(_clip(f"Recebi de {names[0]} hoje", ASKED_OPTION_LIMIT), f"recebi de {names[0]} hoje"))
+            other = names[1] if len(names) > 1 else names[0]
+            options.append(_option(_clip(f"Vou receber de {other}", ASKED_OPTION_LIMIT), f"vou receber de {other}"))
+        options += [_option("Quanto falta?", "quanto falta?"), _option("Fazer um registro", "fazer um registro")]
+        return _result("Ainda não entendi. Tente assim, tocando num exemplo: eu pergunto o que faltar, e nada é gravado sem você confirmar.",
+                       understood=False, intent="unknown", options=options)
+    return _result("Ainda não entendi. Pelo formulário você preenche campo a campo; ou toque em “Fazer um registro” e eu pergunto um "
+                   "dado por vez. Nada foi gravado.", understood=False, intent="unknown",
+                   options=[_option("Abrir formulário", FORM_LINK), _option("Fazer um registro", "fazer um registro")])
+
+
+# ---------------------------------------------------------------- voz: "oi rei" e "quase lá" (A9, S3)
+
+def _month_ctx(state, emoji=True):
+    """Valores da meta do mês para o catálogo da voz (só o recebido; o previsto nunca entra), ou None sem meta do mês."""
+    target = state.get("monthly_target_cents")
+    if not target:
+        return None
+    have = state.get("monthly_received_cents") or 0
+    return {"mes": MONTH_LABELS[int(state["date"][5:7]) - 1], "percent": f"{_pct(have, target)}%", "falta": _brl(max(0, target - have)),
+            "emoji": emoji, "have": have, "target": target}
+
+
+def _hello(state):
+    """"Oi, Ana! Dezembro está em 78%: faltam R$ 660,00. Bora fechar?" (frases do catálogo da S3); None sem catálogo."""
+    first = (_owner(state).split() or [""])[0]
+    greeting = _safe(rei_voice.pick, "greeting", state.get("date"), {"nome": first}, default="") or ""
+    if not greeting:
+        return None
+    ctx = _month_ctx(state)
+    line = ""
+    if ctx:
+        kind = "done" if ctx["have"] >= ctx["target"] else "near" if _safe(rei_voice.near_goal, state, default=False) else "progress"
+        line = _safe(rei_voice.pick, kind, state.get("date"), ctx, default="") or ""
+    return _clip(" ".join(part for part in (greeting, line) if part))
+
+
+def _near_line(state, p):
+    """"Quase lá" (90% da meta do mês recebidos ou falta 1 turno), pelo catálogo e sem marca; "" fora disso."""
+    if p["have"] >= p["target"] or not _safe(rei_voice.near_goal, state, default=False):
+        return ""
+    return _safe(rei_voice.pick, "near", state.get("date"), _month_ctx(state), default="") or ""
+
+
+# ---------------------------------------------------------------- nomes (S2: D9 e A4)
+
+def _name_sources(state):
+    found = _safe(rei_names.sources_from_state, state, default=[])
+    return [s for s in found or [] if isinstance(s, dict) and s.get("name")]
+
+
+def _resolve_name(term, state):
+    """``rei_names.resolve`` sobre as origens do retrato e os apelidos ativos; {"kind": "none"} se nada servir."""
+    found = _safe(rei_names.resolve, term, _name_sources(state), state.get("aliases") or [], default=None)
+    if not isinstance(found, dict) or found.get("kind") not in ("exact", "alias", "prefix", "approx", "ambiguous"):
+        return {"kind": "none", "match": None, "candidates": []}
+    return found
+
+
+def _learnable(term, match):
+    """[Sim, sempre] aparece só quando o termo pode virar apelido (``rei_names.alias_ok``; com a conferência mais estrita da S2,
+    quando ela existe: palavra curta trocada, como "clinica sel", fica só com [Só dessa vez])."""
+    learn = getattr(rei_names, "learnable", None)
+    if callable(learn):
+        return bool(_safe(learn, term, match, default=False))
+    return bool(_safe(rei_names.alias_ok, term, default=False))
+
+
+def _approx_name(raw, state):
+    """Nome conhecido de que ``raw`` parece erro de digitação, ou None."""
+    found = _resolve_name(raw, state)
+    match = found.get("match") if isinstance(found.get("match"), dict) else None
+    return match["name"] if found["kind"] == "approx" and match and match.get("name") else None
+
+
+def _named_source(d, found, msg):
+    """Nome novo citado num lançamento: (origem, perguntou). Apelido ativo vira o nome dele; parecido com um conhecido vira a
+    pergunta "Você quis dizer…?" (``d["approx"]``); dois parecidos viram "Qual delas?". O nome que a pessoa já disse que é
+    novo ("Empresa nova") não é perguntado de novo."""
+    term = found["name"]
+    if _key(term) in (d.get("approx_no") or []):
+        return found, False
+    resolved = _resolve_name(term, msg.state)
+    match = resolved.get("match") if isinstance(resolved.get("match"), dict) else None
+    if resolved["kind"] == "alias" and match:
+        entry = _entry_for(match.get("name"), msg.index)
+        d["alias_used"] = [term[:ASKED_OPTION_LIMIT], (entry or match)["name"]]
+        return {"name": (entry or match)["name"], "known": bool(entry)}, False
+    if resolved["kind"] == "approx" and match:
+        entry = _entry_for(match.get("name"), msg.index)
+        d["approx"] = {"term": term[:60], "match": (entry or match)["name"], "learn": _learnable(term, match),
+                       "workplace_id": (entry or {}).get("workplace_id")}
+        d["source"], d["source_known"], d["candidates"] = None, False, []
+        return None, True
+    names = [c["name"] for c in resolved.get("candidates") or [] if isinstance(c, dict) and c.get("name")]
+    if resolved["kind"] == "ambiguous" and len(names) > 1:
+        return {"ambiguous": names[:4]}, True
+    return found, False
+
+
+def _approx_question(d):
+    return f"Você quis dizer {(d.get('approx') or {}).get('match')}?"
+
+
+def _approx_options(d):
+    approx = d.get("approx") or {}
+    always = [_option("Sim, sempre", "sim, sempre")] if approx.get("learn") else []
+    new = "Cliente novo" if d.get("category") == "project" else "Empresa nova"
+    return always + [_option("Só dessa vez", "só dessa vez"), _option(new, "empresa nova")]
+
+
+_ALWAYS = re.compile(r"(?:sim,? )?sempre(?: (?:ela|essa|isso|e ela|e essa))?")
+_JUST_ONCE = re.compile(r"(?:sim,? )?(?:so|apenas) (?:dessa|desta|essa|esta|por essa|por esta) vez|sim|s|isso|isso mesmo|ela|essa|e ela|e essa|sim,? e (?:ela|essa)|essa mesma")
+_NOT_THAT = re.compile(r"(?:nao,? )?(?:e )?(?:uma? )?(?:outr[ao]|nov[ao])(?: (?:empresa|local|cliente))?|(?:empresa|cliente|local) nov[ao]|nao|n|nao e(?: ela| essa)?")
+
+
+def _approx_answer(d, msg):
+    """Resposta a "Você quis dizer X?": [Sim, sempre] (o apelido vai no cartão e só é gravado no Confirmar), [Só dessa vez] ou
+    [Empresa nova] (segue com o nome digitado). "consumed", ou None quando não é essa resposta."""
+    approx, answer = d.get("approx"), msg.plain.strip(" .!")
+    if not isinstance(approx, dict):
+        return None
+    always = bool(_ALWAYS.fullmatch(answer))
+    if always or _JUST_ONCE.fullmatch(answer) or _key(answer) == _key(approx.get("match")):
+        d["source"], d["source_known"], d["candidates"] = approx["match"], True, []
+        if always and approx.get("learn"):
+            d["alias"] = {"term": approx["term"], "target": approx["match"], "target_key": _key(approx["match"]),
+                          "workplace_id": approx.get("workplace_id")}
+    elif _NOT_THAT.fullmatch(answer):
+        d["source"], d["source_known"], d["candidates"] = approx["term"], False, []
+        d["approx_no"] = (list(d.get("approx_no") or []) + [_key(approx["term"])])[-3:]
+    else:
+        return None
+    d.pop("approx", None)
+    return "consumed"
+
+
+# ---------------------------------------------------------------- hábitos (S3: D10) e salário guardado (D3)
+
+def _habit(state, source):
+    found = _safe(rei_habits.compute, state, source, default=None)
+    return found if isinstance(found, dict) else {}
+
+
+def _salary_source(state, source):
+    key = _key(source)
+    return next((s for s in state.get("salary_sources") or [] if isinstance(s, dict) and key and _key(s.get("name")) == key), None)
+
+
+def _amount_habit(d, state):
+    """Primeiro botão da pergunta do valor: o salário guardado ("(cadastro)", D3) ou o valor de costume ("(de costume)", D10)."""
+    source = d.get("source")
+    if not source or d.get("commission") or d.get("unit_hint"):
+        return None
+    salary = _salary_source(state, source)
+    if salary and d.get("category") in (None, "salary"):
+        cents = salary.get("amount_cents")
+        return _option(f"{_brl(cents)} (cadastro)", _brl(cents)) if isinstance(cents, int) and not isinstance(cents, bool) and cents > 0 else None
+    if d.get("category") == "salary":
+        return None
+    cents = _habit(state, source).get("amount_cents")
+    if isinstance(cents, int) and not isinstance(cents, bool) and cents > 0:
+        return _option(f"{_brl(cents)} (de costume)", _brl(cents))
+    return None
+
+
+def _pay_day_date(ref, pay_day, past):
+    """O dia ``pay_day`` deste mês (ou do anterior, ``past``; do seguinte, senão) mais perto de ``ref``; mês curto usa o último dia."""
+    import calendar
+    today = date.fromisoformat(ref)
+
+    def at(year, month):
+        return date(year, month, min(pay_day, calendar.monthrange(year, month)[1]))
+
+    current = at(today.year, today.month)
+    if past:
+        if current <= today:
+            return current
+        return at(today.year - 1, 12) if today.month == 1 else at(today.year, today.month - 1)
+    if current >= today:
+        return current
+    return at(today.year + 1, 1) if today.month == 12 else at(today.year, today.month + 1)
+
+
+def _date_habit(d, field, state):
+    """Primeiro botão da pergunta da data: o dia de costume do salário guardado (D3) ou, no "a receber" com o dia do trabalho, a
+    data pelo prazo do acordo ou de costume (D10). Só botão: as datas presumidas em silêncio não mudam."""
+    source, ref, intent = d.get("source"), state["date"], d.get("intent")
+    if not source or field != "date":
+        return None
+    salary = _salary_source(state, source)
+    if salary and d.get("category") in (None, "salary"):
+        day = salary.get("pay_day")
+        if isinstance(day, int) and not isinstance(day, bool) and 1 <= day <= 31:
+            when = _pay_day_date(ref, day, intent == "received").isoformat()
+            return _option(f"{_dm(when)} (dia de costume)", _dm(when))
+        return None
+    if intent not in ("pending", "scheduled") or not d.get("work_date"):
+        return None
+    habit = _habit(state, source)
+    days = habit.get("term_days")
+    if not isinstance(days, int) or isinstance(days, bool) or not 0 <= days <= TERM_MAX_DAYS:
+        return None
+    due = (date.fromisoformat(d["work_date"]) + timedelta(days=days)).isoformat()
+    if due < ref:
+        return None  # já passou: não serve para um "a receber"
+    agreed = habit.get("term_from") == "acordo"
+    d["term_hint"] = {"date": due, "days": days, "agreed": agreed}
+    return _option(f"{_dm(due)} ({'prazo do acordo' if agreed else 'prazo de costume'})", _dm(due))
+
+
+def _habit_first(habit, buttons):
+    """O botão do hábito em primeiro, sem repetir valor; os outros na ordem em que vieram."""
+    if not habit:
+        return buttons
+    return [habit] + [b for b in buttons if _key(b.get("value")) != _key(habit["value"])]
+
+
+def _term_note(d, source):
+    hint = d.get("term_hint") or {}
+    days = hint.get("days")
+    when = "no mesmo dia do trabalho" if days == 0 else ("1 dia depois do trabalho" if days == 1 else f"{days} dias depois do trabalho")
+    name = _clip(source, 48)
+    return f"Usei o prazo do acordo com {name}: {when}." if hint.get("agreed") else f"Usei o prazo de costume de {name}: em média {when}."
+
+
+# ---------------------------------------------------------------- lançamento: nome aproximado, apelido, cópia e prazo
+
+def _evaluate(d, msg):
+    """``_evaluate_base`` com a Rei 3: a pergunta "Você quis dizer…?" vem antes de tudo (o aproximado nunca vai ao cartão), e o
+    cartão leva o apelido ensinado por [Sim, sempre] e as notas da cópia de outro dia e do prazo de costume."""
+    if d.get("approx"):
+        d["missing"], d["asked"] = ["approx"], "approx"
+        return _result(_clip(_recap(d, msg.state["date"]) + _approx_question(d)), draft=d, intent="register_incomplete", options=_approx_options(d))
+    return _decorate(d, _evaluate_base(d, msg), msg)
+
+
+def _decorate(d, result, msg):
+    proposal = result.get("proposal")
+    if not isinstance(proposal, dict) or proposal.get("kind") not in ("payment", "pending", "scheduled", "receive"):
+        return result
+    source = proposal.get("source") or next((r.get("source") for r in msg.state.get("ledger") or [] if r.get("id") == proposal.get("entry_id")), None) \
+        or d.get("source") or ""
+    first, later = [], []
+    alias = d.get("alias")
+    if isinstance(alias, dict) and _key(alias.get("target")) == _key(source):
+        proposal["alias"] = dict(alias)
+        first.append(f"Da próxima vez, “{alias['term']}” será {alias['target']}. Dá para remover em Ajustes.")
+    elif isinstance(d.get("alias_used"), list) and len(d["alias_used"]) == 2 and _key(d["alias_used"][1]) == _key(source):
+        later.append(f"Usei {d['alias_used'][1]}, o nome que o Rei conhece por “{d['alias_used'][0]}”.")
+    if d.get("like_note"):
+        first.append(str(d["like_note"]))
+    hint = d.get("term_hint")
+    if isinstance(hint, dict) and proposal.get("kind") in ("pending", "scheduled") and proposal.get("date") == hint.get("date"):
+        later.append(_term_note(d, source))
+    if first or later:
+        lines = result["reply"].split("\n")
+        result["reply"] = _fit(lines[:1] + first + lines[1:] + later)
+    return result
+
+
+# ---------------------------------------------------------------- "igual ao de sexta passada" (A6, regra da S0 na seção 6.4)
+
+_LIKE = re.compile(r"\b(?:igual|mesmo|repet\w*)\b(?: (?:a|ao|o|aquele))?(?: (?:trabalho|lancamento|freela|registro))?"
+                   r"(?: (?:d[aeo]|que (?:fiz|fizemos|lancei)(?: n[ao])?|n[ao]))?\s*(?:(?:ultim[ao]|passad[ao]) )?"
+                   r"(?P<w>segunda|terca|quarta|quinta|sexta|sabado|domingo|ontem|anteontem|\d{1,2}/\d{1,2}(?:/\d{2,4})?)\b")
+
+
+def _like_day(word, ref):
+    today = date.fromisoformat(ref)
+    if word == "ontem":
+        return (today - timedelta(days=1)).isoformat()
+    if word == "anteontem":
+        return (today - timedelta(days=2)).isoformat()
+    if word in WEEKDAYS:
+        return _safe(rei_habits.last_weekday, ref, WEEKDAYS[word], default=None)
+    tokens, _ = _scan_dates(word)
+    day = _resolve(tokens[0], today, "past") if tokens else None
+    return day.isoformat() if day else None
+
+
+def _like_start(msg):
+    """"Lança igual ao de sexta passada" (A6): copia só a origem e o valor de UM trabalho daquele dia; a situação e a data são
+    sempre perguntadas. Por hora não copia o valor; com comissão por comanda, manda para o contador ou as comandas."""
+    if msg.amounts or msg.is_question:
+        return None
+    m = _LIKE.search(msg.plain)
+    if not m or not (_IMPERATIVE_LAUNCH.search(msg.plain) or re.match(r"(?:e |o |um |uma )?(?:igual|mesmo|repet)", msg.plain)):
+        return None
+    ref = msg.state["date"]
+    day = _like_day(m["w"], ref)
+    if not day or day >= ref:
+        return None
+    entry = msg.known_source()
+    rows = _safe(rei_habits.like_entries, msg.state, day, entry["key"] if entry else None, default=[]) or []
+    rows = [r for r in rows if isinstance(r, dict) and r.get("id") and isinstance(r.get("amount_cents"), int) and r.get("source")]
+    distinct = list({(_key(r["source"]), r["amount_cents"]): r for r in reversed(rows)}.values())[::-1]
+    where = f" de {entry['name']}" if entry else ""
+    if not distinct:
+        return _result(f"Não achei trabalho{where} em {_day(day, ref)}. Nada foi lançado.", intent="like_none")
+    if len(distinct) == 1:
+        return _like_build(distinct[0], day, msg)
+    picks = distinct[:MAX_OPTIONS]
+    draft = {"v": DRAFT_VERSION, "intent": "like_pick", "day": ref, "turns": 0, "misses": 0, "candidates": [r["id"] for r in picks], "like_day": day}
+    options = [_option(_clip(f"{_brl(r['amount_cents'])} · {r['source']}", ASKED_OPTION_LIMIT), str(i + 1)) for i, r in enumerate(picks)]
+    return _result(f"Em {_day(day, ref)} há {len(picks)} trabalhos{where}. Qual deles?", draft=draft, intent="like_pick", options=options)
+
+
+def _like_pick_answer(d, msg):
+    ids = [i for i in d.get("candidates") or [] if isinstance(i, str)]
+    answer = rei_language.short_answer(msg.norm, "pick", [str(i + 1) for i in range(len(ids))])
+    picked = answer["value"] if answer["kind"] == "option" and answer["value"] else msg.plain.strip(" .!")
+    ledger = {r.get("id"): r for r in msg.state.get("ledger") or [] if r.get("status") != "cancelled"}
+    row = None
+    if re.fullmatch(r"\d{1,2}", picked) and 1 <= int(picked) <= len(ids):
+        row = ledger.get(ids[int(picked) - 1])
+    else:
+        named = [ledger[i] for i in ids if i in ledger and _key(ledger[i].get("source")) and _key(ledger[i]["source"]) in _key(picked)]
+        row = named[0] if len(named) == 1 else None
+    if row is None:
+        return None
+    return _like_build(row, d.get("like_day") or row.get("work_on"), msg)
+
+
+def _like_build(row, day, msg):
+    state, ref = msg.state, msg.state["date"]
+    source = " ".join(str(row["source"]).split())
+    place = next((p for p in state.get("workplaces") or [] if _key(p.get("name")) == _key(source)), None)
+    when = _day(day, ref)
+    if place and place.get("commission_divisor"):
+        return _result(f"O trabalho de {when} em {source} tem comissão por comanda: para lançar, use o contador (“entrei …” e “saí …”) "
+                       "ou mande as comandas. Nada foi lançado.", intent="like_counter")
+    hourly = bool(row.get("shift_id")) or bool(place and place.get("mode") == "hourly")
+    d = _new_draft(None, state)
+    d.update(source=source, source_known=True, category=row.get("income_category") or "freelance", ask_date=True,
+             like_note=f"Copiei de {_clip(source, 48)} · {when}.")
+    if not hourly:
+        d["amount"] = _money_str(row["amount_cents"])
+    result = _evaluate(d, msg)
+    lead = f"Copiei de {source} · {when}" + (": esse local paga por hora, então o valor deste trabalho é outro." if hourly else ".")
+    result["reply"] = _clip(lead + " " + result["reply"])
+    return result
+
+
+# ---------------------------------------------------------------- rascunho pela metade (C3, seção 6.1)
+
+def _resumable(d):
+    return isinstance(d, dict) and d.get("intent") in _RESUMABLE
+
 
 def draft_summary(draft, state):
-    """Resumo do rascunho parado ("R$ 200,00 da Central Freela Exemplo"), ou None. Stub até a S1b."""
-    return None
+    """Resumo do rascunho parado ("R$ 200,00 de Central Freela Exemplo"; no cadastro, o nome entre aspas), ou None sem valor e
+    sem origem. Puro."""
+    try:
+        if not _resumable(draft):
+            return None
+        if draft.get("intent") == "cadastro":
+            name = " ".join(str(draft.get("name") or "").split())
+            return f"“{_clip(name, 48)}”" if name else None
+        cents = _parse_number(str(draft["amount"])) if draft.get("amount") else None
+        source = " ".join(str(draft.get("source") or "").split())
+        parts = ([_brl(cents)] if cents else []) + ([("de " if cents else "") + _clip(source, 48)] if source else [])
+        return " ".join(parts) or None
+    except Exception:
+        return None
 
 
 def half_draft_text(draft, state):
-    """Texto do aviso de rascunho pela metade (C3), ou None. Stub até a S1b."""
-    return None
+    """"Aquele lançamento de R$ 200,00 de Central Freela Exemplo ficou pela metade. Quer terminar?", ou None."""
+    summary = draft_summary(draft, state)
+    if not summary:
+        return None
+    what = "cadastro" if draft.get("intent") == "cadastro" else "lançamento"
+    return _clip(f"Aquele {what} de {summary} ficou pela metade. Quer terminar?")
+
+
+def _resume(d, msg):
+    """Refaz a pergunta em aberto do rascunho, sem perder nada do que já foi dito."""
+    lead = "Vamos terminar."
+    d["turns"], d["misses"] = (d.get("turns") or 0) + 1, 0
+    if d.get("intent") == "guided":
+        return _guided_ask(d, msg, lead)
+    if d.get("intent") == "cadastro":
+        return _cadastro_ask(d, msg, lead)
+    result = _evaluate(d, msg)
+    result["reply"] = _clip(lead + " " + result["reply"])
+    return result
+
+
+def _half_answer(d, msg, key):
+    """[Terminar] e [Descartar] chegando ao interpretador (o servidor responde antes quando há rascunho parado)."""
+    if key == _RESUME_KEY:
+        if _resumable(d) and draft_summary(d, msg.state):
+            return _resume(d, msg)
+        return _result(NO_HALF_DRAFT, draft=d, intent="resume_draft")
+    if _resumable(d):
+        return _result(HALF_DROPPED, intent="draft_cleared")
+    return _result(NO_HALF_DRAFT, draft=d, intent="resume_draft")
 
 
 def resume_draft(draft, state):
-    """Retoma o rascunho parado refazendo a pergunta em aberto; mesmo formato de ``interpret``. Stub até a S1b."""
-    result = _result("Não há lançamento pela metade agora.", intent="resume_draft")
-    result["proposal"] = None
+    """Retoma o rascunho parado refazendo a pergunta em aberto; mesmo formato de ``interpret``. Pura."""
+    try:
+        d = _valid_draft(draft, state)
+        if not _resumable(d) or not draft_summary(d, state):
+            result = _result(NO_HALF_DRAFT, intent="resume_draft")
+        else:
+            result = _resume(d, _Message("", state))
+            _finish_draft(result, d)
+    except Exception:
+        result = _result(NO_HALF_DRAFT, intent="resume_draft")
+    result["reply"] = _clip(result["reply"]) or NO_HALF_DRAFT
+    if result["proposal"] and result["proposal"].get("kind") not in PROPOSAL_KINDS:
+        result["proposal"] = None
+    result["options"] = [o for o in result.get("options") or [] if isinstance(o, dict) and o.get("label") and o.get("value")][:MAX_OPTIONS]
+    result["close"], result["discard"] = bool(result.get("close")), None
     return result
+
+
+# ---------------------------------------------------------------- cadastro pelo Rei (pedido 5, D2, D3)
+
+CADASTRO_STEPS = ("category", "name", "mode", "rate", "term", "salary_amount", "pay_day")
+_CAD_NOUN = {"freelance": "local", "project": "cliente", "salary": "empresa"}
+_CAD_PREFIX = r"(?:(?:eu )?(?:quero|queria|gostaria de|preciso|vou|vamos|bora|pode|posso|da pra|me ajuda a|como(?: que)?(?: eu)?) )?"
+_CAD_VERB = re.compile(_CAD_PREFIX + r"(?:fazer (?:um |o )?cadastro|cadastro|cadastr(?:ar|a|e|o))\b(?P<rest>.*)$")
+_CAD_NEW = re.compile(_CAD_PREFIX + r"(?:(?:registrar|adicionar|adiciona|incluir|inclui|criar|cria|abrir) (?:um |uma )?)?"
+                      r"(?:nov[oa] (?:empresa|cliente|local|lugar)|(?:empresa|cliente|local) nov[oa])\b(?P<rest>.*)$")
+_CAD_NOT = re.compile(r"\s*(?:(?:o|a|um|uma|meu|minha|esse|essa|mais um|mais uma)\s+)?(?:recebimentos?|lancamentos?|pagamentos?|trabalhos?|turnos?|metas?"
+                      r"|registros?|comandas?|gastos?|despesas?|valor|valores|horas?|agendas?)\b")
+_CAD_SKIP = frozenset("o a os as um uma meu minha nova novo nov empresa cliente local lugar salario freela freelance projeto fixo".split())
+_CAD_LINK = frozenset("de do da dos das chamado chamada chamad com nome".split())
+_CAD_STOP = frozenset("freela freelance projeto salario por paga pagam pagando que valor fixo dia dias r como recebo ganho".split())
+_CAD_PULAR = re.compile(r"(?:pular|pula|nao tem|sem prazo|nao sei|nao|nenhum|nenhuma|tanto faz|depois vejo|sem dia)")
+_CAD_VARIA = re.compile(r"(?:varia|variavel|depende|nao sei|nao tem|a combinar|sem valor fixo)(?: .*)?")
+
+
+def _cadastro_new(state, category=None):
+    return {"v": DRAFT_VERSION, "intent": "cadastro", "step": "category", "day": state["date"], "turns": 0, "misses": 0,
+            "category": category, "name": None, "mode": None, "rate": None, "term": None, "term_done": False,
+            "salary_amount": None, "salary_done": False, "pay_day": None, "pay_day_done": False}
+
+
+def _s2_ready():
+    """As conferências da S2 já são as de verdade (o stub recusa tudo, inclusive o [Pular] do prazo)."""
+    found = _safe(rei_cadastro.check_term, None, default=None)
+    return isinstance(found, dict) and found.get("ok") is True
+
+
+def _cad_name_question(d):
+    noun = _CAD_NOUN.get(d.get("category"), "empresa")
+    question = "Qual o nome da empresa?" if noun == "empresa" else f"Qual o nome do {noun}?"
+    if d.get("avoid"):
+        question += f" Use um nome diferente de “{d['avoid']}”."
+    return question
+
+
+def _match(name, key, category, origin):
+    return {"name": name, "key": key, "category": category, "origin": origin}
+
+
+def _local_check_name(name, category, state):
+    """Conferência mínima do nome enquanto a da S2 (``rei_cadastro.check_name``) não chegou: os mesmos motivos e textos."""
+    clean = " ".join(str(name or "").split()).strip(" .,;:!?\"'“”")
+    key = _key(clean)
+    question = _cad_name_question({"category": category})
+    if not key or not any(c.isalnum() for c in clean):
+        return {"ok": False, "reason": "empty", "message": question, "match": None}
+    if len(clean) > 100:
+        return {"ok": False, "reason": "too_long", "message": "O nome pode ter até 100 caracteres. Pode escrever um nome mais curto?", "match": None}
+    words = key.split()
+    if _guided_reserved(key) or (len(words) == 1 and words[0] in _NOT_COMPANY | _GENERIC | _COMMON):
+        return {"ok": False, "reason": "reserved", "message": f"“{clean}” não serve como nome. {question}", "match": None}
+    entry = _entry_for(clean, _sources(state))
+    salary = _salary_source(state, clean)
+    if entry and entry["workplace_id"]:
+        found = _match(entry["name"], key, entry["place_category"] or "freelance", "cadastro")
+        if found["category"] == category:
+            return {"ok": False, "reason": "same_type", "message": f"“{entry['name']}” já está cadastrado.", "match": found}
+        return {"ok": False, "reason": "other_type", "match": found,
+                "message": f"Já existe um cadastro chamado “{entry['name']}”. Cada nome tem um tipo só; use outro nome."}
+    if salary:
+        found = _match(salary.get("name"), key, "salary", "cadastro")
+        if category == "salary":
+            return {"ok": False, "reason": "same_type", "message": f"“{salary.get('name')}” já está cadastrada como salário.", "match": found}
+        return {"ok": False, "reason": "other_type", "match": found,
+                "message": f"Já existe um cadastro chamado “{salary.get('name')}”. Cada nome tem um tipo só; use outro nome."}
+    if entry and entry["has_rows"]:
+        found = _match(entry["name"], key, entry["category"] or "freelance", "historico")
+        if found["category"] != category:
+            return {"ok": False, "reason": "history_other_type", "match": found,
+                    "message": f"“{entry['name']}” aparece como {CATEGORY_LABELS.get(found['category'], found['category'])}. É a mesma?"}
+        return {"ok": True, "reason": None, "message": "", "match": found}
+    return {"ok": True, "reason": None, "message": "", "match": None}
+
+
+def _check_name(name, category, state):
+    if _s2_ready():
+        found = _safe(rei_cadastro.check_name, name, category, state, default=None)
+        if isinstance(found, dict) and "ok" in found and "reason" in found:
+            return found
+    return _local_check_name(name, category, state)
+
+
+def _cad_display(raw):
+    raw = " ".join(str(raw).split()).strip(" .,;:!?\"'“”")
+    return _display(raw, 0, len(raw))
+
+
+def _cad_set_name(d, raw, state, forced=False):
+    """Confere o nome dito (como o formulário) e guarda ou abre a dúvida. True, ou o texto do problema (a pergunta repete)."""
+    for field in ("similar", "conflict", "registered"):
+        d.pop(field, None)
+    found = _check_name(raw, d["category"], state)
+    reason, match = found.get("reason"), found.get("match") if isinstance(found.get("match"), dict) else None
+    if found.get("ok") or (forced and reason == "similar"):
+        d["name"] = match["name"] if match and _key(match.get("name")) == _key(raw) else _cad_display(raw)
+        d.pop("avoid", None)
+        return True
+    if reason == "similar" and match:
+        d["similar"] = {"match": match["name"], "typed": _cad_display(raw)[:100]}
+        return True
+    if reason == "history_other_type" and match and match.get("category") in CATEGORY_LABELS:
+        d["conflict"] = {"name": match["name"], "category": match["category"]}
+        return True
+    if reason == "same_type" and match:
+        d["registered"] = {"name": match["name"], "message": _clip(found.get("message") or f"“{match['name']}” já está cadastrado.", 200)}
+        return True
+    return found.get("message") or _cad_name_question(d)
+
+
+def _cadastro_step(d):
+    if not d.get("category"):
+        return "category"
+    if not d.get("name"):
+        return "name"
+    if d["category"] == "salary":
+        if not d.get("salary_done"):
+            return "salary_amount"
+        return None if d.get("pay_day_done") else "pay_day"
+    if not d.get("mode"):
+        return "mode"
+    if d.get("rate") is None:
+        return "rate"
+    return None if d.get("term_done") else "term"
+
+
+def _cadastro_question(d):
+    step, project = d["step"], d.get("category") == "project"
+    if step == "category":
+        return "Qual o tipo?", [_option("Freelance", "freelance"), _option("Projeto", "projeto"), _option("Salário", "salário")]
+    if step == "name":
+        if d.get("similar"):
+            similar = d["similar"]
+            new = "Cliente novo" if project else "Empresa nova"
+            return (f"Já existe “{similar['match']}”. É ela ou um cadastro novo, “{similar['typed']}”?",
+                    [_option(similar["match"]), _option(new, "empresa nova")])
+        if d.get("conflict"):
+            conflict = d["conflict"]
+            label = CATEGORY_LABELS[conflict["category"]]
+            return f"“{conflict['name']}” aparece como {label}. É a mesma?", [_option(f"Sim, é {label}", "sim, é a mesma"), _option("Não, é outra", "não, é outra")]
+        if d.get("registered"):
+            name = d["registered"]["name"]
+            launch = _option("Lançar salário", f"lançar um valor de salário de {name}") if d["category"] == "salary" else \
+                _option("Lançar trabalho", f"lançar trabalho de {name}")
+            return d["registered"]["message"], [launch, _option("Outro nome", "outro nome")]
+        return _cad_name_question(d), []
+    if step == "mode":
+        fixed = "Valor fixo por entrega" if project else "Valor fixo por trabalho"
+        return ("Paga por hora ou valor fixo por entrega?" if project else "Paga por hora ou valor fixo por trabalho?"), \
+            [_option("Por hora", "por hora"), _option(fixed, "valor fixo")]
+    if step == "rate":
+        if d.get("mode") == "hourly":
+            return "Qual o valor por hora?", []
+        return ("Qual o valor fixo por entrega?" if project else "Qual o valor fixo por trabalho?"), \
+            [_option("Varia a cada entrega" if project else "Varia a cada trabalho", "varia")]
+    if step == "term":
+        return ("Tem prazo combinado para pagar? Quantos dias depois " + ("da entrega?" if project else "do trabalho?")), \
+            [_option("No mesmo dia", "no mesmo dia"), _option("Pular", "pular")]
+    if step == "salary_amount":
+        return "Qual o valor do salário por mês?", [_option("Varia", "varia")]
+    return "Em que dia do mês costuma cair?", [_option("Varia", "varia")]
+
+
+def _cadastro_ask(d, msg, lead=""):
+    step = _cadastro_step(d)
+    if step is None:
+        return _cadastro_finish(d, msg, lead)
+    d["step"] = step
+    question, options = _cadastro_question(d)
+    plain_name = step == "name" and not (d.get("similar") or d.get("conflict") or d.get("registered"))
+    reply = lead if lead and plain_name and lead.rstrip().endswith("?") else " ".join(part for part in (lead, question) if part)
+    return _result(_clip(reply), draft=d, intent="cadastro", options=options)
+
+
+def _cadastro_finish(d, msg, lead=""):
+    """Cartão kind 'workplace' (seção 7.4). Nada é gravado aqui: o servidor confere de novo e grava só no Confirmar."""
+    category, name = d["category"], d["name"]
+    if any(isinstance(p, dict) and p.get("kind") == "workplace" and _key(p.get("name")) == _key(name) for p in msg.state.get("pending_proposals") or []):
+        return _result("Já existe um cartão aberto para esse cadastro. Confirme ou descarte o que está na conversa; não criei outro.",
+                       intent="register_duplicate")
+    proposal = {"kind": "workplace", "category": category, "name": name}
+    if category == "salary":
+        proposal.update(mode=None, amount=d.get("salary_amount") or "0.00", payment_days=None, pay_day=d.get("pay_day"))
+    else:
+        proposal.update(mode=d["mode"], amount=d.get("rate") or "0.00", payment_days=d.get("term"), pay_day=None)
+    reply = "Confira o cadastro no cartão. Só entra ao confirmar, e nenhum valor é lançado."
+    return _result(_clip(" ".join(part for part in (lead, reply) if part)), proposal, intent="cadastro_done")
+
+
+def _cad_money(msg):
+    """Valor dito numa etapa de valor do cadastro (centavos), um aviso, ou None."""
+    value = _guided_amount(msg)
+    if value is None:
+        bare = re.fullmatch(r"(?:r\$\s*)?" + _NUM + r"\s*(?:reais|real)?(?:\s*(?:/|por|a)\s*(?:h|hora|mes|trabalho|entrega))?", msg.plain.strip(" .!"))
+        value = _parse_number(bare[1]) if bare else None
+    return value
+
+
+def _cad_rate(d, text, msg):
+    if d["mode"] == "hourly" and (_CAD_VARIA.fullmatch(msg.plain.strip(" .!")) or msg.plain.strip(" .!") in ("0", "zero", "0,00")):
+        return "O valor da hora precisa ser maior que zero."  # como o formulário: por hora é obrigatório e maior que 0
+    if _s2_ready():
+        found = _safe(rei_cadastro.check_rate, d["mode"], text, default=None)
+        if isinstance(found, dict) and found.get("ok") and isinstance(found.get("cents"), int):
+            d["rate"] = _money_str(found["cents"])
+            return True
+        if isinstance(found, dict) and found.get("message"):
+            return found["message"]
+    answer = msg.plain.strip(" .!")
+    if _CAD_VARIA.fullmatch(answer) or answer in ("0", "zero"):
+        if d["mode"] == "hourly":
+            return "O valor da hora precisa ser maior que zero."
+        d["rate"] = "0.00"
+        return True
+    value = _cad_money(msg)
+    if isinstance(value, int):
+        d["rate"] = _money_str(value)
+        return True
+    return value
+
+
+def _cad_term(d, text, msg):
+    answer = msg.plain.strip(" .!")
+    if _CAD_PULAR.fullmatch(answer):
+        d["term"], d["term_done"] = None, True
+        return True
+    if _s2_ready():
+        found = _safe(rei_cadastro.check_term, text, default=None)
+        if isinstance(found, dict) and found.get("ok") and isinstance(found.get("days"), int):
+            d["term"], d["term_done"] = found["days"], True
+            return True
+        if isinstance(found, dict) and found.get("message"):
+            return found["message"]
+    if _SAME_DAY.fullmatch(answer) or answer in ("0", "zero"):
+        d["term"], d["term_done"] = 0, True
+        return True
+    m = _TERM_ANSWER.fullmatch(answer)
+    if m:
+        if int(m[1]) > TERM_MAX_DAYS:
+            return f"O prazo vai de 0 a {TERM_MAX_DAYS} dias."
+        d["term"], d["term_done"] = int(m[1]), True
+        return True
+    return None
+
+
+def _cad_salary_amount(d, text, msg):
+    answer = msg.plain.strip(" .!")
+    if _s2_ready():
+        found = _safe(rei_cadastro.check_salary, text, None, default=None)
+        if isinstance(found, dict) and found.get("ok"):
+            cents = found.get("cents")
+            d["salary_amount"], d["salary_done"] = _money_str(cents) if isinstance(cents, int) and cents > 0 else "0.00", True
+            return True
+        if isinstance(found, dict) and found.get("message") and not _CAD_VARIA.fullmatch(answer):
+            return found["message"]
+    if _CAD_VARIA.fullmatch(answer) or answer in ("0", "zero"):
+        d["salary_amount"], d["salary_done"] = "0.00", True
+        return True
+    value = _cad_money(msg)
+    if isinstance(value, int):
+        d["salary_amount"], d["salary_done"] = _money_str(value), True
+        return True
+    return value
+
+
+def _cad_pay_day(d, text, msg):
+    answer = msg.plain.strip(" .!")
+    if _CAD_VARIA.fullmatch(answer) or _CAD_PULAR.fullmatch(answer):
+        d["pay_day"], d["pay_day_done"] = None, True
+        return True
+    if _s2_ready():
+        amount = d.get("salary_amount") if d.get("salary_amount") not in (None, "0.00") else "varia"
+        found = _safe(rei_cadastro.check_salary, amount, text, default=None)
+        if isinstance(found, dict) and found.get("ok"):
+            d["pay_day"], d["pay_day_done"] = found.get("pay_day"), True
+            return True
+        if isinstance(found, dict) and found.get("message"):
+            return found["message"]
+    m = re.fullmatch(r"(?:todo )?(?:dia )?(\d{1,2})(?: de cada mes| do mes)?", answer)
+    if m and 1 <= int(m[1]) <= 31:
+        d["pay_day"], d["pay_day_done"] = int(m[1]), True
+        return True
+    return "Informe o dia do mês em que costuma cair, de 1 a 31." if m else None
+
+
+def _cadastro_answer(d, msg):
+    """Resposta à etapa em aberto: True, um aviso (a pergunta repete) ou None quando não é resposta."""
+    step, answer, text = d["step"], msg.plain.strip(" .!"), " ".join(msg.text.split())
+    if step == "category":
+        kind = re.fullmatch(r"(?:e |eh |um |uma |de |do tipo )?(salario|projeto|freela|freelance|local)s?", answer)
+        category = {"salario": "salary", "projeto": "project"}.get(kind[1], "freelance") if kind else \
+            (_strong_category(msg.blank) if len(answer.split()) <= 4 else None)
+        if not category:
+            return None
+        d["category"] = category
+        typed = d.pop("typed_name", None)
+        return _cad_set_name(d, typed, msg.state) if typed else True
+    if step == "name":
+        if msg.is_question:
+            return None
+        if d.get("similar"):
+            similar = d.pop("similar")
+            if _key(answer) == _key(similar["match"]) or _SAME_COMPANY.fullmatch(answer):
+                return _cad_set_name(d, similar["match"], msg.state, forced=True)
+            if _NEW_COMPANY.fullmatch(answer) or _NOT_THAT.fullmatch(answer) or answer in ("cadastro novo", "e novo", "nova", "novo"):
+                return _cad_set_name(d, similar["typed"], msg.state, forced=True)
+        if d.get("conflict"):
+            conflict = d.pop("conflict")
+            short = rei_language.short_answer(msg.norm, None, [])["kind"]
+            if short == "yes" or re.fullmatch(r"(?:sim,? )?(?:e |eh )?(?:a mesma|mesma|isso|e (?:salario|projeto|freela|freelance))(?: .*)?", answer):
+                d["category"], d["name"] = conflict["category"], conflict["name"]
+                return True
+            if short == "no" or _NOT_THAT.fullmatch(answer) or re.fullmatch(r"(?:nao,? )?(?:e )?outra(?: empresa)?", answer):
+                d["avoid"] = conflict["name"]
+                return True
+        if d.get("registered"):
+            d.pop("registered")
+            if re.fullmatch(r"(?:um |uma )?outro nome|outr[ao]|nao", answer):
+                return True
+        if re.fullmatch(r"(?:um |uma )?outro nome", answer):
+            return True
+        return _cad_set_name(d, text, msg.state)
+    if step == "mode":
+        if re.search(r"\bhoras?\b", answer):
+            d["mode"] = "hourly"
+        elif re.search(r"\bfix[oa]\b|\bpor (?:trabalho|entrega|turno|evento)\b|\bdiaria\b|\bfechado\b", answer):
+            d["mode"] = "fixed"
+        else:
+            return None
+        return True
+    if step == "rate":
+        return _cad_rate(d, text, msg)
+    if step == "term":
+        return _cad_term(d, text, msg)
+    if step == "salary_amount":
+        return _cad_salary_amount(d, text, msg)
+    return _cad_pay_day(d, text, msg)
+
+
+def _cad_back(d):
+    """"voltar" no cadastro: desfaz a última resposta e repete a pergunta dela."""
+    order = ["category", "name"] + (["salary_amount", "pay_day"] if d.get("category") == "salary" else ["mode", "rate", "term"])
+    current = _cadastro_step(d) or order[-1]
+    at = order.index(current) if current in order else len(order)
+    if at == 0:
+        return False
+    previous = order[at - 1] if _cadastro_step(d) else order[-1]
+    reset = {"category": {"category": None}, "name": {"name": None}, "mode": {"mode": None}, "rate": {"rate": None},
+             "term": {"term": None, "term_done": False}, "salary_amount": {"salary_amount": None, "salary_done": False},
+             "pay_day": {"pay_day": None, "pay_day_done": False}}[previous]
+    d.update(reset)
+    for field in ("similar", "conflict", "registered"):
+        d.pop(field, None)
+    return True
+
+
+def _leaves_cadastro(msg):
+    """Um lançamento escrito por extenso no meio do cadastro: o cadastro fica de lado."""
+    intent, weak = _launch_intent(msg)
+    return bool(_WANTS_TO_LAUNCH.search(msg.blank) or (intent and not weak and msg.amounts and (msg.known or msg.source())))
+
+
+def _cadastro(d, msg):
+    """Uma resposta dentro do cadastro pelo Rei."""
+    d["turns"] += 1
+    answer = msg.plain.strip(" .!")
+    if _GIVE_UP_ONLY.fullmatch(answer) or _CANCEL_ALONE.fullmatch(msg.plain) or _CANCEL_THIS.fullmatch(answer):
+        return _result("Tudo bem. Nada foi cadastrado.", intent="draft_cleared")
+    restart = _cadastro_start(msg, d)
+    if restart:
+        return restart
+    if rei_language.step_back(msg.norm):
+        if not _cad_back(d):
+            return _cadastro_ask(d, msg, "Essa é a primeira pergunta.")
+        return _cadastro_ask(d, msg, "Voltei uma pergunta.")
+    if _leaves_cadastro(msg):
+        result = _without_draft(msg)
+        result["reply"] = _fit(["Deixei de lado o cadastro, incompleto.", _clip(result["reply"], REPLY_LIMIT - 50)])
+        return result
+    step_options = _cadastro_question(d)[1] if d["step"] in ("category", "mode", "name") else []
+    if step_options:
+        picked = rei_language.short_answer(msg.norm, None, step_options)
+        if picked["kind"] == "option" and picked["value"]:
+            msg = _Message(picked["value"], msg.state)
+    outcome = None if (msg.is_question or _HELP.search(msg.plain)) and d["step"] != "name" else _cadastro_answer(d, msg)
+    if outcome is None:
+        aside = _help_request(msg) or _queries(msg) if (msg.is_question or _HELP.search(msg.plain)) else None
+        if aside:
+            question = _cadastro_question(d)[0]
+            reminder = "Seu cadastro continua. " + (question.split("?")[0] + "?" if "?" in question else question)
+            return {**aside, "reply": _fit([_clip(aside["reply"], REPLY_LIMIT - len(reminder) - 1), reminder]), "draft": d,
+                    "options": _cadastro_question(d)[1]}
+        d["misses"] += 1
+        if d["misses"] >= 3:
+            return _result("Não consegui continuar e parei aqui. Nada foi gravado. Para recomeçar, escreva “cadastrar empresa”.", intent="draft_cleared")
+        return _cadastro_ask(d, msg, "Não entendi.")
+    d["misses"] = 0
+    return _cadastro_ask(d, msg, outcome if isinstance(outcome, str) else "")
+
+
+def _cad_parse(d, rest_norm, rest_text, whole, state):
+    """Atalho: "cadastrar o bar exemplo centro, freela, 80 por hora" pula o que a frase já disse. Valor sem a forma (por hora ou
+    fixo) não é presumido: a forma é perguntada e o valor também."""
+    if re.search(r"\bsalarios?\b", whole):
+        d["category"] = "salary"
+    elif re.search(r"\bprojetos?\b", whole):
+        d["category"] = "project"
+    elif re.search(r"\bfreela\w*\b|\b(?:novo|outro) (?:local|lugar)\b|\b(?:local|lugar) novo\b|^\s*cadastr\w* (?:um |o )?(?:local|lugar)\b", whole):
+        d["category"] = "freelance"
+    hourly = bool(re.search(r"\bpor hora\b|\ba hora\b|/\s*h\b|\bhora\b", rest_norm))
+    fixed = bool(re.search(r"\bfix[oa]\b|\bpor (?:trabalho|entrega)\b", rest_norm))
+    cut = rest_norm
+    pay_day = re.search(r"\bdia (\d{1,2})\b", cut)
+    term = re.search(r"\b(\d{1,3}) dias\b", cut)
+    for m in (pay_day, term):
+        if m:
+            cut = cut[:m.start()] + " " * (m.end() - m.start()) + cut[m.end():]
+    money = re.search(r"(?:r\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:,\d{1,2})?|\d+\.\d{1,2})(?:\s*(?:reais|real|mil))?", cut)
+    cents = _parse_number(money[1], "mil" in money[0]) if money else None
+    if d["category"] == "salary":
+        if cents:
+            d["salary_amount"], d["salary_done"] = _money_str(cents), True
+        if pay_day and 1 <= int(pay_day[1]) <= 31:
+            d["pay_day"], d["pay_day_done"] = int(pay_day[1]), True
+    elif d["category"] in ("freelance", "project"):
+        if hourly != fixed:
+            d["mode"] = "hourly" if hourly else "fixed"
+            if cents:
+                d["rate"] = _money_str(cents)
+        if term and int(term[1]) <= TERM_MAX_DAYS:
+            d["term"], d["term_done"] = int(term[1]), True
+        elif re.search(r"\bno mesmo dia\b|\bno dia do trabalho\b", rest_norm):
+            d["term"], d["term_done"] = 0, True
+    # Nome: depois do verbo, sem artigo nem tipo, até a vírgula, o tipo, o valor ou a forma.
+    words = [(m.group(), m.start(), m.end()) for m in re.finditer(r"[^\s,;:]+|[,;:]", rest_norm)]
+    i, nouns = 0, True
+    while i < len(words):
+        word = words[i][0]
+        if nouns and word in _CAD_SKIP:
+            i += 1
+        elif word in _CAD_LINK:
+            i, nouns = i + 1, False
+        else:
+            break
+    start = words[i][1] if i < len(words) else None
+    end = start
+    for word, w_start, w_end in words[i:]:
+        if word in ",;:" or word in _CAD_STOP or re.match(r"r?\$?\d", word):
+            break
+        end = w_end
+    if start is not None and end > start:
+        raw = rest_text[start:end] if len(rest_text) == len(rest_norm) else rest_norm[start:end]
+        raw = re.sub(r"\s+(?:de|do|da|e|com)$", "", raw.strip(), flags=re.I)
+        if raw and _key(raw) not in _CAD_SKIP and not _guided_reserved(_key(raw)):
+            return raw
+    return None
+
+
+def _cadastro_start(msg, d=None):
+    """"cadastrar empresa", "nova empresa", "novo cliente", "novo local", "quero cadastrar um cliente" (pedido 5). Com um
+    lançamento em andamento, só o verbo "cadastrar" começa o cadastro ("empresa nova" responde a pergunta do nome)."""
+    plain = msg.plain.strip(" .!?")
+    m = _CAD_VERB.match(plain) or (None if d else _CAD_NEW.match(plain))
+    if not m or _CAD_NOT.match(m["rest"]):
+        return None
+    rest_norm = m["rest"]
+    if re.search(r"\d", rest_norm) and not re.search(r"\bpor hora\b|\ba hora\b|/\s*h\b|\bfix[oa]\b|\bsalarios?\b|\bdia \d|\b\d+ dias\b|\bpor (?:trabalho|entrega)\b", rest_norm):
+        return None  # "cadastrar um freela de 200": valor sem forma nem salário é um lançamento, não um cadastro
+    text_plain = " ".join(msg.text.split()).strip(" .!?")
+    rest_text = text_plain[len(text_plain) - len(rest_norm):] if len(text_plain) == len(plain) else rest_norm
+    nd = _cadastro_new(msg.state)
+    name = _cad_parse(nd, rest_norm, rest_text, plain, msg.state)
+    lead = ""
+    if d and d.get("intent") == "cadastro":
+        lead = "Recomecei o cadastro."
+    elif d:
+        lead = "Deixei de lado o lançamento anterior, incompleto."
+    if name and nd["category"]:
+        problem = _cad_set_name(nd, name, msg.state)
+        if isinstance(problem, str):
+            lead = " ".join(part for part in (lead, problem) if part)
+    elif name:
+        nd["typed_name"] = _cad_display(name)[:100]  # o tipo vem antes da conferência do nome
+    return _cadastro_ask(nd, msg, lead)
