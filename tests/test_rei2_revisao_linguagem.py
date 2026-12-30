@@ -42,5 +42,23 @@ class GluedSpokenNumbersTest(unittest.TestCase):
         self.assertEqual(card_amount(interpret('recebi vinte e cinco reais da clínica lua hoje')), ['25.00'])
 
 
+class DigitThousandTest(unittest.TestCase):
+    """linguagem-2: "2 mil e ..." com centavos ou com "um" leva o complemento, ou pergunta; nunca R$ 2.000,00 calado."""
+
+    def test_complement_with_cents_and_with_um(self):
+        for text, amount in (('recebi 2 mil e duzentos e cinquenta reais e cinquenta centavos da clínica lua hoje', '2250.50'),
+                             ('recebi 2 mil e duzentos reais e cinquenta centavos da clínica lua hoje', '2200.50'),
+                             ('recebi 2 mil e um da clínica lua hoje', '2001.00'),
+                             ('recebi 2 mil e uma reais da clínica lua hoje', '2001.00'),
+                             ('recebi 2 mil e quinhentos da clínica lua hoje', '2500.00'),
+                             ('recebi 2 mil e cinco da clínica lua hoje', '2005.00')):
+            self.assertEqual(card_amount(interpret(text)), [amount], text)
+
+    def test_unreadable_complement_asks_instead_of_two_thousand(self):
+        result = interpret('recebi 2 mil e cento da clínica lua hoje')
+        self.assertIsNone(result['proposal'], card_amount(result))
+        self.assertIn('Qual o valor?', result['reply'])
+
+
 if __name__ == '__main__':
     unittest.main()

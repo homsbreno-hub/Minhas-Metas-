@@ -389,6 +389,7 @@ def _mask_non_money(norm, date_spans):
 
 
 _MONEY_EDGES = re.compile(r"^r\$\s*|\s*\b(?:reais|real|contos?|pilas?)$")
+_THOUSAND_AND_ONE = re.compile(r"(?:um|uma)\b(?!\s+(?:" + "|".join(sorted(rei_language.QUANTITY_WORDS)) + r")\b)(?:\s*(?:reais|real|contos?|pilas?)\b)?")
 _DIGIT_THOUSAND_AND = re.compile(r"(?<![\w.,/])(r\$\s*)?" + _NUM + r"\s*mil\s+e\s+")
 
 
@@ -401,11 +402,21 @@ def _spoken(work, slot=False):
     por extenso, como "2 mil e 500"; "mil e duzentos" nunca é lido como mil (defeito corrigido na Rei 2)."""
     values, hints = [], []
     for m in _DIGIT_THOUSAND_AND.finditer(work):
-        rest = rei_language.find_extenso(work[m.end():])
+        tail = work[m.end():]
+        rest = rei_language.find_extenso(tail)
         base = _parse_number(m[2], thousand=True)
-        if base is not None and rest and rest[0][1] == 0 and 0 < rest[0][0] < 100000 and rest[0][0] % 100 == 0:
+        if base is None:
+            continue
+        if rest and rest[0][1] == 0 and 0 < rest[0][0] < 100000:
+            # O complemento pode trazer centavos: "2 mil e duzentos reais e cinquenta centavos" = R$ 2.200,50.
             values.append((base + rest[0][0], m.start(), m.end() + rest[0][2], True))
-    work = _blank(work, [(v[1], v[2]) for v in values])
+        elif (one := _THOUSAND_AND_ONE.match(tail)):
+            values.append((base + 100, m.start(), m.end() + one.end(), True))  # "2 mil e um": o "um" é a unidade do milhar
+        elif tail.split()[:1] and tail.split()[0] in rei_language.NUMBER_WORDS:
+            # Complemento por extenso que não deu para ler: sem marca, para o chat perguntar em vez de lançar só o milhar.
+            word = re.match(r"\S+", tail)
+            hints.append((base, m.start(), m.end() + word.end(), False))
+    work = _blank(work, [(v[1], v[2]) for v in values + hints])
     for cents, start, end, marked in rei_language.find_extenso(work):
         if _MONEY_EDGES.sub("", work[start:end]).strip() == "mil":
             continue
