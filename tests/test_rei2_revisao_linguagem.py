@@ -375,5 +375,20 @@ class NoWithOtherCardsTest(unittest.TestCase):
             self.assertIsNone(result['discard'], kind)
 
 
+class CancelCourtesyTest(unittest.TestCase):
+    """r2-chat-06: "cancela isso por favor", "esquece" e parecidas com o cartão esperando descartam o cartão; nunca "Nada foi
+    lançado" com o Confirmar ainda na tela."""
+
+    def test_courtesy_and_give_up_discard_the_card(self):
+        for text in ('cancela isso por favor', 'cancela isso, por favor', 'cancela isso aí por favor', 'cancela isso daí',
+                     'esquece', 'esquece isso', 'deixa pra lá'):
+            result = interpret(text, pending_card_state())
+            self.assertEqual(result['discard'], 'p1', text)
+            self.assertIn('não anotei nada', result['reply'], text)
+
+    def test_give_up_without_a_card_is_unchanged(self):
+        self.assertIn('Nada foi lançado', interpret('esquece')['reply'])
+
+
 if __name__ == '__main__':
     unittest.main()
