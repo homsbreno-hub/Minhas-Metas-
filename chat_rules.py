@@ -3472,10 +3472,14 @@ def _orphan(msg):
     if answer["kind"] not in ("yes", "no") and not (picked["kind"] == "option" and not re.fullmatch(r"\d+", msg.plain.strip(" .!"))):
         return None
     card = _last_rei_card(msg.state)
-    if card and answer["kind"] == "no" and card.get("kind") in _DISCARDABLE:
-        # "não" com o cartão esperando: a orientação é a de não gravar, nunca a de tocar em Confirmar.
+    if card and answer["kind"] == "no":
+        # "não" com o cartão esperando: a orientação é a do botão que recusa o cartão, nunca a de tocar em Confirmar. No cartão de
+        # cancelamento, Confirmar cancela um lançamento gravado: quem diz "não" quer o “Manter”.
+        if card.get("kind") == "cancel_entry":
+            return _result("Se não quer cancelar, toque em “Manter” no cartão. O lançamento continua como está.", intent="orphan_short_answer")
         button = "Desfazer" if card.get("guided") else "Cancelar"
-        return _result(f"Se não quer gravar, toque em “{button}” no cartão (ou escreva “cancela”).", intent="orphan_short_answer")
+        extra = " (ou escreva “cancela”)" if card.get("kind") in _DISCARDABLE else ""
+        return _result(f"Se não quer gravar, toque em “{button}” no cartão{extra}.", intent="orphan_short_answer")
     if card:
         button = "Confirmar lançamento" if card.get("guided") else "Confirmar"
         return _result(f"Para gravar, toque em “{button}” no cartão. Por mensagem não confirmo: você confere antes.", intent="orphan_short_answer")

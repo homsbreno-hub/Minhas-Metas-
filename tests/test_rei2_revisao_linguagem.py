@@ -340,5 +340,40 @@ class ThousandAndOneWordTest(unittest.TestCase):
         self.assertIn('R$ 2.001,00', interpret('recebi 2 mil e um')['reply'])
 
 
+def card_state(kind):
+    """Cartão de ``kind`` esperando como última mensagem do Rei (``cancel_entry`` montado pelo próprio chat)."""
+    if kind != 'cancel_entry':
+        state = pending_card_state()
+        state['messages'][-1]['proposal']['kind'] = kind
+        return state
+    state = corpus_state()
+    listed = interpret('cancela o último lançamento', state)
+    picked = interpret('1', state, listed['draft'])
+    proposal = dict(picked['proposal'], id='p9', status='pending')
+    assert proposal['kind'] == 'cancel_entry', proposal
+    state['messages'] = list(state.get('messages') or []) + [{'id': 991, 'role': 'user', 'text': '1'},
+                                                             {'id': 992, 'role': 'assistant', 'text': picked['reply'], 'proposal': proposal}]
+    return state
+
+
+class NoWithOtherCardsTest(unittest.TestCase):
+    """r2-chat-05: "não" com o cartão de cancelamento (ou de turno e comandas) esperando nunca manda tocar em Confirmar."""
+
+    def test_no_on_the_cancel_card_points_to_keep(self):
+        for answer in ('não', 'nao'):
+            result = interpret(answer, card_state('cancel_entry'))
+            self.assertNotIn('Confirmar', result['reply'], answer)
+            self.assertIn('“Manter” no cartão', result['reply'], answer)
+            self.assertIsNone(result['proposal'])
+            self.assertIsNone(result['discard'])
+
+    def test_no_on_shift_and_ticket_cards_points_to_cancel(self):
+        for kind in ('close', 'tickets', 'start'):
+            result = interpret('não', card_state(kind))
+            self.assertNotIn('Confirmar', result['reply'], kind)
+            self.assertIn('“Cancelar” no cartão', result['reply'], kind)
+            self.assertIsNone(result['discard'], kind)
+
+
 if __name__ == '__main__':
     unittest.main()
