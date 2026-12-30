@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import chat_rules  # noqa: E402
 import rei_language  # noqa: E402
-from test_rei2_corpus import corpus_state  # noqa: E402
+from test_rei2_corpus import CORPUS, corpus_state  # noqa: E402
 
 
 def interpret(text, state=None, draft=None):
@@ -132,6 +132,21 @@ class ThousandCommaTest(unittest.TestCase):
         asked = interpret('recebi da clínica lua', state)
         for answer, amount in (('1,20', '1.20'), ('1.200', '1200.00'), ('1.200,50', '1200.50'), ('250', '250.00')):
             self.assertEqual(card_amount(interpret(answer, state, asked['draft'])), [amount], answer)
+
+
+def pending_card_state():
+    """Contexto do caso K01 do corpus: a última mensagem do Rei tem um cartão de recebimento esperando Confirmar."""
+    return corpus_state(next(case for case in CORPUS['casos'] if case['id'] == 'K01'))
+
+
+class CancelThisThereTest(unittest.TestCase):
+    """linguagem-7: "cancela isso aí" com o cartão esperando descarta o cartão, como "cancela isso"."""
+
+    def test_cancel_this_with_ai_discards_the_card(self):
+        for text in ('cancela isso', 'cancela isso aí', 'cancela isso ai', 'cancela aí', 'cancela esse aí'):
+            result = interpret(text, pending_card_state())
+            self.assertEqual(result['discard'], 'p1', text)
+            self.assertIn('não anotei nada', result['reply'], text)
 
 
 if __name__ == '__main__':

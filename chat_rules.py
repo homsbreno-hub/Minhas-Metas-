@@ -3201,7 +3201,7 @@ _LAUNCH_INTENTS = (None, "received", "pending", "scheduled")
 _TRAIL_FIELDS = ("source", "amount", "intent", "done", "category", "date", "work_date")
 _LINEAGE = "_rei_lineage"  # marca de processamento: o rascunho da resposta continua o rascunho recebido (nunca é gravada)
 _SAME_PLACE_SPAN = re.compile(r"(?:\b(?:n[oa]|em|d[oa])\s+)?\bmesmo (?:lugar|local)\b|\bno mesmo\s*(?=$|[.,;!?])|\bla de novo\b")
-_CANCEL_THIS = re.compile(r"(?:(?:quero|queria|pode|melhor) )?(?:cancela|cancelar|cancele)(?: (?:isso|esse|este|essa|esse cartao|o cartao|esse registro))?[.!]*")
+_CANCEL_THIS = re.compile(r"(?:(?:quero|queria|pode|melhor) )?(?:cancela|cancelar|cancele)(?: (?:isso|esse|este|essa|esse cartao|o cartao|esse registro))?(?: ai)?[.!]*")
 _KEEP_ENTRY = re.compile(r"(?:pode )?(?:manter|mantem|mantenha|manter o lancamento|nao|n|deixa|deixa como esta|nao cancela|nao cancelar)")
 _CANCEL_ENTRY_WORDS = re.compile(r"(?:sim,? )?(?:quero )?(?:cancelar|cancela)(?: o)?(?: lancamento)?|sim|s")
 _WEEKDAY_ALONE = r"(?:segunda|terca|quarta|quinta|sexta)(?:\s*-?\s*feira)?"
