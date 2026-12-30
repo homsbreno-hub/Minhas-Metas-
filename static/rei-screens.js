@@ -21,7 +21,10 @@
  * O valor antigo 'opening_only' (nunca publicado) é mostrado como "Sem lembretes". A seção só aparece quando o servidor manda
  * state.rei (Rei 2 no ar).
  *
- * Quem chama check(state): ReiSync.apply depois de cada estado aplicado (S5). check é idempotente e barato.
+ * Quem chama check(state,{open}): ReiSync.apply depois de cada estado aplicado (S5). check é idempotente e barato. A cada estado,
+ * ele só acompanha: Lembretes, números da tela aberta e fechar a tela que outro aparelho fechou. Abrir a tela só com open
+ * verdadeiro (o padrão): no primeiro estado e na virada do dia ou do mês, ou quando uma tela que esperava outra fechar é liberada.
+ * No meio do uso (segunda revisão), a tela nunca abre por cima de quem está digitando; ela abre no próximo carregamento.
  */
 (function(root){
  'use strict';
@@ -243,8 +246,10 @@
  }
 
  /* ---------- Entrada ---------- */
- /* Abre a tela quando o estado traz um mês não batido que não foi fechado. Devolve true quando abriu. */
- function check(next){
+ /* Acompanha o estado e, com open (padrão), abre a tela quando ele traz um mês não batido que não foi fechado. Devolve true
+  * quando abriu. */
+ function check(next,options){
+  const mayOpen=!(options&&options.open===false);
   if(!next||typeof next!=='object')return false;
   lastState=next;reconcile(next);
   if(!doc())return false;
@@ -257,7 +262,7 @@
    else if(missed){shown={...missed};fill(missed,next.owner);}
    return false;
   }
-  if(!missed||suppressed(missed.month))return false;
+  if(!missed||suppressed(missed.month)||!mayOpen)return false;
   if(blocked()){deferred=true;return false;}
   deferred=false;open(missed,next);return true;
  }

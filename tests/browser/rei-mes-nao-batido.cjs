@@ -17,7 +17,8 @@
  *  - Lembretes do Rei: duas opções (Todos e Sem lembretes, decisão do dono de 30/12/2026), gravam por POST /api/rei-reminders, continuam no reload e no segundo aparelho; com falha,
  *    a opção volta para a anterior;
  *  - dois aparelhos abertos ao mesmo tempo: a tela fechada num fecha no outro pela consulta de versão, sem pedir a marca de novo,
- *    e o lembrete trocado num aparece marcado no outro.
+ *    e o lembrete trocado num aparece marcado no outro;
+ *  - o mês que passa a não batido no meio do uso não abre a tela (foco e texto do chat ficam); ela abre no próximo carregamento.
  * WebKit e Chrome, celular de 390 px e computador de 1440 px, temas claro e escuro.
  *
  * Antes da integração da S2 (servidor sem state.rei e sem as rotas novas), o teste faz o papel do servidor só nessas partes,
@@ -251,9 +252,10 @@ async function newPage(browser,size,theme,server,sim,errors,extra={}){
     });
     check(errors.length===0,`${label}: erros na página ${JSON.stringify(errors)}`);
    }
-   /* 3. [Ajustar]: a marca e o formulário da meta do mês atual, sem gravar nada. */
-   {
-    const label=`${engine} ajustar`,errors=[];
+   /* 3. [Ajustar]: a marca e o formulário da meta do mês atual, sem gravar nada. O formulário fecha com Esc e com o "×" (segunda
+    * revisão: no WebKit, o "×" deixava o foco no corpo da página). */
+   for(const how of ['Esc','×']){
+    const label=`${engine} ajustar ${how}`,errors=[];
     await withServer(async(server,sim)=>{
      const {made,page}=await newPage(browser,SIZES[0],'escuro',server,sim,errors);
      await until(page,()=>!!document.getElementById('rei-missed-dialog')?.open,null,15000);
@@ -268,7 +270,7 @@ async function newPage(browser,size,theme,server,sim,errors,extra={}){
      await page.waitForTimeout(300);
      check(sim.seen.length===1&&sim.seen[0].month==='2027-01',`${label}: marca pedida ${JSON.stringify(sim.seen)}`);
      check(sim.goalPosts.length===0&&await goals(page)===before,`${label}: nada gravado na meta`);
-     await page.keyboard.press('Escape');
+     if(how==='Esc')await page.keyboard.press('Escape');else await page.locator('#monthly-goal-dialog .close-dialog').click();
      await until(page,()=>!document.getElementById('monthly-goal-dialog').open,null,5000).catch(()=>{});await page.waitForTimeout(300);
      check(!(await isOpen(page)),`${label}: não volta depois do formulário`);
      // Revisão da integração: fechado o formulário, o foco volta à página (título de "Esperando você" ou marca do topo), nunca
@@ -384,6 +386,37 @@ async function newPage(browser,size,theme,server,sim,errors,extra={}){
      const radio=await b.page.evaluate(()=>({state:state.rei&&state.rei.reminders,checked:document.querySelector('#rei-reminders input:checked')?.value}));
      check(radio.state==='off'&&radio.checked==='off',`${label}: o lembrete acompanha o outro aparelho ${JSON.stringify(radio)}`);
      await a.made.close();await b.made.close();
+    });
+    check(errors.length===0,`${label}: erros na página ${JSON.stringify(errors)}`);
+   }
+   /* 8. Segunda revisão: o mês passa a não batido no meio do uso (outro aparelho cancelou um recebido, ou um cancelamento pelo
+    * chat). Com o chat aberto e alguém digitando, a tela não abre: o foco e o texto ficam e nenhuma marca é pedida. Ela abre uma
+    * vez no próximo carregamento. */
+   {
+    const label=`${engine} meio do uso`,errors=[];
+    await withServer(async(server,sim)=>{
+     sim.hideMissed=true;// no carregamento, janeiro ainda aparece como batido
+     const {made,page}=await newPage(browser,SIZES[1],'claro',server,sim,errors);
+     check(!(await isOpen(page)),`${label}: nada no carregamento`);
+     await page.evaluate(()=>{if(!assistantOpen)toggleAssistant(true);});await page.waitForTimeout(300);
+     await page.locator('#message-input').click();await page.keyboard.type('recebi 50 da Clín');
+     sim.hideMissed=false;
+     await page.evaluate(()=>refresh('poll'));await page.waitForTimeout(600);
+     const mid=await page.evaluate(()=>({missed:state.rei&&state.rei.due&&state.rei.due.missed_month&&state.rei.due.missed_month.month,open:!!document.getElementById('rei-missed-dialog')?.open,focus:document.activeElement?.id}));
+     check(mid.missed==='2027-01'&&!mid.open&&mid.focus==='message-input',`${label}: a tela não abre no meio do uso ${JSON.stringify(mid)}`);
+     await page.keyboard.type('ica Sol');
+     const typed=await page.evaluate(()=>document.getElementById('message-input').value);
+     check(typed==='recebi 50 da Clínica Sol',`${label}: o texto continua inteiro (${typed})`);
+     const marks=()=>sim.seen.filter(x=>x.kind==='missed_month');// a abertura do chat pede a marca do bom dia, que não conta aqui
+     check(marks().length===0,`${label}: nenhuma marca do mês pedida ${JSON.stringify(sim.seen)}`);
+     await page.evaluate(()=>{document.getElementById('message-input').value='';});
+     await page.reload();await ready(page);
+     await until(page,()=>!!document.getElementById('rei-missed-dialog')?.open,null,15000).catch(()=>{});
+     const reopened=await isOpen(page);
+     check(reopened,`${label}: abre no próximo carregamento`);
+     if(reopened){await page.locator('#rei-missed-keep').click();await page.waitForTimeout(300);}
+     check(marks().length===1,`${label}: marca do mês pedida uma vez ${JSON.stringify(sim.seen)}`);
+     await made.close();
     });
     check(errors.length===0,`${label}: erros na página ${JSON.stringify(errors)}`);
    }

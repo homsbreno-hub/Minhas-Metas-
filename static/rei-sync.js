@@ -34,7 +34,7 @@
   refresh:reason=>typeof refresh==='function'?refresh(reason):Promise.resolve(),
   badge:(waiting,options)=>{if(typeof placeReiBadge==='function')placeReiBadge(waiting,options);},
   openDay:()=>{if(typeof openDay==='function')Promise.resolve(openDay()).catch(()=>{});},
-  screens:next=>root.ReiScreens&&typeof root.ReiScreens.check==='function'?root.ReiScreens.check(next):false,
+  screens:(next,options)=>root.ReiScreens&&typeof root.ReiScreens.check==='function'?root.ReiScreens.check(next,options):false,
   post:message=>{
    if(channel){channel.postMessage(message);return;}
    try{root.localStorage.setItem(STORAGE_KEY,JSON.stringify({...message,at:Date.now()}));}catch{}
@@ -78,8 +78,10 @@
   if(!RELAYED.has(origin)){try{hooks.post({type:'state-changed',version:typeof s.version==='string'?s.version:null,from:tabId});}catch{}}
   // P15: dia ou mês novo (também no primeiro estado): abertura do dia. As telas cheias (ReiScreens.check, idempotente) veem todo
   // estado aplicado: a tela do mês não batido fecha quando outro aparelho a fecha, e os Lembretes do Rei acompanham o servidor.
-  if(!previous||previous.date!==s.date||previous.month!==s.month){try{hooks.openDay();}catch{}}
-  try{hooks.screens(s);}catch{}
+  // Abrir a tela, só nessa virada: no meio do uso ela não abre por cima de quem está digitando (segunda revisão).
+  const turn=!previous||previous.date!==s.date||previous.month!==s.month;
+  if(turn){try{hooks.openDay();}catch{}}
+  try{hooks.screens(s,{open:turn});}catch{}
   schedule(s.rei&&s.rei.next_expiry_at);
  }
  // Volta a um retrato tirado antes de uma ação recusada (central.js): sem mescla e sem conferir generated_at, porque o retrato é

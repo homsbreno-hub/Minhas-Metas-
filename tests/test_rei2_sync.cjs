@@ -11,11 +11,11 @@ const at=n=>'2026-12-29T10:00:00.'+String(n).padStart(6,'0')+'-03:00';
 
 // Ganchos falsos: guardam tudo o que o ReiSync pediu ao painel.
 function harness(initial,extra={}){
- const box={state:initial,busy:false,chatBusy:false,visible:true,updates:[],refreshes:[],posts:[],badges:[],days:0,screens:[],timers:[],cleared:[],now:Date.parse('2026-12-29T10:00:00-03:00'),
+ const box={state:initial,busy:false,chatBusy:false,visible:true,updates:[],refreshes:[],posts:[],badges:[],days:0,screens:[],opens:[],timers:[],cleared:[],now:Date.parse('2026-12-29T10:00:00-03:00'),
   versions:[],passiveSeen:[]};
  sync.configure({getState:()=>box.state,setState:n=>{box.state=n;},isBusy:()=>box.busy,chatBusy:()=>box.chatBusy,visible:()=>box.visible,
   update:(n,o)=>{box.updates.push(o);box.passiveSeen.push(sync.passive());},refresh:r=>{box.refreshes.push(r);return Promise.resolve();},
-  post:m=>box.posts.push(m),badge:(w,o)=>box.badges.push({w,o}),openDay:()=>{box.days++;},screens:s=>{box.screens.push(s.date);return false;},
+  post:m=>box.posts.push(m),badge:(w,o)=>box.badges.push({w,o}),openDay:()=>{box.days++;},screens:(s,o)=>{box.screens.push(s.date);box.opens.push(!!(o&&o.open));return false;},
   fetchVersion:async()=>{const next=box.versions.shift();if(next instanceof Error)throw next;return next;},
   now:()=>box.now,setTimer:(fn,ms)=>{box.timers.push({fn,ms});return box.timers.length;},clearTimer:id=>box.cleared.push(id),...extra});
  return box;
@@ -125,6 +125,8 @@ test('dia ou mês novo: abertura do dia; telas cheias (ReiScreens.check) a cada 
  // Revisão da integração: no mesmo dia, o estado de outro aparelho também passa pela tela (fecha a tela do mês não batido
  // fechada lá e acerta os Lembretes do Rei).
  assert.deepEqual(box.screens,['2026-12-29','2026-12-29','2026-12-30','2026-12-30']);
+ // Segunda revisão: a tela só pode abrir no primeiro estado e na virada do dia ou do mês; no meio do uso, ela só acompanha.
+ assert.deepEqual(box.opens,[true,false,true,true]);
  sync.apply({generated_at:at(4),date:'2026-12-30',month:'2027-01'},'poll');
  assert.equal(box.screens.length,4,'estado velho ou igual não chega à tela');
 });
