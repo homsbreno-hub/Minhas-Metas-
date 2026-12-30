@@ -147,6 +147,12 @@ def check_name(name, category, state):
     return {"ok": True, "reason": None, "message": "", "match": None}
 
 
+# "1,200" e "1,250": ``money`` leria R$ 1,20 e R$ 1,25 (a terceira casa é zero). Com outra terceira casa ("80,555"), vale a
+# mensagem de ``money`` ("Use no máximo duas casas decimais.").
+THOUSAND_COMMA = re.compile(r"(?<![\d.,])\d{1,3},\d\d0(?![\d,])")
+THOUSAND_COMMA_MESSAGE = "Não entendi o valor. Escreva como 1.200 ou 1,20."
+
+
 def check_rate(mode, text):
     """Valor do cadastro de freela ou projeto, como ``domain._client_amount``: por hora é obrigatório e maior que 0; valor fixo
     aceita "varia" e "0" (gravado 0, "varia a cada trabalho"). Texto vazio pede o valor de novo."""
@@ -160,6 +166,9 @@ def check_rate(mode, text):
                 "message": "Informe o valor da hora." if mode == "hourly" else "Informe o valor combinado ou marque que varia a cada trabalho."}
     if mode == "hourly" and (_VARIES.match(raw) or raw in ("0", "0,00", "0.00")):
         return {"ok": False, "cents": None, "message": "O valor da hora precisa ser maior que zero."}
+    if THOUSAND_COMMA.search(raw):
+        # "1,200": R$ 1,20 ou R$ 1.200,00? Como no lançamento (linguagem-6), o Rei não adivinha e pede o valor de novo.
+        return {"ok": False, "cents": None, "message": THOUSAND_COMMA_MESSAGE}
     try:
         return {"ok": True, "cents": money(raw), "message": ""}
     except ValueError as error:
@@ -190,6 +199,8 @@ def check_salary(amount_text, pay_day):
     if not raw:
         return {"ok": False, "cents": None, "pay_day": None, "message": "Informe o valor do salário ou diga que varia."}
     cents = None
+    if THOUSAND_COMMA.search(raw):
+        return {"ok": False, "cents": None, "pay_day": None, "message": THOUSAND_COMMA_MESSAGE}
     if not (_VARIES.match(raw) or raw in ("0", "0,00", "0.00")):
         try:
             cents = money(raw)

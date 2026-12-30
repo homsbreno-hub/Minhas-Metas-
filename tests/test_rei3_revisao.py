@@ -13,6 +13,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
 
 import chat_rules  # noqa: E402
+import rei_cadastro  # noqa: E402
 from test_chat_rules import row  # noqa: E402
 from test_rei3_conversa import PRINT, labels, like_rows, say, state  # noqa: E402
 from test_rei3_dados import Rei3Case  # noqa: E402
@@ -165,6 +166,29 @@ class CadastroShortcutValueTest(unittest.TestCase):
         result = say('cadastrar salário Loja Fictícia 3500 4000 dia 5')
         self.assertIsNone(result['proposal'])
         self.assertEqual(result['draft']['step'], 'salary_amount')
+
+
+class CadastroThousandCommaTest(unittest.TestCase):
+    """conversa-03: "1,200" no passo a passo do cadastro não vira R$ 1,20: o Rei pede o valor de novo, como no lançamento."""
+
+    def test_checks_refuse_the_thousand_comma(self):
+        for found in (rei_cadastro.check_rate('hourly', '1,200'), rei_cadastro.check_rate('fixed', '1,200'),
+                      rei_cadastro.check_salary('1,200', None), rei_cadastro.check_rate('fixed', 'R$ 2,500 por trabalho'), rei_cadastro.check_rate('hourly', '1,250')):
+            self.assertFalse(found['ok'], found)
+            self.assertTrue(found['message'], found)
+        self.assertEqual(rei_cadastro.check_rate('hourly', '1,20')['cents'], 120)
+        self.assertEqual(rei_cadastro.check_rate('hourly', '80,555')['message'], 'Use no máximo duas casas decimais.')
+        self.assertEqual(rei_cadastro.check_salary('1.200', None)['cents'], 120000)
+
+    def test_steps_ask_again(self):
+        for texts, step in ((('cadastrar empresa', 'Freelance', 'Doceria Fictícia', 'por hora', '1,200'), 'rate'),
+                            (('cadastrar empresa', 'Freelance', 'Doceria Fictícia', 'valor fixo', '1,200'), 'rate'),
+                            (('cadastrar empresa', 'Salário', 'Empresa Nova Fictícia', '1,200'), 'salary_amount')):
+            with self.subTest(texts=texts):
+                result = say(*texts)
+                self.assertIsNone(result['proposal'])
+                self.assertEqual(result['draft']['step'], step, result['reply'])
+                self.assertIsNone(result['draft']['rate'] if step == 'rate' else result['draft']['salary_amount'])
 
 
 if __name__ == '__main__':
