@@ -364,7 +364,7 @@ class AskModelTest(StoreCase):
         agent = CloudAgent()
         self.assertEqual(agent.status()['ai_status'], 'ready')
         with self.network(urllib.error.HTTPError('https://api.openai.com/v1/responses', 401, 'Unauthorized', None, None)):
-            reply, proposal, mode, draft = self.ask('qual foi meu melhor mês?', agent)
+            reply, proposal, mode, draft = self.ask('qual a previsão do tempo amanhã?', agent)  # "melhor mês" virou consulta na Rei 3
         self.assertEqual((proposal, mode, draft), (None, 'rules', None))
         self.assertTrue(reply.startswith('A IA não respondeu agora; respondi só com as regras.\nAinda não sei responder isso.'), reply)
         self.assertLessEqual(len(reply), 400)
@@ -594,6 +594,9 @@ class ChatRouteTest(RouteCase):
 
     def test_scheduled_job_with_payment_date_and_income_type_question(self):
         self.say('fiz um freela de 250 na Padaria Fictícia dia 20/12, pagam dia 05/01')
+        for answer in ('valor fixo', 'varia', 'pular'):  # Rei 3 (D2): empresa nova passa pela forma, pelo valor e pelo prazo
+            self.assertIsNone(self.last_card())
+            self.say(answer)
         card = self.last_card()
         self.assertEqual({k: card[k] for k in ('kind', 'source', 'amounts', 'date', 'work_date', 'income_category')},
                          {'kind': 'pending', 'source': 'Padaria Fictícia', 'amounts': ['250.00'], 'date': '2027-01-05', 'work_date': '2026-12-20',
@@ -601,9 +604,11 @@ class ChatRouteTest(RouteCase):
         self.say('agendar 300 da Empresa Fictícia para 10/01')
         self.assertIsNone(self.last_card())
         self.assertIn('Salário, Projeto ou Freelance', self.state()['messages'][-1]['text'])
-        self.say('projeto')
+        for answer in ('projeto', 'valor fixo', 'varia', 'pular'):  # Rei 3 (D2): cliente novo passa pela forma, pelo valor e pelo prazo
+            self.say(answer)
         card = self.last_card()
         self.assertEqual((card['kind'], card['source'], card['date'], card['income_category']), ('scheduled', 'Empresa Fictícia', '2027-01-10', 'project'))
+        self.assertEqual(card['new_workplace'], {'mode': 'fixed', 'amount': '0.00'})
         self.assertEqual(self.request('/api/apply', {'id': card['id'], 'revision': 0})['status'], 200)
         rows = self.state()['ledger']
         self.assertEqual([(r['source'], r['status'], r['due_on'], r['income_category']) for r in rows], [('Empresa Fictícia', 'scheduled', '2027-01-10', 'project')])
@@ -753,7 +758,7 @@ class ReviewRouteTest(RouteCase):
         self.assertEqual([(r['source'], r['due_on']) for r in state['due']], [('Bar Exemplo', '2026-12-15')])
 
     def test_scheduling_in_the_middle_of_a_receipt_draft_does_not_become_a_receipt(self):
-        for text in ('recebi 180 ontem', 'agendar 300 para 10/01', 'Empresa Fictícia', 'projeto'):
+        for text in ('recebi 180 ontem', 'agendar 300 para 10/01', 'Empresa Fictícia', 'projeto', 'valor fixo', 'varia', 'pular'):  # Rei 3 (D2)
             self.assertEqual(self.say(text)['status'], 200)
         card = self.last_card()
         self.assertEqual((card['kind'], card['source'], card['amounts'], card['date'], card['income_category']),
@@ -1446,7 +1451,7 @@ class GuidedReviewRouteTest(RouteCase):
         state = self.state()
         self.assertEqual((state['ledger'], [p['id'] for p in state['pending_proposals']]), ([], [card['id']]))
         self.say('editar')
-        self.assertIn('toque em “Editar” no cartão', self.last_reply())
+        self.assertIn('toque em “Corrigir” no cartão', self.last_reply())
         self.assertEqual(sem_estado(self.say('cancelar')['body']), {'ok': True, 'mode': 'rules'})
         state = self.state()
         self.assertEqual(self.last_reply(), 'Descartei o registro de R$ 180,00 de Bar Exemplo que esperava confirmação. Nada foi gravado.')

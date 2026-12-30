@@ -80,6 +80,14 @@ def corpus_state(case=None, memory=False):
     return state
 
 
+def rei3_expected(case_id):
+    """Rei 3 (D9, S2): com o resolvedor de nomes da S2 no lugar, "hospital exmplo" (T02) vira a pergunta "Você quis dizer Hospital
+    Exemplo?", sem cartão (o aproximado nunca vai direto ao cartão). Com o stub, segue o esperado da Rei 2 (pergunta o tipo)."""
+    if case_id == 'T02' and chat_rules._resolve_name('hospital exmplo', corpus_state())['kind'] == 'approx':
+        return {'proposta': None, 'pergunta': 'approx', 'nunca_amount_cents': [100], 'resposta_contem': ['Você quis dizer Hospital Exemplo?']}
+    return None
+
+
 def corpus_draft(ctx, state):
     """O rascunho do corpus no formato gravado (valor em texto, como chat_rules._money_str)."""
     if ctx is None:
@@ -192,7 +200,7 @@ class CorpusTest(unittest.TestCase):
                 continue
             with self.subTest(case=case['id'], entrada=case['entrada']):
                 result, state, before, after = run_case(case)
-                expected = DIVERGENCIAS[case['id']][1] if case['id'] in DIVERGENCIAS else case['esperado']
+                expected = rei3_expected(case['id']) or (DIVERGENCIAS[case['id']][1] if case['id'] in DIVERGENCIAS else case['esperado'])
                 self.assertEqual(problems(case, expected, result, state), [])
                 # Regras que valem para todo caso: interpret é pura, nunca devolve a marca interna e o rascunho fica nos limites.
                 self.assertEqual(before, after)
@@ -239,14 +247,19 @@ class ShortAnswerTest(unittest.TestCase):
                 picked = interpret(text, corpus_state(), asked['draft'])
                 self.assertEqual(picked['proposal']['source'], second)
                 self.assertEqual(picked['proposal']['amounts'], ['300.00'])
+        # Rei 3 (pedido 1): o último botão é sempre "Outra empresa"; "o último" o escolhe e o Rei pede o nome, sem cartão.
+        self.assertEqual(asked['options'][-1], {'label': 'Outra empresa', 'value': 'outra'})
         last = interpret('o último', corpus_state(), asked['draft'])
-        self.assertEqual(last['proposal']['source'], asked['options'][-1]['value'])
+        self.assertEqual((last['proposal'], last['draft']['asked'], last['draft']['typing_source'], last['options']), (None, 'source', True, []))
+        self.assertIn('Qual o nome da empresa?', last['reply'])
+        named = interpret(asked['options'][-2]['value'], corpus_state(), asked['draft'])
+        self.assertEqual(named['proposal']['source'], asked['options'][-2]['value'])
 
     def test_out_of_range_ordinal_keeps_the_question_and_never_makes_a_company(self):
         asked = interpret('recebi 300', corpus_state(), None)
         result = interpret('o oitavo', corpus_state(), asked['draft'])
         self.assertIsNone(result['proposal'])
-        self.assertIn('Só há 5 opções.', result['reply'])
+        self.assertIn('Só há 6 opções.', result['reply'])  # 5 empresas e "Outra empresa" (Rei 3, pedido 1)
         self.assertEqual((result['draft']['asked'], result['draft']['source']), ('source', None))
         # Rascunho antigo, sem asked_options: "o segundo" nunca vira a empresa "Segundo".
         old = dict(asked['draft'])
