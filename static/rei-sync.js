@@ -18,6 +18,8 @@
  // Origens desta aba: a pessoa fez algo aqui. As outras só acompanham o que mudou em outro lugar ou com o relógio.
  const OWN=new Set(['action','chat']),RELAYED=new Set(['poll','broadcast']);
  const POLL_MS=8000,CHANNEL='minhas-metas',STORAGE_KEY='meta-sync:state-changed',DAY_MS=86400000;
+ // Nova tentativa da releitura do vencimento que falhou ou chegou antes do instante no servidor (relógio do aparelho adiantado).
+ const RETRY_MS=[2000,5000,15000];
  const tabId=(()=>{try{return root.crypto&&root.crypto.randomUUID?root.crypto.randomUUID():String(Math.random()).slice(2);}catch{return String(Math.random()).slice(2);}})();
  /* global state, centralBusy, busy, updateEverywhere, refresh, placeReiBadge, openDay */
  const doc=()=>typeof document!=='undefined'?document:null;
@@ -44,7 +46,7 @@
   clearTimer:id=>clearTimeout(id)
  };
  let hooks={...defaults},queued=null,applying=null,knownVersion=null,lastCount=null;
- let expiryTimer=null,expiryAt=null,expiryFired=-Infinity;
+ let expiryTimer=null,expiryAt=null,expiryFired=-Infinity,retries=0,owed=null;
  let stopped=false,unsupported=false,live=false,inflight=false,pendingBroadcast=false,started=false;
  const stamp=s=>s&&typeof s.generated_at==='string'?s.generated_at:null;
  // Mais velho ou igual pelo generated_at (texto ISO, mesmo fuso). Sem generated_at (servidor antes da Rei 2), aplica.
@@ -99,7 +101,9 @@
   try{return Promise.resolve(hooks.refresh(reason));}catch(error){return Promise.reject(error);}
  }
  // Próximo instante em que um campo que depende do relógio muda (rascunho, bom dia, opções, memória do chat, meia-noite).
- // Um mesmo instante só dispara uma vez: se o servidor repetir um instante já passado, nada entra em laço.
+ // Um mesmo instante só dispara uma vez pelo agendamento: se o servidor repetir um instante já disparado, nada entra em laço.
+ // A releitura que falha, ou que volta com o mesmo instante (o relógio do aparelho estava adiantado e o servidor ainda não
+ // passou dele), tenta de novo em 2, 5 e 15 s; depois disso, a próxima consulta de versão relê (`owed`).
  function schedule(at){
   const when=typeof at==='string'?Date.parse(at):NaN;
   if(when===expiryAt&&expiryTimer!==null)return;
@@ -107,8 +111,21 @@
   expiryAt=null;
   if(!Number.isFinite(when)||when<=expiryFired)return;
   const delay=Math.min(DAY_MS,Math.max(1000,when-hooks.now()+500));
-  expiryAt=when;
-  expiryTimer=hooks.setTimer(()=>{expiryTimer=null;expiryAt=null;expiryFired=when;refreshNow('expiry').catch(()=>{});},delay);
+  retries=0;owed=null;
+  timer(when,delay);
+ }
+ function timer(when,delay){expiryAt=when;expiryTimer=hooks.setTimer(()=>{expiryTimer=null;expiryAt=null;fire(when);},delay);}
+ function fire(when){
+  expiryFired=when;
+  refreshNow('expiry').then(()=>settle(when,false),()=>settle(when,true));
+ }
+ function settle(when,failed){
+  if(expiryTimer!==null)return;  // o estado novo já agendou outro instante
+  const s=hooks.getState(),rei=s&&s.rei;
+  const next=rei&&typeof rei.next_expiry_at==='string'?Date.parse(rei.next_expiry_at):NaN;
+  if(!failed&&next!==when){retries=0;owed=null;return;}
+  if(retries>=RETRY_MS.length){owed=when;return;}
+  timer(when,RETRY_MS[retries++]);
  }
  // Consulta de versão: só agregados no servidor. Mudou: relê o painel. 401 (sessão) ou 503 (servidor ocupado): para até o
  // próximo foco. 404 (servidor sem /api/version): fica com a atualização completa de app.js.
@@ -127,7 +144,11 @@
    let body;try{body=await response.json();}catch{return 'error';}
    const version=body&&typeof body.version==='string'?body.version:null;if(!version)return 'error';
    live=true;
-   if(version===knownVersion)return 'same';
+   if(version===knownVersion){
+    // A releitura de um vencimento ficou devendo (sem rede nas novas tentativas): a versão não muda com o relógio, então relê aqui.
+    if(owed!==null&&expiryTimer===null){const when=owed;owed=null;retries=0;fire(when);}
+    return 'same';
+   }
    if(hooks.chatBusy())return 'busy';
    await refreshNow('poll');
    // Servidor sem version no estado: a versão consultada passa a ser a conhecida.
@@ -163,7 +184,7 @@
  function configure(custom){
   hooks={...defaults,...(custom||{})};queued=null;applying=null;knownVersion=null;lastCount=null;
   if(expiryTimer!==null)defaults.clearTimer(expiryTimer);
-  expiryTimer=null;expiryAt=null;expiryFired=-Infinity;stopped=false;unsupported=false;live=false;inflight=false;pendingBroadcast=false;
+  expiryTimer=null;expiryAt=null;expiryFired=-Infinity;retries=0;owed=null;stopped=false;unsupported=false;live=false;inflight=false;pendingBroadcast=false;
  }
  const api={apply,flush,restore,refreshNow,poll,wake,receive,start,configure,tabId,ORIGINS,POLL_MS,CHANNEL,
   origin:()=>applying,

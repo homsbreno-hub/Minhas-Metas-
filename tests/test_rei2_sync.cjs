@@ -138,6 +138,43 @@ test('next_expiry_at agenda uma releitura; o mesmo instante não dispara duas ve
  sync.apply({generated_at:at(6),rei:{waiting:{count:0,items:[]},next_expiry_at:null}},'poll');assert.ok(box.cleared.includes(2),'sem vencimento, o temporizador sai');
 });
 
+// Revisão da integração (servidor-01): a releitura do vencimento que chega antes do instante no servidor (relógio do aparelho
+// adiantado) ou que falha (rede) tenta de novo; sem isso o selo e os botões ficavam velhos até a próxima escrita.
+const flushAsync=()=>new Promise(resolve=>setImmediate(resolve));
+test('releitura do vencimento que chega cedo (relógio adiantado) tenta de novo até o servidor passar do instante',async()=>{
+ const soon='2026-12-29T10:30:00-03:00',midnight='2026-12-30T00:00:00-03:00';
+ const replies=[];
+ const box=harness({generated_at:at(1)},{refresh:r=>{box.refreshes.push(r);const next=replies.shift();if(next)sync.apply(next,r);return Promise.resolve();}});
+ sync.apply({generated_at:at(2),rei:{waiting:{count:1,items:[]},next_expiry_at:soon}},'action');
+ box.now=Date.parse(soon)-1000;  // o timer dispara 1 s antes do instante no relógio do servidor
+ replies.push({generated_at:at(3),rei:{waiting:{count:1,items:[]},next_expiry_at:soon}});
+ box.timers[0].fn();await flushAsync();
+ assert.deepEqual(box.refreshes,['expiry']);
+ assert.equal(box.timers.length,2,'mesmo instante de volta: nova tentativa');assert.equal(box.timers[1].ms,2000);
+ replies.push({generated_at:at(4),rei:{waiting:{count:0,items:[]},next_expiry_at:midnight}});
+ box.timers[1].fn();await flushAsync();
+ assert.deepEqual(box.refreshes,['expiry','expiry']);assert.equal(box.state.rei.waiting.count,0);
+ assert.equal(box.timers.length,3,'a meia-noite fica agendada');assert.equal(box.timers[2].ms,Date.parse(midnight)-box.now+500);
+});
+
+test('releitura do vencimento que falha tenta de novo, com limite; a consulta seguinte relê o que ficou devendo',async()=>{
+ const soon='2026-12-29T10:30:00-03:00';
+ let fail=true;
+ const box=harness({generated_at:at(1)},{refresh:r=>{box.refreshes.push(r);return fail?Promise.reject(new Error('sem rede')):Promise.resolve();}});
+ sync.apply({generated_at:at(2),version:'v1:1111',rei:{waiting:{count:1,items:[]},next_expiry_at:soon}},'action');
+ box.now=Date.parse(soon)+600;
+ box.timers[0].fn();await flushAsync();
+ assert.deepEqual(box.timers.slice(1).map(t=>t.ms),[2000]);
+ box.timers[1].fn();await flushAsync();box.timers[2].fn();await flushAsync();box.timers[3].fn();await flushAsync();
+ assert.equal(box.refreshes.length,4);assert.equal(box.timers.length,4,'depois de três novas tentativas, para (sem laço)');
+ assert.deepEqual(box.timers.slice(1).map(t=>t.ms),[2000,5000,15000]);
+ fail=false;box.versions.push(reply(200,{version:'v1:1111'}));
+ assert.equal(await sync.poll(),'same');
+ assert.deepEqual(box.refreshes,['expiry','expiry','expiry','expiry','expiry'],'a rede voltou: a consulta relê o vencimento devido');
+ box.versions.push(reply(200,{version:'v1:1111'}));await sync.poll();await flushAsync();
+ assert.ok(box.refreshes.length<=6,'sem releitura a cada consulta depois de resolvido');
+});
+
 test('passive: verdadeiro só durante o redesenho de uma mudança que não veio desta aba',()=>{
  const box=harness({generated_at:at(1)});
  const origins=['action','chat','poll','broadcast','expiry','day','seen'];
