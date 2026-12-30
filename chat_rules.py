@@ -4554,7 +4554,12 @@ def _not_yet(msg):
     frente (``rei.payday.next_slot``), o Rei diz quando pergunta de novo."""
     payday = ((msg.state.get("rei") or {}).get("payday") or {}) if isinstance(msg.state.get("rei"), dict) else {}
     slot = payday.get("next_slot") if isinstance(payday, dict) else None
-    tail = f" Pergunto de novo às {int(slot)}h." if isinstance(payday, dict) and payday.get("items") and slot in ("09", "13", "19") else ""
+    # Só o [Ainda não] da mensagem dos pagamentos do dia ganha a promessa: o do vencido no bom dia não volta nos horários,
+    # que falam só dos pagamentos de hoje (tempo-ainda-nao-bom-dia).
+    last = next((m for m in reversed([m for m in msg.state.get("messages") or [] if isinstance(m, dict)])
+                 if m.get("role") == "assistant" and not str(m.get("request_key") or "").startswith(_PANEL_KEYS)), None)
+    asked_payday = bool(last) and str(last.get("request_key") or "").startswith("payday:")  # rei_messages.is_payday_message
+    tail = f" Pergunto de novo às {int(slot)}h." if asked_payday and isinstance(payday, dict) and payday.get("items") and slot in ("09", "13", "19") else ""
     return _result("Certo, nada foi lançado." + tail, intent="no_launch")
 
 

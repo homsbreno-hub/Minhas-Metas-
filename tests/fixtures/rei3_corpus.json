@@ -366,6 +366,13 @@
    "tipo": "pagamentos_do_dia",
    "pedido": "P6, D6",
    "contexto": {
+    "mensagens": [
+     {
+      "role": "assistant",
+      "text": "Hoje tem R$ 200,00 de Clínica Sol para receber. Já caiu?",
+      "request_key": "payday:2026-12-29:13"
+     }
+    ],
     "estado_extra": {
      "rei": {
       "payday": {

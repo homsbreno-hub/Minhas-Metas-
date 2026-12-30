@@ -522,9 +522,12 @@ class HelpLevelsTest(unittest.TestCase):
 class NotYetTest(unittest.TestCase):
     """D6: [Ainda não] não grava nada; com pagamento de hoje pendente e outro horário pela frente, diz quando pergunta de novo."""
 
-    def answer(self, payday):
+    def answer(self, payday, last_key='payday:2026-12-23:09'):
         st = state()
         st['rei'] = {'payday': payday}
+        # A promessa só vale para o [Ainda não] da mensagem dos pagamentos do dia (tempo-ainda-nao-bom-dia).
+        st['messages'] = [{'id': 1, 'role': 'assistant', 'text': 'Hoje tem R$ 200,00 de Clínica Sol para receber. Já caiu?',
+                           'request_key': last_key, 'proposal': None}]
         return chat_rules.interpret('ainda não recebi', st, None)
 
     def test_next_slot_is_said(self):

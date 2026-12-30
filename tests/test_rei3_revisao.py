@@ -263,5 +263,24 @@ class OrphanAnswerNamesTheRealButtonTest(unittest.TestCase):
         self.assertIn("centralButton('Confirmar lançamento'", client)
 
 
+class NotYetOnGoodMorningTest(unittest.TestCase):
+    """tempo-ainda-nao-bom-dia: o [Ainda não] do vencido no bom dia não promete perguntar de novo (o horário seguinte só fala dos
+    pagamentos de hoje); o da mensagem dos pagamentos do dia continua dizendo o próximo horário (D6)."""
+
+    def answer(self, last_key):
+        st = state()
+        st['rei'] = {'payday': {'date': '2026-12-23', 'next_slot': '09', 'items': ['e-sol']}}
+        st['messages'] = [{'id': 1, 'role': 'assistant', 'text': 'Bom dia. Tem R$ 150,00 de Bar Exemplo previsto para 11/12. Já caiu?',
+                           'request_key': last_key, 'proposal': None},
+                          {'id': 2, 'role': 'user', 'text': 'ainda não recebi', 'request_key': 'k-user', 'proposal': None}]
+        return chat_rules.interpret('ainda não recebi', st, None)['reply']
+
+    def test_good_morning_promises_nothing(self):
+        self.assertEqual(self.answer('day-open:2026-12-23'), 'Certo, nada foi lançado.')
+
+    def test_payday_message_still_says_the_next_slot(self):
+        self.assertEqual(self.answer('payday:2026-12-23:09'), 'Certo, nada foi lançado. Pergunto de novo às 9h.')
+
+
 if __name__ == '__main__':
     unittest.main()
