@@ -269,7 +269,7 @@ def _build(state, db, now, reminders):
 
     # Bom dia ao vivo (P2/D6): só enquanto ele é a última mensagem do Rei. Nunca gravado em messages.text.
     if initiative and initiative["visible"] and last_rei is not None and last_rei["id"] == initiative["message_id"]:
-        text = rei_messages.compose_opening_live(state)
+        text = rei_messages.compose_opening_live({**state, "rei": rei})  # com os Lembretes e a iniciativa deste retrato
         if isinstance(text, str) and text.strip():
             rei["live_message"] = {"message_id": initiative["message_id"], "text": text}
 

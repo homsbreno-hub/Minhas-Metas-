@@ -615,6 +615,46 @@ class InitiativeTest(ReiCase):
         self.assertEqual([row[2] for row in self.table('messages')][:len(texts_before)], texts_before)
 
 
+class ReminderButtonsTest(ReiCase):
+    """Revisão da integração (dados-02): os botões do lembrete só valem enquanto o lembrete ainda aparece no bom dia."""
+
+    def opened_with_reminder(self):
+        due = (datetime.now(TZ) + self.offset - timedelta(days=2)).date().isoformat()
+        entry = self.launch('pending', 20000, day=due)
+        status, opened = self.post('/api/day-open', {})
+        self.assertEqual(status, 200, opened)
+        state = self.state()
+        self.assertIn('Já caiu?', state['rei']['live_message']['text'])
+        self.assertEqual([o['label'] for o in state['chat_options']], ['Já recebi', 'Ainda não'])
+        return entry, state
+
+    def test_received_by_the_list_removes_the_reminder_buttons(self):
+        entry, state = self.opened_with_reminder()
+        status, body = self.post('/api/action', {'action': 'receive', 'id': entry, 'revision': self.entry(state, entry)['revision'],
+                                                 'date': self.today(), 'request_key': uuid.uuid4().hex})
+        self.assertEqual(status, 200, body)
+        for current in (body['state'], self.state()):
+            self.assertNotIn('Já caiu?', current['rei']['live_message']['text'])
+            self.assertEqual(current['chat_options'], [], 'o botão responderia a uma pergunta que saiu da tela (contagem dupla)')
+        received = [r['amount_cents'] for r in self.state()['ledger'] if r['status'] == 'received']
+        self.assertEqual(received, [20000])
+
+    def test_reminders_turned_off_remove_the_reminder_and_its_buttons(self):
+        self.opened_with_reminder()
+        for setting in ('opening_only', 'off'):
+            status, body = self.post('/api/rei-reminders', {'reminders': setting, 'request_key': uuid.uuid4().hex})
+            self.assertEqual(status, 200, body)
+            state = self.state()
+            self.assertNotIn('Já caiu?', state['rei']['live_message']['text'], setting)
+            self.assertEqual(state['chat_options'], [], setting)
+
+    def test_reminder_still_due_keeps_the_buttons(self):
+        self.opened_with_reminder()
+        state = self.state()  # nada mudou: o lembrete e os botões continuam
+        self.assertIn('Já caiu?', state['rei']['live_message']['text'])
+        self.assertEqual([o['label'] for o in state['chat_options']], ['Já recebi', 'Ainda não'])
+
+
 class AsOfAndMemoryTest(ReiCase):
     def test_as_of_marks_rei_messages_with_money_older_than_the_last_change(self):
         self.store.message('assistant', 'Você tem R$ 100,00 recebidos.')

@@ -134,6 +134,25 @@ def compose_opening_live(state):
     return chat_rules._clip(_join(out), LIMIT)
 
 
+def reminder_buttons_valid(state, reminders):
+    """[Já recebi] e [Ainda não] valem só enquanto o lembrete que os trouxe ainda aparece no bom dia ao vivo (revisão da
+    integração, dados-02): mesma regra de ``compose_opening_live``. ``state["chat_options"]`` já é o da última mensagem; se ela
+    traz um lembrete de recebimento que saiu (recebido pela lista, ou Lembretes diferentes de 'all'), os botões saem com ele,
+    em vez de responder a uma pergunta que não está mais na tela (o [Já recebi] geraria um recebimento novo)."""
+    messages = state.get("messages") or []
+    last = messages[-1] if messages and isinstance(messages[-1], dict) else None
+    lines = [line for line in str((last or {}).get("text") or "").split("\n") if _RECEIVABLE_LINE.match(line)]
+    if not lines:
+        return True
+    if reminders != "all":
+        return False
+    try:
+        valid = {reminder_line(r, state["date"]) for r in rei_initiatives.reminder_candidates(state)}
+    except Exception:  # retrato estranho: os botões continuam como estavam
+        return True
+    return all(line in valid for line in lines)
+
+
 def _month_label(month):
     return chat_rules.MONTH_LABELS[int(month[5:7]) - 1]
 

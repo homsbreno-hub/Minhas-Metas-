@@ -17,6 +17,7 @@ from calculations import calendar_progress, goal_totals, shift_amounts, commissi
 import chat_rules
 import clients
 import earnings
+import rei_messages
 import rei_state
 
 TZ = ZoneInfo("America/Sao_Paulo")
@@ -375,6 +376,8 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
                      "owner": self.config["owner"], "chat_options": chat_options,
                      **period, **totals, **cycles, **general, "monthly_target_cents": target,
                      "ledger": ledger, "active_shift": active, "messages": messages, "monthly_goals":monthly_goals}
+            if chat_options and not rei_messages.reminder_buttons_valid(state, rei_state.read_reminders(db)):
+                state["chat_options"] = []  # o lembrete do bom dia saiu da tela: os botões dele também
             # Rei 2: version, generated_at, rei e chat_memory, lidos na mesma transação.
             return rei_state.enrich(state, db, moment)
 
