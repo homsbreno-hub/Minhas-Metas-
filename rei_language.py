@@ -152,6 +152,15 @@ def _parse_at(words, i):
         only_tens = _tens(words, i)
         if only_tens and only_tens[1] == j and 0 < reais <= 99:
             return reais, j + 1, False
+        # "dois mil e trinta centavos": com o milhar, o "e <dezena> centavos" final são os centavos e o que vem antes é a parte em
+        # reais (R$ 2.000,30, nunca R$ 20,30). Sem palavra de dinheiro, fica sem marca e o chat pergunta o valor. Sem o milhar
+        # ("duzentos e cinquenta centavos": R$ 2,50 ou R$ 200,50?), continua sem leitura.
+        for k in range(i + 1, j):
+            if words[k] != "e" or "mil" not in words[i:k]:
+                continue
+            head, tail = _integer(words[:k], i), _cents_tail(words, k)
+            if head and head[1] == k and head[0] > 0 and tail and tail[1] == j + 1:
+                return head[0] * 100 + tail[0], j + 1, False
         return None
     marked = j < len(words) and words[j] in MONEY_WORDS
     if _one_needs_money(words, i, j) and not marked:

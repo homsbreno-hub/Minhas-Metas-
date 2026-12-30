@@ -276,5 +276,28 @@ class SpokenReaisDigitCentsTest(unittest.TestCase):
         self.assertIn('R$ 0,30', labels)
 
 
+class SpokenThousandCentsTest(unittest.TestCase):
+    """r2-chat-03: "dois mil e trinta centavos" nunca vira cartão de R$ 1.000,00: o Rei pergunta, com R$ 2.000,30 no botão."""
+
+    def test_spoken_thousand_and_cents_ask_with_the_value(self):
+        for text, total in (('recebi dois mil e trinta centavos da clínica lua hoje', 'R$ 2.000,30'),
+                            ('recebi três mil e cinquenta centavos da clínica lua hoje', 'R$ 3.000,50'),
+                            ('recebi mil e trinta centavos da clínica lua hoje', 'R$ 1.000,30'),
+                            ('recebi mil e duzentos e trinta centavos da clínica lua hoje', 'R$ 1.200,30')):
+            result = interpret(text)
+            self.assertIsNone(result['proposal'], (text, card_amount(result)))
+            self.assertEqual([o['label'] for o in result['options']][0], total, text)
+            self.assertNotIn('R$ 1.000,00', [o['label'] for o in result['options']], text)
+
+    def test_find_extenso_reads_thousand_and_cents(self):
+        norm = chat_rules._norm('recebi dois mil e trinta centavos da clinica lua hoje')
+        self.assertEqual([(c, m) for c, _, _, m in rei_language.find_extenso(norm)], [(200030, False)])
+        self.assertEqual(rei_language.parse_extenso('dois mil e trinta centavos'), 200030)
+        self.assertEqual(rei_language.parse_extenso('trinta centavos'), 30)
+
+    def test_with_reais_the_card_has_the_value(self):
+        self.assertEqual(card_amount(interpret('recebi dois mil reais e trinta centavos da clínica lua hoje')), ['2000.30'])
+
+
 if __name__ == '__main__':
     unittest.main()
