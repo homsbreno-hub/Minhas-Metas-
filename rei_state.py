@@ -14,9 +14,12 @@ import json
 from datetime import date, datetime, time, timedelta
 
 VERSION_PREFIX = "v1:"
-# Chave nova autorizada (D3): 'all' (padrão, sem a chave), 'opening_only' ou 'off'. Só acréscimo.
+# Chave nova autorizada (D3): 'all' (padrão, sem a chave) ou 'off'. Só acréscimo. Decisão do dono (30/12/2026): só duas opções,
+# "Todos" e "Sem lembretes"; o bom dia sempre aparece e 'off' tira só o lembrete de pendência. 'opening_only' (a terceira opção
+# de antes, nunca publicada) gravado num banco de teste é lido como 'off'; a linha gravada não muda.
 REMINDERS_KEY = "rei_reminders"
-REMINDERS = ("all", "opening_only", "off")
+REMINDERS = ("all", "off")
+LEGACY_REMINDERS = {"opening_only": "off"}
 DEFAULT_REMINDERS = "all"
 # Marcas autorizadas (seção 6 do contrato). rei_celebrated:* já existe (rei_events.py, 3.14.0).
 INITIATIVE_PREFIX = "rei_initiative:"      # rei_initiative:AAAA-MM-DD
@@ -61,7 +64,7 @@ def neutral_rei(reminders=DEFAULT_REMINDERS):
         "live_message": None,
         "as_of": {},
         "cards": {},
-        "reminders": reminders if reminders in REMINDERS else DEFAULT_REMINDERS,
+        "reminders": normalize_reminders(reminders),
         "next_expiry_at": None,
     }
 
@@ -107,12 +110,17 @@ def _when(value):
     return moment if moment.tzinfo else None
 
 
+def normalize_reminders(value):
+    """'all' ou 'off'. 'opening_only' (valor antigo) vira 'off'; sem valor ou valor desconhecido, 'all'."""
+    value = LEGACY_REMINDERS.get(value, value)
+    return value if value in REMINDERS else DEFAULT_REMINDERS
+
+
 def read_reminders(db):
-    """Valor de ``rei_reminders`` (D3), ou 'all' sem a chave ou com valor desconhecido."""
+    """Valor de ``rei_reminders`` (D3): 'all' sem a chave ou com valor desconhecido; 'opening_only' (antigo) é lido como 'off'."""
     if db is None:
         return DEFAULT_REMINDERS
-    value = _meta(db, REMINDERS_KEY)
-    return value if value in REMINDERS else DEFAULT_REMINDERS
+    return normalize_reminders(_meta(db, REMINDERS_KEY))
 
 
 def panel_message(message):

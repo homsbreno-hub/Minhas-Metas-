@@ -507,7 +507,7 @@ class Handler(BaseHTTPRequestHandler):
             done = store.rei_seen(a.get("kind"), a.get("request_key"), a.get("message_id"), a.get("month"))
             return self.respond({**done, "state": store.snapshot()})
         if path == "/api/rei-reminders":
-            # Rei 2 (D3): Lembretes do Rei, Todos, Só o bom dia ou Nenhum.
+            # Rei 2 (D3): Lembretes do Rei, Todos ou Sem lembretes.
             done = store.set_rei_reminders(a.get("reminders"), a.get("request_key"))
             return self.respond({**done, "state": store.snapshot()})
         if path == "/api/apply":

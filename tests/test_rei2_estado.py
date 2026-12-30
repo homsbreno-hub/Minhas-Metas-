@@ -207,7 +207,7 @@ class VersionTest(ReiCase):
     def test_version_cache_is_cleared_by_a_post_in_the_same_process(self):
         before = self.get('/api/version')
         self.assertEqual(self.get('/api/version'), before)  # dentro de 1 s, do cache
-        self.post('/api/rei-reminders', {'reminders': 'opening_only', 'request_key': uuid.uuid4().hex})
+        self.post('/api/rei-reminders', {'reminders': 'off', 'request_key': uuid.uuid4().hex})
         self.assertNotEqual(self.get('/api/version')['version'], before['version'])
 
     def test_a_version_read_during_a_write_is_not_kept_in_the_cache(self):
@@ -584,7 +584,7 @@ class InitiativeTest(ReiCase):
         self.assertEqual(sum(1 for row in self.table('messages') if str(row[6]).startswith('day-open:')), 1)
 
     def test_day_open_uses_compose_day_with_the_reminders(self):
-        self.post('/api/rei-reminders', {'reminders': 'opening_only', 'request_key': uuid.uuid4().hex})
+        self.post('/api/rei-reminders', {'reminders': 'off', 'request_key': uuid.uuid4().hex})
         seen = {}
 
         def compose(state, hour, reminders='all'):
@@ -596,7 +596,7 @@ class InitiativeTest(ReiCase):
         with patch.object(rei_messages, 'compose_day', side_effect=compose):
             status, opened = self.post('/api/day-open', {})
         self.assertEqual(status, 200, opened)
-        self.assertEqual(seen['reminders'], 'opening_only')
+        self.assertEqual(seen['reminders'], 'off')
         self.assertEqual(opened['state']['rei']['initiative']['reminder_kind'], 'receivable')
         self.assertEqual(json.loads(self.meta()['rei_initiative:' + self.today()])['reminder_kind'], 'receivable')
 
@@ -641,12 +641,25 @@ class ReminderButtonsTest(ReiCase):
 
     def test_reminders_turned_off_remove_the_reminder_and_its_buttons(self):
         self.opened_with_reminder()
-        for setting in ('opening_only', 'off'):
-            status, body = self.post('/api/rei-reminders', {'reminders': setting, 'request_key': uuid.uuid4().hex})
-            self.assertEqual(status, 200, body)
-            state = self.state()
-            self.assertNotIn('Já caiu?', state['rei']['live_message']['text'], setting)
-            self.assertEqual(state['chat_options'], [], setting)
+        status, body = self.post('/api/rei-reminders', {'reminders': 'off', 'request_key': uuid.uuid4().hex})
+        self.assertEqual(status, 200, body)
+        state = self.state()
+        self.assertNotIn('Já caiu?', state['rei']['live_message']['text'])
+        self.assertEqual(state['chat_options'], [])
+
+    def test_legacy_opening_only_is_read_as_no_reminders(self):
+        """Decisão do dono (30/12/2026): ficam "Todos" e "Sem lembretes". 'opening_only' gravado antes (só em teste local) é lido
+        como 'off', sem quebrar e sem reescrever a linha."""
+        self.opened_with_reminder()
+        with self.store.connection() as db:
+            db.execute("INSERT INTO meta(key,value) VALUES('rei_reminders','opening_only') ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+        state = self.state()
+        self.assertEqual(state['rei']['reminders'], 'off')
+        self.assertNotIn('Já caiu?', state['rei']['live_message']['text'])
+        self.assertTrue(state['rei']['live_message']['text'].strip(), 'o bom dia continua')
+        self.assertEqual(state['chat_options'], [])
+        self.assertEqual(self.store.rei_reminders(), 'off')
+        self.assertEqual(self.meta()['rei_reminders'], 'opening_only', 'a leitura não reescreve o valor gravado')
 
     def test_reminder_still_due_keeps_the_buttons(self):
         self.opened_with_reminder()
@@ -729,7 +742,7 @@ class ReiRoutesTest(ReiCase):
 
     def test_rei_reminders(self):
         self.assertEqual(self.state()['rei']['reminders'], 'all')
-        for bad in ({'reminders': 'todos', 'request_key': 'k'}, {'reminders': 'off'}):
+        for bad in ({'reminders': 'todos', 'request_key': 'k'}, {'reminders': 'off'}, {'reminders': 'opening_only', 'request_key': 'k'}):
             status, body = self.post('/api/rei-reminders', bad)
             self.assertEqual(status, 400, body)
         self.assertNotIn('rei_reminders', self.meta())
@@ -757,7 +770,7 @@ class ReiRoutesTest(ReiCase):
         self.get('/api/version')
         self.post('/api/rei-seen', {'kind': 'initiative', 'request_key': uuid.uuid4().hex})
         self.post('/api/rei-seen', {'kind': 'missed_month', 'month': '2027-01', 'request_key': uuid.uuid4().hex})
-        self.post('/api/rei-reminders', {'reminders': 'opening_only', 'request_key': uuid.uuid4().hex})
+        self.post('/api/rei-reminders', {'reminders': 'off', 'request_key': uuid.uuid4().hex})
         self.assertEqual({name: self.table(name) for name in frozen}, frozen)
         after = self.meta()
         changed = {k for k in after if k in middle and after[k] != middle[k]}
@@ -805,7 +818,7 @@ class ReiRoutesTest(ReiCase):
             ('/api/day-open', {}),
             ('/api/rei-seen', {'kind': 'initiative', 'request_key': uuid.uuid4().hex}),
             ('/api/rei-seen', {'kind': 'missed_month', 'month': '2027-01', 'request_key': uuid.uuid4().hex}),
-            ('/api/rei-reminders', {'reminders': 'opening_only', 'request_key': uuid.uuid4().hex}),
+            ('/api/rei-reminders', {'reminders': 'off', 'request_key': uuid.uuid4().hex}),
         ]
         for path, payload in writes:
             with self.subTest(path=path):

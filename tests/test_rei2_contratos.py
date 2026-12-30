@@ -28,7 +28,8 @@ class SignaturesTest(unittest.TestCase):
         self.assertEqual(params(rei_state.enrich), ['state', 'db', 'now'])
         self.assertEqual(params(rei_state.compute_version), ['db', 'day'])
         self.assertEqual(params(rei_state.read_reminders), ['db'])
-        self.assertEqual(rei_state.REMINDERS, ('all', 'opening_only', 'off'))
+        self.assertEqual(rei_state.REMINDERS, ('all', 'off'))
+        self.assertEqual([rei_state.normalize_reminders(v) for v in ('all', 'off', 'opening_only', None, 'x')], ['all', 'off', 'off', 'all', 'all'])
         self.assertEqual(rei_state.REMINDERS_KEY, 'rei_reminders')
         self.assertEqual((rei_state.INITIATIVE_PREFIX, rei_state.MISSED_SHOWN_PREFIX), ('rei_initiative:', 'rei_missed_shown:'))
 

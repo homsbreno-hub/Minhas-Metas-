@@ -16,8 +16,10 @@
  * fechar. O bom dia continua só no chat. Se outro aparelho fechar a tela (o estado novo já não traz o mês), ela fecha aqui sem
  * enviar nada.
  *
- * Lembretes do Rei (D3): três opções (Todos, Só o bom dia, Nenhum) dentro de .experience-settings (criada por emotion.js), gravadas
- * por POST /api/rei-reminders. A seção só aparece quando o servidor manda state.rei (Rei 2 no ar).
+ * Lembretes do Rei (D3): duas opções (Todos e Sem lembretes, decisão do dono de 30/12/2026) dentro de .experience-settings (criada
+ * por emotion.js), gravadas por POST /api/rei-reminders. O bom dia sempre aparece; "Sem lembretes" tira só o lembrete de pendência.
+ * O valor antigo 'opening_only' (nunca publicado) é mostrado como "Sem lembretes". A seção só aparece quando o servidor manda
+ * state.rei (Rei 2 no ar).
  *
  * Quem chama check(state): ReiSync.apply depois de cada estado aplicado (S5). check é idempotente e barato.
  */
@@ -28,10 +30,11 @@
  const STORAGE_KEY='meta-ui:rei-missed-pending';
  const REMINDERS=[
   ['all','Todos','Bom dia e, quando houver, um lembrete por dia: recebimento previsto que já venceu ou turno que faltou lançar.'],
-  ['opening_only','Só o bom dia','Bom dia, sem lembretes.'],
-  ['off','Nenhum','Sem lembretes.'],
+  ['off','Sem lembretes','Só o bom dia, sem o lembrete de pendência.'],
  ];
  const REMINDER_VALUES=REMINDERS.map(r=>r[0]);
+ // 'opening_only' (a terceira opção de antes) é lido como 'off'; sem valor ou valor desconhecido, 'all'.
+ const reminderValue=value=>value==='opening_only'?'off':REMINDER_VALUES.includes(value)?value:'all';
  const money=new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'});
  const cash=cents=>money.format(cents/100);
  const monthName=month=>MONTHS[Number(String(month||'').slice(5,7))-1]||'';
@@ -215,7 +218,7 @@
  function syncReminders(next){
   const box=mountReminders();if(!box)return;
   const rei=next&&next.rei;box.hidden=!rei;if(!rei||reminderSaving)return;
-  showReminders(REMINDER_VALUES.includes(rei.reminders)?rei.reminders:'all');
+  showReminders(reminderValue(rei.reminders));
  }
  async function saveReminders(value){
   if(!REMINDER_VALUES.includes(value)||reminderSaving)return;
@@ -228,10 +231,10 @@
    const result=await hooks.send('/api/rei-reminders',{reminders:value,request_key:hooks.key()});
    reminderSaving=false;if(result&&result.state)hooks.apply(result.state,'action');
    const saved=result&&result.state&&result.state.rei&&result.state.rei.reminders;
-   showReminders(REMINDER_VALUES.includes(saved)?saved:value);status.textContent='Lembretes do Rei atualizados.';
+   showReminders(saved?reminderValue(saved):value);status.textContent='Lembretes do Rei atualizados.';
   }catch{
    reminderSaving=false;const current=hooks.current()||lastState,before=current&&current.rei&&current.rei.reminders;
-   showReminders(REMINDER_VALUES.includes(before)?before:'all');status.textContent='Não foi possível salvar. Confira a conexão e tente de novo.';
+   showReminders(reminderValue(before));status.textContent='Não foi possível salvar. Confira a conexão e tente de novo.';
   }finally{
    reminderSaving=false;for(const input of inputs)input.disabled=false;
    const active=doc().activeElement;
@@ -275,7 +278,7 @@
 
  /* Uma tela cheia do Rei está aberta ou esperando outra fechar: a abertura do dia não abre o chat sozinha (S5, openDay). */
  function isShowing(){return isOpen()||deferred;}
- const api={check,retry,configure,isShowing,view,valid,missedText,monthName,REMINDERS,STORAGE_KEY,DIALOG_ID,
+ const api={check,retry,configure,isShowing,view,valid,missedText,monthName,REMINDERS,reminderValue,STORAGE_KEY,DIALOG_ID,
   _pending:()=>({...pending}),_suppressed:suppressed,_dismiss:dismiss};
  if(typeof module!=='undefined'&&module.exports)module.exports=api;
  else root.ReiScreens=api;

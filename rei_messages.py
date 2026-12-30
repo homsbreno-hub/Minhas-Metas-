@@ -67,8 +67,8 @@ def compose_day(state, hour, reminders="all"):
     """Primeira conversa do dia (D4): bom dia com a meta e, no mesmo texto, no máximo um lembrete.
 
     Devolve ``{"greeting": str, "reply": str, "options": [{"label", "value"}], "initiative": {"kind": "opening",
-    "reminder_kind": "receivable" | "missing_shift" | None}}``. ``reminders`` é 'all', 'opening_only' ou 'off'
-    (com os dois últimos, nunca há lembrete). ``open_day`` grava ``initiative`` na marca ``rei_initiative:AAAA-MM-DD``.
+    "reminder_kind": "receivable" | "missing_shift" | None}}``. ``reminders`` é 'all' ou 'off'
+    (com 'off', nunca há lembrete; o bom dia continua). ``open_day`` grava ``initiative`` na marca ``rei_initiative:AAAA-MM-DD``.
 
     Sem lembrete, é exatamente o bom dia de ``chat_rules.day_opening``. Com lembrete, a pergunta final sai e entra a frase do
     lembrete; se o texto passasse de 400 caracteres, o lembrete sai (nunca há corte no meio de uma frase)."""

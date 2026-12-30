@@ -614,7 +614,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
             return rei_state.compute_version(db, day)
 
     def rei_reminders(self):
-        """Lembretes do Rei (D3): 'all' (sem a chave), 'opening_only' ou 'off'."""
+        """Lembretes do Rei (D3): 'all' (sem a chave) ou 'off' ('opening_only', antigo, é lido como 'off')."""
         with self.connection() as db:
             return rei_state.read_reminders(db)
 
@@ -622,7 +622,7 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
         """Grava ``rei_reminders`` (D3, chave autorizada): só essa chave, por upsert. Valor fora da lista: recusa."""
         self._rei_request_key(request_key)
         if value not in rei_state.REMINDERS:
-            raise ValueError("Escolha Todos, Só o bom dia ou Nenhum.")
+            raise ValueError("Escolha Todos ou Sem lembretes.")
         with self.connection() as db:
             db.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (rei_state.REMINDERS_KEY, value))
         return {"ok": True}

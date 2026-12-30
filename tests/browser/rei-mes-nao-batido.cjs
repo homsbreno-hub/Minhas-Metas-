@@ -14,7 +14,7 @@
  *  - [Ajustar]: a mesma marca e o formulário da meta do mês atual (fevereiro), sem gravar nada;
  *  - uma tela cheia por vez: com a meta batida (3.14.0) aberta, esta espera ela fechar;
  *  - movimento reduzido (do sistema e do ajuste "Reduzir animações"): sem animação de entrada;
- *  - Lembretes do Rei: três opções, gravam por POST /api/rei-reminders, continuam no reload e no segundo aparelho; com falha,
+ *  - Lembretes do Rei: duas opções (Todos e Sem lembretes, decisão do dono de 30/12/2026), gravam por POST /api/rei-reminders, continuam no reload e no segundo aparelho; com falha,
  *    a opção volta para a anterior;
  *  - dois aparelhos abertos ao mesmo tempo: a tela fechada num fecha no outro pela consulta de versão, sem pedir a marca de novo,
  *    e o lembrete trocado num aparece marcado no outro.
@@ -111,7 +111,7 @@ async function wire(made,server,sim){
    sim.reminderPosts.push(body);
    if(sim.failReminders)return route.abort('internetdisconnected');
    if(!sim.real){
-    if(!body||!body.request_key||!['all','opening_only','off'].includes(body.reminders))return route.fulfill({status:400,json:{error:'Pedido inválido.'}});
+    if(!body||!body.request_key||!['all','off'].includes(body.reminders))return route.fulfill({status:400,json:{error:'Pedido inválido.'}});
     sim.reminders=body.reminders;return route.fulfill({json:{ok:true,state:shape(await getState(server.origin),sim)}});
    }
   }
@@ -328,35 +328,35 @@ async function newPage(browser,size,theme,server,sim,errors,extra={}){
      let r=await read();
      if(process.env.REI_MES_CAPTURAS){await page.locator('.experience-settings').scrollIntoViewIfNeeded();await page.locator('.experience-settings').screenshot({path:path.join(process.env.REI_MES_CAPTURAS,`${engine}-${size.width}-lembretes.png`)});}
      check(r.shown&&r.inSettings&&r.legend==='Lembretes do Rei',`${label}: seção nos Ajustes ${JSON.stringify(r)}`);
-     check(JSON.stringify(r.options.map(o=>[o.value,o.label]))===JSON.stringify([['all','Todos'],['opening_only','Só o bom dia'],['off','Nenhum']])&&r.options[0].checked,`${label}: opções ${JSON.stringify(r.options)}`);
+     check(JSON.stringify(r.options.map(o=>[o.value,o.label]))===JSON.stringify([['all','Todos'],['off','Sem lembretes']])&&r.options[0].checked,`${label}: opções ${JSON.stringify(r.options)}`);
      check(r.options.every(o=>o.h>=44&&o.contrast>=4.5)&&r.scroll,`${label}: alvos de 44 px, contraste e sem rolagem lateral`);
-     await page.locator('#rei-reminders-opening_only').check();
-     await until(page,()=>state.rei&&state.rei.reminders==='opening_only',null,5000).catch(()=>{});
+     await page.locator('#rei-reminders-off').check();
+     await until(page,()=>state.rei&&state.rei.reminders==='off',null,5000).catch(()=>{});
      r=await read();
-     check(sim.reminderPosts.length===1&&sim.reminderPosts[0].reminders==='opening_only'&&!!sim.reminderPosts[0].request_key,`${label}: gravou ${JSON.stringify(sim.reminderPosts)}`);
-     check(r.value==='opening_only'&&r.options[1].checked&&r.status==='Lembretes do Rei atualizados.',`${label}: estado e tela ${JSON.stringify(r)}`);
+     check(sim.reminderPosts.length===1&&sim.reminderPosts[0].reminders==='off'&&!!sim.reminderPosts[0].request_key,`${label}: gravou ${JSON.stringify(sim.reminderPosts)}`);
+     check(r.value==='off'&&r.options[1].checked&&r.status==='Lembretes do Rei atualizados.',`${label}: estado e tela ${JSON.stringify(r)}`);
      sim.failReminders=true;
-     await page.locator('#rei-reminders-off').click();// a falha volta a opção na hora: click, não check
+     await page.locator('#rei-reminders-all').click();// a falha volta a opção na hora: click, não check
      await until(page,()=>document.getElementById('rei-reminders-status').textContent.startsWith('Não foi possível'),null,5000).catch(()=>{});
      r=await read();
-     check(r.options[1].checked&&!r.options[2].checked&&r.value==='opening_only'&&/^Não foi possível salvar/.test(r.status),`${label}: falha volta para a anterior ${JSON.stringify(r)}`);
+     check(r.options[1].checked&&!r.options[0].checked&&r.value==='off'&&/^Não foi possível salvar/.test(r.status),`${label}: falha volta para a anterior ${JSON.stringify(r)}`);
      sim.failReminders=false;
      await page.reload();await ready(page);await page.evaluate(()=>showView('settings'));
      r=await read();check(r.options[1].checked,`${label}: continua no reload`);
      const second=await newPage(browser,size,'claro',server,sim,errors);await second.page.evaluate(()=>showView('settings'));
-     const other=await second.page.evaluate(()=>document.getElementById('rei-reminders-opening_only')?.checked);
+     const other=await second.page.evaluate(()=>document.getElementById('rei-reminders-off')?.checked);
      check(other===true,`${label}: continua no segundo aparelho`);
      await second.made.close();
      // Teclado (revisão da integração): a seta muda e salva, e o foco continua no grupo, no rádio marcado.
-     await page.locator('#rei-reminders-opening_only').focus();
+     await page.locator('#rei-reminders-off').focus();
      const keys=[];
-     for(const [key,want]of [['ArrowDown','off'],['ArrowUp','opening_only']]){
+     for(const [key,want]of [['ArrowUp','all'],['ArrowDown','off']]){
       await page.keyboard.press(key);
       await until(page,w=>state.rei&&state.rei.reminders===w&&!document.querySelector('#rei-reminders input:disabled'),want,5000).catch(()=>{});
       await page.waitForTimeout(100);
       keys.push(await page.evaluate(()=>({focus:document.activeElement?.id||document.activeElement?.tagName,checked:document.querySelector('#rei-reminders input:checked')?.value,saved:state.rei&&state.rei.reminders})));
      }
-     check(keys[0].focus==='rei-reminders-off'&&keys[0].saved==='off'&&keys[1].focus==='rei-reminders-opening_only'&&keys[1].saved==='opening_only',`${label}: foco no rádio marcado depois de salvar pelo teclado ${JSON.stringify(keys)}`);
+     check(keys[0].focus==='rei-reminders-all'&&keys[0].saved==='all'&&keys[1].focus==='rei-reminders-off'&&keys[1].saved==='off',`${label}: foco no rádio marcado depois de salvar pelo teclado ${JSON.stringify(keys)}`);
      await made.close();
     });
     check(errors.length===0,`${label}: erros na página ${JSON.stringify(errors)}`);

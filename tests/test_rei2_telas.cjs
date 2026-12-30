@@ -91,7 +91,10 @@ test('localStorage indisponível ou corrompido não quebra',async()=>{
  setup({storage:memoryStorage({[screens.STORAGE_KEY]:JSON.stringify([1,2])})});assert.equal(screens._suppressed('2027-01'),false);
 });
 
-test('lembretes: três opções com os valores do contrato',()=>{
- assert.deepEqual(screens.REMINDERS.map(r=>r[0]),['all','opening_only','off']);
- assert.deepEqual(screens.REMINDERS.map(r=>r[1]),['Todos','Só o bom dia','Nenhum']);
+test('lembretes: duas opções com os valores do contrato (decisão do dono de 30/12/2026)',()=>{
+ assert.deepEqual(screens.REMINDERS.map(r=>r[0]),['all','off']);
+ assert.deepEqual(screens.REMINDERS.map(r=>r[1]),['Todos','Sem lembretes']);
+ assert.match(screens.REMINDERS[1][2],/bom dia/i,'o bom dia sempre aparece');
+ // valor antigo gravado: lido como "Sem lembretes", nunca quebra
+ assert.deepEqual(['all','off','opening_only',undefined,'x'].map(screens.reminderValue),['all','off','off','all','all']);
 });

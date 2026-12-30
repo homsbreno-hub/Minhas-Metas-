@@ -24,7 +24,7 @@ Regras que valem para todas as fatias: previsto nunca vira recebido; números s�
 
 - **D1** O selo conta só os cartões de Confirmar válidos de hoje e o da última mensagem do Rei.
 - **D2** Sim: "lido" (`seen_at`) dentro da marca `rei_initiative:AAAA-MM-DD` (atualiza só esse campo, só se ainda não houver).
-- **D3** Sim: chave nova `rei_reminders` (`'all'`, `'opening_only'` ou `'off'`), só acréscimo. Sem a chave, vale `'all'`.
+- **D3** Sim: chave nova `rei_reminders`, só acréscimo. Sem a chave, vale `'all'`. Decisão do dono de 30/12/2026: só duas opções, `'all'` ("Todos") e `'off'` ("Sem lembretes"); o bom dia sempre aparece e `'off'` tira só o lembrete de pendência. O valor antigo `'opening_only'` ("Só o bom dia", nunca publicado) gravado num banco de teste é lido como `'off'`, sem reescrever a linha; o `POST` com ele responde 400.
 - **D4** O bom dia é a única iniciativa do dia, com no máximo 1 lembrete. Prioridade: o bom dia; depois o recebimento previsto vencido; depois o turno que faltou lançar.
 - **D5** Sim: falta = max(0, meta − recebido), com o a receber à parte.
 - **D6** Sim: o bom dia mostra os números atuais enquanto for a última mensagem do Rei; depois vira retrato com a nota "valores de HH:MM".
@@ -69,7 +69,7 @@ state.rei = {
   live_message: {message_id: int, text: str} | null,  // P2/D6: bom dia recomposto, só enquanto for a última mensagem do Rei
   as_of:    {"<message_id>": "HH:MM"},               // P3: mensagens do Rei com "R$" anteriores à última mudança financeira
   cards:    {"<proposal_id>": {stale: true, reason: "entry_changed"|"entry_closed"}},   // P7/P8
-  reminders: "all"|"opening_only"|"off",             // D3: valor de rei_reminders; sem a chave, "all"
+  reminders: "all"|"off",                            // D3: valor de rei_reminders; sem a chave, "all"; "opening_only" antigo vem "off"
   next_expiry_at: ISO | null                          // próximo instante em que um campo que depende do relógio muda
 }
 state.chat_memory = {source: str, source_key: str, date: "AAAA-MM-DD", amount_cents: int, at: ISO} | null
@@ -102,7 +102,7 @@ Cada item conta uma vez.
 
 - `GET /api/version` → `{version, generated_at}`. Só leitura, só agregados (sem montar o retrato), cache em memória de 1 s por processo. Na nuvem passa pelo mesmo `Handler.do_GET` (`cloud_app.py:498-500`); sem sessão, 401 (`cloud_app.py:485`); banco de sessões ocupado, 503 (`cloud_app.py:474`).
 - `POST /api/rei-seen {kind: "initiative"|"missed_month", message_id?: int, month?: "AAAA-MM", request_key: str}` → `{ok: true, state}`. `request_key` obrigatória (1 a 100 caracteres), não é gravada; sem ela, 400. Idempotente: `missed_month` faz `INSERT OR IGNORE` de `rei_missed_shown:<month>` com `{target_cents, received_cents, source, shown_at}`; `initiative` grava `seen_at` na marca de hoje só se ainda não houver (D2).
-- `POST /api/rei-reminders {reminders: "all"|"opening_only"|"off", request_key: str}` → `{ok: true, state}`. **Rota nova que o plano não listava** (D3 aprovada sem rota): grava `rei_reminders` (upsert só dessa chave). Valor fora da lista: 400.
+- `POST /api/rei-reminders {reminders: "all"|"off", request_key: str}` → `{ok: true, state}`. **Rota nova que o plano não listava** (D3 aprovada sem rota): grava `rei_reminders` (upsert só dessa chave). Valor fora da lista: 400.
 - Rotas que gravam e passam a devolver `state` (as chaves de hoje continuam): `/api/chat` (hoje `{ok, mode, options?, close?}`, `server.py:380-385`), `/api/discard` (`{ok}`, `server.py:456-458`), `/api/proposal-edit` (`server.py:443-444`), `/api/goal-start` (`server.py:433-434`), `/api/workplaces` (`{id}`, `server.py:435-436`), `/api/propose` (`{ok, id}`, `server.py:439-442`), `/api/day-open` (`server.py:459-462`). `/api/workplace-edit` e `/api/client-agreement` já devolvem `state` (`server.py:431-432` e `437-438`), assim como `/api/action`, `/api/apply`, `/api/monthly-goal` e `/api/general-goal`.
 - `/api/earnings` (`server.py:425-427`) fica fora: é só leitura. A 3.14.0 não criou rota de escrita de ganhos.
 - `/api/day-open` passa a usar `rei_messages.compose_day(state, hour, reminders)` no lugar de `chat_rules.day_opening` (que fica para compatibilidade) e grava `rei_initiative:AAAA-MM-DD` com `INSERT OR IGNORE` na mesma transação do `open_day` (`domain.py:526-549`), com `{kind: "opening", message_id, reminder_kind, at}` (mais `seen_at` depois, D2). `open_day(compose)` chama `compose(state, hour)`: a S2 passa `lambda state, hour: rei_messages.compose_day(state, hour, reminders)`.
@@ -153,11 +153,12 @@ Stubs já no repositório (importam e rodam, valores neutros, ninguém chama ain
 
 `rei_state.py` (S2):
 ```python
-REMINDERS_KEY = "rei_reminders"; REMINDERS = ("all", "opening_only", "off"); DEFAULT_REMINDERS = "all"
+REMINDERS_KEY = "rei_reminders"; REMINDERS = ("all", "off"); DEFAULT_REMINDERS = "all"; LEGACY_REMINDERS = {"opening_only": "off"}
 INITIATIVE_PREFIX = "rei_initiative:"; MISSED_SHOWN_PREFIX = "rei_missed_shown:"
 neutral_rei(reminders="all") -> dict              # state.rei sem nada esperando
 compute_version(db, day) -> str                   # "v1:<16 hex>"
-read_reminders(db) -> str                         # 'all' sem a chave ou com valor desconhecido
+normalize_reminders(value) -> str                 # 'opening_only' -> 'off'; desconhecido ou None -> 'all'
+read_reminders(db) -> str                         # 'all' sem a chave ou com valor desconhecido; 'opening_only' -> 'off'
 enrich(state, db, now) -> state                   # acrescenta version, generated_at, rei, chat_memory; não muda o resto
 ```
 
@@ -234,7 +235,7 @@ ReiScreens.check(state) -> boolean   // true quando abriu a tela
 - Abre `<dialog id="rei-missed-dialog">` quando `state.rei.due.missed_month` existe e o mês não está suprimido no cliente: os números primeiro (recebido "até agora" e a meta), depois a frase (`missed_month_text`, vinda do servidor no estado ou recomposta; a S3 e a S7 combinam por aqui antes de 31/12), [Manter meta] (só fecha e chama `/api/rei-seen {kind: 'missed_month', month}`) e [Ajustar] (o mesmo seen e `openMonthlyGoal(state.month)`). Esc = Manter. Sem vermelho, sem mascote triste, foco preso e devolvido.
 - Supressão em memória e no `localStorage` (com try/catch) até um estado confirmar a marca; falha do rei-seen (rede, 401, 503) não reabre a tela; o envio é repetido no próximo foco.
 - Uma tela cheia por vez: primeiro a meta batida (`#celebration-dialog`, 3.14.0), depois o mês não batido; o bom dia fica no chat.
-- "Lembretes do Rei" (Todos, Só o bom dia, Nenhum): montada pelo `rei-screens.js` dentro de `.experience-settings` (criada em `static/emotion.js:6`), gravando por `POST /api/rei-reminders`.
+- "Lembretes do Rei" (Todos ou Sem lembretes, decisão do dono de 30/12/2026): montada pelo `rei-screens.js` dentro de `.experience-settings` (criada em `static/emotion.js:6`), gravando por `POST /api/rei-reminders`.
 
 ### 5.4 Arquivos servidos e ordem dos scripts
 

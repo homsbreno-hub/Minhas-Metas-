@@ -81,9 +81,10 @@ class ReminderPriorityTest(unittest.TestCase):
         self.assertIn('O trabalho de 21/12 em Clínica Lua ainda está sem registro.', day['reply'])
         self.assertEqual(day['options'], chat_rules.day_opening(state, 8)['options'])
 
-    def test_reminders_off_or_opening_only_is_the_plain_opening(self):
+    def test_reminders_off_is_the_plain_opening(self):
+        # 'opening_only' (antigo) não chega aqui: rei_state.read_reminders o lê como 'off'. Mesmo assim, só 'all' traz lembrete.
         state = receivable_state()
-        for setting in ('opening_only', 'off'):
+        for setting in ('off', 'opening_only'):
             self.assertIsNone(rei_initiatives.opening_reminder(state, setting))
             day = rei_messages.compose_day(state, 8, setting)
             self.assertEqual({k: day[k] for k in ('greeting', 'reply', 'options')}, chat_rules.day_opening(state, 8), setting)
