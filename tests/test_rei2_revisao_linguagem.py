@@ -250,5 +250,31 @@ class NoWithPendingCardTest(unittest.TestCase):
         self.assertIn('Para gravar, toque em “Confirmar” no cartão', interpret('sim', pending_card_state())['reply'])
 
 
+class SpokenReaisDigitCentsTest(unittest.TestCase):
+    """r2-chat-01: "duzentos e 30 centavos" (número por extenso sem palavra de dinheiro e centavos com algarismos) nunca vira
+    cartão só com os centavos (R$ 0,30). Sem palavra de dinheiro, o extenso não vira cartão: o Rei pergunta, com a soma no botão."""
+
+    def test_spoken_reais_and_digit_cents_ask_with_the_sum(self):
+        for text, total in (('recebi duzentos e 30 centavos da clínica lua hoje', 'R$ 200,30'),
+                            ('recebi dois mil e 30 centavos da clínica lua hoje', 'R$ 2.000,30'),
+                            ('recebi mil e duzentos e 30 centavos da clínica lua hoje', 'R$ 1.200,30'),
+                            ('recebi cem e 5 centavos da clínica lua hoje', 'R$ 100,05'),
+                            ('recebi cem e cinco centavos da clínica lua hoje', 'R$ 100,05')):
+            result = interpret(text)
+            self.assertIsNone(result['proposal'], (text, card_amount(result)))
+            self.assertIn('Qual o valor?', result['reply'], text)
+            self.assertEqual([o['label'] for o in result['options']][0], total, text)
+
+    def test_with_money_mark_the_card_has_the_sum(self):
+        self.assertEqual(card_amount(interpret('recebi r$ duzentos e 30 centavos da clínica lua hoje')), ['200.30'])
+
+    def test_spoken_value_elsewhere_unmarks_the_digit_cents(self):
+        result = interpret('recebi duzentos da clínica lua e 30 centavos de gorjeta hoje')
+        self.assertIsNone(result['proposal'], card_amount(result))
+        labels = [o['label'] for o in result['options']]
+        self.assertIn('R$ 200,00', labels)
+        self.assertIn('R$ 0,30', labels)
+
+
 if __name__ == '__main__':
     unittest.main()

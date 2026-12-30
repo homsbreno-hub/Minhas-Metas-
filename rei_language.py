@@ -157,6 +157,11 @@ def _parse_at(words, i):
     if _one_needs_money(words, i, j) and not marked:
         return None
     if not marked:
+        # "duzentos e 30 centavos", "cem e cinco centavos": os centavos vão junto, sem marca (o chat pergunta o valor com a soma
+        # no botão). Antes, o extenso virava só dica e o "30 centavos" sozinho marcava R$ 0,30.
+        tail = _cents_tail(words, j) if j < len(words) and words[j] == "e" else None
+        if tail:
+            return reais * 100 + tail[0], tail[1], False
         return reais * 100, j, False
     j += 1
     tail = _cents_tail(words, j)

@@ -477,8 +477,14 @@ def _amounts(norm, spans, slot=False, hints=None):
     work = _blank(work, [(a[1], a[2]) for a in found + unmarked])
     # Depois do extenso, que já leva "duzentos reais e 30 centavos" inteiro; antes do _AMOUNT_RE, que leria "30" como reais.
     cents_only, skipped = _only_cents(work)
-    found += cents_only
     work = _blank(work, [(a[1], a[2]) for a in cents_only] + skipped)
+    if unmarked:
+        # Número por extenso sem marca no texto ("duzentos da Clínica Lua e 30 centavos"): os centavos também viram só sugestão e o
+        # Rei pergunta o valor, em vez de um cartão só com os centavos.
+        if isinstance(hints, list):
+            hints.extend((c, a, b, False) for c, a, b, _ in cents_only)
+        cents_only = []
+    found += cents_only
     for m in _MIL_RE.finditer(work):
         base = _parse_number(m[2], thousand=True) if m[2] else 100000
         if base is None:
