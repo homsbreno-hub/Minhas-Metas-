@@ -682,6 +682,37 @@ class HalfDraftTest(Rei3Case):
         self.assertEqual(body['state']['messages'][-1]['text'], server.NO_HALF_DRAFT)
 
 
+# ---------------------------------------------------------------------- local sem trabalho recente (A7): marcas recentes
+class IdlePlaceMarkTest(Rei3Case):
+    def test_place_key_in_the_opening_mark_and_recent_keys(self):
+        seen = []
+
+        def compose_day(state, hour, reminders='all', recent_place_keys=()):
+            seen.append(tuple(recent_place_keys))
+            return {'greeting': 'Bom dia', 'reply': 'Bom dia, Pessoa fictícia!', 'options': [],
+                    'initiative': {'kind': 'opening', 'reminder_kind': 'idle_place', 'place_key': 'Clínica  Sol'}}
+
+        with patch.object(rei_messages, 'compose_day', compose_day), patch.object(rei_state, 'REMINDER_KINDS', ('receivable', 'missing_shift', 'idle_place')):
+            self.ok('/api/day-open', {})
+            mark = self.meta_json(rei_state.INITIATIVE_PREFIX + DAY)
+            self.assertEqual((mark['reminder_kind'], mark['place_key']), ('idle_place', 'clinica sol'))
+            self.at(8, 0, '2027-01-13')
+            self.ok('/api/day-open', {})
+            self.at(8, 0, '2027-01-20')
+            self.ok('/api/day-open', {})
+        self.assertEqual(seen, [(), ('clinica sol',), ('clinica sol',)])
+        self.assertEqual(self.store.recent_place_keys('2027-01-21'), ('clinica sol',))
+        self.assertEqual(self.store.recent_place_keys('2027-01-28'), ())
+
+    def test_compose_day_without_the_new_parameter_still_works(self):
+        calls = []
+        with patch.object(rei_messages, 'compose_day', lambda state, hour, reminders='all': calls.append(reminders) or
+                          {'greeting': 'Bom dia', 'reply': 'Bom dia!', 'options': [], 'initiative': {'kind': 'opening', 'reminder_kind': None}}):
+            self.assertTrue(self.ok('/api/day-open', {})['first'])
+        self.assertEqual(calls, ['all'])
+        self.assertNotIn('place_key', self.meta_json(rei_state.INITIATIVE_PREFIX + DAY))
+
+
 # ---------------------------------------------------------------------- frase extra (seção 7.3)
 class ExtraTest(Rei3Case):
     def test_rei_extra_goes_next_to_celebrate(self):

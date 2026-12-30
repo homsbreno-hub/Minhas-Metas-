@@ -6,6 +6,10 @@ acrescenta ``version``, ``generated_at``, ``rei`` e ``chat_memory``. Regras:
   ``Store.snapshot``);
 - nenhum número novo: o que é dinheiro vem do retrato (cálculo oficial); previsto nunca vira recebido;
 - só lê o banco. As marcas ``rei_initiative:*``, ``rei_missed_shown:*`` e ``rei_reminders`` são gravadas por ``domain.py``.
+
+Rei 3 (3.16.0, ``docs/rei3/contratos.md``, seção 7): ``state.aliases`` e ``state.salary_sources`` na raiz e, em ``rei``,
+``payday`` (pagamentos do dia, com o selo e o próximo horário em ``next_expiry_at``), ``overview`` (Visão atual, D4) e
+``half_draft`` (rascunho pela metade, C3). Continua só leitura: as chaves da D1 são gravadas por ``domain.py``.
 """
 from __future__ import annotations
 
