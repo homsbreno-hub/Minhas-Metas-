@@ -239,14 +239,19 @@ class ShortAnswerTest(unittest.TestCase):
                 picked = interpret(text, corpus_state(), asked['draft'])
                 self.assertEqual(picked['proposal']['source'], second)
                 self.assertEqual(picked['proposal']['amounts'], ['300.00'])
+        # Rei 3 (pedido 1): o último botão é sempre "Outra empresa"; "o último" o escolhe e o Rei pede o nome, sem cartão.
+        self.assertEqual(asked['options'][-1], {'label': 'Outra empresa', 'value': 'outra'})
         last = interpret('o último', corpus_state(), asked['draft'])
-        self.assertEqual(last['proposal']['source'], asked['options'][-1]['value'])
+        self.assertEqual((last['proposal'], last['draft']['asked'], last['draft']['typing_source'], last['options']), (None, 'source', True, []))
+        self.assertIn('Qual o nome da empresa?', last['reply'])
+        named = interpret(asked['options'][-2]['value'], corpus_state(), asked['draft'])
+        self.assertEqual(named['proposal']['source'], asked['options'][-2]['value'])
 
     def test_out_of_range_ordinal_keeps_the_question_and_never_makes_a_company(self):
         asked = interpret('recebi 300', corpus_state(), None)
         result = interpret('o oitavo', corpus_state(), asked['draft'])
         self.assertIsNone(result['proposal'])
-        self.assertIn('Só há 5 opções.', result['reply'])
+        self.assertIn('Só há 6 opções.', result['reply'])  # 5 empresas e "Outra empresa" (Rei 3, pedido 1)
         self.assertEqual((result['draft']['asked'], result['draft']['source']), ('source', None))
         # Rascunho antigo, sem asked_options: "o segundo" nunca vira a empresa "Segundo".
         old = dict(asked['draft'])

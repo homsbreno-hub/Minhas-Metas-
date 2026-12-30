@@ -1446,7 +1446,7 @@ class GuidedReviewRouteTest(RouteCase):
         state = self.state()
         self.assertEqual((state['ledger'], [p['id'] for p in state['pending_proposals']]), ([], [card['id']]))
         self.say('editar')
-        self.assertIn('toque em “Editar” no cartão', self.last_reply())
+        self.assertIn('toque em “Corrigir” no cartão', self.last_reply())
         self.assertEqual(sem_estado(self.say('cancelar')['body']), {'ok': True, 'mode': 'rules'})
         state = self.state()
         self.assertEqual(self.last_reply(), 'Descartei o registro de R$ 180,00 de Bar Exemplo que esperava confirmação. Nada foi gravado.')
