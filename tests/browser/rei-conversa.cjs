@@ -48,7 +48,9 @@ const neutralRei=()=>({waiting:{count:0,items:[]},draft:{active:false,asked_mess
      const groups=await page.evaluate(()=>[...document.querySelectorAll('#messages [data-rei-key]')].map(e=>({cls:e.className,date:!!e.querySelector('.message-date'),avatar:(()=>{const a=e.querySelector('.message-avatar');if(!a)return null;const r=a.getBoundingClientRect();return {w:Math.round(r.width),h:Math.round(r.height),alt:a.alt,shown:__rei.visible(a)};})()})));
      const rei=groups.slice(-2);
      check(groups.slice(0,-2).every(g=>!/group-cont/.test(g.cls)&&g.date)&&!/group-cont/.test(rei[0].cls)&&/group-cont/.test(rei[1].cls)&&!rei[0].date&&!rei[0].avatar&&rei[1].date&&rei[1].avatar&&rei[1].avatar.w===28&&rei[1].avatar.h===28&&rei[1].avatar.alt===''&&rei[1].avatar.shown,`${tag}: grupo do Rei ${JSON.stringify(groups)}`);
-     // Visão atual (D5): meta − recebido, sem o previsto.
+     // Visão atual (D5): meta − recebido, sem o previsto. Rei 3 (D4): só na mensagem que o servidor aponta em state.rei.overview.
+     check(await page.locator('#messages .assistant-overview').count()===0,`${tag}: sem state.rei.overview, nenhuma Visão atual`);
+     state.rei={...neutralRei(),overview:{message_id:lastId,month:state.month,reason:'question',receivables:[]}};await page.evaluate(()=>refresh());await page.waitForTimeout(150);
      const overview=await page.evaluate(()=>{const n=[...document.querySelectorAll('#messages .assistant-numbers .mini-number')].map(e=>e.querySelector('strong').textContent);
       return {shown:n,expected:state.monthly_target_cents?cash(Math.max(0,state.monthly_target_cents-state.monthly_received_cents)):'A definir',pending:cash(state.monthly_pending_cents||0)};});
      check(overview.shown[2]===overview.expected,`${tag}: Próximo passo · mês ${JSON.stringify(overview)}`);
@@ -56,7 +58,7 @@ const neutralRei=()=>({waiting:{count:0,items:[]},draft:{active:false,asked_mess
      check(overview.shown[1]===overview.pending,`${tag}: A receber do mês ${JSON.stringify(overview)}`);
      // Editor aberto: sobrevive à atualização e aos 60 s, com o valor digitado e o foco.
      const card=page.locator(`#messages [data-rei-key="m${withCard.id}"] .structured-proposal`);
-     await card.locator('.proposal-actions button',{hasText:/^Editar$/}).click();
+     await card.locator('.proposal-actions button',{hasText:/^Corrigir$/}).click();
      const field=card.locator('.proposal-editor textarea').first();await field.fill('333,33');await field.focus();
      await page.evaluate(()=>refresh());
      await page.clock.fastForward(61000);await page.waitForTimeout(500);

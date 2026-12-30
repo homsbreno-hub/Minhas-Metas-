@@ -45,15 +45,36 @@ function reiGroups(messages){
 }
 // D5: falta no mês = meta − recebido (nunca abaixo de zero); o a receber fica à parte. Sem meta do mês: null ("A definir").
 function reiMonthGap(s){if(!s||!s.monthly_target_cents)return null;return Math.max(0,s.monthly_target_cents-(Number(s.monthly_received_cents)||0));}
-// P13: durante a atualização otimista (state.__optimistic) a "Visão atual" mantém os últimos números oficiais.
-// "A receber" é o a receber do mês (monthly_pending_cents, decisão do dono de 30/12/2026), ao lado de "Próximo passo · mês":
-// a mesma definição do mês do resto do app (programado pela data prevista no mês; o que vence no mês seguinte não entra).
-let reiOfficialNumbers=null;
-function reiOverviewNumbers(s){
- const fresh={received:s.received_cents,pending:Number(s.monthly_pending_cents)||0,gap:reiMonthGap(s)};
- if(s.__optimistic&&reiOfficialNumbers)return reiOfficialNumbers;
- if(!s.__optimistic)reiOfficialNumbers=fresh;
+/* Rei 3 (P2, D4): a Visão atual aparece só na mensagem que o servidor aponta em state.rei.overview (depois de um lançamento
+ * confirmado que mexeu em valores, ou na resposta a "quanto falta?" e parecidas); nunca durante as perguntas do lançamento.
+ * Números do mês da Visão (MetaPresentation.overviewView, retrato oficial). P13: durante a atualização otimista
+ * (state.__optimistic) a Visão mantém os últimos números oficiais da mesma mensagem. */
+let reiOfficialOverview=null;
+function reiOverviewFor(s,messageId){
+ if(s.__optimistic&&reiOfficialOverview&&reiOfficialOverview.message_id===messageId)return reiOfficialOverview;
+ const fresh=MetaPresentation.overviewView(s,messageId);
+ if(!s.__optimistic&&fresh)reiOfficialOverview=fresh;
  return fresh;
+}
+// Frase extra de uma escrita confirmada (recorde, primeiro trabalho num local, volta depois de parado): vem em rei_extra na
+// resposta de /api/apply ou /api/action (app.js guarda aqui) e aparece na bolha "✓ Lançado" do cartão. Só exibição, nunca gravada.
+const reiExtras=new Map();
+function rememberReiExtra(proposalId,extra){if(proposalId&&extra&&typeof extra.text==='string'&&extra.text.trim())reiExtras.set(String(proposalId),extra.text.trim());}
+function renderOverview(view,extra){
+ const box=node('div','assistant-overview');
+ if(view.reason==='confirmed'){box.append(node('p','overview-line',view.line));if(extra)box.append(node('p','overview-extra',extra));}
+ else box.append(node('small','muted-note','Visão atual dos registros'));
+ const body=node('div','overview-body'),ring=node('div','overview-ring'+(view.percent===null?' overview-ring-empty':''));ring.setAttribute('role','img');ring.setAttribute('aria-label',view.ring);
+ if(ring.style&&typeof ring.style.setProperty==='function')ring.style.setProperty('--ring',String(view.percent===null?0:view.percent));const value=node('span','overview-ring-value',view.percent===null?'—':view.percent+'%');value.setAttribute('aria-hidden','true');ring.append(value);
+ const list=node('div','assistant-numbers');list.setAttribute('aria-label','Visão atual dos registros de '+view.monthName);
+ list.append(miniNumber('Recebido · '+view.monthName,cash(view.received),'received'),miniNumber('A receber · '+view.monthName,cash(view.pending),'confirmed'),miniNumber('Falta para a meta',view.gap===null?'A definir':cash(view.gap)));
+ body.append(ring,list);box.append(body);
+ if(view.receivables.length){
+  const rows=node('div','overview-receivables');rows.setAttribute('role','group');rows.setAttribute('aria-label','A receber em '+view.monthName);
+  for(const item of view.receivables){const row=node('div','overview-receivable'),button=centralButton('Caiu!',()=>sendChat(item.value));button.setAttribute('aria-label',item.aria);row.append(node('span','',item.label),button);rows.append(row);}
+  box.append(rows);
+ }
+ return box;
 }
 // Coloca os filhos de parent na ordem de desired, mexendo só no necessário: um elemento que já está no lugar não sai da página
 // (não perde o foco nem é anunciado de novo). managed diz quais filhos são desta conversa (a bolha "digitando" não é).
@@ -88,8 +109,33 @@ function reiDisplayText(m,live){
 }
 // Texto da bolha. O bom dia vivo (state.rei.live_message, D6) fica num span com aria-live="off" e é trocado no lugar, sem novo
 // anúncio. O texto gravado (messages.text) nunca muda: o vivo é só exibição.
+/* Rei 3 (B4): o bom dia de hoje (state.rei.initiative) aparece em até 3 bolhas, uma por linha. A mensagem gravada continua uma
+ * só. Na primeira exibição nesta aba (e só com o chat aberto e sem movimento reduzido), as bolhas seguintes entram depois de
+ * "digitando"; depois, e com movimento reduzido, aparecem todas de uma vez. */
+const REI_BUBBLE_MS=700;
+function reiBubblesShown(){try{const list=JSON.parse(localStorage.getItem('meta-ui:rei-bubbles')||'[]');return Array.isArray(list)?list:[];}catch{return [];}}
+function reiBubblesMark(id){try{const list=reiBubblesShown().filter(n=>n!==id).slice(-19);list.push(id);localStorage.setItem('meta-ui:rei-bubbles',JSON.stringify(list));}catch{}}
+function reiReducedMotion(){try{return typeof prefersReducedMotion==='function'?prefersReducedMotion():false;}catch{return false;}}
+function reiBubblePart(card,m,lines){
+ const parts=card._reiParts||(card._reiParts={}),old=parts.text,sig='B'+JSON.stringify(lines);
+ if(old&&old._reiBubbles&&old._reiLines.length===lines.length){lines.forEach((line,i)=>{if(old._reiLines[i].textContent!==line)old._reiLines[i].textContent=line;});old._reiSig=sig;return old;}
+ return reiSlot(card,'text',sig,()=>{
+  const box=node('div','message-bubbles'),spans=lines.map(line=>{const p=node('p','message-line'),span=node('span','message-live',line);span.setAttribute('aria-live','off');p.append(span);box.append(p);return span;});
+  box._reiBubbles=true;box._reiLines=spans;
+  const fresh=!reiBubblesShown().includes(m.id),animate=fresh&&lines.length>1&&typeof assistantOpen!=='undefined'&&assistantOpen&&!reiReducedMotion();
+  if(fresh&&(typeof assistantOpen==='undefined'||assistantOpen))reiBubblesMark(m.id);
+  if(animate){
+   const hidden=[...box.children].slice(1);for(const line of hidden)line.hidden=true;
+   const dots=node('p','message-line bubble-typing');const inner=node('span','typing-dots');inner.setAttribute('aria-hidden','true');inner.append(node('i'),node('i'),node('i'));dots.append(inner);box.append(dots);
+   hidden.forEach((line,i)=>setTimeout(()=>{line.hidden=false;line.classList.add('bubble-in');if(i===hidden.length-1)dots.remove();},REI_BUBBLE_MS*(i+1)));
+  }
+  return box;
+ });
+}
 function reiTextPart(card,m,live){
  const raw=reiDisplayText(m,live),parts=card._reiParts||(card._reiParts={}),old=parts.text;
+ const opening=m.role==='assistant'&&state&&state.rei&&state.rei.initiative&&state.rei.initiative.message_id===m.id,lines=opening&&raw.length<=420?MetaPresentation.bubbleLines(raw):null;
+ if(lines&&lines.length>1)return reiBubblePart(card,m,lines);
  if(old&&old._reiLive&&raw.length<=420){if(old._reiSpan.textContent!==raw)old._reiSpan.textContent=raw;old._reiSig='L'+raw;return old;}
  return reiSlot(card,'text',(live?'L':'T')+raw,()=>{
   if(live&&raw.length<=420){const p=node('p','message-text'),span=node('span','message-live',raw);span.setAttribute('aria-live','off');p.append(span);p._reiLive=true;p._reiSpan=span;return p;}
@@ -97,17 +143,17 @@ function reiTextPart(card,m,live){
   return node('p','',raw);
  });
 }
+// Entrada suave (C13): só as mensagens que chegam com a conversa já desenhada; as do carregamento aparecem paradas.
+let reiDrawn=false;
 function reiMessageCard(old,m,group,lastAssistantId){
- const card=old||node('article','');card.dataset.reiKey='m'+m.id;
- const className='message '+m.role+(group.first?'':' group-cont')+(group.last?' group-last':'');if(card.className!==className)card.className=className;
+ const card=old||node('article','');card.dataset.reiKey='m'+m.id;if(!old&&reiDrawn)card._reiIn=true;
+ const className='message '+m.role+(group.first?'':' group-cont')+(group.last?' group-last':'')+(card._reiIn?' message-in':'');if(card.className!==className)card.className=className;
  const rei=state.rei||{},isLast=m.role==='assistant'&&m.id===lastAssistantId,live=m.role==='assistant'&&rei.live_message&&rei.live_message.message_id===m.id&&typeof rei.live_message.text==='string'?rei.live_message:null;
- const asOf=m.role==='assistant'&&rei.as_of?rei.as_of[String(m.id)]:null,numbers=isLast?reiOverviewNumbers(state):null,replies=isLast?MetaPresentation.quickReplies(state):[];
+ const asOf=m.role==='assistant'&&rei.as_of?rei.as_of[String(m.id)]:null,overview=m.role==='assistant'?reiOverviewFor(state,m.id):null,replies=isLast?MetaPresentation.quickReplies(state):[];
+ const extra=overview&&overview.reason==='confirmed'&&m.proposal?reiExtras.get(String(m.proposal.id))||null:null,photos=Array.isArray(m.photo_ids)?m.photo_ids:[];
  const stamp=group.last&&m.created_at?new Date(m.created_at).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',timeZone:'America/Sao_Paulo'}):'';
  const parts=[
   reiSlot(card,'title',m.role+(group.first?'1':'0'),()=>node('span','message-title'+(group.first?'':' sr-only'),m.role==='user'?'Você':'Rei')),
-  reiSlot(card,'numbers',numbers?JSON.stringify(numbers):null,()=>{const box=node('div','assistant-overview'),list=node('div','assistant-numbers');list.setAttribute('aria-label','Visão atual dos registros');
-   list.append(miniNumber('No bolso',cash(numbers.received),'received'),miniNumber('A receber',cash(numbers.pending),'confirmed'),miniNumber('Próximo passo · mês',numbers.gap===null?'A definir':cash(numbers.gap)));
-   box.append(node('small','muted-note','Visão atual dos registros'),list);return box;}),
   reiTextPart(card,m,live),
   // P9: cartão fora do passo a passo editado depois de escrito. O texto gravado fica como estava; a nota traz o valor atual.
   reiSlot(card,'revised',m.role==='assistant'&&typeof m.revised_note==='string'&&m.revised_note.trim()?m.revised_note:null,()=>node('small','message-revised',m.revised_note)),
@@ -115,29 +161,56 @@ function reiMessageCard(old,m,group,lastAssistantId){
   reiSlot(card,'meta',stamp||(group.last&&m.role==='assistant')?m.role+stamp:null,()=>{const meta=node('div','message-meta');
    if(m.role==='assistant'){const image=node('img','message-avatar');image.src='/lion-real.png';image.alt='';image.width=28;image.height=28;meta.append(image);}
    if(stamp)meta.append(node('small','message-date',stamp));return meta;}),
-  ...(Array.isArray(m.photo_ids)?m.photo_ids:[]).map(id=>reiSlot(card,'photo:'+id,'1',()=>{const image=node('img');image.src='/api/photos/'+encodeURIComponent(id);image.alt='Foto anexada à conversa';image.loading='lazy';return image;})),
+  ...photos.map((id,i)=>reiSlot(card,'photo:'+id,'1',()=>{const image=node('img');image.src='/api/photos/'+encodeURIComponent(id);image.alt=MetaPresentation.photoAlt(m,i,photos.length);image.loading='lazy';return image;})),
   reiSlot(card,'proposal',m.proposal?reiProposalSig(m.proposal):null,()=>renderStructuredProposal(m.proposal,true),reiEditing),
+  reiSlot(card,'overview',overview?JSON.stringify([overview,extra]):null,()=>renderOverview(overview,extra)),
   reiSlot(card,'replies',replies.length?JSON.stringify(replies):null,()=>renderQuickReplies(replies))
  ].filter(Boolean);
  reiReconcile(card,parts);
  return card;
 }
+/* Divisor "Nova" (C13): ao abrir o chat, as mensagens do Rei que chegaram depois da última vista nesta aparelho ficam abaixo de
+ * um divisor. O ponto de corte é lido ao abrir e fica até fechar; com o chat aberto, o que chega já é visto. Só exibição. */
+let reiDividerAfter=null;
+function reiLastSeen(){try{const n=Number(localStorage.getItem('meta-ui:rei-last-seen'));return Number.isInteger(n)&&n>0?n:0;}catch{return 0;}}
+function reiMarkLastSeen(id){try{if(Number.isInteger(id)&&id>reiLastSeen())localStorage.setItem('meta-ui:rei-last-seen',String(id));}catch{}}
+// Exemplos da abertura (C2): tocar envia, como os botões de resposta.
+const REI_WELCOME_EXAMPLES=[['Fazer um registro','fazer um registro'],['Quanto falta?','quanto falta?'],['Cadastrar empresa','cadastrar empresa']];
 function renderStructuredMessages(){
  const root=$('messages'),nearBottom=root.scrollHeight-root.scrollTop-root.clientHeight<120,messages=state.messages||[];
  const current=new Map();for(const child of Array.from(root.children||[]))if(child.dataset&&child.dataset.reiKey)current.set(child.dataset.reiKey,child);
  const desired=[];
- if(!messages.length){let welcome=current.get('welcome');if(!welcome){welcome=node('div','message assistant');welcome.dataset.reiKey='welcome';welcome.append(node('span','message-title','Seu próximo passo'),node('p','','Escreva valor, empresa e data, por exemplo “recebi 180 de uma empresa ontem”. Eu monto e você confirma. Ou toque em “Fazer um registro” e eu pergunto passo a passo.'));}desired.push(welcome);}
+ if(!messages.length){let welcome=current.get('welcome');if(!welcome){welcome=node('div','message assistant');welcome.dataset.reiKey='welcome';welcome.append(node('span','message-title','Seu próximo passo'),node('p','','Escreva valor, empresa e data, por exemplo “recebi 180 de uma empresa ontem”. Eu monto e você confirma. Ou toque em um exemplo:'),renderQuickReplies(REI_WELCOME_EXAMPLES.map(([label,value])=>({label,value}))));}desired.push(welcome);}
  const lastAssistant=[...messages].reverse().find(m=>m.role==='assistant'),groups=reiGroups(messages);
- messages.forEach((m,i)=>{const old=current.get('m'+m.id);desired.push(reiMessageCard(old,m,groups[i],lastAssistant?.id));});
+ const open=typeof assistantOpen!=='undefined'&&assistantOpen;
+ if(!open)reiDividerAfter=null;else if(reiDividerAfter===null)reiDividerAfter=reiLastSeen();
+ const firstNew=reiDividerAfter?messages.findIndex(m=>m.role==='assistant'&&Number.isInteger(m.id)&&m.id>reiDividerAfter):-1;
+ messages.forEach((m,i)=>{
+  if(i===firstNew&&i>0){let divider=current.get('new');if(!divider){divider=node('div','rei-new-divider');divider.dataset.reiKey='new';divider.setAttribute('role','separator');divider.append(node('span','','Nova'));}desired.push(divider);}
+  const old=current.get('m'+m.id);desired.push(reiMessageCard(old,m,groups[i],lastAssistant?.id));
+ });
+ if(open&&messages.length)reiMarkLastSeen(Math.max(...messages.map(m=>Number.isInteger(m.id)?m.id:0)));
+ // Rascunho pela metade (C3): aviso no fim da conversa, com [Terminar] e [Descartar]; não é uma mensagem gravada.
+ const half=state.rei&&state.rei.half_draft&&typeof state.rei.half_draft.text==='string'&&state.rei.half_draft.text.trim()?state.rei.half_draft:null;
+ if(half){let notice=current.get('half');if(!notice||notice._reiSig!==half.text){notice=node('div','half-draft');notice.dataset.reiKey='half';notice._reiSig=half.text;notice.setAttribute('role','group');notice.setAttribute('aria-label','Lançamento pela metade');
+  const actions=node('div','quick-replies');actions.append(centralButton('Terminar',()=>sendChat(REI_RESUME_VALUE)),centralButton('Descartar',()=>sendChat(REI_DROP_HALF_VALUE)));notice.append(node('p','',half.text),actions);}desired.push(notice);}
  reiReconcile(root,desired,child=>!!(child.dataset&&child.dataset.reiKey));
+ reiDrawn=true;
  // Rola para o fim só quando a pessoa já estava lá (ou enviando): quem rolou para ler o começo não é puxado por uma atualização.
  if(nearBottom||busy)root.scrollTop=root.scrollHeight;
  placeReiBadge(state.rei?state.rei.waiting:null);
- if(typeof assistantOpen!=='undefined'&&assistantOpen&&(typeof document==='undefined'||document.visibilityState!=='hidden'))reiMarkInitiativeSeen();
+ if(typeof assistantOpen!=='undefined'&&assistantOpen&&(typeof document==='undefined'||document.visibilityState!=='hidden')){reiMarkInitiativeSeen();reiMarkPaydaySeen();}
 }
 // Botões de resposta rápida, abaixo da última mensagem do assistente: tocar envia o valor como se a pessoa tivesse digitado.
 // Rótulos e valores vêm do servidor e entram só por textContent.
-function renderQuickReplies(options){const box=node('div','quick-replies');box.setAttribute('role','group');box.setAttribute('aria-label','Respostas rápidas');for(const option of options)box.append(centralButton(option.label,()=>sendChat(option.value)));return box;}
+// Rei 3 (seção 9.3): um valor que começa com "#" é link de painel; o botão abre a tela ("Esperando você") e nada vai ao chat.
+const REI_RESUME_VALUE='terminar o lançamento',REI_DROP_HALF_VALUE='descartar o lançamento';
+function openPanelLink(value){
+ const view=MetaPresentation.panelLink(value);if(!view||typeof showView!=='function')return false;
+ if(typeof document!=='undefined'&&document.documentElement&&document.documentElement.dataset.displayMode==='mobile'&&typeof toggleAssistant==='function'&&assistantOpen)toggleAssistant(false,false);
+ showView(view);const title=$('central-title');if(title)title.focus({preventScroll:false});return true;
+}
+function renderQuickReplies(options){const box=node('div','quick-replies');box.setAttribute('role','group');box.setAttribute('aria-label','Respostas rápidas');for(const option of options){const link=MetaPresentation.panelLink(option.value);const button=centralButton(option.label,()=>{if(link)openPanelLink(option.value);else sendChat(option.value);});if(link)button.classList.add('panel-link');box.append(button);}return box;}
 // Celular, primeiro acesso do dia: pré-mensagem pequena perto do botão do chat. Some sozinha; tocar nela (ou no botão) abre a conversa.
 let openingTeaserTimer;
 function hideOpeningTeaser(){clearTimeout(openingTeaserTimer);const bubble=$('opening-teaser');if(bubble)bubble.remove();}
@@ -167,15 +240,20 @@ function receiveResult(row,amount){
  if(paid>row.amount_cents)return cash(paid)+' recebidos (eram '+cash(row.amount_cents)+' previstos)';
  return cash(paid)+' recebidos';
 }
+// "Descartar" do cartão (o "Cancelar" de antes, mesma ação): botão com cara de link, depois de [Confirmar] e [Corrigir].
+function discardLink(p,label='Descartar'){const button=centralButton(label,async()=>{try{await api('/api/discard',{id:p.id});await refresh();}catch(error){toast(error.message,true);}});button.className='button link-button';return button;}
 function renderStructuredProposal(p,inChat=false){
  const root=node('div','proposal structured-proposal');root.dataset.proposalId=p.id;
  const staleMark=p.status==='pending'&&state&&state.rei&&state.rei.cards?state.rei.cards[p.id]:null;
  if(staleMark&&staleMark.stale)return renderStaleProposal(root,p,staleMark.reason);
  if(p.kind==='cancel_entry')return renderCancelProposal(root,p);
+ if(p.kind==='workplace')return renderWorkplaceProposal(root,p);
  if(p.status!=='pending'){const row=state.ledger.find(r=>r.request_key===p.id||r.id===p.entry_id);root.append(statusBadge(row?.status==='cancelled'?{key:'estimated',label:'Desfeito / cancelado no histórico',icon:'−'}:{key:p.status==='applied'&&row?.status==='received'?'received':p.status==='applied'&&['pending','scheduled'].includes(row?.status)?'confirmed':'estimated',label:p.status==='applied'?(row?.status==='received'?'Recebimento registrado':['pending','scheduled'].includes(row?.status)?'Registrado a receber':'Registrado no histórico'):'Descartado',icon:p.status==='applied'?'✓':'−'}));return root;}
  if(p.guided)return renderGuidedProposal(root,p,inChat);
- const row=p.entry_id?state.ledger.find(r=>r.id===p.entry_id):null,titles={receive:'Recebimento a confirmar',payment:'Novo recebimento',pending:'Trabalho a receber',scheduled:'Valor programado',tickets:'Comandas do turno',start:'Iniciar turno',close:'Encerrar turno',not_received:'Pagamento ainda não entrou'};
- root.append(node('strong','',titles[p.kind]||'Confira a proposta'),node('small','muted-note','Sugestão · só entra ao confirmar'));
+ const row=p.entry_id?state.ledger.find(r=>r.id===p.entry_id):null,titles={receive:'Recebimento a confirmar',payment:'Lançamento',pending:'Lançamento',scheduled:'Lançamento',tickets:'Comandas do turno',start:'Iniciar turno',close:'Encerrar turno',not_received:'Pagamento ainda não entrou'};
+ // Rei 3 (B5): o cartão de lançamento diz o tipo e a situação logo abaixo do título ("Freelance recebido · só entra ao confirmar").
+ const situation={payment:'recebido',pending:'a receber',scheduled:MetaPresentation.incomeCategory(p)==='freelance'?'agendado':'programado'}[p.kind];
+ root.append(node('strong','',titles[p.kind]||'Confira a proposta'),node('small','muted-note',(situation?MetaPresentation.categoryLabel(p)+' '+situation+' · ':'Sugestão · ')+'só entra ao confirmar'));
  const values=node('div','proposal-values'),amounts=p.amounts?.length?p.amounts:row?[(row.amount_cents/100).toFixed(2)]:[];
  if(p.kind==='tickets'){const cents=amounts.map(centralMoney),sum=cents.reduce((n,c)=>n+(Number.isFinite(c)?c:0),0);const shift=state.active_shift&&(!p.shift_id||state.active_shift.id===p.shift_id)?state.active_shift:state.ledger.find(r=>r.shift_id&&r.shift_id===p.shift_id)?.shift_detail,divisor=shift?.commission_divisor||null;values.append(miniNumber('Comandas fechadas',cash(sum)),divisor?miniNumber('Comissão · total '+MetaPresentation.commissionFormula(divisor),cash(Math.round(sum/divisor))):miniNumber('Comissão','calculada ao confirmar'));root.append(node('small','',amounts.length+' comanda(s) para conferir'));}
  else if(amounts.length)values.append(miniNumber(row?.source||p.source||'Valor',cash(centralMoney(amounts[0]))));
@@ -185,7 +263,7 @@ function renderStructuredProposal(p,inChat=false){
  // O tipo de renda decide se o valor conta na meta do mês (só freelances): fica à vista antes de confirmar.
  if(['payment','pending','scheduled'].includes(p.kind))root.append(node('small','proposal-category','Tipo de renda: '+MetaPresentation.categoryLabel(p)));
  const detail=node('div','proposal-dates');if(p.work_date)detail.append(node('span','','Trabalho '+cardDate(p.work_date)));if(p.date)detail.append(node('span','',(p.kind==='pending'||p.kind==='scheduled'?'Pagamento previsto ':'Data ')+cardDate(p.date)));if(p.start_time||p.end_time)detail.append(node('span','',p.start_time||p.end_time));if(p.fixed_amount)detail.append(node('span','','Valor fechado: '+cash(centralMoney(p.fixed_amount))));root.append(detail);
- const actions=node('div','proposal-actions');actions.append(centralButton('Confirmar',()=>applyCentralProposal(p),true),centralButton('Editar',()=>editProposalInline(root,p,amounts)),centralButton('Cancelar',async()=>{try{await api('/api/discard',{id:p.id});await refresh();}catch(error){toast(error.message,true);}}));root.append(actions);return root;
+ const actions=node('div','proposal-actions');actions.append(centralButton('Confirmar',()=>applyCentralProposal(p),true),centralButton('Corrigir',()=>editProposalInline(root,p,amounts)),discardLink(p));root.append(actions);return root;
 }
 /* P7/P8: o registro do cartão mudou ou já foi resolvido em outra ação (state.rei.cards, calculado pelo servidor). O cartão não
  * confirma mais nada: mostra o valor atual do registro e só oferece Descartar. Ele nunca é descartado sozinho. */
@@ -204,8 +282,37 @@ function renderGuidedProposal(root,p,inChat){
  const row=p.entry_id?state.ledger.find(r=>r.id===p.entry_id):null,amounts=p.amounts?.length?p.amounts:row?[(row.amount_cents/100).toFixed(2)]:[];
  if(!inChat)root.append(node('strong','','Registro do passo a passo'),node('p','guided-summary',MetaPresentation.guidedSummary(p,state)));
  const actions=node('div','proposal-actions');
- actions.append(centralButton('Confirmar lançamento',()=>applyCentralProposal(p),true),centralButton('Editar',()=>editProposalInline(root,p,amounts)),centralButton('Desfazer',async()=>{try{await api('/api/discard',{id:p.id});await refresh();}catch(error){toast(error.message,true);}}));
+ actions.append(centralButton('Confirmar lançamento',()=>applyCentralProposal(p),true),centralButton('Corrigir',()=>editProposalInline(root,p,amounts)),discardLink(p));
  root.append(actions);return root;
+}
+/* Rei 3 (P5): cartão kind 'workplace' (cadastro de freelance, projeto ou salário pelo Rei). Mostra o resumo do cadastro
+ * (MetaPresentation.workplaceCardSummary, espelho de rei_cadastro.summary); nada é gravado até Confirmar. [Corrigir] abre os
+ * campos do cadastro (nome, tipo, forma, valor, prazo e dia); "Descartar" descarta a proposta. */
+function renderWorkplaceProposal(root,p){
+ if(p.status!=='pending'){root.append(statusBadge(p.status==='applied'?{key:'received',label:'Cadastro feito',icon:'✓'}:{key:'estimated',label:'Descartado',icon:'−'}));return root;}
+ root.classList.add('workplace-proposal');
+ root.append(node('strong','','Cadastro novo'),node('p','workplace-summary',MetaPresentation.workplaceCardSummary(p)),node('small','muted-note','Nada é gravado até você confirmar.'));
+ const actions=node('div','proposal-actions');actions.append(centralButton('Confirmar',()=>applyCentralProposal(p),true),centralButton('Corrigir',()=>editWorkplaceInline(root,p)),discardLink(p));root.append(actions);return root;
+}
+function editWorkplaceInline(root,p){
+ if(root.querySelector('.proposal-editor'))return;const form=node('form','proposal-editor'),fields={};
+ const amount=MetaPresentation.moneyCents(String(p.amount??''));
+ const shown={name:String(p.name||''),category:p.category||'freelance',mode:p.mode||'fixed',amount:amount?MetaPresentation.moneyField(amount):'',payment_days:Number.isInteger(p.payment_days)?String(p.payment_days):'',pay_day:Number.isInteger(p.pay_day)?String(p.pay_day):''};
+ fields.name=centralField(form,'Nome','text',shown.name);fields.name.required=true;fields.name.maxLength=100;
+ fields.category=centralField(form,'Tipo','select','');for(const [value,label]of[['freelance','Freelance'],['project','Projeto'],['salary','Salário']]){const option=node('option','',label);option.value=value;fields.category.append(option);}fields.category.value=shown.category;
+ fields.mode=centralField(form,'Como paga','select','');for(const [value,label]of[['hourly','Por hora'],['fixed','Valor fixo']]){const option=node('option','',label);option.value=value;fields.mode.append(option);}fields.mode.value=shown.mode;
+ fields.amount=MetaPresentation.moneyInput(centralField(form,'Valor (R$); vazio ou 0 = varia','text',shown.amount));
+ fields.payment_days=centralField(form,'Prazo habitual (dias depois do trabalho, opcional)','number',shown.payment_days);fields.payment_days.min='0';fields.payment_days.max='365';fields.payment_days.step='1';
+ fields.pay_day=centralField(form,'Dia do pagamento (1 a 31, opcional)','number',shown.pay_day);fields.pay_day.min='1';fields.pay_day.max='31';fields.pay_day.step='1';
+ const sync=()=>{const salary=fields.category.value==='salary';for(const [key,hide]of[['mode',salary],['payment_days',salary],['pay_day',!salary]]){fields[key].disabled=hide;if(fields[key].parentNode)fields[key].parentNode.hidden=hide;}};
+ fields.category.addEventListener('change',sync);sync();
+ const save=node('button','button primary','Salvar correção');save.type='submit';const back=centralButton('Voltar sem corrigir',()=>{form.remove();if(typeof renderMessages==='function'&&state)renderMessages();});form.append(save,back);
+ form.addEventListener('submit',async event=>{event.preventDefault();save.disabled=true;
+  try{const changes={};for(const [key,input]of Object.entries(fields)){if(input.disabled||input.value===shown[key])continue;
+    if(key==='payment_days'||key==='pay_day')changes[key]=input.value===''?null:Number(input.value);else changes[key]=input.value;}
+   await api('/api/proposal-edit',{id:p.id,revision:p.revision||0,changes});form.remove();await refresh();toast('Correção salva. Confirme para cadastrar.');}
+  catch(error){toast(error.message,true);save.disabled=false;}});
+ root.append(form);form.querySelector('input,textarea,select')?.focus();
 }
 // Cartão de cancelamento pedido pelo chat: mostra o lançamento atual e só cancela na confirmação. Não tem edição.
 function renderCancelProposal(root,p){
@@ -254,6 +361,16 @@ function editProposalInline(root,p,amounts){
  const save=node('button','button primary','Salvar revisão');save.type='submit';const cancel=centralButton('Voltar sem editar',()=>{form.remove();if(typeof renderMessages==='function'&&state)renderMessages();});form.append(save,cancel);form.addEventListener('submit',async event=>{event.preventDefault();save.disabled=true;try{const changes={};for(const [key,input]of Object.entries(fields)){if(input.disabled||input.value===original(key))continue;if(key==='amounts')changes[key]=input.value.split(/\n/).map(s=>s.trim()).filter(Boolean);else if(input.value)changes[key]=input.value;}await api('/api/proposal-edit',{id:p.id,revision:p.revision||0,changes});form.remove();await refresh();toast('Revisão salva. Confirme para registrar.');}catch(error){toast(error.message,true);save.disabled=false;}});root.append(form);form.querySelector('input,textarea,select')?.focus();
 }
 document.addEventListener('DOMContentLoaded',initializeAssistant);
+/* Rei 3 (seção 9.2): abre o Rei e envia o texto (ou só preenche o campo, com send:false). Gancho para a S7 ("Cadastrar pelo
+ * Rei" no menu rápido chama openReiWith('cadastrar empresa')). Nada é gravado sem o Confirmar de um cartão. */
+function openReiWith(text,{send=true}={}){
+ const value=String(text??'').trim();if(!value)return false;
+ if(typeof toggleAssistant==='function'&&!assistantOpen)toggleAssistant(true);
+ if(send){sendChat(value);return true;}
+ const input=$('message-input');if(input){input.value=value;input.dispatchEvent(new Event('input',{bubbles:true}));input.focus({preventScroll:true});}
+ return true;
+}
+if(typeof window!=='undefined')window.openReiWith=openReiWith;
 /* Rei 2 (3.15.0): selo com o número do que o Rei pergunta e espera resposta (state.rei.waiting, calculado pelo servidor: a pergunta
  * do passo a passo, os cartões de Confirmar válidos de hoje e o da última mensagem do Rei, e o bom dia ainda não visto). Fica num
  * único botão de abrir o chat, o visível no tamanho atual (.mobile-assistant, #assistant-fab ou, se nenhum deles aparece,
@@ -298,7 +415,19 @@ async function reiMarkInitiativeSeen(){
   if(result&&result.state&&sync)sync.apply(result.state,'seen');else if(typeof refresh==='function')await refresh();
  }catch{reiSeenSent=null;}
 }
-function hideReiBadge(){reiMarkInitiativeSeen();}
+/* Rei 3 (P6, seção 4.4): abrir o chat marca a mensagem dos pagamentos do dia como vista (POST /api/rei-seen, kind 'payday'), só
+ * quando o servidor diz que ainda não foi vista. Falhou: o selo fica e a próxima abertura tenta de novo. */
+let reiPaydaySeenSent=null;
+async function reiMarkPaydaySeen(){
+ const p=state&&state.rei?state.rei.payday:null;if(!p||p.seen!==false||!Number.isInteger(p.message_id)||typeof api!=='function')return;
+ const key='rei-seen:payday:'+p.date+':'+p.slot+':'+p.message_id;if(reiPaydaySeenSent===key)return;reiPaydaySeenSent=key;
+ try{
+  const result=await api('/api/rei-seen',{kind:'payday',message_id:p.message_id,request_key:key});
+  const sync=typeof window!=='undefined'&&window.ReiSync&&typeof window.ReiSync.apply==='function'?window.ReiSync:null;
+  if(result&&result.state&&sync)sync.apply(result.state,'seen');else if(typeof refresh==='function')await refresh();
+ }catch{reiPaydaySeenSent=null;}
+}
+function hideReiBadge(){reiMarkInitiativeSeen();reiMarkPaydaySeen();}
 // Alias temporário: app.js (abertura do dia) ainda chama showReiBadge(); a S5 tira a chamada e o selo passa a vir do ReiSync.apply.
 function showReiBadge(){placeReiBadge(state&&state.rei?state.rei.waiting:null);}
 if(typeof window!=='undefined')window.showReiBadge=showReiBadge;

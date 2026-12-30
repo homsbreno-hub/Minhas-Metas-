@@ -101,9 +101,9 @@ test('botoes ficam abaixo da ultima mensagem do assistente e somem quando ela de
 });
 test('cartao do passo a passo: so os tres botoes, sem limite de tempo',async()=>{
  const sandbox=page({date:'2026-12-23',ledger:[],workplaces:[],active_shift:null}),proposal=guidedCard(),root=sandbox.renderStructuredProposal(proposal,true);
- assert.deepEqual(buttons(root).map(b=>b.textContent),['Confirmar lançamento','Editar','Desfazer']);
+ assert.deepEqual(buttons(root).map(b=>b.textContent),['Confirmar lançamento','Corrigir','Descartar']);
  assert(buttons(root)[0].className.includes('primary'));
- assert.deepEqual(texts(root),['Confirmar lançamento','Editar','Desfazer'],'o resumo de uma linha é a mensagem; o cartão não repete os dados');
+ assert.deepEqual(texts(root),['Confirmar lançamento','Corrigir','Descartar'],'o resumo de uma linha é a mensagem; o cartão não repete os dados');
  assert.equal(sandbox.calls.applied.length+sandbox.calls.posted.length,0,'montar o cartão não envia nada');
  assert.equal(sandbox.timers.length,0,'nenhum temporizador: o cartão espera a escolha');
  buttons(root)[0].click();assert.deepEqual(sandbox.calls.applied,['g1']);
@@ -118,7 +118,7 @@ test('cartao do passo a passo que quita um valor a receber usa o valor do lancam
  const row={id:'e1',source:'Bar Exemplo',amount_cents:25000,status:'pending',due_on:'2027-01-05',revision:0};
  const sandbox=page({date:'2026-12-23',ledger:[row],workplaces:[],active_shift:null}),proposal={id:'g2',kind:'receive',status:'pending',guided:true,entry_id:'e1',date:'2026-12-23',revision:0};
  const root=sandbox.renderStructuredProposal(proposal);
- assert.deepEqual(buttons(root).map(b=>b.textContent),['Confirmar lançamento','Editar','Desfazer']);
+ assert.deepEqual(buttons(root).map(b=>b.textContent),['Confirmar lançamento','Corrigir','Descartar']);
  buttons(root)[1].click();
  assert.equal(flat(root).find(n=>n.tag==='textarea').value,'250,00');  // issue #89: mesmo valor, formato brasileiro
 });
@@ -129,7 +129,7 @@ test('cartao do passo a passo resolvido mostra so o resultado e os demais cartoe
  const discarded=sandbox.renderStructuredProposal(guidedCard({status:'discarded'}));
  assert.deepEqual(buttons(discarded),[]);assert(texts(discarded).some(t=>t.includes('Descartado')));
  const plain=sandbox.renderStructuredProposal(guidedCard({id:'p2',guided:undefined}));
- assert.deepEqual(buttons(plain).map(b=>b.textContent),['Confirmar','Editar','Cancelar']);
+ assert.deepEqual(buttons(plain).map(b=>b.textContent),['Confirmar','Corrigir','Descartar']);  // Rei 3 (B5): Editar vira Corrigir; Cancelar vira o link Descartar
  const cancel=sandbox.renderStructuredProposal({id:'c1',kind:'cancel_entry',status:'pending',entry_id:'e9',entry_revision:0,guided:true});
  assert.equal(buttons(cancel).some(b=>b.textContent==='Confirmar lançamento'),false,'cancelamento continua com o cartão próprio');
 });
@@ -198,11 +198,11 @@ test('abertura do dia nao muda a preferencia guardada do painel do chat',()=>{
 test('fora do chat (Esperando voce) o cartao do passo a passo mostra empresa, valor, data e tipo antes dos botoes',()=>{
  const state={date:'2026-12-23',ledger:[{id:'e1',source:'Bar Exemplo',amount_cents:25000,status:'pending',due_on:'2027-01-05',revision:0}],workplaces:[{id:'w1',name:'Bar Exemplo'}],active_shift:null};
  const sandbox=page(state),central=sandbox.renderStructuredProposal(guidedCard());
- assert.deepEqual(texts(central),['Registro do passo a passo','Freelance recebido · Bar Exemplo · R$ 180,00 · em 22/12.','Confirmar lançamento','Editar','Desfazer']);
+ assert.deepEqual(texts(central),['Registro do passo a passo','Freelance recebido · Bar Exemplo · R$ 180,00 · em 22/12.','Confirmar lançamento','Corrigir','Descartar']);
  assert.equal(flat(central).find(n=>n.className==='guided-summary').tag,'p');
  assert.equal(sandbox.calls.applied.length+sandbox.calls.posted.length,0);
  // Dentro da mensagem do chat, o resumo é a própria mensagem: o cartão não repete os dados.
- assert.deepEqual(texts(sandbox.renderStructuredProposal(guidedCard(),true)),['Confirmar lançamento','Editar','Desfazer']);
+ assert.deepEqual(texts(sandbox.renderStructuredProposal(guidedCard(),true)),['Confirmar lançamento','Corrigir','Descartar']);
  sandbox.state.messages=[message(1,'assistant','Resumo: Freelance recebido · Bar Exemplo · R$ 180,00 · em 22/12.',{proposal:guidedCard()})];
  sandbox.state.received_cents=0;sandbox.state.pending_cents=0;sandbox.state.monthly_gap_cents=null;sandbox.renderStructuredMessages();
  assert.equal(flat(sandbox.messages).some(n=>n.className==='guided-summary'),false);
@@ -258,7 +258,7 @@ test('abertura do dia e pedida de novo quando a data do painel muda, sem repetir
  assert(app.includes("api('/api/day-open',{});dayOpeningDate=day;"),'a data só é marcada depois da resposta: uma falha é tentada de novo');
  // Rei 2 (3.15.0): a atualização periódica completa fica para o servidor sem /api/version; a consulta de versão e a volta para a
  // aba são do ReiSync, que chama openDay quando a data ou o mês mudam (tests/test_rei2_sync.cjs).
- assert(app.includes("setInterval(()=>{if(state&&!busy&&!versionLive())refresh('poll').then(openDay).catch(()=>{});},60000);"),'a atualização periódica também pede a abertura');
+ assert(app.includes("setInterval(()=>{if(state&&!busy&&!versionLive())refresh('poll').then(openDay).then(paydayFallback).catch(()=>{});},60000);"),'a atualização periódica também pede a abertura (e, na Rei 3, confere os pagamentos do dia)');
  assert(app.includes("document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&state&&!busy)refresh('poll').then(openDay)"),'sem o rei-sync.js, a volta para a aba atualiza');
  assert(app.includes('ReiSync.start()'));
 });
@@ -300,6 +300,6 @@ test('issue #45: cartao do passo a passo que troca a forma do cliente diz isso a
  const summary='Freelance a receber · Bar Exemplo · R$ 90,00 (3h00) · trabalho em 22/12 · pagamento previsto para 24/12 · muda a forma de pagamento de Bar Exemplo para por hora (R$ 30,00/h) daqui em diante.';
  assert.equal(p.guidedSummary(card,state),summary);
  const sandbox=page(state),central=sandbox.renderStructuredProposal(card);
- assert.deepEqual(texts(central),['Registro do passo a passo',summary,'Confirmar lançamento','Editar','Desfazer']);
+ assert.deepEqual(texts(central),['Registro do passo a passo',summary,'Confirmar lançamento','Corrigir','Descartar']);
  assert.equal(p.guidedSummary({...card,workplace_change:{...change,mode:'fixed',amount:'0.00'}},state).endsWith(' · muda a forma de pagamento de Bar Exemplo para valor fixo (a combinar) daqui em diante.'),true);
 });

@@ -40,15 +40,15 @@ const LABEL='Abrir o Rei, parceiro de metas';
       buttons:[...document.querySelectorAll('#messages .proposal-actions button')].map(e=>e.textContent.trim())}));
      check(chat.titles.length>0&&chat.titles.every(t=>t==='Rei'),`${label}: mensagens do chat assinadas ${JSON.stringify(chat.titles)}`);
      check(chat.user.every(t=>t==='Você'),`${label}: mensagens de quem usa assinadas ${JSON.stringify(chat.user)}`);
-     check(chat.buttons.includes('Cancelar')&&!chat.buttons.includes('Descartar'),`${label}: botões do cartão ${JSON.stringify(chat.buttons)}`);
-     // "Cancelar" ainda pergunta antes (nada é enviado ao servidor de leitura) e "Manter proposta" deixa o cartão onde está.
+     check(chat.buttons.includes('Descartar')&&chat.buttons.includes('Corrigir')&&!chat.buttons.includes('Cancelar')&&!chat.buttons.includes('Editar'),`${label}: botões do cartão ${JSON.stringify(chat.buttons)}`);
+     // Rei 3 (B5): o "Cancelar" virou o link "Descartar", com a mesma confirmação. Ele ainda pergunta antes (nada é enviado ao servidor de leitura) e "Manter proposta" deixa o cartão onde está.
      const before=server.writes();
-     await page.locator('#messages .proposal-actions button',{hasText:/^Cancelar$/}).first().click();
+     await page.locator('#messages .proposal-actions button',{hasText:/^Descartar$/}).first().click();
      const dialog=page.locator('dialog[open]');
-     check(await dialog.count()===1&&/Descartar esta proposta\?/.test(await dialog.innerText()),`${label}: "Cancelar" deve pedir confirmação`);
+     check(await dialog.count()===1&&/Descartar esta proposta\?/.test(await dialog.innerText()),`${label}: "Descartar" deve pedir confirmação`);
      if(await dialog.count())await dialog.getByRole('button',{name:'Manter proposta'}).click();
-     check(server.writes()===before,`${label}: "Cancelar" sem confirmar não grava nada`);
-     check(await page.locator('#messages .proposal-actions button',{hasText:/^Cancelar$/}).count()>=1,`${label}: o cartão continua no chat`);
+     check(server.writes()===before,`${label}: "Descartar" sem confirmar não grava nada`);
+     check(await page.locator('#messages .proposal-actions button',{hasText:/^Descartar$/}).count()>=1,`${label}: o cartão continua no chat`);
      check(errors.length===0,`${label}: erros na página ${errors.join(' | ')}`);
      await made.close();
     }
