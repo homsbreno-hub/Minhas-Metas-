@@ -244,6 +244,9 @@ class OwnerPhrasesTest(unittest.TestCase):
                 asked = say(text)
                 self.assertEqual(asked['draft']['asked'], 'intent')
                 self.assertNotIn('já recebi', [o['value'] for o in asked['options']])
+        dated = say('Central 200 dia 30/12')
+        self.assertTrue(dated['reply'].endswith('É um pagamento que cai dia 30/12 ou um trabalho agendado para dia 30/12?'), dated['reply'])
+        self.assertEqual(labels(dated), ['Vou receber dia 30/12', 'Trabalho agendado'])
 
     def test_loose_numbers_or_unknown_names_are_not_a_launch(self):
         for text in ('Bar Exemplo 2026', 'Padaria Fictícia 200 amanhã', 'Bar Exemplo 3 turnos', 'Central 200 amanhã?'):

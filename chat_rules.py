@@ -4380,7 +4380,7 @@ def _verbless(msg):
 
 def _when_label(iso, ref):
     delta = (date.fromisoformat(iso) - date.fromisoformat(ref)).days
-    return {0: "hoje", 1: "amanhã", -1: "ontem"}.get(delta, f"em {_day(iso, ref)}")
+    return {0: "hoje", 1: "amanhã", -1: "ontem"}.get(delta, f"dia {_day(iso, ref)}")
 
 
 def _intent_dates(d, ref):
