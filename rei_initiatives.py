@@ -223,7 +223,9 @@ def _moment(value):
         return None
     if isinstance(value, str):
         value = datetime.fromisoformat(value)
-    if not isinstance(value, datetime):
+    # ``date`` com hora, e não ``isinstance(value, datetime)``: com o relógio fixado dos testes de navegador
+    # (tests/browser/fixed_clock.py), ``datetime`` é uma subclasse e o ``now()`` do domínio devolve o datetime de base.
+    if not (isinstance(value, date) and hasattr(value, "hour")):
         raise TypeError("horário inválido")
     return value.replace(tzinfo=TZ) if value.tzinfo is None else value.astimezone(TZ)
 
