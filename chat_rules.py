@@ -5625,7 +5625,7 @@ def _cad_name_span(words):
             before, i = _CAD_TYPES[words[i][0]], i + 1  # "cadastrar cliente de projeto Estúdio X"
     start, end = i, i
     for k, (word, _, _) in enumerate(words[i:], i):
-        if word in ",;:" or re.match(r"r?\$?\d", word):
+        if word in ",;:" or word in ("r$", "$") or re.match(r"r?\$?\d", word):  # "R$ 3.500": o "R$" solto encerra o nome
             # Número no meio do nome ("Loja 2 Irmãos", "Padaria 24 horas"): o nome continua quando uma palavra vem logo depois.
             after = words[k + 1][0] if k + 1 < len(words) else ""
             if not (re.fullmatch(r"\d{1,4}", word) and end > start and re.fullmatch(r"[a-z]\w*", after)
