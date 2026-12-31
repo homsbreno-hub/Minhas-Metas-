@@ -165,5 +165,28 @@ class SimulationYearIsNotAValueTest(unittest.TestCase):
         self.assertIn('com mais R$ 2.000,00', say('e se eu receber 2000?')['reply'])
 
 
+class SimulationWrittenDayDeadlineAroundNewYearTest(unittest.TestCase):
+    """tempo-r3-01: a mesma data dita por extenso ("até 5 de dezembro") e com algarismos ("até 05/12") dá o mesmo prazo em 23/12, 31/12,
+    01/01 e 05/01; na virada do ano, dezembro e novembro não pulam para o ano seguinte."""
+
+    def test_both_forms_give_the_same_reply(self):
+        pairs = (('e se eu receber 2500 até 5 de dezembro?', 'e se eu receber 2500 até 05/12?'),
+                 ('e se eu quiser 5 mil até 20 de dezembro?', 'e se eu quiser 5 mil até 20/12?'),
+                 ('e se eu quiser 5 mil até 30 de novembro?', 'e se eu quiser 5 mil até 30/11?'),
+                 ('e se eu receber 2500 até 10 de janeiro?', 'e se eu receber 2500 até 10/01?'))
+        for day in ('2026-12-23', '2026-12-31', '2027-01-01', '2027-01-05'):
+            for written, numeric in pairs:
+                with self.subTest(day=day, text=written):
+                    st, st2 = december_31_state(), december_31_state()
+                    for item in (st, st2):
+                        item['date'] = day
+                    self.assertEqual(say(written, st=st)['reply'], say(numeric, st=st2)['reply'])
+
+    def test_december_in_january_has_passed(self):
+        st = january_state()
+        st['date'] = '2027-01-01'
+        self.assertEqual(say('e se eu receber 2500 até 5 de dezembro?', st=st)['reply'], 'Esse prazo (05/12/2026) já passou. Só simulação, nada lançado.')
+
+
 if __name__ == '__main__':
     unittest.main()

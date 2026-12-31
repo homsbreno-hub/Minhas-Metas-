@@ -4691,13 +4691,13 @@ def _deadline_of(msg):
         # "até 10 de janeiro", "até o dia 10 de janeiro de 2027" (conversa-r1-06): o mesmo que "até 10/01". Também "até 10 de jan"
         # e "até 1º de janeiro"; sem ano, só um mês anterior ao atual passa para o ano seguinte, como "até 20/12" e "até abril":
         # "até 20 de dezembro" em 23/12 é um prazo que já passou, não 20/12 do ano seguinte (conversa-r2-06).
+        # O ano sai da mesma escolha de "até 20/12" (`_resolve`, "future"): em 01/01, "até 20 de dezembro" é 20/12 que passou, não
+        # dezembro do ano seguinte (tempo-r3-01).
         month = (MONTHS.index(m["dm"]) if m["dm"] in MONTHS else MONTH_SHORT.index(m["dm"])) + 1
         day = int(m["dd"])
-        year = int(m["dy"]) if m["dy"] else ref.year if month >= ref.month else ref.year + 1
-        try:
-            return date(year, month, day)
-        except ValueError:
-            return None
+        if m["dy"]:
+            return _safe_date(int(m["dy"]), month, day)
+        return _resolve({"type": "dm", "day": day, "month": month, "year": None}, ref, "future")
     if m["m"]:
         month = MONTHS.index(m["m"]) + 1
         year = int(m["y"]) if m["y"] else ref.year if month >= ref.month else ref.year + 1
