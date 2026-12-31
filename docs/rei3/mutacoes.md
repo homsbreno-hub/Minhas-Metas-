@@ -8,8 +8,8 @@ teste que derrubou cada uma, e o resultado de uma nova rodada contra a versão f
   agentes), lidos sem mudança; o trecho trocado e o substituto são exatamente os deles.
 - **Coluna "Integração":** resultado da rodada de mutações da integração (30/12/2026, 18h33, código integrado de S1 a S7). A S1a
   não guardou log da rodada dela.
-- **Coluna "S8 (31/12)":** nova rodada contra o commit `f1669c0` (o código da 3.16.0 que vai no pacote; os commits seguintes só
-  mudam documentação), numa cópia exportada do commit, com o arquivo original escrito de volta depois de cada mutação.
+- **Coluna "S8 (31/12)":** nova rodada contra o commit `f1669c0` (o código da 3.16.0 naquele momento; depois vieram a D14 e as
+  correções da quarta revisão, com seções próprias abaixo), numa cópia exportada do commit, com o arquivo original escrito de volta depois de cada mutação.
 - **Testes que caíram:** o grupo de testes da rodada da S8 que falhou com a mutação (o mesmo grupo que a fatia usou).
 - **Resumo:** das 131 mutações guardadas das fatias e da integração, 128 derrubaram na rodada da S8, 2 que não se aplicavam mais
   (o trecho mudou depois) derrubaram refeitas sobre o código atual e 1 sobreviveu por ser equivalente (S4, explicação na
