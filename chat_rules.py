@@ -1208,6 +1208,11 @@ def _simulate(msg):
     source = msg.known_source()
     category = _strong_category(msg.blank) or (source["category"] if source else None)
     in_month = month_gap is not None and not (category in ("salary", "project") and not counts_in_monthly(category, state["date"]))
+    day = _sim_day(msg)
+    if day and not over and state.get("deadline") and day > date.fromisoformat(state["deadline"]) and (day.year, day.month) == (msg.ref.year, msg.ref.month):
+        # Dia deste mês depois do prazo da meta geral (20/12 com prazo em 25/12 e "dia 28/12"): conta no mês e fica fora da meta
+        # geral, sem frase quebrada (tela-r3-01).
+        general = f"o que entrar em {_dm(day.isoformat())} fica fora da meta geral, que vai até {_dmy(state['deadline'])}"
     dated = _dated_simulation(msg, value, month_cash if in_month else None, month_gap if in_month else None, general_cash, general)
     if dated:
         return dated
@@ -1290,25 +1295,35 @@ def _sim_day(msg):
 
 
 def _exact_day_simulation(msg, value, month_cash, month_gap, general, month_end, deadline):
-    """Hipótese num dia certo ("amanhã", "dia 02/01", "sexta"): o valor conta na meta do mês do dia em que entra e na meta geral
-    só se o dia não passar do prazo dela (dados-r2-04). Em 31/12, "e se eu receber 500 amanhã?" não abate nada da meta de dezembro
-    nem da meta geral que termina hoje. Sem um dia certo, ou com o dia dentro do mês e do prazo, None (a conta de sempre)."""
-    ref = msg.ref
+    """Hipótese num dia certo fora do mês ("amanhã" em 31/12, "dia 02/01", "sexta"): o valor conta na meta do mês do dia em que
+    entra e na meta geral só se o dia não passar do prazo dela (dados-r2-04). Em 31/12, "e se eu receber 500 amanhã?" não abate
+    nada da meta de dezembro nem da meta geral que termina hoje. Sem meta do mês, a frase não cita meta do mês; com a meta geral
+    já encerrada, ela "terminou" (conversa-r3-01, tela-r3-01). Sem um dia certo, ou com o dia dentro do mês, None: a conta de
+    sempre, que já trata o salário, o projeto e o prazo da meta geral (ver ``_simulate``)."""
+    ref, state = msg.ref, msg.state
     day = _sim_day(msg)
-    if day is None:
-        return None
-    after_goal = bool(deadline and day > deadline)
-    if day <= ref or (day <= month_end and not after_goal):
+    if day is None or day <= ref or day <= month_end:
         return None
     when = f"em {_dm(day.isoformat()) if day.year == ref.year else _dmy(day.isoformat())}"
     month = MONTH_LABELS[ref.month - 1]
-    goal_part = f"Também ficam fora da meta geral, que vai até {_dmy(deadline.isoformat())}." if after_goal else f"Meta geral: {general}."
-    if day > month_end:
+    month_part = ""
+    if state.get("monthly_gap_cents") is not None:
+        target = state.get("monthly_target_cents")
+        cash = max(0, target - (state.get("monthly_received_cents") or 0)) if target else state.get("monthly_gap_cents")
         month_part = (f"{_brl(value)} {when} não mexem na meta de {month}"
-                      + (f", que continua com {_brl(month_cash)} faltando só com o recebido." if month_cash else "."))
+                      + (f", que continua com {_brl(cash)} faltando só com o recebido." if cash else "."))
+    over = _goal_ended(state)
+    if not deadline:
+        goal_part = ""
+    elif over:
+        goal_part = f"A meta geral terminou em {_dmy(deadline.isoformat())} e não muda."
+    elif day > deadline:
+        goal_part = (f"Também ficam fora da meta geral, que vai até {_dmy(deadline.isoformat())}." if month_part
+                     else f"{_brl(value)} {when} ficam fora da meta geral, que vai até {_dmy(deadline.isoformat())}.")
     else:
-        month_part = f"{_brl(value)} {when}: " + (_sim_gap(month_cash - value, month_gap - value, "no mês", "a meta do mês") + "."
-                                                   if month_cash is not None else "")
+        goal_part = f"Meta geral: {general}." if month_part else f"{_brl(value)} {when}: {general}."
+    if not (month_part or goal_part):
+        return None
     return _result(_clip("Simulação (nada lançado): " + " ".join(part for part in (month_part, goal_part) if part)), intent="simulate")
 
 

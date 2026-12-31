@@ -41,5 +41,55 @@ class SimulationPastVerbDayTest(unittest.TestCase):
         self.assertIn('em 20/01/2027 não mexem na meta de dezembro', say('e se eu receber 500 dia 20?', st=deadline_25_state())['reply'])
 
 
+def without_month_goal(st):
+    """O mesmo retrato sem meta do mês (``calculations`` devolve None nos campos do mês)."""
+    st.update(monthly_target_cents=None, monthly_received_cents=None, monthly_pending_cents=None, monthly_gap_cents=None, monthly_goals={})
+    return st
+
+
+class SimulationExactDayAfterTheGoalTest(unittest.TestCase):
+    """conversa-r3-01 e tela-r3-01: em 05/01/2027, com a meta geral encerrada em 31/12/2026, "e se eu receber 500 amanhã?" (ou
+    "dia 10/01", "sexta", "3500 de salário dia 10/01") não responde com a frase quebrada ("em 06/01:  Também ficam fora da meta
+    geral, que vai até 31/12/2026."), com ou sem meta de janeiro."""
+
+    def test_with_the_january_goal(self):
+        for text in ('e se eu receber 500 amanhã?', 'e se eu receber 500 dia 20?', 'e se eu receber 500 dia 10/01?'):
+            with self.subTest(text=text):
+                reply = say(text, st=january_state())['reply']
+                self.assertEqual(reply, 'Simulação (nada lançado): com mais R$ 500,00, faltariam R$ 3.000,00 no mês; '  # 3.500 - 500
+                                        'a meta geral terminou em 31/12/2026 e não muda.')
+
+    def test_without_a_month_goal(self):
+        for text in ('e se eu receber 500 amanhã?', 'e se eu receber 500 dia 10/01?', 'e se eu receber 500 sexta?'):
+            with self.subTest(text=text):
+                reply = say(text, st=without_month_goal(january_state()))['reply']
+                self.assertEqual(reply, 'Simulação (nada lançado): com mais R$ 500,00, a meta geral terminou em 31/12/2026 e não muda.')
+
+    def test_salary_keeps_the_month_rule(self):
+        reply = say('e se eu receber 3500 de salário dia 10/01?', st=january_state())['reply']
+        self.assertIn('a meta geral terminou em 31/12/2026 e não muda', reply)
+        self.assertIn('A meta do mês não conta salário e continuaria com R$ 3.500,00 faltando.', reply)
+
+    def test_no_broken_sentence(self):
+        for st in (january_state(), without_month_goal(january_state()), deadline_25_state()):
+            for text in ('e se eu receber 500 amanhã?', 'e se eu receber 500 dia 28/12?', 'e se eu receber 3500 de salário dia 10/01?'):
+                with self.subTest(text=text, date=st['date']):
+                    reply = say(text, st=st)['reply']
+                    self.assertNotIn(':  ', reply)
+                    self.assertNotIn(': Também', reply)
+                    self.assertFalse(reply.startswith('Simulação (nada lançado): Também'), reply)
+
+    def test_day_of_this_month_after_a_deadline_not_yet_passed(self):
+        reply = say('e se eu receber 500 dia 28/12?', st=deadline_25_state())['reply']
+        self.assertIn('faltariam R$ 1.930,00 no mês', reply)  # 2.430 - 500
+        self.assertIn('o que entrar em 28/12 fica fora da meta geral, que vai até 25/12/2026', reply)
+
+    def test_next_month_without_a_month_goal_does_not_cite_it(self):
+        st = without_month_goal(make_state())
+        reply = say('e se eu receber 500 dia 05/01?', st=st)['reply']
+        self.assertNotIn('meta de dezembro', reply)
+        self.assertEqual(reply, 'Simulação (nada lançado): R$ 500,00 em 05/01/2027 ficam fora da meta geral, que vai até 31/12/2026.')
+
+
 if __name__ == '__main__':
     unittest.main()
