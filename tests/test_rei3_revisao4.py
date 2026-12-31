@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.join(ROOT, 'tests'))
 
 import chat_rules  # noqa: E402,F401
 from test_rei3_conversa import say, state  # noqa: E402
+from test_rei3_revisao import say as say_make  # noqa: E402
 
 
 def card(*texts, st=None):
@@ -191,6 +192,29 @@ class SimulationWrittenMonthDeadlineTest(unittest.TestCase):
 
     def test_written_past_date(self):
         self.assertEqual(say('e se eu receber 500 até 20 de dezembro de 2026?')['reply'], 'Esse prazo (20/12/2026) já passou. Só simulação, nada lançado.')
+
+
+class SimulationSpokenCountTest(unittest.TestCase):
+    """conversa-r1-07: quantidade por extenso e "plantões" na simulação. Retrato de ``test_chat_rules.make_state``: meta do mês
+    R$ 3.000,00, recebido R$ 570,00, programado R$ 280,00 (somas à mão)."""
+
+    def test_ten_written_turns(self):
+        reply = say_make('e se eu fizer dez turnos de 200?')['reply']
+        self.assertIn('com mais R$ 2.000,00, faltariam R$ 430,00 no mês só com o recebido (R$ 150,00 contando o programado)', reply)  # 3000-570-2000
+        self.assertEqual(reply, say_make('e se eu fizer 10 turnos de 200?')['reply'])
+
+    def test_five_written_turns_and_shifts(self):
+        for text in ('e se eu fizer cinco turnos de 200?', 'e se eu fizer 5 plantões de 200?'):
+            with self.subTest(text=text):
+                self.assertIn('com mais R$ 1.000,00, faltariam R$ 1.430,00 no mês só com o recebido', say_make(text)['reply'])  # 3000-570-1000
+
+    def test_launch_asks_the_total(self):
+        for text, total in (('fiz 5 plantões de 200 hoje no bar exemplo', 'R$ 1.000,00'), ('fiz dez turnos de 200 no bar exemplo', 'R$ 2.000,00')):
+            with self.subTest(text=text):
+                result = say_make(text)
+                self.assertIn('parece ser o valor de cada um', result['reply'])
+                self.assertIn(total, result['reply'])
+                self.assertIsNone(result['proposal'])
 
 
 if __name__ == '__main__':

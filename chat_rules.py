@@ -73,8 +73,19 @@ _MIL_RE = re.compile(r"(?<![\w.,/])(r\$\s*)?(?:" + _NUM + r"\s*mil|mil)\b(?!\s+(
                      r"(?:\s+e\s+(\d{1,3})(?![\d.,/]))?(?:\s*(reais|real|contos?|pilas?)\b)?")
 # Valor por unidade ("150 cada", "30 por hora", "3 parcelas de 500"): o chat pergunta o total em vez de lançar a unidade.
 _UNIT_RE = re.compile(r"\bcada(?: um| uma)?\b|\bpor (?:hora|dia|turno|diaria|noite|evento|parcela|pessoa)\b|\b(?:a|por) hora\b")
-_UNIT_COUNT = re.compile(r"(?<![\w.,/])(\d{1,2})\s*(?:x|vezes|freelas?|freelances?|trabalhos?|turnos?|diarias?|extras?|parcelas?|dias?|horas?|noites?|eventos?)\b")
-_UNIT_OF = re.compile(r"(?<![\w.,/])(\d{1,2})\s*(?:x|vezes|freelas?|freelances?|trabalhos?|turnos?|diarias?|extras?|parcelas?|dias?|horas?|noites?|eventos?)\s+de\s+(?:r\$\s*)?\d")
+# Quantidade por extenso de dois a vinte ("dez turnos de 200"; conversa-r1-07). "um"/"uma" ficam de fora: "uma diária de 200" é o valor.
+_COUNT_WORDS = {"dois": 2, "duas": 2, "tres": 3, "quatro": 4, "cinco": 5, "seis": 6, "sete": 7, "oito": 8, "nove": 9, "dez": 10, "onze": 11,
+                "doze": 12, "treze": 13, "catorze": 14, "quatorze": 14, "quinze": 15, "dezesseis": 16, "dezessete": 17, "dezoito": 18,
+                "dezenove": 19, "vinte": 20}
+_COUNT_ALT = r"(?<![\w.,/])\d{1,2}|\b(?:" + "|".join(_COUNT_WORDS) + r")"
+_UNIT_WORDS = r"(?:x|vezes|freelas?|freelances?|trabalhos?|turnos?|plantao|plantoes|diarias?|extras?|parcelas?|dias?|horas?|noites?|eventos?)"
+_UNIT_COUNT = re.compile(r"(" + _COUNT_ALT + r")\s*" + _UNIT_WORDS + r"\b")
+_UNIT_OF = re.compile(r"(" + _COUNT_ALT + r")\s*" + _UNIT_WORDS + r"\s+de\s+(?:r\$\s*)?\d")
+
+
+def _count_value(word):
+    """Quantidade de "10", "dez" ou "duas"."""
+    return int(word) if word.isdigit() else _COUNT_WORDS[word]
 _TIME_RE = re.compile(r"\b(\d{1,2})\s*(?:h|hs|hrs?|horas?)\s*(\d{2})?\b|\b(\d{1,2}):(\d{2})\b")
 _MONTH_ALT = "|".join(MONTHS)
 _MONTH_SHORT_ALT = "|".join(MONTH_SHORT)
@@ -388,7 +399,7 @@ def _mask_non_money(norm, date_spans):
     work = _blank(norm, spans)
     thirteenth = [m.span() for m in re.finditer(r"\b(?:o|meu|do)\s+13[ºo°]?(?!\d)(?![.,]\d)(?!\s*(?:reais|real|mil)\b)|\b13[ºo°]\s|\b13[ºo°]?\s+salario", work)]
     work = _blank(work, thirteenth)
-    patterns = (r"(?<![\w.,/])\d{1,2}\s*(?:x|vezes|freelas?|freelances?|trabalhos?|turnos?|diarias?|extras?|parcelas?|dias?|semanas?|meses|horas?|lancamentos?|comandas?)\b",
+    patterns = (r"(?<![\w.,/])\d{1,2}\s*(?:x|vezes|freelas?|freelances?|trabalhos?|turnos?|plantao|plantoes|diarias?|extras?|parcelas?|dias?|semanas?|meses|horas?|lancamentos?|comandas?)\b",
                 r"(?<![\w.,/])\d+\s*(?:mesas?|pessoas?|clientes?|convidados?|mensagens?)\b",
                 r"\b(?:os\s+|as\s+)?\d+\s+ultim[oa]s\b|\bultim[oa]s\s+\d+\b", r"\b\d{1,2}[oa°]\b", r"\bcomandas?\s+(?:n\S*\s*)?\d+")
     quantities = [m.span() for pattern in patterns for m in re.finditer(pattern, work)]
@@ -529,11 +540,11 @@ def _unit_hint(blank, amounts, dates):
     value, _ = _choose_amount(amounts) if amounts else (None, [])
     if not value:
         return None
-    count = int(of[1]) if of else None
+    count = _count_value(of[1]) if of else None
     if count is None:
         counted = _UNIT_COUNT.search(blank)
         days = sum(2 if t.get("multi") else 1 for t in dates if t.get("role") == "work" and t["type"] not in ("vague", "sameday"))
-        count = int(counted[1]) if counted else days if days >= 2 else None
+        count = _count_value(counted[1]) if counted else days if days >= 2 else None
     return [value, count if count and count >= 2 else None]
 
 
@@ -1163,9 +1174,9 @@ def _simulate(msg):
         return _result(f"Simulação (nada lançado): para {_brl(target)} em {month}, faltam {_brl(gap)} só com o recebido. "
                        f"Restam {_plural(days, 'dia', 'dias')}: {_brl(_per_day(gap, days))} por dia.", intent="simulate")
     value, _ = _choose_amount(msg.amounts) if msg.amounts else (None, [])
-    times = re.search(r"\b(\d{1,2})\s*(?:x|vezes|freelas?|freelances?|trabalhos?|turnos?|diarias?|extras?)\s+de\s+(?:r\$\s*)?\d", msg.blank)
+    times = re.search(r"(" + _COUNT_ALT + r")\s*(?:x|vezes|freelas?|freelances?|trabalhos?|turnos?|plantao|plantoes|diarias?|extras?)\s+de\s+(?:r\$\s*)?\d", msg.blank)
     if value and times:
-        value *= int(times[1])
+        value *= _count_value(times[1])  # "10 turnos de 200", "dez turnos de 200", "5 plantões de 200" (conversa-r1-07)
     if not value:
         return _result("Só simulação, nada lançado. Diga o valor, por exemplo “e se eu receber 500?”.", intent="simulate")
     # D12 (conversa-08): o que faltaria só com o recebido vem primeiro; o programado entra entre parênteses, como em "quanto falta?".
