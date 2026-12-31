@@ -170,8 +170,9 @@ function reiMessageCard(old,m,group,lastAssistantId){
  return card;
 }
 /* Divisor "Nova" (C13): ao abrir o chat, as mensagens do Rei que chegaram depois da última vista nesta aparelho ficam abaixo de
- * um divisor. O ponto de corte é lido ao abrir e fica até fechar; com o chat aberto, o que chega já é visto. Só exibição. */
-let reiDividerAfter=null;
+ * um divisor. O lugar do divisor (o id da primeira mensagem nova, ou 0 sem nenhuma) é decidido ao abrir e fica até fechar; com o
+ * chat aberto, o que chega já é visto e nunca ganha o divisor (revisão 3: tela-divisor-nova-com-chat-aberto). Só exibição. */
+let reiDividerAt=null;
 function reiLastSeen(){try{const n=Number(localStorage.getItem('meta-ui:rei-last-seen'));return Number.isInteger(n)&&n>0?n:0;}catch{return 0;}}
 function reiMarkLastSeen(id){try{if(Number.isInteger(id)&&id>reiLastSeen())localStorage.setItem('meta-ui:rei-last-seen',String(id));}catch{}}
 // Exemplos da abertura (C2): tocar envia, como os botões de resposta.
@@ -183,8 +184,9 @@ function renderStructuredMessages(){
  if(!messages.length){let welcome=current.get('welcome');if(!welcome){welcome=node('div','message assistant');welcome.dataset.reiKey='welcome';welcome.append(node('span','message-title','Seu próximo passo'),node('p','','Escreva valor, empresa e data, por exemplo “recebi 180 de uma empresa ontem”. Eu monto e você confirma. Ou toque em um exemplo:'),renderQuickReplies(REI_WELCOME_EXAMPLES.map(([label,value])=>({label,value}))));}desired.push(welcome);}
  const lastAssistant=[...messages].reverse().find(m=>m.role==='assistant'),groups=reiGroups(messages);
  const open=typeof assistantOpen!=='undefined'&&assistantOpen;
- if(!open)reiDividerAfter=null;else if(reiDividerAfter===null)reiDividerAfter=reiLastSeen();
- const firstNew=reiDividerAfter?messages.findIndex(m=>m.role==='assistant'&&Number.isInteger(m.id)&&m.id>reiDividerAfter):-1;
+ if(!open)reiDividerAt=null;
+ else if(reiDividerAt===null){const seen=reiLastSeen(),first=seen?messages.find(m=>m.role==='assistant'&&Number.isInteger(m.id)&&m.id>seen):null;reiDividerAt=first?first.id:0;}
+ const firstNew=reiDividerAt?messages.findIndex(m=>m.id===reiDividerAt):-1;
  messages.forEach((m,i)=>{
   if(i===firstNew&&i>0){let divider=current.get('new');if(!divider){divider=node('div','rei-new-divider');divider.dataset.reiKey='new';divider.setAttribute('role','separator');divider.append(node('span','','Nova'));}desired.push(divider);}
   const old=current.get('m'+m.id);desired.push(reiMessageCard(old,m,groups[i],lastAssistant?.id));

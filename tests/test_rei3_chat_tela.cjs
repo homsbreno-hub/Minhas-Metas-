@@ -186,6 +186,20 @@ test('divisor "Nova" antes da primeira mensagem do Rei desde a última vista; al
  assert.equal(closed.messages.children.some(c=>c.dataset.reiKey==='new'),false,'chat fechado: sem divisor e sem marcar como visto');assert.equal(closed.storage['meta-ui:rei-last-seen'],'1');
 });
 
+test('revisão 3 (tela-divisor-nova-com-chat-aberto): o que chega com o chat aberto nunca ganha o divisor "Nova"',()=>{
+ // Abre sem nada novo; a pessoa manda "quanto falta?" e a resposta chega com o chat aberto: sem divisor.
+ const state=base({messages:[msg(1,'assistant','antiga'),msg(2,'user','oi'),msg(3,'assistant','vista')]});
+ const s=page(state,{storage:{'meta-ui:rei-last-seen':'3'}});s.renderStructuredMessages();
+ assert.equal(s.messages.children.some(c=>c.dataset.reiKey==='new'),false);
+ state.messages.push(msg(4,'user','quanto falta?'),msg(5,'assistant','resposta'));s.renderStructuredMessages();
+ assert.deepEqual(s.messages.children.map(c=>c.dataset.reiKey),['m1','m2','m3','m4','m5'],'a resposta que chegou com o chat aberto não é "Nova"');
+ // Abre com uma mensagem nova: o divisor fica antes dela e não muda com o que chega depois.
+ const other=base({messages:[msg(1,'assistant','antiga'),msg(2,'user','oi'),msg(3,'assistant','nova')]});
+ const t=page(other,{storage:{'meta-ui:rei-last-seen':'2'}});t.renderStructuredMessages();
+ other.messages.push(msg(4,'user','quanto falta?'),msg(5,'assistant','resposta'));t.renderStructuredMessages();
+ assert.deepEqual(t.messages.children.map(c=>c.dataset.reiKey),['m1','m2','new','m3','m4','m5']);
+});
+
 test('abertura sem conversa: 3 exemplos clicáveis (C2)',()=>{
  const s=page(base());s.renderStructuredMessages();
  const welcome=s.messages.children[0];assert.deepEqual(buttons(welcome).map(b=>b.textContent),['Fazer um registro','Quanto falta?','Cadastrar empresa']);
