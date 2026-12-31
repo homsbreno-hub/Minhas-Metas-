@@ -1302,7 +1302,8 @@ def _exact_day_simulation(msg, value, month_cash, month_gap, general, month_end,
     sempre, que já trata o salário, o projeto e o prazo da meta geral (ver ``_simulate``)."""
     ref, state = msg.ref, msg.state
     day = _sim_day(msg)
-    if day is None or day <= ref or day <= month_end:
+    month_start = month_end.replace(day=1)
+    if day is None or month_start <= day <= month_end:
         return None
     when = f"em {_dm(day.isoformat()) if day.year == ref.year else _dmy(day.isoformat())}"
     month = MONTH_LABELS[ref.month - 1]
@@ -1313,7 +1314,20 @@ def _exact_day_simulation(msg, value, month_cash, month_gap, general, month_end,
         month_part = (f"{_brl(value)} {when} não mexem na meta de {month}"
                       + (f", que continua com {_brl(cash)} faltando só com o recebido." if cash else "."))
     over = _goal_ended(state)
-    if not deadline:
+    goal_start = _iso_date(state.get("goal_start"))
+    if day < month_start:
+        # Dia de um mês anterior ("ontem" ou "dia 31/12" em 01/01): não conta na meta deste mês (tempo-r3-03). Na meta geral, conta
+        # só entre o início e o prazo dela, como no cálculo oficial.
+        out = (goal_start and day < goal_start) or (deadline and day > deadline)
+        if out:
+            limit = f"que começa em {_dmy(goal_start.isoformat())}" if goal_start and day < goal_start else f"que foi até {_dmy(deadline.isoformat())}"
+            goal_part = (f"Também ficam fora da meta geral, {limit}." if month_part else f"{_brl(value)} {when} ficam fora da meta geral, {limit}.")
+        elif deadline:
+            gap = _sim_gap(state.get("cash_gap_cents", state["gap_cents"]) - value, state["gap_cents"] - value, "nela", "a meta geral")
+            goal_part = f"Meta geral (até {_dmy(deadline.isoformat())}): {gap}." if month_part else f"{_brl(value)} {when}: meta geral (até {_dmy(deadline.isoformat())}): {gap}."
+        else:
+            goal_part = ""
+    elif not deadline:
         goal_part = ""
     elif over:
         goal_part = f"A meta geral terminou em {_dmy(deadline.isoformat())} e não muda."
@@ -1325,6 +1339,13 @@ def _exact_day_simulation(msg, value, month_cash, month_gap, general, month_end,
     if not (month_part or goal_part):
         return None
     return _result(_clip("Simulação (nada lançado): " + " ".join(part for part in (month_part, goal_part) if part)), intent="simulate")
+
+
+def _iso_date(text):
+    try:
+        return date.fromisoformat(text) if text else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _sim_gap(cash, planned, where, goal):

@@ -91,5 +91,36 @@ class SimulationExactDayAfterTheGoalTest(unittest.TestCase):
         self.assertEqual(reply, 'Simulação (nada lançado): R$ 500,00 em 05/01/2027 ficam fora da meta geral, que vai até 31/12/2026.')
 
 
+def january_first_state(deadline='2027-06-30'):
+    """Retrato de 01/01/2027: meta de janeiro de R$ 3.000,00 sem recebido; meta geral com R$ 18.670,00 faltando (soma à mão)."""
+    st = january_state()
+    st.update(date='2027-01-01', monthly_target_cents=300000, monthly_gap_cents=300000, monthly_goals={'2027-01': 300000}, deadline=deadline)
+    return st
+
+
+class SimulationDayOfThePreviousMonthTest(unittest.TestCase):
+    """tempo-r3-03: em 01/01/2027, "e se eu tivesse recebido 500 ontem?" ou "dia 31/12" não abatem da meta de janeiro (o recebido
+    conta na meta do mês em que entra)."""
+
+    def test_previous_month_day_does_not_come_off_january(self):
+        for text in ('e se eu tivesse recebido 500 ontem?', 'e se eu receber 500 ontem?', 'e se eu receber 500 dia 31/12?',
+                     'e se eu receber 500 em 31/12/2026?'):
+            with self.subTest(text=text):
+                reply = say(text, st=january_first_state())['reply']
+                self.assertIn('R$ 500,00 em 31/12/2026 não mexem na meta de janeiro, que continua com R$ 3.000,00 faltando', reply)
+                self.assertNotIn('R$ 2.500,00', reply)  # 3.000 - 500: nunca abatido
+                self.assertIn('Meta geral (até 30/06/2027): faltariam R$ 18.170,00 nela.', reply)  # 18.670 - 500
+
+    def test_after_the_deadline_it_is_outside_the_general_goal(self):
+        reply = say('e se eu receber 500 dia 31/12?', st=january_first_state(deadline='2026-12-30'))['reply']
+        self.assertIn('não mexem na meta de janeiro', reply)
+        self.assertIn('Também ficam fora da meta geral, que foi até 30/12/2026.', reply)
+
+    def test_day_inside_the_month_is_the_usual_count(self):
+        st = january_first_state()
+        st['date'] = '2027-01-05'
+        self.assertIn('faltariam R$ 2.500,00 no mês', say('e se eu tivesse recebido 500 ontem?', st=st)['reply'])
+
+
 if __name__ == '__main__':
     unittest.main()
