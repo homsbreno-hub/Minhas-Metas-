@@ -1252,30 +1252,38 @@ def _dated_simulation(msg, value, month_cash, month_gap, general_cash, general):
     if end:
         when = f"até {_dm(end.isoformat()) if end.year == ref.year else _dmy(end.isoformat())}"
     else:
-        named = re.search(r"\b(?:em|no mes de|para|durante)\s+(" + _MONTH_ALT + r")\b(?:\s+de\s+(\d{4}))?", msg.blank)
-        if not named or MONTHS.index(named[1]) + 1 == ref.month:
+        period = _sim_period(msg)
+        if not period:
             return _exact_day_simulation(msg, value, month_cash, month_gap, general, month_end, deadline)
-        number = MONTHS.index(named[1]) + 1
-        year = int(named[2]) if named[2] else ref.year if number > ref.month else ref.year + 1
-        start, end = (date.fromisoformat(day) for day in _month_bounds(year, number))
-        when = "em " + MONTH_LABELS[number - 1] + (f" de {year}" if year != ref.year else "")
+        start, end, when = period
+        if start <= month_end and end > month_end:
+            start = None  # período que começa neste mês e passa dele ("semana que vem" em 28/12): como um prazo depois do fim do mês
+        elif month_end.replace(day=1) <= start and end <= month_end:
+            return None  # tudo dentro do mês: a conta de sempre vale
     lead = "Simulação (nada lançado): "
     if end < ref:
         return _result(f"Esse prazo ({_dmy(end.isoformat())}) já passou. Só simulação, nada lançado.", intent="simulate")
     if start is None and end <= month_end:
         return None  # tudo dentro do mês: a conta de sempre vale
     goal_part = ""
+    # Outro mês sem meta do mês não cita meta do mês; meta geral já encerrada "terminou" (conversa-r3-04, tempo-r3-02).
+    cites_month = start is None or state.get("monthly_gap_cents") is not None
     if deadline:
-        if (start or ref) > deadline:
-            goal_part = f"Também ficam fora da meta geral, que vai até {_dmy(deadline.isoformat())}."
+        if _goal_ended(state):
+            goal_part = f"A meta geral terminou em {_dmy(deadline.isoformat())} e não muda."
+        elif (start or ref) > deadline:
+            goal_part = (("Também ficam" if cites_month else f"{_brl(value)} {when} ficam")
+                         + f" fora da meta geral, que vai até {_dmy(deadline.isoformat())}.")
         elif end > deadline:
             goal_part = f"Na meta geral, só conta o que entrar até {_dmy(deadline.isoformat())}."
         else:
-            goal_part = f"Meta geral: {general}."
+            goal_part = f"Meta geral: {general}." if cites_month else f"{_brl(value)} {when}: {general}."
     if start is not None:
         month_part = (f"{_brl(value)} {when} não mexem na meta de {month}"
-                      + (f", que continua com {_brl(month_cash)} faltando só com o recebido." if month_cash else "."))
-        return _result(_clip(lead + _fit([month_part, goal_part]).replace("\n", " ")), intent="simulate")
+                      + (f", que continua com {_brl(month_cash)} faltando só com o recebido." if month_cash else ".")) if cites_month else ""
+        if not (month_part or goal_part):
+            return None
+        return _result(_clip(lead + " ".join(part for part in (month_part, goal_part) if part)), intent="simulate")
     month_part = f"{_brl(value)} {when} podem entrar depois de {month}: na meta de {month} só conta o que entrar até {_dm(month_end.isoformat())}."
     if month_cash is not None:
         month_part += f" Se tudo entrar até {_dm(month_end.isoformat())}, " + _sim_gap(month_cash - value, month_gap - value, "no mês", "a meta do mês") + "."
@@ -1289,9 +1297,49 @@ _PAST_SIM = re.compile(r"\b(?:tivesse|tinha|tivera|recebi|recebido|ganhei|ganhad
 def _sim_day(msg):
     """O dia certo de uma hipótese, ou None (nenhum ou mais de um). Com o verbo no passado, o dia só do mês vai para o passado."""
     direction = "past" if _PAST_SIM.search(msg.blank) else "future"
-    days = {_resolve(token, msg.ref, direction) for token in msg.dates}
+    tokens = list(msg.dates)
+    if not tokens and re.search(r"\b(?:no )?dia primeiro\b", msg.blank):
+        tokens = [{"type": "day", "day": 1}]  # "dia primeiro" é o dia 1º (conversa-r3-04)
+    days = {_resolve(token, msg.ref, direction) for token in tokens}
     days.discard(None)
     return days.pop() if len(days) == 1 else None
+
+
+_SIM_NAMED_MONTH = re.compile(r"\b(?:em|no mes de|para|durante|(?:no|em|pelo) (?:comeco|inicio|meio|fim|final) de)\s+(?P<m>" + _MONTH_ALT + "|"
+                              + _MONTH_SHORT_ALT + r")\b\.?(?:\s+de\s+(?P<y>\d{4}))?")
+
+
+def _sim_period(msg):
+    """Período sem dia certo numa hipótese: (início, fim, "quando") ou None. "em janeiro", "em jan", "no começo de janeiro", "mês que
+    vem", "próximo mês", "semana que vem", "próxima semana", "ano que vem", "em 2027" e, em dezembro, "ano novo" (tempo-r3-02,
+    conversa-r3-04). Na dúvida sobre o período, ele começa depois do fim deste mês: nada sai de uma meta que termina antes dele."""
+    text, ref = msg.blank, msg.ref
+    if re.search(r"\b(?:mes que vem|proximo mes|mes seguinte)\b", text):
+        year, month = (ref.year + 1, 1) if ref.month == 12 else (ref.year, ref.month + 1)
+        start, end = (date.fromisoformat(day) for day in _month_bounds(year, month))
+        return start, end, "no mês que vem"
+    if re.search(r"\b(?:semana que vem|proxima semana|semana seguinte)\b", text):
+        start = ref + timedelta(days=7 - ref.weekday())
+        return start, start + timedelta(days=6), "na semana que vem"
+    year = re.search(r"\b(?:em|no ano de)\s+(\d{4})\b", msg.norm)
+    if re.search(r"\b(?:ano que vem|proximo ano|ano seguinte)\b", text) or (ref.month == 12 and re.search(r"\bano novo\b", text)):
+        year = ref.year + 1
+    elif year and 1900 <= int(year[1]) <= 2100 and int(year[1]) != ref.year:
+        year = int(year[1])
+    else:
+        year = None
+    named = _SIM_NAMED_MONTH.search(text)
+    if named:
+        number = (MONTHS.index(named["m"]) if named["m"] in MONTHS else MONTH_SHORT.index(named["m"])) + 1
+        when_year = int(named["y"]) if named["y"] else year
+        if number == ref.month and when_year in (None, ref.year):
+            return None  # este mês: o dia certo ou a conta de sempre
+        when_year = when_year or (ref.year if number > ref.month else ref.year + 1)
+        start, end = (date.fromisoformat(day) for day in _month_bounds(when_year, number))
+        return start, end, "em " + MONTH_LABELS[number - 1] + (f" de {when_year}" if when_year != ref.year else "")
+    if year:
+        return date(year, 1, 1), date(year, 12, 31), f"em {year}"
+    return None
 
 
 def _exact_day_simulation(msg, value, month_cash, month_gap, general, month_end, deadline):

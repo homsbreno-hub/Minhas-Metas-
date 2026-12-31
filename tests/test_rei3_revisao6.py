@@ -122,5 +122,33 @@ class SimulationDayOfThePreviousMonthTest(unittest.TestCase):
         self.assertIn('faltariam R$ 2.500,00 no mês', say('e se eu tivesse recebido 500 ontem?', st=st)['reply'])
 
 
+class SimulationNextPeriodOnTheLastDayTest(unittest.TestCase):
+    """conversa-r3-04 e tempo-r3-02: em 31/12, "mês que vem", "próximo mês", "semana que vem", "próxima semana", "ano que vem",
+    "ano novo", "começo de janeiro", "em jan", "R$ 500 em 2027" e "dia primeiro" não abatem nada da meta de dezembro nem da meta
+    geral que terminam hoje (antes: "faltariam R$ 2.000,00 no mês; faltariam R$ 18.170,00 na meta geral")."""
+
+    def test_nothing_comes_off_the_goals_that_end_today(self):
+        for words in ('mês que vem', 'no mês que vem', 'no próximo mês', 'semana que vem', 'na próxima semana', 'ano que vem',
+                      'no ano novo', 'depois do ano novo', 'no começo de janeiro', 'em jan', 'dia primeiro'):
+            with self.subTest(words=words):
+                reply = say(f'e se eu receber 500 {words}?', st=december_31_state())['reply']
+                self.assertIn('não mexem na meta de dezembro, que continua com R$ 2.500,00 faltando só com o recebido', reply)
+                self.assertIn('Também ficam fora da meta geral, que vai até 31/12/2026.', reply)
+                self.assertNotIn('R$ 2.000,00', reply)   # 2.500 - 500: nunca abatido
+                self.assertNotIn('R$ 18.170,00', reply)  # 18.670 - 500: nunca abatido
+        self.assertIn('R$ 500,00 em 2027 não mexem', say('e se eu receber R$ 500 em 2027?', st=december_31_state())['reply'])
+
+    def test_period_inside_the_month_is_the_usual_count(self):
+        st = make_state()
+        st.update(date='2026-12-02')
+        self.assertEqual(say('e se eu receber 500 semana que vem?', st=st)['reply'], say('e se eu receber 500?', st=st)['reply'])
+
+    def test_next_month_after_the_ended_goal(self):
+        reply = say('e se eu receber 500 mês que vem?', st=january_state())['reply']
+        self.assertIn('R$ 500,00 no mês que vem não mexem na meta de janeiro', reply)
+        self.assertIn('A meta geral terminou em 31/12/2026 e não muda.', reply)
+        self.assertNotIn('vai até 31/12/2026', reply)
+
+
 if __name__ == '__main__':
     unittest.main()
