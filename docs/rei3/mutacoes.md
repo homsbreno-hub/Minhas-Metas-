@@ -1,0 +1,268 @@
+# Mutações da Rei 3 (3.16.0)
+
+Cada mutação é um defeito posto de propósito no código, um de cada vez; um teste tem de falhar com ele. Este arquivo junta as
+mutações de cada fatia (S1a, S1b, S2, S3, S4, S5, S6 e S7), da integração, das correções da terceira revisão e da D13, com o
+teste que derrubou cada uma, e o resultado de uma nova rodada contra a versão final da branch.
+
+- **Origem das listas:** os scripts de mutação de cada fatia e da integração (fora do repositório, na pasta de trabalho dos
+  agentes), lidos sem mudança; o trecho trocado e o substituto são exatamente os deles.
+- **Coluna "Integração":** resultado da rodada de mutações da integração (30/12/2026, 18h33, código integrado de S1 a S7). A S1a
+  não guardou log da rodada dela.
+- **Coluna "S8 (31/12)":** nova rodada contra o commit `f1669c0` (o código da 3.16.0 que vai no pacote; os commits seguintes só
+  mudam documentação), numa cópia exportada do commit, com o arquivo original escrito de volta depois de cada mutação.
+- **Testes que caíram:** o grupo de testes da rodada da S8 que falhou com a mutação (o mesmo grupo que a fatia usou).
+- **Resumo:** das 131 mutações guardadas das fatias e da integração, 128 derrubaram na rodada da S8, 2 que não se aplicavam mais
+  (o trecho mudou depois) derrubaram refeitas sobre o código atual e 1 sobreviveu por ser equivalente (S4, explicação na
+  tabela). As 13 da D13 e as 2 extras derrubaram; das 10 correções da terceira revisão revertidas, 9 derrubaram e 1 não se
+  aplicava mais e foi refeita como mutação (derrubou). A rodada das 19 mais importantes está na última seção.
+
+
+## S1a: conversa (Outra empresa, consultas, simulação, D12)
+
+| # | Mutação | Arquivo | Testes que caíram (S8) | Integração | S8 (31/12) |
+| --- | --- | --- | --- | --- | --- |
+| 1 | tirar "Outra" | `chat_rules.py` | `tests/test_rei3_conversa.py` | sem log | derrubou |
+| 2 | filtro vira "freela primeiro" | `chat_rules.py` | `tests/test_rei3_conversa.py` | sem log | derrubou |
+| 3 | "Central 200 amanhã" oferece "Já recebi" | `chat_rules.py` | `tests/test_rei3_conversa.py` | sem log | derrubou |
+| 4 | "do bar" volta ao total | `chat_rules.py` | `tests/test_rei3_conversa.py` | sem log | derrubou |
+| 5 | asks_progress aceita "lança 200" | `chat_rules.py` | `tests/test_rei3_conversa.py` | sem log | derrubou |
+| 6 | nome de salário vira freelance | `chat_rules.py` | `tests/test_rei3_conversa.py` | sem log | derrubou |
+| 7 | simulação com prazo volta a somar | `chat_rules.py` | `tests/test_rei3_conversa.py` | sem log | derrubou |
+| 8 | D12 invertido | `chat_rules.py` | `tests/test_rei3_conversa.py` | sem log | derrubou |
+| 9 | comissão não perguntada | `chat_rules.py` | `tests/test_rei3_conversa.py` | sem log | derrubou |
+| 10 | empresa nova sem forma e valor | `chat_rules.py` | `tests/test_rei3_conversa.py` | sem log | derrubou |
+| 11 | turnos sem ceil | `chat_rules.py` | `tests/test_rei3_conversa.py` | sem log | derrubou |
+| 12 | "Outro local" some do contador | `chat_rules.py` | `tests/test_rei3_conversa.py` | sem log | derrubou |
+
+## S1b: cadastro pelo Rei, nomes no chat, "igual ao de sexta"
+
+| # | Mutação | Arquivo | Testes que caíram (S8) | Integração | S8 (31/12) |
+| --- | --- | --- | --- | --- | --- |
+| 1 | hora 0 aceita no cadastro | `chat_rules.py` | `tests/test_rei3_cadastro_chat.py`, `tests/test_rei3_conversa.py`, `tests/test_rei3_corpus.py` | derrubou | derrubou |
+| 2 | aproximado vai direto ao cartão | `chat_rules.py` | `tests/test_rei3_cadastro_chat.py`, `tests/test_rei3_conversa.py`, `tests/test_rei3_corpus.py` | derrubou | derrubou, adaptada (o trecho mudou em e8ae87c e eed7431) |
+| 3 | [Só dessa vez] também ensina o apelido | `chat_rules.py` | `tests/test_rei3_cadastro_chat.py`, `tests/test_rei3_conversa.py`, `tests/test_rei3_corpus.py` | derrubou | derrubou |
+| 4 | [Sim, sempre] sem conferir alias_ok | `chat_rules.py` | `tests/test_rei3_cadastro_chat.py`, `tests/test_rei3_conversa.py`, `tests/test_rei3_corpus.py` | derrubou | derrubou |
+| 5 | igual ao de sexta copia a situação | `chat_rules.py` | `tests/test_rei3_cadastro_chat.py`, `tests/test_rei3_conversa.py`, `tests/test_rei3_corpus.py` | derrubou | derrubou |
+| 6 | igual ao de sexta não pergunta a data do recebido | `chat_rules.py` | `tests/test_rei3_cadastro_chat.py`, `tests/test_rei3_conversa.py`, `tests/test_rei3_corpus.py` | derrubou | derrubou |
+| 7 | igual ao de sexta copia valor com comissão | `chat_rules.py` | `tests/test_rei3_cadastro_chat.py`, `tests/test_rei3_conversa.py`, `tests/test_rei3_corpus.py` | derrubou | derrubou |
+| 8 | igual ao de sexta copia valor por hora | `chat_rules.py` | `tests/test_rei3_cadastro_chat.py`, `tests/test_rei3_conversa.py`, `tests/test_rei3_corpus.py` | derrubou | derrubou |
+| 9 | ajuda não sobe de nível | `chat_rules.py` | `tests/test_rei3_cadastro_chat.py`, `tests/test_rei3_conversa.py`, `tests/test_rei3_corpus.py` | derrubou | derrubou |
+| 10 | [Ainda não] promete horário sem pagamento pendente | `chat_rules.py` | `tests/test_rei3_cadastro_chat.py`, `tests/test_rei3_conversa.py`, `tests/test_rei3_corpus.py` | derrubou | derrubou |
+| 11 | conflito de tipo do histórico ignorado no cadastro | `chat_rules.py` | `tests/test_rei3_cadastro_chat.py`, `tests/test_rei3_conversa.py`, `tests/test_rei3_corpus.py` | derrubou | derrubou |
+| 12 | salário pergunta a forma | `chat_rules.py` | `tests/test_rei3_cadastro_chat.py`, `tests/test_rei3_conversa.py`, `tests/test_rei3_corpus.py` | derrubou | derrubou |
+| 13 | atalho presume a forma pelo valor | `chat_rules.py` | `tests/test_rei3_cadastro_chat.py`, `tests/test_rei3_conversa.py`, `tests/test_rei3_corpus.py` | derrubou | derrubou |
+| 14 | cadastro grava sem cartão (sem a etapa do prazo) | `chat_rules.py` | `tests/test_rei3_cadastro_chat.py`, `tests/test_rei3_conversa.py`, `tests/test_rei3_corpus.py` | derrubou | derrubou |
+| 15 | retomada perde a pergunta | `chat_rules.py` | `tests/test_rei3_cadastro_chat.py`, `tests/test_rei3_conversa.py`, `tests/test_rei3_corpus.py` | derrubou | derrubou |
+| 16 | valor de costume deixa de ser o primeiro botão | `chat_rules.py` | `tests/test_rei3_cadastro_chat.py`, `tests/test_rei3_conversa.py`, `tests/test_rei3_corpus.py` | derrubou | derrubou |
+| 17 | prazo de costume sem nota no cartão | `chat_rules.py` | `tests/test_rei3_cadastro_chat.py`, `tests/test_rei3_conversa.py`, `tests/test_rei3_corpus.py` | derrubou | derrubou |
+| 18 | 'cadastrar um freela de 200' vira cadastro | `chat_rules.py` | `tests/test_rei3_cadastro_chat.py`, `tests/test_rei3_conversa.py`, `tests/test_rei3_corpus.py` | derrubou | derrubou |
+| 19 | 'empresa nova' no meio do lançamento abre cadastro | `chat_rules.py` | `tests/test_rei3_cadastro_chat.py`, `tests/test_rei3_conversa.py`, `tests/test_rei3_corpus.py` | derrubou | derrubou |
+| 20 | consulta com erro de digitação volta ao 'não achei' | `chat_rules.py` | `tests/test_rei3_cadastro_chat.py`, `tests/test_rei3_conversa.py`, `tests/test_rei3_corpus.py` | derrubou | derrubou |
+
+## S2: resolvedor de nomes e conferências do cadastro
+
+| # | Mutação | Arquivo | Testes que caíram (S8) | Integração | S8 (31/12) |
+| --- | --- | --- | --- | --- | --- |
+| 1 | aproximado gera cartão | `rei_names.py` | `tests/test_rei3_nomes.py`, `tests/test_rei3_cadastro.py` | derrubou | derrubou |
+| 2 | apelido vence nome exato | `rei_names.py` | `tests/test_rei3_nomes.py`, `tests/test_rei3_cadastro.py` | derrubou | derrubou |
+| 3 | limite 1 em 3 letras | `rei_names.py` | `tests/test_rei3_nomes.py`, `tests/test_rei3_cadastro.py` | derrubou | derrubou |
+| 4 | dígito aproximado | `rei_names.py` | `tests/test_rei3_nomes.py`, `tests/test_rei3_cadastro.py` | derrubou | derrubou |
+| 5 | ambíguo vira o primeiro | `rei_names.py` | `tests/test_rei3_nomes.py`, `tests/test_rei3_cadastro.py` | derrubou | derrubou |
+| 6 | canceladas votam no tipo | `rei_names.py` | `tests/test_rei3_nomes.py`, `tests/test_rei3_cadastro.py` | derrubou | derrubou |
+| 7 | sempre oferecido com palavra curta trocada | `rei_names.py` | `tests/test_rei3_nomes.py`, `tests/test_rei3_cadastro.py` | derrubou | derrubou |
+| 8 | apelido com dígito | `rei_names.py` | `tests/test_rei3_nomes.py`, `tests/test_rei3_cadastro.py` | derrubou | derrubou |
+| 9 | hora 0 aceita | `rei_cadastro.py` | `tests/test_rei3_nomes.py`, `tests/test_rei3_cadastro.py` | derrubou | derrubou |
+| 10 | conflito de tipo ignorado | `rei_cadastro.py` | `tests/test_rei3_nomes.py`, `tests/test_rei3_cadastro.py` | derrubou | derrubou |
+| 11 | nome do histórico de outro tipo vira o tipo pedido (C6) | `rei_cadastro.py` | `tests/test_rei3_nomes.py`, `tests/test_rei3_cadastro.py` | derrubou | derrubou |
+| 12 | salário pergunta forma | `rei_cadastro.py` | `tests/test_rei3_nomes.py`, `tests/test_rei3_cadastro.py` | derrubou | derrubou |
+| 13 | prazo 366 aceito | `rei_cadastro.py` | `tests/test_rei3_nomes.py`, `tests/test_rei3_cadastro.py` | derrubou | derrubou |
+| 14 | 101 caracteres aceitos | `rei_cadastro.py` | `tests/test_rei3_nomes.py`, `tests/test_rei3_cadastro.py` | derrubou | derrubou |
+| 15 | parecido não pergunta | `rei_cadastro.py` | `tests/test_rei3_nomes.py`, `tests/test_rei3_cadastro.py` | derrubou | derrubou |
+
+## S3: hábitos e voz do Rei
+
+| # | Mutação | Arquivo | Testes que caíram (S8) | Integração | S8 (31/12) |
+| --- | --- | --- | --- | --- | --- |
+| 1 | contar linha em vez de trabalho | `rei_habits.py` | `tests/test_rei3_habitos.py`, `tests/test_rei3_voz.py`, `tests/test_rei3_contratos.py`, `tests/test_rei3_paridade_prazo.cjs` | derrubou | derrubou |
+| 2 | aceitar 1 amostra | `rei_habits.py` | `tests/test_rei3_habitos.py`, `tests/test_rei3_voz.py`, `tests/test_rei3_contratos.py` | derrubou | derrubou |
+| 3 | incluir data inexata | `rei_habits.py` | `tests/test_rei3_habitos.py`, `tests/test_rei3_voz.py`, `tests/test_rei3_contratos.py`, `tests/test_rei3_paridade_prazo.cjs` | derrubou | derrubou |
+| 4 | média do prazo sem ceil | `rei_habits.py` | `tests/test_rei3_habitos.py`, `tests/test_rei3_voz.py`, `tests/test_rei3_contratos.py`, `tests/test_rei3_paridade_prazo.cjs` | derrubou | derrubou |
+| 5 | turnos sem ceil | `rei_habits.py` | `tests/test_rei3_habitos.py`, `tests/test_rei3_voz.py`, `tests/test_rei3_contratos.py`, `tests/test_rei3_paridade_prazo.cjs` | derrubou | derrubou |
+| 6 | ticket com round do Python | `rei_habits.py` | `tests/test_rei3_habitos.py`, `tests/test_rei3_voz.py`, `tests/test_rei3_contratos.py`, `tests/test_rei3_paridade_prazo.cjs` | derrubou | derrubou |
+| 7 | histórico vence o acordo | `rei_habits.py` | `tests/test_rei3_habitos.py`, `tests/test_rei3_voz.py`, `tests/test_rei3_contratos.py` | derrubou | derrubou |
+| 8 | acordo de 0 dia ignorado | `rei_habits.py` | `tests/test_rei3_habitos.py`, `tests/test_rei3_voz.py`, `tests/test_rei3_contratos.py` | derrubou | derrubou |
+| 9 | hábito reordenar Já recebi | `rei_habits.py` | `tests/test_rei3_habitos.py`, `tests/test_rei3_voz.py`, `tests/test_rei3_contratos.py` | derrubou | derrubou |
+| 10 | local por hora com valor de costume | `rei_habits.py` | `tests/test_rei3_habitos.py`, `tests/test_rei3_voz.py`, `tests/test_rei3_contratos.py` | derrubou | derrubou |
+| 11 | igual ao de sexta copia valor de hora | `rei_habits.py` | `tests/test_rei3_habitos.py`, `tests/test_rei3_voz.py`, `tests/test_rei3_contratos.py` | derrubou | derrubou |
+| 12 | igual ao de sexta com cancelado | `rei_habits.py` | `tests/test_rei3_habitos.py`, `tests/test_rei3_voz.py`, `tests/test_rei3_contratos.py` | derrubou | derrubou |
+| 13 | sorteio pelo relógio | `rei_voice.py` | `tests/test_rei3_habitos.py`, `tests/test_rei3_voz.py`, `tests/test_rei3_contratos.py` | derrubou | derrubou |
+| 14 | emoji sem pedir | `rei_voice.py` | `tests/test_rei3_habitos.py`, `tests/test_rei3_voz.py`, `tests/test_rei3_contratos.py` | derrubou | derrubou |
+| 15 | dois emoji | `rei_voice.py` | `tests/test_rei3_habitos.py`, `tests/test_rei3_voz.py`, `tests/test_rei3_contratos.py` | derrubou | derrubou |
+| 16 | quase lá com 80% | `rei_voice.py` | `tests/test_rei3_habitos.py`, `tests/test_rei3_voz.py`, `tests/test_rei3_contratos.py` | derrubou | derrubou |
+| 17 | quase lá conta o previsto | `rei_voice.py` | `tests/test_rei3_habitos.py`, `tests/test_rei3_voz.py`, `tests/test_rei3_contratos.py` | derrubou | derrubou |
+| 18 | quase lá com meta batida | `rei_voice.py` | `tests/test_rei3_habitos.py`, `tests/test_rei3_voz.py`, `tests/test_rei3_contratos.py` | derrubou | derrubou |
+| 19 | frase com til | `rei_voice.py` | `tests/test_rei3_habitos.py`, `tests/test_rei3_voz.py`, `tests/test_rei3_contratos.py` | derrubou | derrubou |
+| 20 | frase com flexão de gênero | `rei_voice.py` | `tests/test_rei3_habitos.py`, `tests/test_rei3_voz.py`, `tests/test_rei3_contratos.py` | derrubou | derrubou |
+| 21 | só 6 frases | `rei_voice.py` | `tests/test_rei3_habitos.py`, `tests/test_rei3_voz.py`, `tests/test_rei3_contratos.py` | derrubou | derrubou |
+
+## S4: servidor (gravações, payday, Visão atual, Desfazer)
+
+| # | Mutação | Arquivo | Testes que caíram (S8) | Integração | S8 (31/12) |
+| --- | --- | --- | --- | --- | --- |
+| 1 | acordo fora da transação | `domain.py` | `tests/test_rei3_dados.py` | derrubou | derrubou |
+| 2 | INSERT OR REPLACE no apelido | `domain.py` | `tests/test_rei3_dados.py` | derrubou | derrubou |
+| 3 | Editar mantém o apelido | `domain.py` | `tests/test_rei3_dados.py` | derrubou | derrubou |
+| 4 | payday no GET | `server.py` | `tests/test_rei3_payday_rota.py`, `tests/test_rei3_rotas_meta.py` | derrubou | derrubou |
+| 5 | payday sem trava de horário | `domain.py` | `tests/test_rei3_payday_rota.py` | derrubou | derrubou |
+| 6 | payday interrompe o passo a passo | `domain.py` | `tests/test_rei3_payday_rota.py` | derrubou | derrubou |
+| 7 | Desfazer do cadastro usa a entidade 'workplace' | `domain.py` | `tests/test_rei3_dados.py` | derrubou | derrubou |
+| 8 | Desfazer remove cadastro em uso | `operations.py` | `tests/test_rei3_dados.py` | derrubou | derrubou |
+| 9 | overview_message_id numa pergunta | `rei_state.py` | `tests/test_rei3_dados.py` | derrubou | derrubou |
+| 10 | ticket_delete fora da lista | `rei_state.py` | `tests/test_rei3_dados.py` | derrubou | derrubou |
+| 11 | payday sem a marca do horário (duas chamadas gravam duas) | `domain.py` | equivalente: a mensagem tem `request_key` única (`payday:<dia>:<HH>`) e o `INSERT OR IGNORE` com `rowcount` já impede a segunda gravação; mensagens nunca são apagadas, então a conferência da marca antes da mensagem é só uma segunda trava | sobreviveu | sobreviveu |
+| 12 | salário removido com DELETE | `domain.py` | `tests/test_rei3_dados.py` | derrubou | derrubou |
+
+## S5: pagamentos do dia, local parado e frase extra
+
+| # | Mutação | Arquivo | Testes que caíram (S8) | Integração | S8 (31/12) |
+| --- | --- | --- | --- | --- | --- |
+| 1 | agendado por hora entra no payday | `rei_initiatives.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_iniciativas.py`, `tests/test_rei3_comemoracao.py`, `tests/test_rei2_iniciativas.py` | derrubou | derrubou |
+| 2 | due_on < hoje no payday | `rei_initiatives.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_iniciativas.py`, `tests/test_rei3_comemoracao.py`, `tests/test_rei2_iniciativas.py` | derrubou | derrubou |
+| 3 | ignorar checked_today | `rei_initiatives.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_iniciativas.py`, `tests/test_rei3_comemoracao.py`, `tests/test_rei2_iniciativas.py` | derrubou | derrubou |
+| 4 | dois botões iguais (sem agrupar) | `rei_messages.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_iniciativas.py`, `tests/test_rei3_comemoracao.py`, `tests/test_rei2_iniciativas.py` | derrubou | derrubou |
+| 5 | dois botões iguais (sem conferir rótulo) | `rei_messages.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_iniciativas.py`, `tests/test_rei3_comemoracao.py`, `tests/test_rei2_iniciativas.py` | derrubou | derrubou |
+| 6 | mais de 8 botões | `rei_messages.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_iniciativas.py`, `tests/test_rei3_comemoracao.py`, `tests/test_rei2_iniciativas.py` | derrubou | derrubou |
+| 7 | forma curta nunca usada | `rei_messages.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_iniciativas.py`, `tests/test_rei3_comemoracao.py`, `tests/test_rei2_iniciativas.py` | derrubou | derrubou |
+| 8 | horário anterior ao bom dia vale | `rei_initiatives.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_iniciativas.py`, `tests/test_rei3_comemoracao.py`, `tests/test_rei2_iniciativas.py` | derrubou | derrubou |
+| 9 | primeiro acesso depois das 19h sem pagamentos | `rei_initiatives.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_iniciativas.py`, `tests/test_rei3_comemoracao.py`, `tests/test_rei2_iniciativas.py` | derrubou | derrubou |
+| 10 | horários perdidos geram mensagem | `rei_initiatives.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_iniciativas.py`, `tests/test_rei3_comemoracao.py`, `tests/test_rei2_iniciativas.py` | derrubou | derrubou |
+| 11 | Sem lembretes não desliga o payday | `rei_initiatives.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_iniciativas.py`, `tests/test_rei3_comemoracao.py`, `tests/test_rei2_iniciativas.py` | derrubou | derrubou |
+| 12 | botão de item recebido continua | `rei_messages.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_iniciativas.py`, `tests/test_rei3_comemoracao.py`, `tests/test_rei2_iniciativas.py` | derrubou | derrubou |
+| 13 | local parado antes de 08/01 | `rei_initiatives.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_iniciativas.py`, `tests/test_rei3_comemoracao.py`, `tests/test_rei2_iniciativas.py` | derrubou | derrubou |
+| 14 | local parado ignora sugestões recentes | `rei_initiatives.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_iniciativas.py`, `tests/test_rei3_comemoracao.py`, `tests/test_rei2_iniciativas.py` | derrubou | derrubou |
+| 15 | local parado com agenda futura | `rei_initiatives.py` | `tests/test_rei3_iniciativas.py` | derrubou | derrubou, adaptada (o trecho mudou na D13) |
+| 16 | local parado sem mínimo de 14 dias | `rei_initiatives.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_iniciativas.py`, `tests/test_rei3_comemoracao.py`, `tests/test_rei2_iniciativas.py` | derrubou | derrubou |
+| 17 | itens de hoje no bom dia | `rei_initiatives.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_iniciativas.py`, `tests/test_rei3_comemoracao.py`, `tests/test_rei2_iniciativas.py` | derrubou | derrubou |
+| 18 | recorde com projeto ou salário | `rei_events.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_iniciativas.py`, `tests/test_rei3_comemoracao.py`, `tests/test_rei2_iniciativas.py` | derrubou | derrubou |
+| 19 | recorde com previsto | `rei_events.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_iniciativas.py`, `tests/test_rei3_comemoracao.py`, `tests/test_rei2_iniciativas.py` | derrubou | derrubou |
+| 20 | recorde sem antes <= maior anterior | `rei_events.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_iniciativas.py`, `tests/test_rei3_comemoracao.py`, `tests/test_rei2_iniciativas.py` | derrubou | derrubou |
+| 21 | recorde com 2 meses | `rei_events.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_iniciativas.py`, `tests/test_rei3_comemoracao.py`, `tests/test_rei2_iniciativas.py` | derrubou | derrubou |
+| 22 | repetição sem frase | `rei_events.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_iniciativas.py`, `tests/test_rei3_comemoracao.py`, `tests/test_rei2_iniciativas.py` | derrubou | derrubou |
+| 23 | repetição depois de desfazer | `rei_events.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_iniciativas.py`, `tests/test_rei3_comemoracao.py`, `tests/test_rei2_iniciativas.py` | derrubou | derrubou |
+| 24 | duas frases na mesma escrita (primeiro local vence o recorde) | `rei_events.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_iniciativas.py`, `tests/test_rei3_comemoracao.py`, `tests/test_rei2_iniciativas.py` | derrubou | derrubou |
+| 25 | volta com menos de 21 dias | `rei_events.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_iniciativas.py`, `tests/test_rei3_comemoracao.py`, `tests/test_rei2_iniciativas.py` | derrubou | derrubou |
+| 26 | primeiro local conta salário | `rei_events.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_iniciativas.py`, `tests/test_rei3_comemoracao.py`, `tests/test_rei2_iniciativas.py` | derrubou | derrubou |
+| 27 | frase extra quebra a escrita | `rei_events.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_iniciativas.py`, `tests/test_rei3_comemoracao.py`, `tests/test_rei2_iniciativas.py` | derrubou | derrubou |
+
+## S6: chat na tela
+
+| # | Mutação | Arquivo | Testes que caíram (S8) | Integração | S8 (31/12) |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Enter envia na composição | `static/presentation.js` | `tests/*.cjs` | derrubou | derrubou |
+| 2 | Visão atual em toda última mensagem / em qualquer mensagem | `static/presentation.js` | `tests/*.cjs` | derrubou | derrubou |
+| 3 | som com Sons desligado | `static/emotion.js` | `tests/*.cjs` | derrubou | derrubou |
+| 4 | bolhas com movimento reduzido | `static/assistant.js` | `tests/*.cjs` | derrubou | derrubou |
+| 5 | ReiSync sem chamada ao payday | `static/rei-sync.js` | `tests/*.cjs` | derrubou | derrubou |
+| 6 | payday repetido no redesenho (chave liberada antes do estado) | `static/rei-sync.js` | `tests/*.cjs` | derrubou | derrubou |
+| 7 | payday com Lembretes desligados | `static/rei-sync.js` | `tests/*.cjs` | derrubou | derrubou |
+| 8 | Descartar volta a ser botão Cancelar | `static/assistant.js` | `tests/*.cjs` | derrubou | derrubou |
+| 9 | link de painel enviado ao chat | `static/assistant.js` | `tests/*.cjs` | derrubou | derrubou |
+| 10 | Corrigir do cadastro manda campos não mexidos | `static/assistant.js` | `tests/*.cjs` | derrubou | derrubou |
+
+## S7: Empresas e ajustes, Lembretes e meta batida
+
+| # | Mutação | Arquivo | Testes que caíram (S8) | Integração | S8 (31/12) |
+| --- | --- | --- | --- | --- | --- |
+| 1 | [Remover] sem confirmação | `static/rei-screens.js` | `tests/browser/rei3-ajustes.cjs` | derrubou | derrubou |
+| 2 | lista com removed_at | `static/rei-screens.js` | `tests/test_rei3_ajustes.cjs`, `tests/test_celebration.cjs`, `tests/test_rei2_telas.cjs`; o teste unitário `tests/test_rei2_telas.cjs` derruba; no navegador com servidor real o servidor já tira os removidos do estado, então a mutação não muda a tela | sobreviveu | derrubou |
+| 3 | falha de rede tira a linha | `static/rei-screens.js` | `tests/browser/rei3-ajustes.cjs` | derrubou | derrubou |
+| 4 | texto dos Lembretes sem os horários do dia | `static/rei-screens.js` | `tests/test_rei3_ajustes.cjs`, `tests/test_celebration.cjs`, `tests/test_rei2_telas.cjs`, `tests/browser/rei3-ajustes.cjs` | derrubou | derrubou |
+| 5 | Cadastrar pelo Rei com outro texto | `static/experience.js` | `tests/browser/rei3-ajustes.cjs` | derrubou | derrubou |
+| 6 | [Subir meta] não abre o formulário | `static/celebration.js` | `tests/browser/rei3-meta-batida.cjs` | derrubou | derrubou |
+| 7 | [Subir meta] na tela dos marcos gerais | `static/celebration.js` | `tests/browser/rei3-meta-batida.cjs` | derrubou | derrubou |
+| 8 | [Continuar] no lugar de [Manter meta] | `static/celebration.js` | `tests/test_rei3_ajustes.cjs`, `tests/test_celebration.cjs`, `tests/test_rei2_telas.cjs`, `tests/browser/rei3-meta-batida.cjs` | derrubou | derrubou |
+
+## Integração
+
+| # | Mutação | Arquivo | Testes que caíram (S8) | Integração | S8 (31/12) |
+| --- | --- | --- | --- | --- | --- |
+| 1 | import de operations no topo de rei_initiatives (ciclo) | `rei_initiatives.py` | `tests/test_rei3_integracao.py` | derrubou | derrubou |
+| 2 | [Ver mensagem pronta] sem resposta | `chat_rules.py` | `tests/test_rei3_integracao.py` | derrubou | derrubou |
+| 3 | [Agora não] responde dentro de um lançamento | `chat_rules.py` | `tests/test_rei3_integracao.py` | derrubou | derrubou |
+| 4 | #novo-lancamento deixa de ser link de painel | `static/presentation.js` | `tests/test_rei3_chat_tela.cjs` | derrubou | derrubou |
+| 5 | resumo do cartão no cliente com o texto antigo | `static/presentation.js` | `tests/test_rei3_resumo.cjs` | derrubou | derrubou |
+| 6 | hora do payday só com isinstance(datetime) | `rei_initiatives.py` | `tests/browser/rei3-meta-batida.cjs` | derrubou | derrubou |
+
+## D13: [Não sugerir mais esse local]
+
+Mutações do relatório da D13 (`rei_place_off:base:`), rodadas de novo na S8.
+
+| # | Mutação | Arquivo | Testes rodados | S8 (31/12) |
+| --- | --- | --- | --- | --- |
+| M1 | idle_places ignora places_off | `rei_initiatives.py` | `tests/test_rei3_local_off.py`, `tests/test_rei3_rotas_meta.py` | derrubou |
+| M2 | marca ativa sobrescrita | `domain.py` | `tests/test_rei3_local_off.py`, `tests/test_rei3_rotas_meta.py` | derrubou |
+| M3 | Voltar a sugerir apaga a linha | `domain.py` | `tests/test_rei3_local_off.py`, `tests/test_rei3_rotas_meta.py` | derrubou |
+| M4 | reativar sem history | `domain.py` | `tests/test_rei3_local_off.py`, `tests/test_rei3_rotas_meta.py` | derrubou |
+| M5 | bom dia sem o botão | `rei_messages.py` | `tests/test_rei3_local_off.py`, `tests/test_rei3_rotas_meta.py` | derrubou |
+| M6 | local desconhecido aceito | `domain.py` | `tests/test_rei3_local_off.py`, `tests/test_rei3_rotas_meta.py` | derrubou |
+| M7 | só sem rascunho | `server.py` | `tests/test_rei3_local_off.py`, `tests/test_rei3_rotas_meta.py` | derrubou |
+| M8 | marca sem a transação da resposta (nada gravado) | `server.py` | `tests/test_rei3_local_off.py`, `tests/test_rei3_rotas_meta.py` | derrubou |
+| M9 | lista mostra removidos | `static/rei-screens.js` | `tests/test_rei3_ajustes.cjs` | derrubou |
+| M10 | Voltar a sugerir sem request_key | `static/rei-screens.js` | `tests/browser/rei3-local-off.cjs` | derrubou |
+| M11 | carry sem o nome | `rei_messages.py` | `tests/test_rei3_local_off.py`, `tests/test_rei3_rotas_meta.py` | derrubou |
+
+## Terceira revisão (30/12): correções revertidas
+
+Para cada correção, o código do commit volta ao de antes (o patch aplicado ao contrário, só nos arquivos de código) e os testes do
+commit rodam.
+
+| Commit | Achado e o que volta | Testes | S8 (31/12) |
+| --- | --- | --- | --- |
+| `5783ce0` | dados-01: salário guardado volta a ser nome desconhecido | `tests/test_rei3_revisao.py` | derrubou |
+| `633b549` | dados-02: "igual ao de sexta" decide a forma pelo turno | `tests/test_rei3_revisao.py` | derrubou |
+| `72d6595` | conversa-03: "1,200" aceito como valor do cadastro | `tests/test_rei3_revisao.py` | derrubou |
+| `81a2306` | conversa-08: simulação soma recebido e programado | `tests/test_rei3_revisao.py`, `tests/test_chat_rules.py` | o patch não volta sozinho (o mesmo trecho mudou em `6964c62`); refeita como mutação: "cobre a meta" com o programado em vez do recebido, derrubou |
+| `5376da8` | conversa-06: "frela" vira nome aproximado ou apelido | `tests/test_rei3_revisao.py` | derrubou |
+| `b87792e` | tempo-ainda-nao-bom-dia: [Ainda não] promete o próximo horário | `tests/test_rei3_revisao.py` | derrubou |
+| `862cd29` | tempo-relogio-atrasado: vencimentos no relógio do aparelho | `tests/test_rei3_sync.cjs`, `tests/test_rei2_sync.cjs` | derrubou |
+| `782e341` | tempo-retry-relogio-adiantado: nova tentativa no relógio do aparelho | `tests/test_rei3_sync.cjs` | derrubou |
+| `d06c5ea` | tela-divisor-nova-com-chat-aberto | `tests/test_rei3_chat_tela.cjs` | derrubou |
+| `eed7431` | apelido gravado normalizado, não como foi digitado | `tests/test_rei3_revisao.py` | derrubou |
+
+As outras correções da terceira revisão (`f6764f8`, `71466e1`, `b5d831a`, `003e1ae`, `8cb10f6`, `2f86c09`, `6964c62`, `e8ae87c`, `b4aacfe`, `34951a6`, `572c5c5`) têm o teste do achado em `tests/test_rei3_revisao.py`, `tests/browser/rei3-salario.cjs`, `tests/test_rei3_resumo.cjs` ou `tests/test_rei3_chat_tela.cjs`, que passam na suíte inteira; não foram revertidas uma a uma nesta rodada.
+
+## Rodada das mais importantes contra o HEAD
+
+As que protegem dinheiro, gravação e as decisões do dono, rodadas primeiro e com os testes do contrato (`tests/test_rei3_rotas_meta.py` confere a tabela `meta` antes e depois em todas as rotas).
+
+| Parte | Mutação | Testes | S8 (31/12) |
+| --- | --- | --- | --- |
+| S4 | payday gravado no GET /api/state | `tests/test_rei3_payday_rota.py`, `tests/test_rei3_rotas_meta.py` | derrubou |
+| S4 | salário removido com DELETE | `tests/test_rei3_dados.py` | derrubou |
+| S4 | apelido gravado por cima (INSERT OR REPLACE) | `tests/test_rei3_dados.py` | derrubou |
+| S4 | Desfazer do cadastro apaga empresa em uso | `tests/test_rei3_dados.py` | derrubou |
+| S4 | acordo do cadastro fora da transação | `tests/test_rei3_dados.py` | derrubou |
+| S4 | payday sem a marca do horário (sobrevivente da integração) | `tests/test_rei3_payday_rota.py`, `tests/test_rei3_dados.py`, `tests/test_rei3_integracao.py` | sobreviveu (equivalente, ver S4) |
+| S5 | agendado entra nos pagamentos do dia (D5) | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_iniciativas.py` | derrubou |
+| S5 | recorde do mês conta o previsto | `tests/test_rei3_comemoracao.py` | derrubou |
+| S5 | primeiro acesso depois das 19h sem os pagamentos (D7) | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_iniciativas.py` | derrubou |
+| S2 | nome aproximado vai direto ao cartão (D9) | `tests/test_rei3_nomes.py`, `tests/test_rei3_cadastro.py` | derrubou |
+| S1b | [Só dessa vez] também ensina o apelido (D9) | `tests/test_rei3_cadastro_chat.py`, `tests/test_rei3_conversa.py`, `tests/test_rei3_corpus.py` | derrubou |
+| S1a | "quanto falta?" invertido (D12) | `tests/test_rei3_conversa.py` | derrubou |
+| S6 | Enter envia durante a composição (D8) | `tests/test_rei3_chat_tela.cjs`, `tests/test_rei3_sync.cjs`, `tests/test_rei3_resumo.cjs` | derrubou |
+| S6 | pagamentos do dia com Lembretes desligados | `tests/test_rei3_sync.cjs`, `tests/test_rei2_sync.cjs` | derrubou |
+| integração | ciclo de import (operations no topo de rei_initiatives) | `tests/test_rei3_integracao.py` | derrubou |
+| D13 | local fora das sugestões volta ao bom dia | `tests/test_rei3_local_off.py` | derrubou |
+| D13 | marca ativa sobrescrita pelo botão velho | `tests/test_rei3_local_off.py` | derrubou |
+| D13 | [Voltar a sugerir] apaga a linha (DELETE) | `tests/test_rei3_local_off.py` | derrubou |
+| S7 | lista de apelidos mostra os removidos (sobrevivente no navegador) | `tests/browser/rei3-ajustes.cjs` | sobreviveu no navegador; no teste unitário `tests/test_rei3_ajustes.cjs` e `tests/test_rei2_telas.cjs`, derrubou |
+
+## Sobreviventes e o que fica
+
+- **S4, payday sem a marca do horário:** sobreviveu na integração e de novo na S8. É equivalente: a mensagem dos pagamentos do
+  dia tem `request_key` única e o `INSERT OR IGNORE` só grava uma; a marca é conferida antes só como segunda trava. Nenhum
+  teste pela API consegue separar as duas versões sem apagar uma mensagem, o que o app nunca faz. Fica registrado, sem teste novo.
+- **S7, lista com `removed_at`:** no navegador com servidor real a mutação não muda a tela, porque o servidor já entrega só os
+  apelidos ativos; o teste unitário da tela derruba. Fica como está.
+- Nenhuma mutação de dinheiro, de gravação em `meta` ou de decisão do dono sobreviveu.
+
