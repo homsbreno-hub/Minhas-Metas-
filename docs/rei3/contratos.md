@@ -8,7 +8,7 @@ Regras que valem para todas as fatias:
 - números só do cálculo oficial (`calculations.goal_totals`, `monthly_goals.monthly_state`, o retrato de `Store.snapshot`; no cliente, `MetaPresentation`/`MetaInsights`);
 - nenhuma regra de negócio inventada: dúvida que mude valor ou gravação segue o caminho mais conservador e vai no relatório da fatia;
 - nenhum dado existente alterado ou apagado. Exceção única (D1): o Desfazer de 10 s do cadastro feito pelo Rei apaga a linha de `workplaces` e de `client_agreements` que aquele cartão acabou de criar, se nada a usa;
-- gravações novas só nas chaves da D1 (seção 5), na tabela `meta`, por acréscimo; nenhuma tabela, coluna ou migração nova;
+- gravações novas só nas chaves da D1 e da D13 (seção 5), na tabela `meta`, por acréscimo; nenhuma tabela, coluna ou migração nova;
 - textos em português do Brasil, neutros de gênero (o Rei pode falar de si no masculino), sem os sinais de "aproximadamente" (til e duplo til); emoji só onde a seção 6.3 permite;
 - repositório público: só dados fictícios nos testes, nunca segredo, e-mail ou valor real do dono;
 - o código roda em Python 3.9 (local) e 3.13 (CI e hospedagem); o JS é testado também com Node 22 (`npx -y node@22 --test tests/<arquivo>.cjs`).
@@ -36,6 +36,7 @@ Regras que valem para todas as fatias:
 - **D10** Valor e prazo de costume como primeiro botão; recorde do mês e primeiro trabalho num local, só frase.
 - **D11** Tudo entra na 3.16.0, inclusive o que o plano cortava (seção 3).
 - **D12** "Quanto falta?": primeiro meta menos recebido, depois contando o que está a receber (igual ao bom dia e ao painel).
+- **D13** (30/12/2026, 19h40) [Não sugerir mais esse local] no lembrete do local sem trabalho recente: marca `rei_place_off:base:<chave do local>` em `meta`, só por acréscimo; o toque no botão é a confirmação (sem cartão); [Voltar a sugerir] nos Ajustes grava `removed_at`, nunca DELETE; marcar de novo reativa (seção 5.1).
 - Pedidos do dono 1 a 6 (`rei3-pedidos-dono.md`), obrigatórios. O pedido 6 é exceção à D4 da Rei 2: os lembretes de 9h, 13h e 19h valem só para pagamentos de hoje; o bom dia continua com no máximo um lembrete.
 
 ## 2. Arquivos por fatia (dono exclusivo)
@@ -121,7 +122,7 @@ Ordem de integração em `feat/rei3`: S4 → S2 → S3 → S1 → S5 → S6 → 
 | Salário em Empresas e ajustes com [Editar] e [Remover] (D3) | S6 (tela) | S4 (rota `salary-source`) |
 | "Nomes que o Rei conhece" com [Remover] e confirmação | S7 | S4 (rota `rei-alias`) |
 
-Fora da 3.16.0 por regra (não é corte de escopo; dependem de decisão ou de dado novo não autorizado): meta pelo chat (C5), "hoje folga"/"me lembra" (C6), frequência adaptativa (C7), marcos de 25/50/75% com marca (C8), sazonalidade (C11), guardar frases não entendidas (C15), comissão separada (A11 completo, #91), diária por local, TI bruto e líquido, sequência e meses seguidos (sem marcas antes de 29/12), juntar ou renomear origens gravadas. O botão [Não sugerir mais esse local] do A7 precisa de uma chave que a D1 não autoriza: **fica fora até o dono autorizar** (seção 5.3).
+Fora da 3.16.0 por regra (não é corte de escopo; dependem de decisão ou de dado novo não autorizado): meta pelo chat (C5), "hoje folga"/"me lembra" (C6), frequência adaptativa (C7), marcos de 25/50/75% com marca (C8), sazonalidade (C11), guardar frases não entendidas (C15), comissão separada (A11 completo, #91), diária por local, TI bruto e líquido, sequência e meses seguidos (sem marcas antes de 29/12), juntar ou renomear origens gravadas. O botão [Não sugerir mais esse local] do A7 entra pela D13 (seção 5.1).
 
 ## 4. Pagamentos do dia: regra exata dos horários (D5, D6, D7)
 
@@ -167,8 +168,9 @@ Fora da 3.16.0 por regra (não é corte de escopo; dependem de decisão ou de da
 | `salary_source:base:<place_key>` | `{"name", "amount_cents", "pay_day", "proposal_id", "created_at", "user": null, "removed_at": null, "history": []}` | Confirmar do cartão de salário; [Editar] e [Remover] em Empresas e ajustes | criar: `INSERT`; editar ou reativar: guarda o anterior em `history`; Desfazer e [Remover]: `removed_at` |
 | `rei_record:base:<AAAA-MM>` | `{"request_key", "text", "entry_id", "at", "user": null}` | na escrita que bate o recorde | `INSERT OR IGNORE` em `BEGIN IMMEDIATE`; a repetição do mesmo pedido devolve o mesmo `text` |
 | `created_workplace_card:base:<proposal_id>` | `{"workplace_id", "category", "at", "user": null}` | Confirmar do cartão `workplace` (freela ou projeto) | `INSERT OR IGNORE` na mesma transação da linha de `workplaces`; fica depois do Desfazer (é registro) |
+| `rei_place_off:base:<place_key do local>` (D13) | `{"place", "message_id", "created_at", "user": null, "removed_at": null, "history": []}` | toque em [Não sugerir mais esse local] (a mensagem "não sugerir mais <Local>" no `/api/chat`), na mesma transação da resposta; `message_id` = a mensagem da pessoa | `INSERT OR IGNORE`; marca ativa nunca é sobrescrita (o botão velho de outro aparelho não muda nada); [Voltar a sugerir] (`POST /api/rei-place-off`) grava `removed_at`; marcar de novo uma removida reativa e guarda a anterior em `history`. Local que não é de trabalho conhecido (cadastro de freela ou projeto, origem de trabalho no histórico ou já marcado): nada é gravado |
 
-`<place_key>` é `operations.place_key` (minúsculas, sem acento, espaços simples). Nenhuma outra chave nova. As temporárias de controle que já existem (`chat_*`, `day_opening`, `opening_message:*`) continuam.
+`<place_key>` é `operations.place_key` (minúsculas, sem acento, espaços simples). Nenhuma outra chave nova (a `rei_place_off` é da D13, autorizada depois da D1). As temporárias de controle que já existem (`chat_*`, `day_opening`, `opening_message:*`) continuam.
 
 ### 5.2 Outras gravações (tabelas que já existem)
 
@@ -180,9 +182,12 @@ Fora da 3.16.0 por regra (não é corte de escopo; dependem de decisão ou de da
 - Desfazer de `salary_new`: `removed_at` (nunca DELETE).
 - Nada é gravado em GET. `payment_checks` não ganha uso novo (D6).
 
-### 5.3 Pendente de autorização (não implementar)
+### 5.3 [Não sugerir mais esse local] (D13)
 
-- [Não sugerir mais esse local] (A7) precisaria de uma chave como `rei_quiet_place:base:<place_key>`. Fora da D1: o botão não aparece. A coordenação leva ao dono.
+- Autorizado pelo dono em 30/12/2026, 19h40 (D13). Era pendente de autorização (o nome provisório da chave era `rei_quiet_place`); a chave é `rei_place_off:base:<place_key>` (5.1).
+- Botão: o terceiro do lembrete do local sem trabalho recente, depois de [Ver mensagem pronta] e [Agora não]; rótulo "Não sugerir mais esse local", valor `rei_messages.place_off_value(local)` ("não sugerir mais <Local>"). Na mensagem dos pagamentos do dia que leva os botões do bom dia (`carry`, 4.4), o rótulo ganha o nome ("Não sugerir mais · <Local>", até 40 caracteres).
+- O servidor reconhece o valor (`rei_messages.place_off_request`) no `/api/chat` antes do interpretador, grava a marca na mesma transação da mensagem e responde, sem cartão e sem botões: "Certo, não vou mais sugerir <Local>. Para desfazer, vá em Empresas e ajustes, em “Locais que o Rei não sugere mais”." (já marcado: "<Local> já está fora das sugestões. Para desfazer, …"; local desconhecido: "Não achei esse local nos seus trabalhos. Nada foi gravado."). "Não sugerir mais esse local" escrito usa o local do bom dia de hoje (`place_key` da marca `rei_initiative:<hoje>`). O rascunho em andamento não muda.
+- O local marcado nunca mais entra em `rei_initiatives.idle_places` (nem no lembrete, nem na validade dos botões do bom dia), por `state.places_off`.
 
 ## 6. Interfaces Python
 
@@ -272,7 +277,8 @@ opening_reminder(state, reminders="all", recent_place_keys=()) -> dict | None   
 ```
 - `payday_schedule` é a seção 4.2 em função pura (relógio e marcas vêm de fora; `after_last` = primeiro acesso a partir das 19h).
 - `idle_place` (A7, regra da S0, conservadora; só a partir de 08/01/2027): local de freela ou projeto com pelo menos 3 datas de trabalho distintas (não canceladas, até hoje); mediana dos intervalos `m` (dias); sem trabalho há `idle >= max(2*m, 14)` dias; último trabalho há no máximo 120 dias; nenhuma agenda ou lançamento futuro desse local; fora de `recent_place_keys` (os sugeridos nos últimos 7 dias, das marcas `rei_initiative:*`). Entre vários, o de maior `idle/m`; empate, pelo nome. Prioridade depois do vencido e do turno que faltou. Com Lembretes em `'off'`, nunca.
-- Texto (S5): "Faz {idle} dias sem trabalho em {Local}; você costuma ir a cada {m} dias. Quer uma mensagem pronta para mandar para lá?" com [Ver mensagem pronta] (valor "mensagem pronta para {Local}") e [Agora não] (valor "agora não", nada é gravado). O app não envia nada.
+- Texto (S5): "Faz {idle} dias sem trabalho em {Local}; você costuma ir a cada {m} dias. Quer uma mensagem pronta para mandar para lá?" com [Ver mensagem pronta] (valor "mensagem pronta para {Local}"), [Agora não] (valor "agora não", nada é gravado) e, pela D13, [Não sugerir mais esse local] (valor "não sugerir mais {Local}", seção 5.3). O app não envia nada.
+- D13: `idle_places` deixa de fora os locais de `state.places_off` (marcas `rei_place_off:base:*` ativas).
 
 ### 6.7 `rei_messages.py` (S5; único dono do texto do bom dia)
 
@@ -306,6 +312,7 @@ WAITING_KINDS = ("question", "card", "initiative", "payday")
 REMINDER_KINDS = ("receivable", "missing_shift", "idle_place")      # igual a rei_initiatives.REMINDER_KINDS
 PAYDAY_PREFIX = "rei_payday:base:"; ALIAS_PREFIX = "rei_alias:base:"; SALARY_PREFIX = "salary_source:base:"
 RECORD_PREFIX = "rei_record:base:"; CREATED_CARD_PREFIX = "created_workplace_card:base:"
+PLACE_OFF_PREFIX = "rei_place_off:base:"       # D13
 VALUE_KINDS = ("payment", "pending", "scheduled", "receive", "cancel_entry", "tickets", "ticket_delete", "close")
 neutral_rei(reminders="all")                   # ganha payday, overview e half_draft (seção 7.2)
 ```
@@ -317,6 +324,7 @@ neutral_rei(reminders="all")                   # ganha payday, overview e half_d
 ```
 state.aliases        = [{"key", "alias", "target", "target_key", "workplace_id", "created_at"}]   // só ativos
 state.salary_sources = [{"key", "name", "amount_cents", "pay_day", "created_at"}]                // só ativos
+state.places_off     = [{"key", "place", "created_at"}]                                           // D13, só ativos
 ```
 
 ### 7.2 `state.rei` (campos novos; os da Rei 2 continuam)
@@ -338,6 +346,7 @@ rei.next_expiry_at inclui o próximo horário do payday (4.2)
 - `POST /api/rei-payday {request_key}` → `{"created": bool, "message_id"?: int, "retry_at"?: ISO, "state"}`. Sob `chat_lock`; relógio injetável nos testes; nunca grava fora da seção 4; `request_key` obrigatória (1 a 100), não gravada.
 - `POST /api/rei-seen` ganha `kind: "payday"` (`message_id` obrigatório; grava só `seen_at`).
 - `POST /api/rei-alias {key, request_key}` → `{"ok": true, "state"}`: grava `removed_at` no apelido ativo; sem apelido, nada muda.
+- `POST /api/rei-place-off {key, request_key}` → `{"ok": true, "state"}` (D13): grava `removed_at` na marca ativa ([Voltar a sugerir]); sem marca ativa, nada muda. A marca nasce no `/api/chat` (5.3).
 - `POST /api/salary-source {action: "edit"|"remove", key, amount?, pay_day?, request_key}` → `{"ok": true, "state"}`; `edit` guarda o anterior em `history`.
 - `/api/day-open` ganha `payday` na resposta só no caso da seção 4.2 (a partir das 19h).
 - `/api/apply`, `/api/proposal-edit`, `/api/action` (Desfazer) e `/api/discard` aceitam o kind `workplace` e as entidades novas.
@@ -399,6 +408,7 @@ Um botão cujo `value` começa com `#` não é enviado ao chat: o cliente navega
 ### 9.5 Telas (S7)
 
 - "Nomes que o Rei conhece" em Ajustes, de `state.aliases`, com [Remover] e confirmação (`POST /api/rei-alias`). Lista só ativos.
+- "Locais que o Rei não sugere mais" (D13) logo depois, de `state.places_off`, com [Voltar a sugerir] sem confirmação (`POST /api/rei-place-off`; nenhum lançamento muda e o próprio lembrete marca de novo). A seção só aparece com algum local na lista (ou logo depois de esvaziá-la na página, com o aviso).
 - "Lembretes do Rei": o texto cita o bom dia, os pagamentos do dia (9h, 13h e 19h) e o local sem trabalho recente.
 - `celebration.js:54` (C9): [Manter meta] fecha; [Subir meta] fecha e chama `openMonthlyGoal(month)`. Nada é gravado.
 - Menu rápido (`experience.js`): "Cadastrar pelo Rei" chama `openReiWith('cadastrar empresa')`.
@@ -416,7 +426,7 @@ Um botão cujo `value` começa com `#` não é enviado ao chat: o cliente navega
 3. O plano usava `celebrate.extra`; o contrato usa a chave irmã `rei_extra`, para não mudar o formato de `celebrate` da 3.14.0.
 4. D6 e D7 do dono diferem da recomendação do plano: o [Ainda não] não segura o item no dia e os itens de hoje não entram no bom dia (seção 4).
 5. O plano mandava cortar A6 ("igual ao de sexta"), A7, C3, C9, C12 e "volta depois de parado"; pela D11 todos entram (seção 3.3).
-6. `[Não sugerir mais esse local]` (A7) precisa de chave fora da D1: fica fora até autorização (5.3).
+6. `[Não sugerir mais esse local]` (A7) precisava de chave fora da D1; autorizado pela D13 (5.1 e 5.3).
 7. O dono da `rei_events.py` passa a ser a S5 (na Rei 2 era a S4 da época).
 8. O registro da 3.15.0 publicada (`deploy/versao-3.15.0/publicacao.json`, cópia exata do registro da publicação, gravado pela S0) é a base que o `tests/test_deploy_3160.py` (S8) lê para o commit publicado, como o `tests/test_deploy_3150.py` lê o da 3.14.0.
 

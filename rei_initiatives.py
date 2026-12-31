@@ -311,12 +311,19 @@ def _median(values):
     return values[middle] if len(values) % 2 else (values[middle - 1] + values[middle]) // 2
 
 
+def places_off(state):
+    """Chaves dos locais que o Rei não sugere mais (D13, ``state.places_off``: as marcas ``rei_place_off:base:<chave>`` ativas)."""
+    return {place_key(item.get("key")) for item in state.get("places_off") or [] if isinstance(item, dict) and item.get("key")} - {""}
+
+
 def idle_places(state):
     """Todos os locais sem trabalho recente (A7), do mais parado para o menos (``idle/m``; empate, pelo nome), sem olhar os
-    sugeridos nos últimos dias. Antes de 08/01/2027, nenhum."""
+    sugeridos nos últimos dias. Antes de 08/01/2027, nenhum. Os locais de ``state.places_off`` (D13, [Não sugerir mais esse
+    local]) nunca entram."""
     today = str(state.get("date") or "")
     if len(today) != 10 or today < IDLE_PLACE_FROM:
         return []
+    off = places_off(state)
     ref = date.fromisoformat(today)
     registered = {place_key(p.get("name")): " ".join(str(p.get("name")).split())
                   for p in state.get("workplaces") or [] if isinstance(p, dict) and p.get("name")}
@@ -324,7 +331,7 @@ def idle_places(state):
     future = _future_keys(state)
     found = []
     for key, worked in days.items():
-        if len(worked) < IDLE_MIN_DATES or key in future:
+        if len(worked) < IDLE_MIN_DATES or key in future or key in off:
             continue
         ordered = [date.fromisoformat(day) for day in sorted(worked)]
         median = _median([(b - a).days for a, b in zip(ordered, ordered[1:])])

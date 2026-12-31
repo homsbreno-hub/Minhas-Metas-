@@ -378,6 +378,19 @@ class Handler(BaseHTTPRequestHandler):
         rules = chat_rules.resume_draft(half, before)
         return ChatAnswer.of(rules["reply"], rules.get("proposal"), "rules", rules.get("draft"), rules), "resume"
 
+    @staticmethod
+    def place_off_answer(store, before, text, draft):
+        """[Não sugerir mais esse local] (D13): ``(resposta, local)`` quando a mensagem é o valor do botão ("não sugerir mais
+        <Local>"), ou None. O toque é a confirmação: a marca é gravada junto com a resposta, sem cartão. Local que não é de
+        trabalho conhecido: nada é gravado (local None). O rascunho em andamento fica como está."""
+        requested = rei_messages.place_off_request(text)
+        if requested is None:
+            return None
+        hint = store.today_idle_place_key() if requested == "" else None
+        target = Store.place_off_target(before, requested, hint)
+        reply = rei_messages.place_off_reply(target["place"]) if target else rei_messages.PLACE_OFF_UNKNOWN
+        return ChatAnswer.of(reply, None, "rules", draft, {"intent": "place_off"}), target
+
     def chat_reply(self, store, text, photos, request_key):
         """Responde uma mensagem do chat já reservada: resposta, cartão, botões e rascunho."""
         before = store.snapshot()
@@ -395,7 +408,10 @@ class Handler(BaseHTTPRequestHandler):
         # Rei 3 (C3): sem rascunho vivo, [Terminar] e [Descartar] respondem ao rascunho pela metade, sem o aviso de rascunho antigo.
         half = self.half_draft_answer(store, before, text) if draft is None and dropped is None and not photos else None
         half_action = half[1] if half else None
-        answer = half[0] if half else ask_model(text, before, photos, store, self.server.agent, draft)
+        # D13: [Não sugerir mais esse local] responde sem passar pelo interpretador; a marca entra na transação abaixo.
+        off = self.place_off_answer(store, before, text, draft) if not half and not photos else None
+        place_off = off[1] if off else None
+        answer = half[0] if half else off[0] if off else ask_model(text, before, photos, store, self.server.agent, draft)
         reply, proposal, mode, new_draft = answer
         options = store._clean_options(getattr(answer, "options", None))
         # Cartão, mensagens, botões e rascunho numa única transação: uma falha no meio não deixa o cartão fora da conversa.
@@ -422,6 +438,12 @@ class Handler(BaseHTTPRequestHandler):
                     # A reserva venceu (CHAT_RESERVATION) e outro processo já respondeu esta mensagem: um segundo cartão
                     # duplicaria o lançamento. A transação é desfeita e a resposta é a de repetição.
                     raise _AlreadyAnswered()
+                if place_off:
+                    # Só acréscimo; marca ativa não muda (o botão velho de outro aparelho não duplica). A resposta diz qual foi.
+                    done = saving.mark_place_off(place_off["key"], place_off["place"], asked)
+                    reply = rei_messages.place_off_reply(place_off["place"], already=done == "already")
+                    if note:
+                        reply = with_note(note, reply)
                 discard = getattr(answer, "discard", None)
                 if discard and not saving.discard(discard, announce=False):
                     # "cancelar" escrito com o cartão do passo a passo aberto descarta esse cartão; se ele já não esperava nada, o chat diz.
@@ -551,6 +573,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/rei-alias":
             # Rei 3 (D9): [Remover] em "Nomes que o Rei conhece" (removed_at; nunca DELETE).
             done = store.remove_rei_alias(a.get("key"), a.get("request_key"))
+            return self.respond({**done, "state": store.snapshot()})
+        if path == "/api/rei-place-off":
+            # D13: [Voltar a sugerir] em "Locais que o Rei não sugere mais" (removed_at; nunca DELETE).
+            done = store.restore_place(a.get("key"), a.get("request_key"))
             return self.respond({**done, "state": store.snapshot()})
         if path == "/api/salary-source":
             # Rei 3 (D3): [Editar] e [Remover] do salário guardado, em Empresas e ajustes.

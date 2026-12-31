@@ -32,6 +32,14 @@ _SHIFT_LINE = re.compile(r"^O trabalho de [0-9]{2}/[0-9]{2}(?:/[0-9]{4})? em .+ 
 # Rei 3 (A7): o lembrete do local sem trabalho recente.
 _IDLE_LINE = re.compile(r"^Faz [0-9]+ dias sem trabalho em .+; você costuma ir (?:todo dia|a cada [0-9]+ dias)\. Quer uma mensagem pronta para mandar para lá\?$")
 IDLE_LATER_VALUE = "agora não"  # [Agora não] do local sem trabalho recente: nada é gravado
+# D13: [Não sugerir mais esse local]. O valor leva o nome do local; o servidor grava a marca rei_place_off:base:<chave> ao receber
+# a mensagem (o toque no botão é a confirmação, sem cartão). Desfazer: "Locais que o Rei não sugere mais", em Empresas e ajustes.
+PLACE_OFF_LABEL = "Não sugerir mais esse local"
+PLACE_OFF_LEAD = "não sugerir mais "
+PLACE_OFF_WHERE = "Para desfazer, vá em Empresas e ajustes, em “Locais que o Rei não sugere mais”."
+PLACE_OFF_UNKNOWN = "Não achei esse local nos seus trabalhos. Nada foi gravado."
+_PLACE_OFF = re.compile(r"^n[aã]o sugerir mais (?P<place>\S.*)$", re.I)
+_THIS_PLACE = ("esse local", "este local")
 
 
 def _name(text):
@@ -73,11 +81,34 @@ def place_value(place):
     return f"mensagem pronta para {' '.join(str(place or '').split())}"
 
 
+def place_off_value(place):
+    """Valor do botão [Não sugerir mais esse local] (D13): "não sugerir mais <Local>"."""
+    return PLACE_OFF_LEAD + " ".join(str(place or "").split())
+
+
+def place_off_request(text):
+    """O nome pedido numa mensagem "não sugerir mais <Local>" (o valor do botão da D13), ou None. "esse local" e "este local"
+    devolvem "" (quem chama usa o local sugerido no bom dia de hoje)."""
+    found = _PLACE_OFF.match(" ".join(str(text or "").split()))
+    if not found:
+        return None
+    place = found.group("place").strip(" .!?")
+    return "" if place.lower() in _THIS_PLACE else place
+
+
+def place_off_reply(place, already=False):
+    """Resposta do Rei ao [Não sugerir mais esse local] (D13): curta, com o lugar de desfazer."""
+    name = _name(place) or "esse local"
+    head = f"{name} já está fora das sugestões." if already else f"Certo, não vou mais sugerir {name}."
+    return f"{head} {PLACE_OFF_WHERE}"
+
+
 def _reminder_options(reminder, today):
     if reminder["kind"] == "receivable":
         return [chat_rules._option("Já recebi", received_value(reminder, today)), chat_rules._option("Ainda não", NOT_YET_VALUE)]
     if reminder["kind"] == "idle_place":
-        return [chat_rules._option("Ver mensagem pronta", place_value(reminder["place"])), chat_rules._option("Agora não", IDLE_LATER_VALUE)]
+        return [chat_rules._option("Ver mensagem pronta", place_value(reminder["place"])), chat_rules._option("Agora não", IDLE_LATER_VALUE),
+                chat_rules._option(PLACE_OFF_LABEL, place_off_value(reminder["place"]))]
     return None  # turno que faltou: os botões de sempre
 
 
@@ -333,9 +364,13 @@ def _carried(carry):
         if value == NOT_YET_VALUE:
             continue
         found = _RECEIPT_VALUE.match(value)
+        off = place_off_request(value)
         if found:
             label = _button("Já recebi · ", found[2], f" ({found[3]})") or "Já recebi"
             receipts.append({"label": label, "value": value})
+        elif off:
+            # D13: longe da frase do lembrete, "esse local" não diria qual; o botão ganha o nome.
+            generic.append({"label": _button("Não sugerir mais · ", off) or PLACE_OFF_LABEL, "value": value})
         else:
             generic.append({"label": str(option["label"]), "value": value})
     return receipts, generic

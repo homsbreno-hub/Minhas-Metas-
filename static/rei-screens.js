@@ -25,6 +25,9 @@
  * Nomes que o Rei conhece (Rei 3, D9): lista de state.aliases nos Ajustes, logo depois dos Lembretes, com [Remover] e
  * confirmação na própria linha (POST /api/rei-alias). Contrato em docs/rei3/contratos.md, seção 9.5.
  *
+ * Locais que o Rei não sugere mais (Rei 3, D13): lista de state.places_off logo depois dos Nomes, com [Voltar a sugerir]
+ * (POST /api/rei-place-off). Só aparece com algum local na lista.
+ *
  * Quem chama check(state,{open}): ReiSync.apply depois de cada estado aplicado (S5). check é idempotente e barato. A cada estado,
  * ele só acompanha: Lembretes, números da tela aberta e fechar a tela que outro aparelho fechou. Abrir a tela só com open
  * verdadeiro (o padrão): no primeiro estado e na virada do dia ou do mês, ou quando uma tela que esperava outra fechar é liberada.
@@ -375,6 +378,95 @@
   }
  }
 
+ /* ---------- Locais que o Rei não sugere mais (Rei 3, D13) ----------
+  * Lista de state.places_off (marcas rei_place_off:base:<chave> ativas, gravadas pelo botão [Não sugerir mais esse local] do
+  * lembrete do local sem trabalho recente). Cada linha tem [Voltar a sugerir], sem confirmação (volta a sugerir não muda nenhum
+  * lançamento e dá para marcar de novo pelo próprio lembrete): POST /api/rei-place-off {key, request_key}; o servidor grava
+  * removed_at (nunca apaga). A seção só aparece com algum local na lista (ou logo depois de esvaziá-la aqui, com o aviso). */
+ const PLACE_TEXT={
+  title:'Locais que o Rei não sugere mais',
+  intro:'O Rei não lembra destes locais no bom dia. Voltar a sugerir não muda nenhum lançamento.',
+  empty:'Nenhum local fora das sugestões.',
+  action:'Voltar a sugerir',
+  saving:'Salvando…',
+  done:place=>`${place} volta a aparecer nas sugestões do Rei.`,
+  failed:'Não foi possível salvar. Confira a conexão e tente de novo.',
+ };
+ /* Linhas da lista: só ativas, com chave e nome, em ordem alfabética do nome. */
+ function placeRows(next){
+  const list=next&&Array.isArray(next.places_off)?next.places_off:[];
+  return list.filter(p=>p&&typeof p==='object'&&!p.removed_at&&typeof p.key==='string'&&p.key&&typeof p.place==='string'&&p.place.trim())
+   .map(p=>({key:p.key,place:clip(p.place,100)}))
+   .sort((x,y)=>x.place.localeCompare(y.place,'pt-BR',{sensitivity:'base'})||x.key.localeCompare(y.key));
+ }
+ let placeSaving=null,placeSignature=null,placeEmptied=false;
+ function mountPlaces(){
+  if(!doc())return null;let box=byId('rei-places-off');if(box)return box;
+  const host=doc().querySelector('.experience-settings');if(!host)return null;
+  box=make('section','rei-aliases rei-places-off',undefined,'rei-places-off');box.hidden=true;box.setAttribute('aria-labelledby','rei-places-off-title');
+  const title=make('h3','rei-aliases-title',PLACE_TEXT.title,'rei-places-off-title');title.tabIndex=-1;
+  box.append(title,make('p','rei-aliases-intro',PLACE_TEXT.intro),make('ul','rei-aliases-list',undefined,'rei-places-off-list'),make('p','rei-aliases-empty',PLACE_TEXT.empty,'rei-places-off-empty'));
+  const status=make('p','rei-aliases-status','','rei-places-off-status');status.setAttribute('role','status');box.append(status);
+  const after=byId('rei-aliases')||byId('rei-reminders');if(after)after.after(box);else host.append(box);
+  return box;
+ }
+ function placeRow(row){
+  const item=make('li','rei-alias rei-place-off');item.dataset.key=row.key;
+  const label=make('p','rei-alias-text rei-place-off-name',row.place);
+  const restore=make('button','button quiet rei-place-off-restore',PLACE_TEXT.action);restore.type='button';
+  restore.setAttribute('aria-label',`${PLACE_TEXT.action} ${row.place}`);restore.disabled=placeSaving===row.key;
+  restore.addEventListener('click',()=>restorePlace(row));
+  item.append(label,restore);return item;
+ }
+ function renderPlaces(rows,focus){
+  const box=mountPlaces();if(!box)return;
+  if(rows.length)placeEmptied=false;
+  box.hidden=!(rows.length||placeEmptied);
+  const list=byId('rei-places-off-list');list.replaceChildren(...rows.map(placeRow));
+  list.hidden=!rows.length;byId('rei-places-off-empty').hidden=!!rows.length;
+  placeSignature=JSON.stringify([rows,placeSaving,placeEmptied]);
+  if(focus){
+   // Depois de voltar a sugerir: o botão da linha seguinte, ou da anterior, ou o título da seção.
+   const buttons=[...doc().querySelectorAll('#rei-places-off-list .rei-place-off-restore')];
+   (buttons[Math.min(focus.index,buttons.length-1)]||byId('rei-places-off-title')).focus({preventScroll:false});
+  }
+ }
+ async function restorePlace(row){
+  if(placeSaving)return;
+  const before=placeRows(hooks.current()||lastState),index=Math.max(0,before.findIndex(r=>r.key===row.key));
+  placeSaving=row.key;renderPlaces(before);
+  const status=byId('rei-places-off-status');status.textContent=PLACE_TEXT.saving;
+  try{
+   const result=await hooks.send('/api/rei-place-off',{key:row.key,request_key:hooks.key()});
+   placeSaving=null;
+   if(result&&result.state){lastState={...(lastState||{}),...result.state};hooks.apply(result.state,'action');}
+   // A linha sai mesmo que o estado da resposta demore a chegar ao painel.
+   const rows=placeRows(hooks.current()||lastState).filter(r=>r.key!==row.key);
+   placeEmptied=!rows.length;
+   renderPlaces(rows,{index});status.textContent=PLACE_TEXT.done(row.place);
+  }catch{
+   placeSaving=null;
+   renderPlaces(placeRows(hooks.current()||lastState));status.textContent=PLACE_TEXT.failed;
+   const same=[...doc().querySelectorAll('#rei-places-off-list li')].find(li=>li.dataset.key===row.key);
+   same?.querySelector('button')?.focus({preventScroll:true});
+  }
+ }
+ function syncPlaces(next){
+  const box=mountPlaces();if(!box)return;
+  if(!(next&&next.rei&&Array.isArray(next.places_off))){box.hidden=true;return;}
+  if(placeSaving)return;
+  const rows=placeRows(next);
+  if(JSON.stringify([rows,null,rows.length?false:placeEmptied])===placeSignature)return;
+  // Outro aparelho mudou a lista: redesenha sem roubar o foco; se a linha com foco sumiu, o foco vai para o título.
+  const active=doc().activeElement,inside=!!(active&&box.contains(active)),key=inside?active.closest('li')?.dataset.key:null;
+  renderPlaces(rows);
+  if(inside&&lost(doc().activeElement)){
+   const same=key&&[...doc().querySelectorAll('#rei-places-off-list li')].find(li=>li.dataset.key===key);
+   const target=same?.querySelector('button')||(!box.hidden&&byId('rei-places-off-title'));
+   if(target)target.focus({preventScroll:true});
+  }
+ }
+
  /* ---------- Entrada ---------- */
  /* Acompanha o estado e, com open (padrão), abre a tela quando ele traz um mês não batido que não foi fechado. Devolve true
   * quando abriu. */
@@ -383,7 +475,7 @@
   if(!next||typeof next!=='object')return false;
   lastState=next;reconcile(next);
   if(!doc())return false;
-  syncReminders(next);syncAliases(next);
+  syncReminders(next);syncAliases(next);syncPlaces(next);
   const due=next.rei&&next.rei.due,missed=valid(due&&due.missed_month);
   if(isOpen()){
    // Tempo real: os números acompanham o servidor; se o mês já não vem (fechado em outro aparelho, ou o prazo de 7 dias
@@ -396,7 +488,7 @@
   if(blocked()){deferred=true;return false;}
   deferred=false;open(missed,next);return true;
  }
- function configure(custom){hooks={...defaults,...(custom||{})};pending=readPending();closedHere.clear();inflight=new Map();lastState=null;shown=null;deferred=false;aliasAsking=null;aliasSaving=null;aliasSignature=null;}
+ function configure(custom){hooks={...defaults,...(custom||{})};pending=readPending();closedHere.clear();inflight=new Map();lastState=null;shown=null;deferred=false;aliasAsking=null;aliasSaving=null;aliasSignature=null;placeSaving=null;placeSignature=null;placeEmptied=false;}
 
  if(root.document&&typeof root.addEventListener==='function'){
   // A tela que ficou esperando abre quando o diálogo da frente fecha (o evento close não sobe; a captura pega).
@@ -408,12 +500,12 @@
   root.addEventListener('online',()=>{retry();});
   root.document.addEventListener('visibilitychange',()=>{if(root.document.visibilityState==='visible')retry();});
   // A seção dos Ajustes é criada por emotion.js no DOMContentLoaded; monta depois de todos os ouvintes desse evento.
-  root.document.addEventListener('DOMContentLoaded',()=>setTimeout(()=>{if(mountReminders())syncReminders(hooks.current()||lastState);if(mountAliases())syncAliases(hooks.current()||lastState);},0));
+  root.document.addEventListener('DOMContentLoaded',()=>setTimeout(()=>{if(mountReminders())syncReminders(hooks.current()||lastState);if(mountAliases())syncAliases(hooks.current()||lastState);if(mountPlaces())syncPlaces(hooks.current()||lastState);},0));
  }
 
  /* Uma tela cheia do Rei está aberta ou esperando outra fechar: a abertura do dia não abre o chat sozinha (S5, openDay). */
  function isShowing(){return isOpen()||deferred;}
- const api={check,retry,configure,isShowing,view,valid,missedText,monthName,REMINDERS,reminderValue,STORAGE_KEY,DIALOG_ID,aliasRows,ALIAS_TEXT,
+ const api={check,retry,configure,isShowing,view,valid,missedText,monthName,REMINDERS,reminderValue,STORAGE_KEY,DIALOG_ID,aliasRows,ALIAS_TEXT,placeRows,PLACE_TEXT,
   _pending:()=>({...pending}),_suppressed:suppressed,_dismiss:dismiss};
  if(typeof module!=='undefined'&&module.exports)module.exports=api;
  else root.ReiScreens=api;

@@ -2136,6 +2136,82 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
                 db.execute("UPDATE meta SET value=? WHERE key=?", (json.dumps(value, ensure_ascii=False), meta_key))
         return {"ok": True}
 
+    # ------------------------------------------------------------------ D13: locais que o Rei não sugere mais
+    @staticmethod
+    def place_off_target(state, requested, hint_key=None):
+        """Local pedido por [Não sugerir mais esse local] (D13): ``{"key", "place"}``, ou None quando não é um local de trabalho
+        conhecido (cadastro de freela ou projeto, origem de trabalho no histórico, ou um local já marcado). ``requested`` é o nome
+        do valor do botão; "" (a pessoa escreveu "esse local") usa ``hint_key``, o local sugerido no bom dia de hoje."""
+        key = place_key(requested) if requested else place_key(hint_key or "")
+        if not key:
+            return None
+        names = {}
+        for item in state.get("places_off") or []:
+            if isinstance(item, dict) and item.get("key") and isinstance(item.get("place"), str):
+                names.setdefault(place_key(item["key"]), item["place"])
+        try:
+            names.update(rei_initiatives._work_days(state)[1])
+        except (TypeError, ValueError, KeyError, AttributeError):
+            pass
+        for place in state.get("workplaces") or []:
+            if isinstance(place, dict) and place.get("name") and place.get("category") in ("freelance", "project"):
+                names[place_key(place["name"])] = " ".join(str(place["name"]).split())
+        return {"key": key, "place": names[key]} if key in names else None
+
+    def today_idle_place_key(self, day=None):
+        """``place_key`` do local sugerido no bom dia de hoje (marca ``rei_initiative:<hoje>``), ou None."""
+        with self.connection() as db:
+            row = db.execute("SELECT value FROM meta WHERE key=?", (rei_state.INITIATIVE_PREFIX + iso_day(day or today()),)).fetchone()
+        try:
+            mark = json.loads(row["value"]) if row else None
+        except ValueError:
+            return None
+        return mark.get("place_key") if isinstance(mark, dict) and isinstance(mark.get("place_key"), str) else None
+
+    def mark_place_off(self, key, place, message_id=None):
+        """[Não sugerir mais esse local] (D13): grava ``rei_place_off:base:<chave>``, só por acréscimo (``INSERT OR IGNORE``). Uma
+        marca ativa nunca é sobrescrita (o botão velho de outro aparelho não muda nada: ``"already"``); uma removida por [Voltar a
+        sugerir] é reativada, com a anterior em ``history`` (``"again"``). Nova: ``"new"``. Nunca DELETE. Dentro da transação de
+        quem chama, quando houver (a resposta do chat)."""
+        meta_key = rei_state.PLACE_OFF_PREFIX + key
+        value = {"place": " ".join(str(place).split())[:100], "message_id": message_id if type(message_id) is int else None,
+                 "created_at": now().isoformat(), "user": None, "removed_at": None, "history": []}
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT value FROM meta WHERE key=?", (meta_key,)).fetchone()
+            if row is None:
+                db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES(?,?)", (meta_key, json.dumps(value, ensure_ascii=False)))
+                return "new"
+            try:
+                previous = json.loads(row["value"])
+            except ValueError:
+                return "already"  # linha ilegível: fica como está
+            if not isinstance(previous, dict) or not previous.get("removed_at"):
+                return "already"
+            kept = previous.get("history") if isinstance(previous.get("history"), list) else []
+            value["history"] = kept + [{k: previous.get(k) for k in ("place", "message_id", "created_at", "removed_at")}]
+            db.execute("UPDATE meta SET value=? WHERE key=?", (json.dumps(value, ensure_ascii=False), meta_key))
+            return "again"
+
+    def restore_place(self, key, request_key):
+        """``POST /api/rei-place-off`` ([Voltar a sugerir] em "Locais que o Rei não sugere mais", D13): grava ``removed_at`` na
+        marca ativa. Sem marca ativa com essa chave, nada muda. Nunca DELETE."""
+        self._rei_request_key(request_key)
+        if not isinstance(key, str) or not 1 <= len(key) <= 200:
+            raise ValueError("Local não encontrado. Atualize a página.")
+        meta_key = rei_state.PLACE_OFF_PREFIX + key
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT value FROM meta WHERE key=?", (meta_key,)).fetchone()
+            try:
+                value = json.loads(row["value"]) if row else None
+            except ValueError:
+                value = None
+            if isinstance(value, dict) and not value.get("removed_at"):
+                value["removed_at"] = now().isoformat()
+                db.execute("UPDATE meta SET value=? WHERE key=?", (json.dumps(value, ensure_ascii=False), meta_key))
+        return {"ok": True}
+
     def salary_source(self, a):
         """``POST /api/salary-source`` (D3): [Editar] (valor do mês e dia; o anterior vai para ``history``) e [Remover]
         (``removed_at``) do salário guardado em Empresas e ajustes. Editar com os mesmos dados e remover um já removido não mudam

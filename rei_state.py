@@ -7,7 +7,7 @@ acrescenta ``version``, ``generated_at``, ``rei`` e ``chat_memory``. Regras:
 - nenhum número novo: o que é dinheiro vem do retrato (cálculo oficial); previsto nunca vira recebido;
 - só lê o banco. As marcas ``rei_initiative:*``, ``rei_missed_shown:*`` e ``rei_reminders`` são gravadas por ``domain.py``.
 
-Rei 3 (3.16.0, ``docs/rei3/contratos.md``, seção 7): ``state.aliases`` e ``state.salary_sources`` na raiz e, em ``rei``,
+Rei 3 (3.16.0, ``docs/rei3/contratos.md``, seção 7): ``state.aliases``, ``state.salary_sources`` e ``state.places_off`` (D13) na raiz e, em ``rei``,
 ``payday`` (pagamentos do dia, com o selo e o próximo horário em ``next_expiry_at``), ``overview`` (Visão atual, D4) e
 ``half_draft`` (rascunho pela metade, C3). Continua só leitura: as chaves da D1 são gravadas por ``domain.py``.
 """
@@ -42,6 +42,9 @@ ALIAS_PREFIX = "rei_alias:base:"                        # rei_alias:base:<place_
 SALARY_PREFIX = "salary_source:base:"                   # salary_source:base:<place_key>
 RECORD_PREFIX = "rei_record:base:"                      # rei_record:base:AAAA-MM
 CREATED_CARD_PREFIX = "created_workplace_card:base:"    # created_workplace_card:base:<proposal_id>
+# D13 (30/12/2026, 19h40): [Não sugerir mais esse local] do lembrete do local sem trabalho recente (A7). Só acréscimo; [Voltar a
+# sugerir] nos Ajustes grava removed_at (nunca DELETE); marcar de novo reativa, com o anterior em history.
+PLACE_OFF_PREFIX = "rei_place_off:base:"                # rei_place_off:base:<place_key do local>
 # Kinds de proposta que mexem em valores: depois de confirmados, a Visão atual aparece (D4, C9 da crítica: com ticket_delete).
 VALUE_KINDS = ("payment", "pending", "scheduled", "receive", "cancel_entry", "tickets", "ticket_delete", "close")
 # Pagamentos do dia (seção 4.3): a mensagem não entra se a pessoa escreveu há menos disto; a resposta pede nova tentativa depois.
@@ -242,6 +245,15 @@ def read_salary_sources(db):
     return found
 
 
+def read_places_off(db):
+    """``state.places_off`` (D13): só as marcas ativas (sem ``removed_at``), ``[{"key", "place", "created_at"}]``."""
+    found = []
+    for key, value in prefixed(db, PLACE_OFF_PREFIX):
+        if key and isinstance(value, dict) and not value.get("removed_at") and isinstance(value.get("place"), str):
+            found.append({"key": key, "place": value["place"], "created_at": value.get("created_at")})
+    return found
+
+
 def payday_marks(db, day):
     """Marcas ``rei_payday:base:<dia>:<HH>`` do dia: ``{"09": marca, ...}`` (só horários válidos e marcas legíveis)."""
     import rei_initiatives
@@ -362,6 +374,8 @@ def enrich(state, db, now):
     # Rei 3 (seção 7.1): apelidos e salários guardados ativos, na raiz do retrato.
     state["aliases"] = read_aliases(db) if db is not None else []
     state["salary_sources"] = read_salary_sources(db) if db is not None else []
+    # D13: locais que o Rei não sugere mais (o lembrete do local sem trabalho recente os deixa de fora).
+    state["places_off"] = read_places_off(db) if db is not None else []
     if db is None or now is None or not state.get("date"):
         state["rei"], state["chat_memory"] = neutral_rei(reminders), None
         return state

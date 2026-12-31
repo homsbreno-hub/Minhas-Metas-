@@ -18,7 +18,8 @@ import chat_rules  # noqa: E402
 import rei_state  # noqa: E402
 from operations import place_key  # noqa: E402
 
-D1 = (rei_state.PAYDAY_PREFIX, rei_state.ALIAS_PREFIX, rei_state.SALARY_PREFIX, rei_state.RECORD_PREFIX, rei_state.CREATED_CARD_PREFIX)
+D1 = (rei_state.PAYDAY_PREFIX, rei_state.ALIAS_PREFIX, rei_state.SALARY_PREFIX, rei_state.RECORD_PREFIX, rei_state.CREATED_CARD_PREFIX,
+      rei_state.PLACE_OFF_PREFIX)  # D13
 REI2 = ('rei_initiative:', 'rei_missed_shown:', 'rei_celebrated:', 'rei_reminders')
 EXISTING = ('chat_', 'day_opening', 'opening_message:', 'action_request:', 'income_category:', 'shift_entries:', 'same_job_answer:',
             'monthly_goal', 'monthly_request:', 'auto_backup:', 'goal_start', 'created_workplace:')
@@ -74,6 +75,9 @@ class RoutesMetaTest(Rei3Case):
             for name, value in (('chat_draft', json.dumps(draft)), ('chat_draft_at', (self.clock - timedelta(minutes=40)).isoformat())):
                 db.execute('INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', (name, value))
         self.ok('/api/chat', {'text': chat_rules.DROP_HALF_VALUE, 'request_key': uuid.uuid4().hex})
+        # D13: [Não sugerir mais esse local] pelo chat e [Voltar a sugerir] nos Ajustes.
+        self.ok('/api/chat', {'text': 'não sugerir mais Clínica Sol', 'request_key': uuid.uuid4().hex})
+        self.ok('/api/rei-place-off', {'key': place_key('Clínica Sol'), 'request_key': uuid.uuid4().hex})
         self.ok('/api/rei-reminders', {'reminders': 'off', 'request_key': uuid.uuid4().hex})
 
         after = self.meta()
@@ -87,6 +91,7 @@ class RoutesMetaTest(Rei3Case):
         self.assertEqual(sorted(k for k in changed if not k.startswith(('chat_', 'monthly_goal', 'goal_start'))), [])
         self.assertTrue(json.loads(after[rei_state.ALIAS_PREFIX + place_key('clinica sl')])['removed_at'])
         self.assertTrue(json.loads(after[rei_state.SALARY_PREFIX + key])['removed_at'])
+        self.assertTrue(json.loads(after[rei_state.PLACE_OFF_PREFIX + place_key('Clínica Sol')])['removed_at'])
 
         # ledger: só o lançamento confirmado entra; os que já existiam ficam iguais, inclusive o do payday (nada foi recebido).
         ledger = self.table('ledger')

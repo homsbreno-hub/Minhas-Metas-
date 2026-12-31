@@ -118,7 +118,8 @@ class ExtendedModulesTest(unittest.TestCase):
 
 class KeysTest(unittest.TestCase):
     PREFIXES = {'PAYDAY_PREFIX': 'rei_payday:base:', 'ALIAS_PREFIX': 'rei_alias:base:', 'SALARY_PREFIX': 'salary_source:base:',
-                'RECORD_PREFIX': 'rei_record:base:', 'CREATED_CARD_PREFIX': 'created_workplace_card:base:'}
+                'RECORD_PREFIX': 'rei_record:base:', 'CREATED_CARD_PREFIX': 'created_workplace_card:base:',
+                'PLACE_OFF_PREFIX': 'rei_place_off:base:'}  # D13
 
     def test_d1_prefixes_in_code(self):
         for name, value in self.PREFIXES.items():
