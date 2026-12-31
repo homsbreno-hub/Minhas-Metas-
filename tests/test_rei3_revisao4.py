@@ -173,5 +173,25 @@ class NewNameWithValueIsNotAnotherCompanyTest(unittest.TestCase):
         self.assertEqual(say('recebi o salário de dezembro')['draft']['source'], 'Empresa Beta')
 
 
+class SimulationWrittenMonthDeadlineTest(unittest.TestCase):
+    """conversa-r1-06: prazo escrito "até (o dia) 10 de janeiro" vale como "até 10/01" na simulação."""
+
+    def test_receive_until_written_date_matches_numeric(self):
+        numeric = say('e se eu receber 2500 até dia 10/01?')['reply']
+        self.assertIn('na meta de dezembro só conta o que entrar até 31/12', numeric)
+        for text in ('e se eu receber 2500 até o dia 10 de janeiro?', 'e se eu receber 2500 até 10 de janeiro?'):
+            with self.subTest(text=text):
+                self.assertEqual(say(text)['reply'], numeric)
+
+    def test_target_until_written_date_matches_numeric(self):
+        reply = say('e se eu quiser 5 mil até 15 de janeiro?')['reply']
+        self.assertEqual(reply, say('e se eu quiser 5 mil até 15/01?')['reply'])
+        self.assertIn('até 15/01/2027', reply)
+        self.assertNotIn('prazo da meta geral', reply)
+
+    def test_written_past_date(self):
+        self.assertEqual(say('e se eu receber 500 até 20 de dezembro de 2026?')['reply'], 'Esse prazo (20/12/2026) já passou. Só simulação, nada lançado.')
+
+
 if __name__ == '__main__':
     unittest.main()

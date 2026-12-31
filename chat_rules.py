@@ -4499,7 +4499,8 @@ def _who(msg):
 # ---------------------------------------------------------------- B1: simulação com prazo
 
 _WANT = re.compile(r"\b(?:quiser|quero|queria|quisesse|pretendo|bater|chegar (?:a|em|nos?)|juntar)\b")
-_UNTIL = re.compile(r"\bate\s+(?:o\s+)?(?:(?:fim|final)\s+(?:de|do)\s+)?(?:(?P<m>" + _MONTH_ALT + r")(?:\s+de\s+(?P<y>\d{4}))?|(?:dia\s+)?(?P<d>\d{1,2}/\d{1,2}(?:/\d{2,4})?))\b")
+_UNTIL = re.compile(r"\bate\s+(?:o\s+)?(?:(?:fim|final)\s+(?:de|do)\s+)?(?:(?P<m>" + _MONTH_ALT + r")(?:\s+de\s+(?P<y>\d{4}))?|(?:dia\s+)?(?P<d>\d{1,2}/\d{1,2}(?:/\d{2,4})?)"
+                    r"|(?:dia\s+)?(?P<dd>\d{1,2})\s+de\s+(?P<dm>" + _MONTH_ALT + r")(?:\s+de\s+(?P<dy>\d{4}))?)\b")
 
 
 def _deadline_of(msg):
@@ -4508,6 +4509,14 @@ def _deadline_of(msg):
     if not m:
         return None
     ref = msg.ref
+    if m["dd"]:
+        # "até 10 de janeiro", "até o dia 10 de janeiro de 2027" (conversa-r1-06): o mesmo que "até 10/01".
+        month, day = MONTHS.index(m["dm"]) + 1, int(m["dd"])
+        year = int(m["dy"]) if m["dy"] else ref.year if (month, day) >= (ref.month, ref.day) else ref.year + 1
+        try:
+            return date(year, month, day)
+        except ValueError:
+            return None
     if m["m"]:
         month = MONTHS.index(m["m"]) + 1
         year = int(m["y"]) if m["y"] else ref.year if month >= ref.month else ref.year + 1
