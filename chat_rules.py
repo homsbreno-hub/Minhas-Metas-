@@ -5823,8 +5823,21 @@ def _cad_parse(d, rest_norm, rest_text, whole, state):
     return None
 
 
+# Palavra de lançamento ou de unidade: "cadastrar uma diária de 150", "cadastrar gorjeta 50", "cadastrar freela extra 120" falam
+# de um valor, não de um nome novo (conversa-r2-02).
+_CAD_LAUNCH_WORDS = frozenset("""diaria diarias extra extras gorjeta gorjetas comissao comissoes renda rendas entrada entradas festa festas
+ bico bicos turno turnos plantao plantoes trabalho trabalhos freela freelas freelance evento eventos servico servicos job jobs dobra dobras
+ pagamento pagamentos pix valor valores hora horas noite noites parcela parcelas adiantamento bonus premio""".split())
+
+
 def _cad_new_name(name, msg):
-    """O nome dito no atalho não é de nenhum cadastro, histórico ou salário guardado (o cadastro dele é o pedido)."""
+    """O nome dito no atalho não é de nenhum cadastro, histórico ou salário guardado (o cadastro dele é o pedido). Para abrir o
+    cadastro com um valor sem forma, o trecho também precisa parecer nome: não começa por palavra de lançamento ou de unidade
+    ("Diaria", "Extra", "Festa") e, se for uma palavra só, vem com letra maiúscula no texto (conversa-r2-02). Na dúvida, não é
+    cadastro: o Rei responde como a um lançamento."""
+    words = _key(name).split()
+    if not words or words[0] in _CAD_LAUNCH_WORDS or (len(words) == 1 and not str(name).strip()[:1].isupper()):
+        return False
     entry = _entry_for(name, msg.index)
     return not (entry and (entry["has_rows"] or entry["workplace_id"] or entry.get("salary_saved"))) and not _salary_source(msg.state, name)
 

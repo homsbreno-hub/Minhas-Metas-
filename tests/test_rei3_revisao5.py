@@ -53,5 +53,28 @@ class CadastroWorkDateIsNotNameTest(unittest.TestCase):
         self.assertEqual(say('cadastrar projeto Studio Exemplo 30 mil')['draft']['name'], 'Studio Exemplo')
 
 
+class CadastroLaunchWordIsNotNameTest(unittest.TestCase):
+    """conversa-r2-02: "cadastrar uma diária de 150", "cadastrar gorjeta 50" e parecidas são valor, não o cadastro de uma empresa
+    chamada "Diaria" ou "Gorjeta"; o caminho do nome novo exige algo que pareça nome."""
+
+    def test_launch_words_do_not_open_the_cadastro(self):
+        for text in ('cadastrar uma diaria de 150', 'cadastrar gorjeta 50', 'cadastrar um extra de 100', 'cadastrar freela extra 120',
+                     'cadastrar freela da festa 300', 'cadastrar comissão 80', 'cadastrar renda 500', 'cadastrar entrada 200',
+                     'cadastrar Entrada 200', 'cadastrar freela Extra 120'):
+            with self.subTest(text=text):
+                result = say(text)
+                self.assertFalse(is_cadastro(result), result['reply'])
+
+    def test_steps_never_reach_a_card(self):
+        self.assertIsNone(say('cadastrar uma diaria de 150', 'Freelance', 'Valor fixo por trabalho', '150', 'pular')['proposal'])
+
+    def test_a_name_still_opens_the_cadastro(self):
+        for text, name in (('cadastrar projeto Studio Exemplo 30 mil', 'Studio Exemplo'), ('cadastrar freela Zeta 200', 'Zeta'),
+                           ('cadastrar freela bar zeta 200', 'bar zeta')):
+            with self.subTest(text=text):
+                draft = say(text)['draft']
+                self.assertEqual((draft['intent'], draft['name'].lower()), ('cadastro', name.lower()))
+
+
 if __name__ == '__main__':
     unittest.main()
