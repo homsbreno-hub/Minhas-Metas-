@@ -171,6 +171,15 @@ function renderClientList(){
  * empresa. [Editar] muda valor e dia (o anterior fica no histórico do servidor); [Remover] pede confirmação e só marca como
  * removido. Nenhum lançamento muda. Rota POST /api/salary-source. */
 function salaryLine(item){return (item.amount_cents>0?cash(item.amount_cents)+' por mês':'Valor varia a cada mês')+' · '+(Number.isInteger(item.pay_day)?'costuma cair no dia '+item.pay_day:'dia do pagamento varia');}
+// Depois de salvar ou remover, a lista é redesenhada: o foco volta ao [Editar] da mesma linha, ou, sem ela, ao [Remover] do
+// salário seguinte (ou do anterior) e, por último, ao título da seção (revisão 3: tela-salario-foco-vai-para-body).
+function focusSalary(key,index){
+ const rows=[...document.querySelectorAll('#places .salary-row')];
+ let target=key?rows.find(row=>row.dataset.salaryKey===key)?.querySelector('.client-edit'):null;
+ if(!target){const removes=rows.map(row=>row.querySelectorAll('.client-edit')[1]).filter(Boolean);target=removes[Math.min(index||0,removes.length-1)]||null;}
+ if(!target){target=$('places').closest('section')?.querySelector('h3')||null;if(target)target.tabIndex=-1;}
+ target?.focus();
+}
 async function salaryAction(body){
  try{const result=await api('/api/salary-source',{...body,request_key:crypto.randomUUID()});if(result&&result.state)syncApply(result.state,'action');else await refresh();return true;}
  catch(error){toast(error.message,true);return false;}
@@ -190,14 +199,15 @@ function renderSalarySources(list){
    const save=node('button','button primary','Salvar salário');save.type='submit';const back=node('button','button','Voltar');back.type='button';back.addEventListener('click',()=>{form.remove();edit.focus();});
    form.append(save,back);form.addEventListener('submit',async event=>{event.preventDefault();save.disabled=true;
     const ok=await salaryAction({action:'edit',key:item.key,amount:amount.value.trim()||'0',pay_day:day.value===''?null:Number(day.value)});
-    if(ok)toast('Salário de '+item.name+' atualizado. Os lançamentos continuam iguais.');else save.disabled=false;});
+    if(ok){toast('Salário de '+item.name+' atualizado. Os lançamentos continuam iguais.');focusSalary(item.key);}else save.disabled=false;});
    row.append(form);amount.focus();
   });
   remove.addEventListener('click',()=>{
    if(row.querySelector('.inline-confirm'))return;row.querySelector('.salary-edit')?.remove();
    const confirm=node('div','inline-confirm cancel-confirm');confirm.setAttribute('role','group');confirm.setAttribute('aria-label','Remover salário de '+item.name);
    const yes=node('button','button danger','Remover salário');yes.type='button';const no=node('button','button','Manter');no.type='button';
-   yes.addEventListener('click',async()=>{yes.disabled=true;if(await salaryAction({action:'remove',key:item.key}))toast('Salário de '+item.name+' removido. Os lançamentos continuam iguais.');else yes.disabled=false;});
+   yes.addEventListener('click',async()=>{yes.disabled=true;const index=[...document.querySelectorAll('#places .salary-row')].indexOf(row);
+    if(await salaryAction({action:'remove',key:item.key})){toast('Salário de '+item.name+' removido. Os lançamentos continuam iguais.');focusSalary(null,index);}else yes.disabled=false;});
    no.addEventListener('click',()=>{confirm.remove();remove.focus();});
    confirm.append(node('span','','O Rei deixa de sugerir valor e dia do salário de '+item.name+'. Nenhum lançamento muda.'),yes,no);row.append(confirm);no.focus();
   });

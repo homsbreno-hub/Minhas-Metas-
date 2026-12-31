@@ -5,6 +5,9 @@
  * Confere (tela-salario-celular-coluna-zero):
  *  - no celular (320 e 390 px) e no computador (1440 px), com a linha fechada, com [Editar] aberto e com [Remover] aberto: o nome
  *    tem largura de verdade (mais de 60 px) e a linha não passa de 600 px de altura (antes, mais de 1.100 px); nenhuma rolagem lateral.
+ * Confere (tela-salario-foco-vai-para-body), pelo teclado:
+ *  - [Editar] › valor novo › Enter: o salário é salvo e o foco volta ao [Editar] da mesma linha (antes ia para o corpo da página);
+ *  - [Remover] › [Remover salário]: a linha sai e o foco vai para o título da seção de clientes (sem outro salário na lista).
  * WebKit e Chrome; tema claro e, a 320 px, também o escuro.
  * Capturas em REI3_SALARIO_CAPTURAS (pasta), se definida.
  * Uso: NODE_PATH="$HOME/Library/Caches/metas-browser/node_modules" node tests/browser/rei3-salario.cjs
@@ -64,6 +67,18 @@ const measure=page=>page.evaluate(()=>{
        check(shape.scroll<=0,`${label} ${moment}: rolagem lateral de ${shape.scroll} px`);
       }
       if(size.mobile)check(shapes.fechada.mode==='mobile',`${label}: modo ${shapes.fechada.mode}, esperado mobile`);
+      // Foco depois de salvar e de remover, pelo teclado.
+      await row.getByRole('button',{name:'Editar salário de '+NAME}).focus();await page.keyboard.press('Enter');
+      const amount=row.locator('.salary-edit input').first();await amount.fill('4.300,00');await amount.press('Enter');
+      await page.waitForFunction(()=>/4\.300,00/.test(document.querySelector('#places .salary-row')?.textContent||''));
+      const saved=await page.evaluate(()=>({tag:document.activeElement?.tagName,label:document.activeElement?.getAttribute('aria-label')||'',
+       inRow:!!document.activeElement?.closest('.salary-row')}));
+      check(saved.inRow&&saved.label.startsWith('Editar salário de'),`${label}: depois de salvar, foco em ${saved.tag} ${saved.label}`);
+      await row.getByRole('button',{name:'Remover salário de '+NAME}).focus();await page.keyboard.press('Enter');
+      await row.getByRole('button',{name:'Remover salário',exact:true}).focus();await page.keyboard.press('Enter');
+      await page.waitForFunction(()=>!document.querySelector('#places .salary-row'));
+      const removed=await page.evaluate(()=>({tag:document.activeElement?.tagName,text:(document.activeElement?.textContent||'').trim().slice(0,60)}));
+      check(removed.tag!=='BODY'&&removed.text==='Clientes e formas de pagamento',`${label}: depois de remover, foco em ${removed.tag} ${removed.text}`);
      }finally{await made.close();}
     }
    }finally{await browser.close();}
