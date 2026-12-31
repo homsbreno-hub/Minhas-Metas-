@@ -1,8 +1,8 @@
-# Ensaio local da 3.16.0 (31/12/2026, refeito depois da D14 e da quarta revisão)
+# Ensaio local da 3.16.0 (31/12/2026, refeito depois da quinta revisão)
 
 Ensaio feito no computador, na branch `feat/rei3`, só com a base fictícia do dono (`tests/homologacao/base_dono.py`, criada pelo código da 3.5.0, `4caafd9`). Nenhum acesso à hospedagem, nenhum dado real. **Nada foi publicado.** `<ensaio>` é uma pasta temporária de trabalho, fora do repositório.
 
-Código ensaiado: commit `6471e40`, com a D14 (`d88263e`) e as correções da quarta revisão (rodada 1). O primeiro ensaio, sobre `f1669c0`, ficou para trás: a D14 mudou `domain.py`, `rei_initiatives.py`, `rei_messages.py` e `rei_state.py` depois dele, e a quarta revisão mudou `chat_rules.py` e `static/app.js`. Depois de `6471e40`, a branch só ganhou o commit deste arquivo (que muda só `ENSAIO.md`, `docs/registro-de-erros.md` e `docs/rei3/mutacoes.md`, fora do pacote). Qualquer commit de código novo pede um ensaio novo.
+Código ensaiado: commit `2e26d0d`, com a D14 (`d88263e`) e as correções da quarta e da quinta revisão (rodadas 1 e 2). Os ensaios anteriores, sobre `f1669c0` e `6471e40`, ficaram para trás: a quinta revisão mudou `chat_rules.py` e `static/app.js` depois de `6471e40`. Depois de `2e26d0d`, a branch só ganhou o commit deste arquivo (que muda só `ENSAIO.md`, fora do pacote). Qualquer commit de código novo pede um ensaio novo.
 
 ## 1. Versão publicada e base fictícia
 
@@ -26,8 +26,8 @@ cmp <ensaio>/dist1/*.zip <ensaio>/dist2/*.zip
 
 | | |
 | --- | --- |
-| Pacote | `minhas-metas-3.16.0-6471e40.zip` |
-| sha256 (as duas vezes) | `caa8bb601f3c319847b8bebf1929ba067113727bdf91d6e326c5bc5a2f61de48` |
+| Pacote | `minhas-metas-3.16.0-2e26d0d.zip` |
+| sha256 (as duas vezes) | `55ddaa3e8eb0ee380d47350d41c165ee11b27e00b86082aadbb81b3e5db08f16` |
 | `cmp` | idênticos byte a byte |
 | Arquivos | 61; `deixados_na_hospedagem` vazio |
 | Alterados | 25: os 21 da lista da 3.15.0 do `ROTEIRO.md` e os 4 novos (`rei_cadastro.py`, `rei_names.py`, `rei_habits.py`, `rei_voice.py`) |
@@ -52,7 +52,7 @@ python3 <ensaio>/pacote/scripts/homologar.py --dados <ensaio>/base-dono-0501 --p
 | Base de 24/12/2026, painel às 20:00 (depois do último horário dos pagamentos do dia) | `RESULTADO: APROVADO`, saída 0 |
 | Base de 05/01/2027, painel às 20:00 | `RESULTADO: APROVADO`, saída 0 |
 
-Nas três: abertura, acesso, totais (409 conferidos, 0 diferentes, publicada x candidata e publicada x reversão), lançamentos (16, nenhum mudou), outros_dados (em `meta`, 0 chave nova na troca para a candidata e na reversão), agenda, regra_45, turnos_abertos e gravacao (39 sondas da candidata e 40 da reversão, 0 diferentes) aprovadas. 23 mudanças declaradas, todas herdadas; nenhuma mudança nova foi preciso declarar para as gravações da Rei 3, porque nenhuma acontece em GET nem na abertura da base.
+Nas três (refeitas sobre `2e26d0d`): abertura, acesso, totais (409 conferidos, 0 diferentes, publicada x candidata e publicada x reversão), lançamentos (16, nenhum mudou), outros_dados (em `meta`, 0 chave nova na troca para a candidata e na reversão), agenda, regra_45, turnos_abertos e gravacao (39 sondas da candidata e 40 da reversão, 0 diferentes) aprovadas. 23 mudanças declaradas, todas herdadas; nenhuma mudança nova foi preciso declarar para as gravações da Rei 3, porque nenhuma acontece em GET nem na abertura da base.
 
 O ensaio do CI também passou, com saída 0:
 
@@ -64,8 +64,8 @@ O ensaio do CI também passou, com saída 0:
 Hospedagem fictícia: o código da 3.15.0 (`<ensaio>/publicada`), a base fictícia aberta pela 3.15.0 e o usuário 1 fictício no acesso, como no ar.
 
 ```sh
-python3 <ensaio>/pacote/scripts/instalar.py <ensaio>/dist1/minhas-metas-3.16.0-6471e40.zip --raiz <raiz> --backups <backups>
-# uso do app simulado à mão: 3 chaves da Rei 3 em meta (rei_payday:, rei_alias:, rei_place_off:)
+python3 <ensaio>/pacote/scripts/instalar.py <ensaio>/dist1/minhas-metas-3.16.0-2e26d0d.zip --raiz <raiz> --backups <backups>
+# uso do app simulado: 3 chaves da Rei 3 gravadas em meta (rei_payday:, rei_alias:, rei_place_off:), só na base fictícia
 python3 <backups>/antes-3.16.0-<data>/scripts/reverter.py <backups>/antes-3.16.0-<data>
 # restauração dos dados, que no ar só acontece com decisão do dono:
 cp <backups>/antes-3.16.0-<data>/metas.sqlite3 <raiz>/data/metas.sqlite3
