@@ -12,6 +12,10 @@
  *  - [Editar] aberto logo depois de carregar, valor digitado e outro aparelho grava um local fictício: o estado novo é aplicado
  *    (a lista é redesenhada com o local novo) e o formulário continua aberto, com o valor digitado e o foco no campo;
  *  - o mesmo com a confirmação de [Remover] aberta: continua aberta, com o foco em [Manter].
+ * Confere (tempo-r2-01 e tela-r2-01, revisão 5), a 390 px, com dois salários fictícios (A e B):
+ *  - [Remover] de A aberto e [Editar] de B com 4.555,00 digitado: depois do estado novo, os dois continuam abertos, o valor
+ *    digitado fica e o foco continua no campo de B; na ordem inversa, o foco continua em [Manter] de B;
+ *  - [Editar] de A e de B abertos, 3.999,00 digitado em B: os dois formulários continuam abertos e o foco continua em B.
  * WebKit e Chrome; tema claro e, a 320 px, também o escuro.
  * Capturas em REI3_SALARIO_CAPTURAS (pasta), se definida.
  * Uso: NODE_PATH="$HOME/Library/Caches/metas-browser/node_modules" node tests/browser/rei3-salario.cjs
@@ -34,6 +38,59 @@ async function ensureSalary(origin){
  const made=await post(origin,'/api/propose',{kind:'workplace',category:'salary',name:NAME,mode:null,amount:'4200.00',payment_days:null,pay_day:10,
   request_key:'salario-'+Math.random().toString(16).slice(2)});
  await post(origin,'/api/apply',{id:made.id,revision:0});
+}
+// Dois salários fictícios (revisão 5): guardados pelo cartão do Rei e removidos no fim pela rota de [Remover].
+const TWO=['Empresa Fictícia A','Empresa Fictícia B'];
+async function twoSalaries(browser,engine,origin,check){
+ const keys={};
+ for(const name of TWO){
+  const made=await post(origin,'/api/propose',{kind:'workplace',category:'salary',name,mode:null,amount:'4200.00',payment_days:null,pay_day:10,
+   request_key:'dois-'+Math.random().toString(16).slice(2)});
+  await post(origin,'/api/apply',{id:made.id,revision:0});
+ }
+ const state=await (await fetch(origin+'/api/state')).json();
+ for(const item of state.salary_sources||[])if(TWO.includes(item.name))keys[item.name]=item.key;
+ const made=await context(browser,{width:390,height:844,mobile:true},'claro');
+ try{
+  const page=await made.newPage();
+  await page.goto(origin+'/');await loaded(page);
+  await page.evaluate(()=>{document.querySelector('#opening-teaser')?.remove();if(typeof assistantOpen!=='undefined'&&assistantOpen)toggleAssistant(false,false);showView('settings');});
+  const rowOf=name=>page.locator(`#places .salary-row[data-salary-key="${keys[name]}"]`);
+  const [a,b]=TWO.map(rowOf);await a.scrollIntoViewIfNeeded();
+  const other=async()=>{const name='Local Fictício '+Math.random().toString(16).slice(2,8);
+   await post(origin,'/api/workplaces',{name,mode:'fixed',amount:'0',category:'freelance'});
+   await page.waitForFunction(n=>(document.querySelector('#places')?.textContent||'').includes(n),name,{timeout:30000});};
+  const look=()=>page.evaluate(keys=>{const row=k=>document.querySelector(`#places .salary-row[data-salary-key="${k}"]`),active=document.activeElement;
+   const one=k=>({edit:row(k)?.querySelector('.salary-edit input')?.value??null,confirm:!!row(k)?.querySelector('.inline-confirm'),focus:!!row(k)?.contains(active)});
+   return {a:one(keys[0]),b:one(keys[1]),tag:active?.tagName,text:(active?.textContent||'').trim()};},TWO.map(n=>keys[n]));
+  const label=engine+' 390 dois salários';
+  // [Remover] de A e [Editar] de B, com o foco no valor de B.
+  await a.getByRole('button',{name:'Remover salário de '+TWO[0]}).click();
+  await b.getByRole('button',{name:'Editar salário de '+TWO[1]}).click();
+  await b.locator('.salary-edit input').first().fill('4.555,00');
+  await other();
+  let seen=await look();
+  check(seen.a.confirm&&seen.b.edit==='4.555,00'&&seen.b.focus&&seen.tag==='INPUT',`${label}: [Remover] de A e [Editar] de B ${JSON.stringify(seen)}`);
+  await a.getByRole('button',{name:'Manter'}).click();await b.getByRole('button',{name:'Voltar'}).click();
+  // Ordem inversa: [Editar] de A com valor e [Remover] de B, com o foco em [Manter].
+  await a.getByRole('button',{name:'Editar salário de '+TWO[0]}).click();
+  await a.locator('.salary-edit input').first().fill('4.555,00');
+  await b.getByRole('button',{name:'Remover salário de '+TWO[1]}).click();
+  await other();
+  seen=await look();
+  check(seen.a.edit==='4.555,00'&&seen.b.confirm&&seen.b.focus&&seen.text==='Manter',`${label}: [Editar] de A e [Remover] de B ${JSON.stringify(seen)}`);
+  await b.getByRole('button',{name:'Manter'}).click();await a.getByRole('button',{name:'Voltar'}).click();
+  // Dois [Editar] abertos, digitando em B (tela-r2-01).
+  await a.getByRole('button',{name:'Editar salário de '+TWO[0]}).click();
+  await b.getByRole('button',{name:'Editar salário de '+TWO[1]}).click();
+  await b.locator('.salary-edit input').first().fill('3.999,00');
+  await other();
+  seen=await look();
+  check(seen.a.edit==='4.200,00'&&seen.b.edit==='3.999,00'&&seen.b.focus&&seen.tag==='INPUT',`${label}: dois [Editar] abertos ${JSON.stringify(seen)}`);
+ }finally{
+  await made.close();
+  for(const name of TWO)if(keys[name])await post(origin,'/api/salary-source',{action:'remove',key:keys[name],request_key:'fim-'+Math.random().toString(16).slice(2)});
+ }
 }
 const measure=page=>page.evaluate(()=>{
  const row=document.querySelector('#places .salary-row'),name=row?.querySelector(':scope>span');
@@ -103,6 +160,7 @@ const measure=page=>page.evaluate(()=>{
       check(removed.tag!=='BODY'&&removed.text==='Clientes e formas de pagamento',`${label}: depois de remover, foco em ${removed.tag} ${removed.text}`);
      }finally{await made.close();}
     }
+    await twoSalaries(browser,engine,server.origin,check);
    }finally{await browser.close();}
   }
  }finally{server.close();}

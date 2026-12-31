@@ -187,17 +187,24 @@ async function salaryAction(body){
 /* Revisão 4 (tela-salario-form-some-no-redesenho): cada estado novo aplicado (outro aparelho, vencimento, horários dos pagamentos
  * do dia) redesenha a lista. O [Editar] ou o [Remover] aberto volta aberto, com o que a pessoa digitou e o foco no mesmo campo.
  * O que está sendo salvo (data-saving) não volta: o resultado do servidor é que vale. */
+/* Revisão 5 (tempo-r2-01, tela-r2-01): com painéis abertos em mais de um salário, todos voltam abertos, cada um com o que foi
+ * digitado; o foco volta só ao campo do painel que o tinha, depois de reabrir todos. */
 function salaryOpenState(list){
- const panel=list.querySelector('.salary-row .salary-edit:not([data-saving]), .salary-row .inline-confirm:not([data-saving])');if(!panel)return null;
- const row=panel.closest('.salary-row'),controls=[...panel.querySelectorAll('input,button')],active=document.activeElement;
- return {key:row.dataset.salaryKey,kind:panel.classList.contains('salary-edit')?'edit':'remove',values:[...panel.querySelectorAll('input')].map(input=>input.value),
-  focus:panel.contains(active)?controls.indexOf(active):null};
+ const panels=[...list.querySelectorAll('.salary-row .salary-edit:not([data-saving]), .salary-row .inline-confirm:not([data-saving])')];if(!panels.length)return null;
+ const active=document.activeElement;
+ return panels.map(panel=>{const row=panel.closest('.salary-row'),controls=[...panel.querySelectorAll('input,button')];
+  return {key:row.dataset.salaryKey,kind:panel.classList.contains('salary-edit')?'edit':'remove',values:[...panel.querySelectorAll('input')].map(input=>input.value),
+   focus:panel.contains(active)?controls.indexOf(active):null};});
 }
 function restoreSalaryState(list,open){
- if(!open)return;const row=[...list.querySelectorAll('.salary-row')].find(item=>item.dataset.salaryKey===open.key);if(!row||!row._salaryOpen)return;
- const panel=row._salaryOpen[open.kind](open.focus!==null);if(!panel)return;
- [...panel.querySelectorAll('input')].forEach((input,i)=>{if(i<open.values.length)input.value=open.values[i];});
- if(open.focus!==null&&open.focus>=0)[...panel.querySelectorAll('input,button')][open.focus]?.focus();
+ if(!open)return;let focused=null;
+ for(const item of open){
+  const row=[...list.querySelectorAll('.salary-row')].find(line=>line.dataset.salaryKey===item.key);if(!row||!row._salaryOpen)continue;
+  const panel=row._salaryOpen[item.kind](false);if(!panel)continue;
+  [...panel.querySelectorAll('input')].forEach((input,i)=>{if(i<item.values.length)input.value=item.values[i];});
+  if(item.focus!==null&&item.focus>=0)focused=[...panel.querySelectorAll('input,button')][item.focus]||null;
+ }
+ focused?.focus();
 }
 function renderSalarySources(list){
  const items=(Array.isArray(state.salary_sources)?state.salary_sources:[]).filter(item=>item&&typeof item.key==='string'&&typeof item.name==='string');if(!items.length)return;
