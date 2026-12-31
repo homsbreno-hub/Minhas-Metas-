@@ -2,7 +2,7 @@
 
 ## 3.16.0 (em preparação)
 
-Em preparação na branch `feat/rei3`, sobre a 3.15.0 publicada (merge `dd89b60`, 30/12/2026). **Nada publicado.** Rei 3 (#88), pelo plano v2 da Rei 3 e com as decisões do dono D1 a D13 de 30/12/2026 e a D14 de 31/12/2026 (tudo entra; deploy previsto para 05/01/2027, com aprovação do dono). Contratos entre as partes em `docs/rei3/contratos.md`. Partes integradas na ordem S4, S2, S3, S1, S5, S6 e S7.
+Em preparação na branch `feat/rei3`, sobre a 3.15.0 publicada (merge `dd89b60`, 30/12/2026). **Nada publicado.** Rei 3 (#88), pelo plano v2 da Rei 3 e com as decisões do dono D1 a D13 de 30/12/2026 e a D14 de 31/12/2026 (tudo entra). Pela divisão da entrega decidida pelo dono em 31/12/2026, a 3.16.0 sai sem a D15 (vários previstos em aberto, "recebi tudo" e cartão em lote) e sem a D16 (ajuda "O que o Rei sabe fazer"), que ficam para a 3.16.1; até lá, o [Já recebi] com 2 previstos iguais continua mandando para a lista. Deploy previsto para a noite de 31/12/2026, com aprovação do dono. Contratos entre as partes em `docs/rei3/contratos.md`. Partes integradas na ordem S4, S2, S3, S1, S5, S6 e S7.
 
 **O que muda para quem usa (resumo):**
 

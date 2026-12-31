@@ -18,7 +18,7 @@ Regras que valem para todas as fatias:
 - Versão: **3.16.0**. Base: `BASE_315 = dd89b60031b37312405fed8b734e2bec5037a281` (merge do PR #101, 3.15.0 publicada em 30/12/2026, registro `deploy/versao-3.15.0/publicacao.json`).
 - Branch de integração `feat/rei3`; cada fatia em `feat/rei3-sN`, num worktree próprio, criado a partir de `feat/rei3` depois do commit da S0. Ninguém faz push, abre PR ou publica.
 - Antes de começar e antes de cada rebase: `git diff dd89b60..feat/rei3 --stat` e confira se algum arquivo da sua fatia mudou.
-- Calendário (D11): implementação de 31/12 a 03/01; revisões 03 e 04/01; deploy em **05/01/2027**, com aprovação do dono. Não há corte por escopo: se algo não ficar de pé com qualidade, a coordenação avisa o dono antes de tirar.
+- Calendário (D11): implementação de 31/12 a 03/01; revisões 03 e 04/01; deploy em **05/01/2027**, com aprovação do dono. Não há corte por escopo: se algo não ficar de pé com qualidade, a coordenação avisa o dono antes de tirar. Atualização de 31/12/2026 (dono): o deploy foi antecipado para a noite de 31/12/2026, e a D15 e a D16 ficam para a 3.16.1.
 - `CHANGELOG.md` e `docs/registro-de-erros.md`: só a integração edita. Cada fatia entrega no relatório os textos dela.
 - Comandos: `python3 -m unittest discover -s tests -p 'test_*.py'`; `node --test tests/*.cjs`; navegador `NODE_PATH=$HOME/Library/Caches/metas-browser/node_modules node tests/browser/<x>.cjs` (o `desktop-identical.cjs` com `MOBILE_BASE_REF=dd89b60` e `MOBILE_QA_EXPECTED` declarando as capturas que mudam). `config.json`: copie de `config.example.json` se faltar.
 
