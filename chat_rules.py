@@ -5380,9 +5380,18 @@ def _cad_set_name(d, raw, state, forced=False):
     """Confere o nome dito (como o formulário) e guarda ou abre a dúvida. True, ou o texto do problema (a pergunta repete)."""
     for field in ("similar", "conflict", "registered"):
         d.pop(field, None)
-    if _LAUNCH_START.match(_norm(" ".join(str(raw or "").split()))):
-        # dados-r4-02: "recebi do bar exemplo" é um lançamento, não um nome; o nome é perguntado de novo.
-        return f"“{_cad_display(raw)[:60]}” parece um lançamento, não um nome. {_cad_name_question(d)}"
+    plain = _norm(" ".join(str(raw or "").split())).strip(" .,;:!?\"'")
+    launch = _LAUNCH_START.match(plain)
+    if launch and d.pop("launch_like", None) != _key(plain) and (
+            not plain[launch.end():].strip() or _LAUNCH_TAIL.match(plain[launch.end():])):
+        # dados-r4-02: "recebi do bar exemplo" é um lançamento, não um nome; o nome é perguntado de novo. Só o verbo seguido de
+        # ligação de lançamento ("do", "no", "um", valor, data) é recusado, e o nome repetido vale ("Caiu do Céu"; dados-r2-05).
+        tail = bool(plain[launch.end():].strip())
+        if tail:
+            d["launch_like"] = _key(plain)
+        return (f"“{_cad_display(raw)[:60]}” parece um lançamento, não um nome. " + ("Se o nome for esse mesmo, escreva de novo. " if tail else "")
+                + _cad_name_question(d))
+    d.pop("launch_like", None)
     found = _check_name(raw, d["category"], state)
     reason, match = found.get("reason"), found.get("match") if isinstance(found.get("match"), dict) else None
     if found.get("ok") or (forced and reason == "similar"):
@@ -5651,6 +5660,11 @@ def _cad_back(d):
 # nome de empresa (dados-r4-02).
 _LAUNCH_START = re.compile(r"(?:eu |ja |hoje |ontem )*(?:recebi|recebemos|fiz|fizemos|trabalhei|trabalhamos|vou receber|vai cair|caiu|cairam|entrou"
                            r"|entraram|me pagaram|pagaram|lancei)\b")
+
+
+# Depois do verbo de lançamento, o que diz que a frase é um lançamento e não um nome ("recebi do", "fiz um", "caiu 200", "entrou hoje").
+_LAUNCH_TAIL = re.compile(r"\s*(?:(?:do|da|dos|das|de|no|na|nos|nas|um|uma|o|a|os|as|meu|minha|pelo|pela|com|valor|hoje|ontem|agora|ja)\b"
+                          r"|r?\$|\d)")
 
 
 def _leaves_cadastro(msg, d=None):

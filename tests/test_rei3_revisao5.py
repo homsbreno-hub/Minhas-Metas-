@@ -138,5 +138,35 @@ class LaunchVerbInsideAnAnswerKeepsTheCadastroTest(unittest.TestCase):
         self.assertTrue(say('cadastrar freela', 'fiz um freela no bar exemplo ontem')['reply'].startswith('Deixei de lado o cadastro'))
 
 
+class CadastroNameStartingWithAVerbTest(unittest.TestCase):
+    """dados-r2-05: nome que começa por "Caiu", "Fiz" ou "Entrou" tem saída no chat: sem ligação de lançamento depois do verbo, o
+    nome vale direto; com ligação ("Caiu do Céu"), o Rei pergunta uma vez e aceita o nome repetido."""
+
+    def test_verb_without_a_launch_link_is_a_name(self):
+        for name in ('Fiz Eventos', 'Entrou Bar', 'Caiu Bem Lanches'):
+            with self.subTest(name=name):
+                self.assertEqual(say('cadastrar freela', name)['draft']['name'], name)
+
+    def test_repeated_name_is_accepted(self):
+        for before in (('cadastrar empresa', 'Freelance', 'Caiu do Céu'), ('cadastrar local Caiu do Céu',), ('cadastrar freela', 'Caiu do Céu')):
+            with self.subTest(before=before):
+                asked = say(*before)
+                self.assertIn('parece um lançamento, não um nome. Se o nome for esse mesmo, escreva de novo.', asked['reply'])
+                self.assertIsNone(asked['draft']['name'])
+                result = say(*before, 'Caiu do Céu')
+                self.assertEqual(result['draft']['name'], 'Caiu do Céu')
+                self.assertEqual(result['reply'], 'Paga por hora ou valor fixo por trabalho?')
+
+    def test_card_after_the_repeated_name(self):
+        proposal = say('cadastrar freela', 'Caiu do Céu', 'caiu do céu', 'por hora', '50', 'pular')['proposal']
+        self.assertEqual((proposal['name'], proposal['mode'], proposal['amount']), ('Caiu do Céu', 'hourly', '50.00'))
+
+    def test_launch_sentences_are_still_refused(self):
+        self.assertIn('parece um lançamento, não um nome', say('cadastrar freela', 'recebi')['reply'])
+        self.assertNotIn('escreva de novo', say('cadastrar freela', 'recebi')['reply'])
+        self.assertIsNone(say('cadastrar freela', 'recebi', 'recebi')['draft']['name'])
+        self.assertIsNone(say('cadastrar freela', 'Caiu do Céu', 'Entrou da Loja')['draft']['name'])
+
+
 if __name__ == '__main__':
     unittest.main()
