@@ -4542,7 +4542,7 @@ def _who(msg):
 
 _WANT = re.compile(r"\b(?:quiser|quero|queria|quisesse|pretendo|bater|chegar (?:a|em|nos?)|juntar)\b")
 _UNTIL = re.compile(r"\bate\s+(?:o\s+)?(?:(?:fim|final)\s+(?:de|do)\s+)?(?:(?P<m>" + _MONTH_ALT + r")(?:\s+de\s+(?P<y>\d{4}))?|(?:dia\s+)?(?P<d>\d{1,2}/\d{1,2}(?:/\d{2,4})?)"
-                    r"|(?:dia\s+)?(?P<dd>\d{1,2})\s+de\s+(?P<dm>" + _MONTH_ALT + r")(?:\s+de\s+(?P<dy>\d{4}))?)\b")
+                    r"|(?:dia\s+)?(?P<dd>\d{1,2})(?:o|°)?\s+de\s+(?P<dm>" + _MONTH_ALT + "|" + _MONTH_SHORT_ALT + r")\.?(?:\s+de\s+(?P<dy>\d{4}))?)\b")
 
 
 def _deadline_of(msg):
@@ -4552,9 +4552,12 @@ def _deadline_of(msg):
         return None
     ref = msg.ref
     if m["dd"]:
-        # "até 10 de janeiro", "até o dia 10 de janeiro de 2027" (conversa-r1-06): o mesmo que "até 10/01".
-        month, day = MONTHS.index(m["dm"]) + 1, int(m["dd"])
-        year = int(m["dy"]) if m["dy"] else ref.year if (month, day) >= (ref.month, ref.day) else ref.year + 1
+        # "até 10 de janeiro", "até o dia 10 de janeiro de 2027" (conversa-r1-06): o mesmo que "até 10/01". Também "até 10 de jan"
+        # e "até 1º de janeiro"; sem ano, só um mês anterior ao atual passa para o ano seguinte, como "até 20/12" e "até abril":
+        # "até 20 de dezembro" em 23/12 é um prazo que já passou, não 20/12 do ano seguinte (conversa-r2-06).
+        month = (MONTHS.index(m["dm"]) if m["dm"] in MONTHS else MONTH_SHORT.index(m["dm"])) + 1
+        day = int(m["dd"])
+        year = int(m["dy"]) if m["dy"] else ref.year if month >= ref.month else ref.year + 1
         try:
             return date(year, month, day)
         except ValueError:

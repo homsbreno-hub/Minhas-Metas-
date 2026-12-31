@@ -233,5 +233,23 @@ class CadastroPayVerbEndsTheNameTest(unittest.TestCase):
         self.assertEqual(say('cadastrar salário Loja 2 Irmãos 3500 dia 5')['proposal']['name'], 'Loja 2 Irmãos')
 
 
+class SimulationWrittenDayDeadlineTest(unittest.TestCase):
+    """conversa-r2-06: "até 20 de dezembro" em 23/12 é um prazo que já passou (não 20/12 do ano seguinte), e "até 10 de jan" ou
+    "até 1º de janeiro" avisam que a meta de dezembro só conta o que entrar até 31/12, como "até 10/01"."""
+
+    def test_past_day_of_this_month(self):
+        self.assertEqual(say('e se eu quiser 5 mil até 20 de dezembro?')['reply'], say('e se eu quiser 5 mil até 20/12?')['reply'])
+        self.assertEqual(say('e se eu receber 2500 até 5 de dezembro?')['reply'], 'Esse prazo (05/12/2026) já passou. Só simulação, nada lançado.')
+
+    def test_short_month_and_first_day(self):
+        for text, numeric in (('e se eu receber 2500 até dia 10 de jan?', 'e se eu receber 2500 até dia 10/01?'),
+                              ('e se eu receber 2500 até 1º de janeiro?', 'e se eu receber 2500 até 01/01?'),
+                              ('e se eu receber 2500 até 1o de jan?', 'e se eu receber 2500 até 01/01?')):
+            with self.subTest(text=text):
+                reply = say(text)['reply']
+                self.assertEqual(reply, say(numeric)['reply'])
+                self.assertIn('na meta de dezembro só conta o que entrar até 31/12', reply)
+
+
 if __name__ == '__main__':
     unittest.main()
