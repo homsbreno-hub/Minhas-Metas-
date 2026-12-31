@@ -5913,7 +5913,11 @@ _CAD_TYPES = {"salario": "salary", "salarios": "salary", "projeto": "project", "
 
 _CAD_ORDINALS = frozenset("primeiro segundo terceiro quarto quinto sexto setimo oitavo nono decimo ultimo".split())
 # Verbo de pagamento depois do valor ("3500 cai todo dia 5", "3500 pago dia 5"): o número é o valor e o nome acaba antes (conversa-r2-05).
-_CAD_PAY_VERBS = frozenset("cai caem cair caindo pago paga pagam pagos pagas entra entram recebo recebe recebem depositado depositam".split())
+_CAD_PAY_VERBS = frozenset("""cai caem cair caindo pago paga pagam pagos pagas entra entram recebo recebe recebem depositado depositam deposita
+ vem chega chegam pagamento pagamentos sempre""".split())  # "vem/chega/deposita/sempre dia 5", "pagamento dia 5" (conversa-r3-02)
+# Ligação ou data depois do valor ("3500 no dia 5", "desde janeiro", "a partir de 05/01", "em janeiro"): o nome acaba no número
+# (dados-r3-07).
+_CAD_AFTER_VALUE = frozenset("no na nos nas em desde a ate partir apartir".split())
 
 
 def _cad_period_at(words, k):
@@ -5921,7 +5925,8 @@ def _cad_period_at(words, k):
     word = words[k][0] if k < len(words) else ""
     after = words[k + 1][0] if k + 1 < len(words) else ""
     return word in ("mensal", "mensais", "mensalmente") or (word in ("todo", "toda", "todos", "todas") and (
-        after in ("dia", "dias", "mes", "meses", "semana", "semanas", "quinzena") or after in _CAD_ORDINALS))  # "todo quinto dia útil"
+        after in ("dia", "dias", "mes", "meses", "semana", "semanas", "quinzena") or after in _CAD_ORDINALS
+        or re.fullmatch(r"\d{1,2}[o°ºa]", after)))  # "todo quinto dia útil", "todo 5º dia útil" (conversa-r3-02)
 
 
 def _cad_name_goes_on(words, k):
@@ -5975,9 +5980,14 @@ def _cad_name_span(words, local=False, text=None):
         if word in ",;:" or word in ("r$", "$") or re.match(r"r?\$?\d", word):  # "R$ 3.500": o "R$" solto encerra o nome
             # Número no meio do nome ("Loja 2 Irmãos", "Padaria 24 horas"): o nome continua quando uma palavra vem logo depois.
             after = words[k + 1][0] if k + 1 < len(words) else ""
+            # Número de 3 ou mais algarismos seguido de palavra em minúscula é o valor ("Loja Sul 3500 desde janeiro"); com maiúscula,
+            # parte do nome ("Bar 100 Limites"). "dia N" logo depois também encerra o nome (dados-r3-07, conversa-r3-02).
+            lower_after = text is not None and len(word) >= 3 and k + 1 < len(words) and not text[words[k + 1][1]:words[k + 1][1] + 1].isupper()
+            day_after = after == "dia" and k + 2 < len(words) and re.fullmatch(r"\d{1,2}", words[k + 2][0])
             if not (re.fullmatch(r"\d{1,4}", word) and end > start and re.fullmatch(r"[a-z]\w*", after)
                     and after not in _CAD_STOP and after not in _CAD_LINK and after not in _CAD_MONEY_WORDS
-                    and after not in _CAD_DATE_WORDS and after not in _CAD_PAY_VERBS and not _cad_period_at(words, k + 1)):
+                    and after not in _CAD_DATE_WORDS and after not in _CAD_PAY_VERBS and after not in _CAD_AFTER_VALUE
+                    and not lower_after and not day_after and not _cad_period_at(words, k + 1)):
                 break
             end += 1
             continue

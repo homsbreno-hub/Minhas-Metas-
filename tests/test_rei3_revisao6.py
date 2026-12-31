@@ -259,5 +259,36 @@ class LikeWithAChangeSaidOtherwiseTest(unittest.TestCase):
         self.assertIn('com o valor que você disse', say('lança igual ao de sexta com 250')['reply'])
 
 
+class SalaryNameEndsAtTheValueTest(unittest.TestCase):
+    """dados-r3-07 e conversa-r3-02: "cadastrar salário Loja Sul 3500 no dia 5" (ou "desde janeiro", "a partir de 05/01", "em
+    janeiro", "sempre dia 5", "vem/chega/deposita dia 5", "pagamento dia 5", "todo 5º dia útil") guarda o nome sem o valor nem a
+    data, e o valor dito não é perguntado de novo."""
+
+    def test_name_amount_and_day(self):
+        for texts, name in ((('cadastrar salário Loja Sul 3500 no dia 5',), 'Loja Sul'),
+                            (('cadastrar salário Loja Sul 3500 desde janeiro', '5'), 'Loja Sul'),
+                            (('cadastrar salário Loja Sul 3500 a partir de 05/01', '5'), 'Loja Sul'),
+                            (('cadastrar salário Loja Sul 3500 em janeiro', '5'), 'Loja Sul'),
+                            (('cadastrar salário Loja Sul 3500 sempre dia 5',), 'Loja Sul'),
+                            (('cadastrar salário Loja Zeta 3500 vem dia 5',), 'Loja Zeta'),
+                            (('cadastrar salário Loja Zeta 3500 chega dia 5',), 'Loja Zeta'),
+                            (('cadastrar salário Loja Zeta 3500 deposita dia 5',), 'Loja Zeta'),
+                            (('cadastrar salário Loja Zeta 3500 pagamento dia 5',), 'Loja Zeta'),
+                            (('cadastrar salário Loja Zeta 3500 todo 5º dia útil', '5'), 'Loja Zeta')):
+            with self.subTest(texts=texts):
+                proposal = say(*texts)['proposal'] or {}
+                self.assertEqual((proposal.get('name'), proposal.get('amount'), proposal.get('pay_day')), (name, '3500.00', 5))
+
+    def test_the_value_is_not_asked_again(self):
+        for words in ('no dia 5', 'desde janeiro', 'em janeiro', 'sempre dia 5', 'vem dia 5', 'pagamento dia 5'):
+            with self.subTest(words=words):
+                self.assertNotEqual(say(f'cadastrar salário Loja Sul 3500 {words}')['reply'], 'Qual o valor do salário por mês?')
+
+    def test_number_inside_the_name_still_goes_on(self):
+        self.assertEqual(say('cadastrar salário Loja 2 Irmãos 3500 dia 5')['proposal']['name'], 'Loja 2 Irmãos')
+        self.assertEqual(say('cadastrar salário Padaria 24 horas 3500 dia 5')['proposal']['name'], 'Padaria 24 horas')
+        self.assertEqual(say('cadastrar freela Bar 100 Limites fixo 200', 'pular')['proposal']['name'], 'Bar 100 Limites')
+
+
 if __name__ == '__main__':
     unittest.main()
