@@ -5356,6 +5356,11 @@ _CAD_QUIT = re.compile(r"(?:(?:ah|entao|ok|nao|deixa (?:pra|para) la|esquece(?: 
                        r"(?:nao quero(?: mais)?(?: (?:cadastrar|fazer|o cadastro|fazer o cadastro|cadastro))?(?: (?:nada|isso|nao|agora|mais)){0,2}"
                        r"|nao vou (?:mais )?cadastrar(?: (?:nada|isso))?(?: nao)?|nao precisa(?: mais)?(?: cadastrar)?|para|pare|parar|parei|chega"
                        r"|sair|sai|desisto|desisti|cancela(?:r)? (?:o )?cadastro)(?:,? (?:por favor|obrigad[oa]|valeu))?")
+# conversa-r2-11: desistência dita de outro jeito. Em qualquer etapa, "não quero/vou (mais) ... cadastrar/cadastro/ninguém"; na
+# etapa do nome, também "não quero ...", "deixa para depois", "outra hora" e "desiste" (nunca viram nome).
+_CAD_QUIT_MORE = re.compile(r"(?:(?:ah|entao|ok),? )?nao (?:quero|vou|preciso)\b(?:(?! nao ).)*\b(?:cadastr\w*|ninguem)\b.*")
+_CAD_QUIT_NAME = re.compile(r"(?:(?:ah|entao|ok),? )?(?:nao quero|nao vou|deixa (?:pra|para|p) (?:depois|outra hora|outro dia)|outra hora|outro dia|depois eu (?:vejo|cadastro|faco)"
+                            r"|desiste|desistir|esquece)\b")
 _CAD_PULAR = re.compile(r"(?:pular|pula|nao tem|sem prazo|nao sei|nao|nenhum|nenhuma|tanto faz|depois vejo|sem dia)")
 _CAD_VARIA = re.compile(r"(?:varia|variavel|depende|nao sei|nao tem|a combinar|sem valor fixo)(?: .*)?")
 
@@ -5437,6 +5442,14 @@ def _cad_set_name(d, raw, state, forced=False):
     for field in ("similar", "conflict", "registered"):
         d.pop(field, None)
     plain = _norm(" ".join(str(raw or "").split())).strip(" .,;:!?\"'")
+    if re.match(r"nao (?:sugerir|sugira|quero|vou|precis\w*|sei|lembro|tenho|tem|lanca\w*)\b", plain):
+        # conversa-r2-11: "não sugerir mais esse local" (o texto do botão da D13), "não sei" e parecidas nunca viram nome.
+        return f"“{_cad_display(raw)[:60]}” não parece um nome. {_cad_name_question(d)}"
+    if re.match(r"nao\b", plain) and d.pop("not_name", None) != _key(plain):
+        # Outro nome que começa por "não": o Rei confere uma vez e aceita o nome repetido.
+        d["not_name"] = _key(plain)
+        return f"“{_cad_display(raw)[:60]}” não parece um nome. Se o nome for esse mesmo, escreva de novo. {_cad_name_question(d)}"
+    d.pop("not_name", None)
     launch = _LAUNCH_START.match(plain)
     if launch and d.pop("launch_like", None) != _key(plain) and (
             not plain[launch.end():].strip() or _LAUNCH_TAIL.match(plain[launch.end():])):
@@ -5743,7 +5756,8 @@ def _cadastro(d, msg):
     """Uma resposta dentro do cadastro pelo Rei."""
     d["turns"] += 1
     answer = msg.plain.strip(" .!")
-    if _GIVE_UP_ONLY.fullmatch(answer) or _CANCEL_ALONE.fullmatch(msg.plain) or _CANCEL_THIS.fullmatch(answer) or _CAD_QUIT.fullmatch(answer):
+    if _GIVE_UP_ONLY.fullmatch(answer) or _CANCEL_ALONE.fullmatch(msg.plain) or _CANCEL_THIS.fullmatch(answer) or _CAD_QUIT.fullmatch(answer) \
+            or _CAD_QUIT_MORE.fullmatch(answer) or (d.get("step") == "name" and not d.get("similar") and _CAD_QUIT_NAME.match(answer)):
         return _result("Tudo bem. Nada foi cadastrado.", intent="draft_cleared")
     restart = _cadastro_start(msg, d)
     if restart:

@@ -361,5 +361,33 @@ class LikeWithExtraOrCountTest(unittest.TestCase):
         self.assertIn('com o valor que você disse', say('lança igual ao de sexta com 250')['reply'])
 
 
+class CadastroQuitSaidOtherwiseTest(unittest.TestCase):
+    """conversa-r2-11: "não quero mais esse cadastro", "não quero mais cadastrar ninguém", "deixa para depois", "outra hora" e
+    "desiste" encerram o cadastro; "não sugerir mais esse local" (o texto do botão da D13) nunca vira nome."""
+
+    def test_quit_sentences(self):
+        for words in ('não quero mais esse cadastro', 'não quero fazer esse cadastro', 'não quero mais cadastrar ninguém',
+                      'não quero mais cadastrar esse local', 'deixa para depois', 'outra hora', 'desiste'):
+            for before in (('cadastrar freela',), ('cadastrar empresa', 'Freelance')):
+                with self.subTest(words=words, before=before):
+                    result = say(*before, words)
+                    self.assertEqual((result['reply'], result['draft'], result['proposal']), ('Tudo bem. Nada foi cadastrado.', None, None))
+
+    def test_quit_with_cadastro_in_a_later_step(self):
+        result = say('cadastrar freela', 'Bar Zeta', 'por hora', 'não quero mais esse cadastro')
+        self.assertEqual((result['reply'], result['draft']), ('Tudo bem. Nada foi cadastrado.', None))
+
+    def test_button_text_is_never_a_name(self):
+        for times in (1, 2):
+            with self.subTest(times=times):
+                result = say('cadastrar freela', *['não sugerir mais esse local'] * times)
+                self.assertIn('não parece um nome', result['reply'])
+                self.assertIsNone(result['draft']['name'])
+
+    def test_other_name_with_nao_is_accepted_when_repeated(self):
+        self.assertIsNone(say('cadastrar freela', 'Não Me Toque Bar')['draft']['name'])
+        self.assertEqual(say('cadastrar freela', 'Não Me Toque Bar', 'Não Me Toque Bar')['draft']['name'], 'Não Me Toque Bar')
+
+
 if __name__ == '__main__':
     unittest.main()
