@@ -409,5 +409,34 @@ class SimulationDeadlineTest(unittest.TestCase):
         self.assertEqual(say('e se eu receber 500 até 28/12?')['reply'], say('e se eu receber 500?')['reply'])
 
 
+class NearNameAsksTest(unittest.TestCase):
+    """conversa-07: nome novo que divide só uma palavra com um cadastro e tem outra palavra de tipo de lugar ("evento beta" e
+    Empresa Beta) pergunta "Você quis dizer…?" (sem [Sim, sempre]) ou é lido como nome novo; nunca vai direto ao cartão."""
+
+    def test_launch_asks(self):
+        for text, known in (('recebi 200 do evento beta hoje', 'Empresa Beta'), ('recebi 200 do buffet delta hoje', 'Restaurante Delta'),
+                            ('recebi 200 do restaurante alfa hoje', 'Evento Alfa')):
+            with self.subTest(text=text):
+                result = say(text)
+                self.assertIsNone(result['proposal'])
+                self.assertIn(f'Você quis dizer {known}?', result['reply'])
+                self.assertEqual(labels(result), ['Só dessa vez', 'Empresa nova'])
+        new = say('recebi 200 do evento beta hoje', 'empresa nova')
+        self.assertIn('“Evento Beta”', new['reply'])
+        self.assertEqual(say('recebi 200 do evento beta hoje', 'só dessa vez')['proposal']['source'], 'Empresa Beta')
+
+    def test_verbless_and_query_do_not_jump_to_the_known_name(self):
+        verbless = say('evento beta 200 hoje')
+        self.assertNotIn('Empresa Beta', verbless['reply'])
+        self.assertIsNone(verbless['draft'])
+        query = say('quanto recebi do evento beta?')['reply']
+        self.assertNotIn('De Empresa Beta', query)
+        self.assertIn('Não achei “Evento Beta”', query)
+
+    def test_same_place_word_still_matches(self):
+        self.assertIn('Central Freela Exemplo', say('central 200 amanhã')['reply'])
+        self.assertTrue(say('quanto recebi da central?')['reply'].startswith('De Central Freela Exemplo'))
+
+
 if __name__ == '__main__':
     unittest.main()

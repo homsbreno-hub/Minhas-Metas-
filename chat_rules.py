@@ -691,7 +691,11 @@ def _find_source(norm, original, index, stops, prefer="from", whole=False, amoun
     if chosen:
         candidate_key = " ".join(norm[chosen[1]:chosen[2]].split())
         significant = set(_tokens(candidate_key)) - _GENERIC - _COMMON
-        if len(by_token) == 1 and significant <= by_token[0]["tokens"]:
+        # conversa-07: "evento beta" não é "Empresa Beta". Com uma palavra de tipo de lugar que o nome conhecido não tem, o trecho é um
+        # nome novo parecido ("near"): o lançamento pergunta "Você quis dizer…?" e a consulta diz "não achei", em vez de ir direto.
+        nouns = {w for w in _tokens(candidate_key) if w in _GENERIC_NOUNS}
+        near = by_token[0]["name"] if len(by_token) == 1 and nouns - by_token[0]["tokens"] else None
+        if len(by_token) == 1 and significant <= by_token[0]["tokens"] and not near:
             return {"name": by_token[0]["name"], "known": True}
         prefixed = [e for e in index if len(candidate_key) >= 2 and e["key"].startswith(candidate_key) and significant]
         if len(prefixed) == 1:
@@ -704,11 +708,17 @@ def _find_source(norm, original, index, stops, prefer="from", whole=False, amoun
         if len(by_token) > 1 and significant <= set().union(*(e["tokens"] for e in by_token)):
             return {"ambiguous": [e["name"] for e in by_token]}
         absorbed = _name_number(norm, chosen[2], stops, amounts)
+        hint = {"near": near} if near else {}
         if absorbed:
-            return {"name": _display(original, chosen[1], absorbed[1]), "known": False, "absorbed": absorbed, "span": (chosen[1], absorbed[1])}
-        return {"name": _display(original, chosen[1], chosen[2]), "known": False, "span": (chosen[1], chosen[2])}
+            return {"name": _display(original, chosen[1], absorbed[1]), "known": False, "absorbed": absorbed, "span": (chosen[1], absorbed[1]), **hint}
+        return {"name": _display(original, chosen[1], chosen[2]), "known": False, "span": (chosen[1], chosen[2]), **hint}
     if len(by_token) == 1:
-        return {"name": by_token[0]["name"], "known": True}
+        entry = by_token[0]
+        # conversa-07: "evento beta 200": a palavra de tipo de lugar logo antes da distintiva não é a do nome conhecido.
+        for m in re.finditer(r"(?<![a-z0-9])([a-z]+)\s+(" + "|".join(re.escape(t) for t in sorted(entry["distinct"])) + r")(?![a-z0-9])", norm):
+            if m[1] in _GENERIC_NOUNS and m[1] not in entry["tokens"]:
+                return {"name": _display(original, m.start(1), m.end(2)), "known": False, "span": (m.start(1), m.end(2)), "near": entry["name"]}
+        return {"name": entry["name"], "known": True}
     if len(by_token) > 1:
         return {"ambiguous": [e["name"] for e in by_token]}
     return None
@@ -3165,6 +3175,10 @@ def _guided_free_text(d, msg):
         if found and found.get("ambiguous"):
             d["typing"] = False
             return _clip(f"Tenho mais de uma parecida: {' ou '.join(found['ambiguous'][:4])}.", 160)
+        if found and found.get("near") and plausible:
+            # conversa-07: "Exemplo Eventos" para Bar Exemplo: pode ser outra; o Rei pergunta, como abaixo.
+            d["maybe"], d["typing"] = {"known": found["near"], "typed": _display(raw, 0, len(raw))}, False
+            return True
         if found and found["known"]:
             # O texto só contém ou lembra uma empresa conhecida ("Bar Exemplo Centro"): pode ser outra. Depois de "Outra empresa",
             # qualquer nome que não seja exatamente o dela abre a dúvida; antes, só quando há palavras a mais.
@@ -4094,7 +4108,7 @@ def _typed_source(d, msg):
         d["note_known"] = [exact["name"], bool(exact["workplace_id"])]
         return True
     found = msg.source(whole=True)
-    near = found.get("name") if found and found.get("known") else None
+    near = (found.get("name") if found.get("known") else found.get("near")) if found else None
     if not near:
         near = _approx_name(raw, msg.state)  # Rei 3 (A4): erro de digitação de um nome conhecido também pergunta
     if near:
@@ -4384,9 +4398,8 @@ def _query_source(msg, receivable=False):
     Nome parcial ("da RT") resolve pelo começo do nome; dois nomes possíveis ("da central" com Café Central e Central Freela)
     perguntam "Qual delas?", com botões que reenviam a consulta inteira; nome que não existe diz "não achei", em vez de devolver
     o total geral calado. Nada é gravado."""
-    known = msg.known_source()
-    if known:
-        return known, None
+    if msg.known:
+        return msg.known[0][2], None  # nome inteiro; pela palavra distintiva, o caminho abaixo confere "evento beta" (conversa-07)
     norm = _blank(msg.norm, [m.span() for m in _QUERY_NOISE.finditer(msg.norm)])
     found = _find_source(norm, msg.text, msg.index, msg.stops, "from", False, msg.amounts)
     by_token = _token_matches(norm, msg.index)
@@ -4813,6 +4826,12 @@ def _named_source(d, found, msg):
         entry = _entry_for(match.get("name"), msg.index)
         d["approx"] = {"term": term[:60], "match": (entry or match)["name"], "learn": _learnable(term, match),
                        "workplace_id": (entry or {}).get("workplace_id")}
+        d["source"], d["source_known"], d["candidates"] = None, False, []
+        return None, True
+    if found.get("near") and resolved["kind"] == "none":
+        # conversa-07: palavra de tipo de lugar diferente ("evento beta" para Empresa Beta): pergunta, sem [Sim, sempre].
+        entry = _entry_for(found["near"], msg.index)
+        d["approx"] = {"term": term[:60], "match": found["near"], "learn": False, "workplace_id": (entry or {}).get("workplace_id")}
         d["source"], d["source_known"], d["candidates"] = None, False, []
         return None, True
     names = [c["name"] for c in resolved.get("candidates") or [] if isinstance(c, dict) and c.get("name")]
