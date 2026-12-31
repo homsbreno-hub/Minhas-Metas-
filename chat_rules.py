@@ -5606,7 +5606,8 @@ def _cad_display(raw):
 def _cad_quote(raw):
     """O texto da pessoa para citar entre aspas: inteiro até 100 caracteres (o limite do formulário); mais que isso, cortado com "…"
     (tela-r3-02). Antes, o corte seco em 60 fechava as aspas no meio do que ela escreveu."""
-    full = " ".join(str(raw).split()).strip(" .,;:!?\"'“”")
+    # O mesmo recorte de ``_cad_display`` sem o limite de 100: o hífen ou o ponto do fim que ele tira não é corte (tela-1).
+    full = " ".join(" ".join(str(raw).split()).strip(" .,;:!?\"'“”").split()).strip(" .-")
     shown = _cad_display(raw)
     return shown if len(full) <= len(shown) else shown[:99].rstrip() + "…"
 

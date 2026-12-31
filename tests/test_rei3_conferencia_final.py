@@ -187,5 +187,22 @@ class SimulationPastVerbNamedMonthTest(unittest.TestCase):
         self.assertIn('A meta geral terminou em 31/12/2026 e não muda.', reply)
 
 
+
+class CadastroQuoteEndingInAHyphenTest(unittest.TestCase):
+    """tela-1: o texto que termina em hífen ("não sei -") não foi cortado e aparece sem reticências: “Não Sei” não parece um nome."""
+
+    def test_no_ellipsis_without_a_cut(self):
+        for raw, shown in (('não sei -', 'Não Sei'), ('não sei ainda -', 'Não Sei Ainda'), ('não sei.-', 'Não Sei'),
+                           ('lança 200 do bar hoje -', 'Lança 200 do Bar Hoje')):
+            with self.subTest(raw=raw):
+                self.assertEqual(chat_rules._cad_quote(raw), shown)
+        self.assertIn('“Não Sei” não parece um nome', say('cadastrar freela', 'não sei -')['reply'])
+
+    def test_long_text_still_gets_the_ellipsis(self):
+        quoted = chat_rules._cad_quote('palavra ' * 20 + '-')
+        self.assertTrue(quoted.endswith('…'), quoted)
+        self.assertLessEqual(len(quoted), 100)
+
+
 if __name__ == '__main__':
     unittest.main()
