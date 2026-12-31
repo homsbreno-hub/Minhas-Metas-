@@ -112,7 +112,9 @@ class OpeningTest(unittest.TestCase):
         self.assertTrue(day['reply'].endswith('\n' + line), day['reply'])
         self.assertNotIn(rei_messages.DAY_QUESTION, day['reply'])
         self.assertEqual(day['options'], [{'label': 'Ver mensagem pronta', 'value': 'mensagem pronta para Café Exemplo'},
-                                          {'label': 'Agora não', 'value': 'agora não'}])
+                                          {'label': 'Agora não', 'value': 'agora não'},
+                                          # D13 (30/12/2026): [Não sugerir mais esse local] por último.
+                                          {'label': 'Não sugerir mais esse local', 'value': 'não sugerir mais Café Exemplo'}])
         self.assertEqual(day['lines'], day['reply'].split('\n'))
         self.assertEqual(len(day['lines']), 3)
         # Vencido ou turno que faltou vêm antes (no máximo um lembrete).
