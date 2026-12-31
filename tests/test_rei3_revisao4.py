@@ -136,5 +136,42 @@ class LaunchSentenceLeavesTheCadastroTest(unittest.TestCase):
         self.assertEqual(say('cadastrar freela', 'Recebedoria Exemplo')['draft']['name'], 'Recebedoria Exemplo')
 
 
+class NewNameWithValueIsNotAnotherCompanyTest(unittest.TestCase):
+    """conversa-r1-02: "cadastrar projeto <nome novo> 30 mil" abre o cadastro com o nome (a forma e o valor são perguntados), e
+    "recebi 30 mil projeto <nome novo>" não presume a única origem de projeto do histórico."""
+
+    def test_cadastro_with_value_opens_the_cadastro(self):
+        for text in ('cadastrar projeto Studio Exemplo 30 mil', 'cadastrar projeto Studio Exemplo de 30 mil', 'cadastrar projeto Studio Exemplo R$ 30.000'):
+            with self.subTest(text=text):
+                draft = say(text)['draft']
+                self.assertEqual((draft['intent'], draft['name'], draft['category'], draft['rate']), ('cadastro', 'Studio Exemplo', 'project', None))
+
+    def test_then_already_received_never_becomes_a_payment(self):
+        result = say('cadastrar projeto Studio Exemplo 30 mil', 'já recebi')
+        self.assertIsNone(result['proposal'])
+        self.assertNotIn('Agencia Sigma', result['reply'])
+
+    def test_client_noun_asks_the_type(self):
+        draft = say('cadastrar cliente Studio Exemplo 5000')['draft']
+        self.assertEqual((draft['intent'], draft.get('typed_name')), ('cadastro', 'Studio Exemplo'))
+
+    def test_value_without_new_name_is_still_a_launch(self):
+        self.assertNotEqual((say('cadastrar um freela de 200')['draft'] or {}).get('intent'), 'cadastro')
+        self.assertEqual(say('cadastrar projeto Agencia Sigma 3000')['draft']['source'], 'Agencia Sigma')
+
+    def test_launch_with_a_new_name_does_not_guess(self):
+        for text in ('recebi 30 mil projeto Studio Exemplo', 'recebi o salário da empresa exemplo'):
+            with self.subTest(text=text):
+                result = say(text)
+                self.assertIsNone(result['proposal'])
+                self.assertNotIn('Agencia Sigma', result['reply'])
+                self.assertNotIn('Empresa Beta', result['reply'])
+                self.assertIsNone(result['draft'].get('source'))
+
+    def test_without_a_name_the_single_origin_still_helps(self):
+        self.assertEqual(say('recebi 1200 do projeto')['proposal']['source'], 'Agencia Sigma')
+        self.assertEqual(say('recebi o salário de dezembro')['draft']['source'], 'Empresa Beta')
+
+
 if __name__ == '__main__':
     unittest.main()

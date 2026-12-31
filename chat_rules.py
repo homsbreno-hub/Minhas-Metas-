@@ -1805,6 +1805,8 @@ def _apply_message(d, msg, weak=False, filling=False):
     category = "salary" if msg.thirteenth else _strong_category(blank)
     if category:
         d["category"], used = category, True
+    if not (found and found.get("name")) and _unknown_name_after_type(blank):
+        d["named_unknown"] = True  # conversa-r1-02: a frase diz um nome que não é cadastro nem histórico; nada é presumido
     elif not d.get("weak_category") and _weak_category(blank):
         d["weak_category"] = _weak_category(blank)
     return used
@@ -1824,9 +1826,23 @@ def _category_of(d, index):
     return None
 
 
+_CATEGORY_NAMES = frozenset("passado passada inteiro inteira todo toda certinho atrasado atrasada adiantado adiantada mensal".split())
+_AFTER_TYPE = re.compile(r"\b(?:projetos?|salarios?|freelas?|freelances?)\s+(?:(?:do|da|de|dos|das|no|na|pro|pra|para|pelo|pela)\s+)?(?:(?:o|a)\s+)?([a-z][a-z0-9]+)")
+
+
+def _unknown_name_after_type(blank):
+    """"recebi 30 mil projeto Studio Exemplo", "salário da empresa exemplo": depois da palavra de tipo vem um nome que o Rei não
+    conhece. Datas, meses e palavras do próprio chat não contam ("salário de dezembro", "projeto que fiz")."""
+    for m in _AFTER_TYPE.finditer(blank):
+        if m[1] not in _COMMON | _NOT_SOURCE | _NOT_COMPANY | _CATEGORY_NAMES | _CAD_LINK | _CAD_ARTICLES and len(m[1]) > 1 \
+                and m[1] not in ("no", "na", "nos", "nas", "em", "pra", "pro", "para", "pelo", "pela", "e", "mais", "meu", "minha"):
+            return True
+    return False
+
+
 def _guess_source(d, index):
     """Sem empresa citada e com salário ou projeto: usa a única empresa que tem esse tipo no histórico."""
-    if d.get("source") or d.get("category") not in ("salary", "project"):
+    if d.get("source") or d.get("category") not in ("salary", "project") or d.get("named_unknown"):
         return
     same = [e for e in index if e["category"] == d["category"] and e["has_rows"]]
     if len(same) == 1:
@@ -5751,6 +5767,12 @@ def _cad_parse(d, rest_norm, rest_text, whole, state):
     return None
 
 
+def _cad_new_name(name, msg):
+    """O nome dito no atalho não é de nenhum cadastro, histórico ou salário guardado (o cadastro dele é o pedido)."""
+    entry = _entry_for(name, msg.index)
+    return not (entry and (entry["has_rows"] or entry["workplace_id"] or entry.get("salary_saved"))) and not _salary_source(msg.state, name)
+
+
 def _cadastro_start(msg, d=None):
     """"cadastrar empresa", "nova empresa", "novo cliente", "novo local", "quero cadastrar um cliente" (pedido 5). Com um
     lançamento em andamento, só o verbo "cadastrar" começa o cadastro ("empresa nova" responde a pergunta do nome)."""
@@ -5759,12 +5781,15 @@ def _cadastro_start(msg, d=None):
     if not m or _CAD_NOT.match(m["rest"]):
         return None
     rest_norm = m["rest"]
-    if re.search(r"\d", rest_norm) and not re.search(r"\bpor hora\b|\ba hora\b|/\s*h\b|\bfix[oa]\b|\bsalarios?\b|\bdia \d|\b\d+ dias\b|\bpor (?:trabalho|entrega)\b", rest_norm):
-        return None  # "cadastrar um freela de 200": valor sem forma nem salário é um lançamento, não um cadastro
     text_plain = " ".join(msg.text.split()).strip(" .!?")
     rest_text = text_plain[len(text_plain) - len(rest_norm):] if len(text_plain) == len(plain) else rest_norm
     nd = _cadastro_new(msg.state)
     name = _cad_parse(nd, rest_norm, rest_text, plain, msg.state)
+    if re.search(r"\d", rest_norm) and not re.search(r"\bpor hora\b|\ba hora\b|/\s*h\b|\bfix[oa]\b|\bsalarios?\b|\bdia \d|\b\d+ dias\b|\bpor (?:trabalho|entrega)\b", rest_norm) \
+            and not (name and _cad_new_name(name, msg)):
+        # "cadastrar um freela de 200": valor sem forma nem salário, sem nome novo, é um lançamento, não um cadastro. Com um nome
+        # novo ("cadastrar projeto Studio Exemplo 30 mil"), é o cadastro: a forma e o valor são perguntados (conversa-r1-02).
+        return None
     lead = ""
     if d and d.get("intent") == "cadastro":
         lead = "Recomecei o cadastro."
