@@ -168,5 +168,28 @@ class CadastroNameStartingWithAVerbTest(unittest.TestCase):
         self.assertIsNone(say('cadastrar freela', 'Caiu do Céu', 'Entrou da Loja')['draft']['name'])
 
 
+class OtherCompanyNameStartingWithANumberTest(unittest.TestCase):
+    """conversa-r2-03: nome que começa por número depois de "Outra empresa" ("2 Irmãos Bar") é aceito inteiro e não troca o valor já
+    anotado; só um número sozinho ou marcado (R$, reais) troca o valor."""
+
+    def test_number_at_the_start_keeps_the_amount(self):
+        for texts, amount in ((('recebi 40 hoje', 'Outra empresa', '2 Irmãos Bar'), '40.00'), (('recebi 40 hoje', 'outra', '3 Corações Lanches'), '40.00'),
+                              (('agendar 200 para 10/01', 'outra', '2 Irmãos'), '200.00')):
+            with self.subTest(texts=texts):
+                result = say(*texts)
+                self.assertIn(f'Primeira vez que vejo “{texts[-1]}”', result['reply'])
+                self.assertEqual((result['draft']['source'], result['draft']['amount']), (texts[-1], amount))
+
+    def test_card_keeps_forty(self):
+        proposal = say('recebi 40 hoje', 'outra', '2 Irmãos Bar', 'Freelance', 'valor fixo', 'o primeiro', 'pular')['proposal']
+        self.assertEqual((proposal['source'], proposal['amounts'], proposal['new_workplace']),
+                         ('2 Irmãos Bar', ['40.00'], {'mode': 'fixed', 'amount': '40.00'}))
+
+    def test_a_number_alone_or_marked_still_changes_the_amount(self):
+        for answer, amount in (('50', '50.00'), ('50 reais', '50.00'), ('R$ 50', '50.00')):
+            with self.subTest(answer=answer):
+                self.assertEqual(say('recebi 40 hoje', 'outra', answer)['draft']['amount'], amount)
+
+
 if __name__ == '__main__':
     unittest.main()

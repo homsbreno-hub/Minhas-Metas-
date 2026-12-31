@@ -4150,12 +4150,15 @@ def _terms_answer(d, msg):
 
 def _numbers_inside_name(msg):
     """Os números da resposta só fazem parte do nome ("Bar 2 Irmãos", "Casa 10 Sabores"): cada um é um inteiro curto, sem marca de
-    dinheiro, entre duas palavras do nome (conversa-r1-01). Assim o valor já anotado nunca é trocado pelo número do nome."""
+    dinheiro, entre duas palavras do nome (conversa-r1-01) ou no começo, seguido de uma palavra do nome ("2 Irmãos Bar", "3 Corações
+    Lanches"; conversa-r2-03). Assim o valor já anotado nunca é trocado pelo número do nome: um número só troca o valor sozinho ou
+    marcado (R$, reais)."""
     for _, start, end, marked in msg.amounts:
         token, before, after = msg.norm[start:end].strip(), msg.norm[:start].rstrip(), msg.norm[end:].split()
-        if marked or not re.fullmatch(r"\d{1,4}", token) or not re.search(r"[a-z]$", before) or not after:
+        if marked or not re.fullmatch(r"\d{1,4}", token) or not (before == "" or re.search(r"[a-z]$", before)) or not after:
             return False
-        if not re.fullmatch(r"[a-z]\w*", after[0]) or after[0] in _CAD_MONEY_WORDS or after[0] in ("por", "a", "de", "dia", "dias", "hora", "horas"):
+        if not re.fullmatch(r"[a-z]\w*", after[0]) or after[0] in _CAD_MONEY_WORDS or after[0] in _CAD_LINK \
+                or after[0] in ("por", "a", "o", "e", "no", "na", "nos", "nas", "pra", "para", "dia", "dias", "hora", "horas", "cada", "mil"):
             return False
     return True
 
