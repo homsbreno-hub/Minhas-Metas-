@@ -159,5 +159,33 @@ class SimulationPastVerbDayIsAlwaysPastTest(unittest.TestCase):
         self.assertIn('faltariam R$ 3.000,00 no mês', say('e se eu receber 500 dia 20?', st=january_state())['reply'])
 
 
+
+class SimulationPastVerbNamedMonthTest(unittest.TestCase):
+    """tempo-3: com o verbo da hipótese no passado, o mês por nome sem ano é o que já passou. Em 05/01/2027 (e em 01/01), "e se eu
+    tivesse recebido 500 em dezembro?" é dezembro de 2026: não mexe na meta de janeiro e abate da meta geral, como "em 20/12"."""
+
+    def test_december_2026_counts_in_the_general_goal(self):
+        for st in (january_state(), january_first_state(deadline='2026-12-31')):
+            with self.subTest(date=st['date']):
+                reply = say('e se eu tivesse recebido 500 em dezembro?', st=st)['reply']
+                self.assertIn('R$ 500,00 em dezembro de 2026 não mexem na meta de janeiro', reply)
+                self.assertIn('Meta geral (até 31/12/2026): faltariam R$ 18.170,00 nela.', reply)  # 18.670 - 500
+                self.assertNotIn('não muda', reply)
+                self.assertNotIn('já passou', reply)
+        self.assertIn('faltariam R$ 18.170,00 nela', say('e se eu tivesse recebido 500 em 20/12?', st=january_state())['reply'])
+
+    def test_month_partly_after_the_deadline(self):
+        st = january_state()
+        st['deadline'] = '2026-12-15'
+        reply = say('e se eu tivesse recebido 500 em dezembro?', st=st)['reply']
+        self.assertIn('Na meta geral, só conta o que entrou até 15/12/2026.', reply)
+        self.assertNotIn('R$ 18.170,00', reply)
+
+    def test_future_verb_keeps_the_next_december(self):
+        reply = say('e se eu receber 500 em dezembro?', st=january_state())['reply']
+        self.assertIn('R$ 500,00 em dezembro não mexem na meta de janeiro', reply)
+        self.assertIn('A meta geral terminou em 31/12/2026 e não muda.', reply)
+
+
 if __name__ == '__main__':
     unittest.main()

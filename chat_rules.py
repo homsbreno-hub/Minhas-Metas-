@@ -1271,6 +1271,10 @@ def _dated_simulation(msg, value, month_cash, month_gap, general_cash, general):
         if not period:
             return _exact_day_simulation(msg, value, month_cash, month_gap, general, month_end, deadline)
         start, end, when = period
+        if end < month_end.replace(day=1):
+            # Mês que já passou ("e se eu tivesse recebido 500 em dezembro?" em janeiro): como o dia de um mês anterior
+            # (tempo-r3-03; conferência final, tempo-3).
+            return _exact_day_simulation(msg, value, month_cash, month_gap, general, month_end, deadline, period=(start, end, when))
         if start <= month_end and end > month_end:
             start = None  # período que começa neste mês e passa dele ("semana que vem" em 28/12): como um prazo depois do fim do mês
         elif month_end.replace(day=1) <= start and end <= month_end:
@@ -1373,6 +1377,9 @@ def _sim_period(msg):
         when_year = int(named["y"]) if named["y"] else year
         if number == ref.month and when_year in (None, ref.year):
             return None  # este mês: o dia certo ou a conta de sempre
+        if when_year is None and _past_hypothesis(msg):
+            # Verbo no passado: o mês que já passou ("tivesse recebido em dezembro" em janeiro; conferência final, tempo-3).
+            when_year = ref.year if number < ref.month else ref.year - 1
         when_year = when_year or (ref.year if number > ref.month else ref.year + 1)
         start, end = (date.fromisoformat(day) for day in _month_bounds(when_year, number))
         return start, end, "em " + MONTH_LABELS[number - 1] + (f" de {when_year}" if when_year != ref.year else "")
@@ -1381,18 +1388,22 @@ def _sim_period(msg):
     return None
 
 
-def _exact_day_simulation(msg, value, month_cash, month_gap, general, month_end, deadline):
+def _exact_day_simulation(msg, value, month_cash, month_gap, general, month_end, deadline, period=None):
     """Hipótese num dia certo fora do mês ("amanhã" em 31/12, "dia 02/01", "sexta"): o valor conta na meta do mês do dia em que
     entra e na meta geral só se o dia não passar do prazo dela (dados-r2-04). Em 31/12, "e se eu receber 500 amanhã?" não abate
     nada da meta de dezembro nem da meta geral que termina hoje. Sem meta do mês, a frase não cita meta do mês; com a meta geral
     já encerrada, ela "terminou" (conversa-r3-01, tela-r3-01). Sem um dia certo, ou com o dia dentro do mês, None: a conta de
-    sempre, que já trata o salário, o projeto e o prazo da meta geral (ver ``_simulate``)."""
+    sempre, que já trata o salário, o projeto e o prazo da meta geral (ver ``_simulate``). ``period`` (início, fim, "quando"): um
+    mês inteiro que já passou ("tivesse recebido em dezembro" em janeiro), tratado como o dia de um mês anterior (tempo-3)."""
     ref, state = msg.ref, msg.state
-    day = _sim_day(msg)
     month_start = month_end.replace(day=1)
-    if day is None or month_start <= day <= month_end:
-        return None
-    when = f"em {_dm(day.isoformat()) if day.year == ref.year else _dmy(day.isoformat())}"
+    if period:
+        day, last, when = period  # mês inteiro que já passou: do primeiro ao último dia dele
+    else:
+        day = last = _sim_day(msg)
+        if day is None or month_start <= day <= month_end:
+            return None
+        when = f"em {_dm(day.isoformat()) if day.year == ref.year else _dmy(day.isoformat())}"
     month = MONTH_LABELS[ref.month - 1]
     month_part = ""
     if state.get("monthly_gap_cents") is not None:
@@ -1405,10 +1416,15 @@ def _exact_day_simulation(msg, value, month_cash, month_gap, general, month_end,
     if day < month_start:
         # Dia de um mês anterior ("ontem" ou "dia 31/12" em 01/01): não conta na meta deste mês (tempo-r3-03). Na meta geral, conta
         # só entre o início e o prazo dela, como no cálculo oficial.
-        out = (goal_start and day < goal_start) or (deadline and day > deadline)
+        out = (goal_start and last < goal_start) or (deadline and day > deadline)
         if out:
-            limit = f"que começa em {_dmy(goal_start.isoformat())}" if goal_start and day < goal_start else f"que foi até {_dmy(deadline.isoformat())}"
+            limit = f"que começa em {_dmy(goal_start.isoformat())}" if goal_start and last < goal_start else f"que foi até {_dmy(deadline.isoformat())}"
             goal_part = (f"Também ficam fora da meta geral, {limit}." if month_part else f"{_brl(value)} {when} ficam fora da meta geral, {limit}.")
+        elif (goal_start and day < goal_start) or (deadline and last > deadline):
+            # Mês que começa antes do início da meta geral ou passa do prazo dela: só uma parte dele conta.
+            part = (f"o que entrou a partir de {_dmy(goal_start.isoformat())}" if goal_start and day < goal_start
+                    else f"o que entrou até {_dmy(deadline.isoformat())}")
+            goal_part = f"Na meta geral, só conta {part}." if month_part else f"{_brl(value)} {when}: na meta geral, só conta {part}."
         elif deadline:
             gap = _sim_gap(state.get("cash_gap_cents", state["gap_cents"]) - value, state["gap_cents"] - value, "nela", "a meta geral")
             goal_part = f"Meta geral (até {_dmy(deadline.isoformat())}): {gap}." if month_part else f"{_brl(value)} {when}: meta geral (até {_dmy(deadline.isoformat())}): {gap}."
