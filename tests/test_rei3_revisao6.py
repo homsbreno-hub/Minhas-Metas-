@@ -235,5 +235,29 @@ class YesToTheFutureIntentQuestionTest(unittest.TestCase):
         self.assertIn('é do trabalho de 13/12', say_make('Bar Exemplo 300 ontem', 'sim')['reply'])
 
 
+class LikeWithAChangeSaidOtherwiseTest(unittest.TestCase):
+    """dados-r3-06 e conversa-r3-03: "lança igual ao de sexta com dez a mais" (por extenso), "mais dez reais", "+ 50", "com acréscimo
+    de 50", "com 50 de gorjeta", "com desconto de 20", "com 20 de desconto" e "o dobro" não copiam R$ 180,00 em silêncio nem usam o
+    acréscimo como valor: o Rei copia a origem e pergunta o valor."""
+
+    def test_the_value_is_asked(self):
+        for words in ('com dez a mais', 'com cinquenta a mais', 'mais dez reais', '+ 50', 'com +50', 'com acréscimo de 50', 'com 50 de gorjeta',
+                      'com desconto de 20', 'com 20 de desconto', 'o dobro', 'com cinquenta a menos'):
+            with self.subTest(words=words):
+                result = say(f'lança igual ao de sexta {words}')
+                self.assertNotIn('com o valor que você disse', result['reply'])
+                self.assertTrue(result['reply'].endswith('Qual o valor?'), result['reply'])
+                self.assertEqual(result['draft']['source'], 'Bar Exemplo')
+                self.assertIsNone(result['draft'].get('amount'))
+
+    def test_never_reaches_a_card_with_the_old_value(self):
+        result = say('lança igual ao de sexta com dez a mais', 'já recebi', 'hoje')
+        self.assertNotIn('R$ 180,00', result['reply'])
+
+    def test_plain_copy_and_said_value_still_work(self):
+        self.assertIn('R$ 180,00', say('lança igual ao de sexta')['reply'])
+        self.assertIn('com o valor que você disse', say('lança igual ao de sexta com 250')['reply'])
+
+
 if __name__ == '__main__':
     unittest.main()

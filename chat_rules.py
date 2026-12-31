@@ -5255,6 +5255,10 @@ def _like_day(word, ref):
     return day.isoformat() if day else None
 
 
+_LIKE_CHANGE = re.compile(r"\ba mais\b|\ba menos\b|\b(?:mais|menos)\s+(?:r\$\s*)?(?:\d|(?:" + "|".join(sorted(rei_language.NUMBER_WORDS, key=len, reverse=True))
+                          + r")\b)|(?<![\w/.-])[+-]\s*(?:r\$\s*)?\d|\bacrescimos?\b|\bdescontos?\b|\bgorjetas?\b|\bextras?\b|\b(?:o )?(?:dobro|triplo|metade)\b")
+
+
 def _like_start(msg):
     """"Lança igual ao de sexta passada" (A6): copia só a origem e o valor de UM trabalho daquele dia; a situação e a data são
     sempre perguntadas. Por hora não copia o valor; com comissão por comanda, manda para o contador ou as comandas."""
@@ -5262,14 +5266,15 @@ def _like_start(msg):
         return None
     # conversa-r1-08: "lança igual ao de sexta com 250": copia a origem e usa o valor dito; a situação e a data continuam perguntadas.
     said = _choose_amount(msg.amounts)[0] if msg.amounts else None
-    if msg.amounts and not said:
-        return None
     # conversa-r2-08: "com 10 a mais", "mais 50" ou "com 3 turnos de 200" não dizem o valor do trabalho: nada é presumido. Com
-    # "a mais", o Rei pergunta o valor; com quantidade, vale a dica do valor de cada um, como no lançamento comum.
-    unsure = bool(said and (re.search(r"\ba mais\b|\bmais\s+(?:r\$\s*)?\d|\ba menos\b|\bmenos\s+(?:r\$\s*)?\d", msg.blank)
-                              or msg.unit))
+    # "a mais", o Rei pergunta o valor; com quantidade, vale a dica do valor de cada um, como no lançamento comum. Também com o
+    # número por extenso ("dez a mais", "mais dez reais"; dados-r3-06), "+ 50", "acréscimo", "desconto", "gorjeta", "extra" e
+    # "o dobro" (conversa-r3-03): o Rei copia a origem e pergunta o valor.
+    unsure = bool(_LIKE_CHANGE.search(msg.blank) or (said and msg.unit))
     if unsure:
         said = "ask"
+    elif msg.amounts and not said:
+        return None
     m = _LIKE.search(msg.plain)
     if not m or not (_IMPERATIVE_LAUNCH.search(msg.plain) or re.match(r"(?:e |o |um |uma )?(?:igual|mesmo|repet)", msg.plain)):
         return None
