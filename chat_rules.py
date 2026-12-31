@@ -5552,6 +5552,14 @@ def _cad_display(raw):
     return _display(raw, 0, len(raw))
 
 
+def _cad_quote(raw):
+    """O texto da pessoa para citar entre aspas: inteiro até 100 caracteres (o limite do formulário); mais que isso, cortado com "…"
+    (tela-r3-02). Antes, o corte seco em 60 fechava as aspas no meio do que ela escreveu."""
+    full = " ".join(str(raw).split()).strip(" .,;:!?\"'“”")
+    shown = _cad_display(raw)
+    return shown if len(full) <= len(shown) else shown[:99].rstrip() + "…"
+
+
 def _cad_set_name(d, raw, state, forced=False):
     """Confere o nome dito (como o formulário) e guarda ou abre a dúvida. True, ou o texto do problema (a pergunta repete)."""
     for field in ("similar", "conflict", "registered"):
@@ -5559,11 +5567,11 @@ def _cad_set_name(d, raw, state, forced=False):
     plain = _norm(" ".join(str(raw or "").split())).strip(" .,;:!?\"'")
     if re.match(r"nao (?:sugerir|sugira|quero|vou|precis\w*|sei|lembro|tenho|tem|lanca\w*)\b", plain):
         # conversa-r2-11: "não sugerir mais esse local" (o texto do botão da D13), "não sei" e parecidas nunca viram nome.
-        return f"“{_cad_display(raw)[:60]}” não parece um nome. {_cad_name_question(d)}"
+        return f"“{_cad_quote(raw)}” não parece um nome. {_cad_name_question(d)}"
     if re.match(r"nao\b", plain) and d.pop("not_name", None) != _key(plain):
         # Outro nome que começa por "não": o Rei confere uma vez e aceita o nome repetido.
         d["not_name"] = _key(plain)
-        return f"“{_cad_display(raw)[:60]}” não parece um nome. Se o nome for esse mesmo, escreva de novo. {_cad_name_question(d)}"
+        return f"“{_cad_quote(raw)}” não parece um nome. Se o nome for esse mesmo, escreva de novo. {_cad_name_question(d)}"
     d.pop("not_name", None)
     launch = _LAUNCH_START.match(plain)
     if launch and d.pop("launch_like", None) != _key(plain) and (
@@ -5573,7 +5581,7 @@ def _cad_set_name(d, raw, state, forced=False):
         tail = bool(plain[launch.end():].strip())
         if tail:
             d["launch_like"] = _key(plain)
-        return (f"“{_cad_display(raw)[:60]}” parece um lançamento, não um nome. " + ("Se o nome for esse mesmo, escreva de novo. " if tail else "")
+        return (f"“{_cad_quote(raw)}” parece um lançamento, não um nome. " + ("Se o nome for esse mesmo, escreva de novo. " if tail else "")
                 + _cad_name_question(d))
     d.pop("launch_like", None)
     found = _check_name(raw, d["category"], state)

@@ -352,5 +352,22 @@ class SalaryPhraseIsNotACompanyTest(unittest.TestCase):
         self.assertEqual((say('recebi o salario da Loja Nova 2500')['proposal'] or {}).get('source'), 'Loja Nova')
 
 
+class CadastroQuotedNameIsNotCutTest(unittest.TestCase):
+    """tela-r3-02: o nome recusado aparece inteiro entre aspas (o formulário aceita até 100 caracteres) ou cortado com "…", nunca
+    cortado no meio sem aviso."""
+
+    def test_long_name_is_quoted_whole(self):
+        name = 'Não Me Toque Bar e Restaurante Familiar do Bairro Jardim das Flores Unidade Dois'
+        reply = say('cadastrar freela', name)['reply']
+        self.assertIn(f'“{name}” não parece um nome. Se o nome for esse mesmo, escreva de novo.', reply)
+
+    def test_longer_than_the_form_gets_an_ellipsis(self):
+        raw = 'não sei ainda o nome certo daquela empresa grande de eventos do centro da cidade que fica perto da praça principal'
+        reply = say('cadastrar freela', raw)['reply']
+        quoted = reply[reply.index('“') + 1:reply.index('”')]
+        self.assertTrue(quoted.endswith('…'), quoted)
+        self.assertLessEqual(len(quoted), 100)
+
+
 if __name__ == '__main__':
     unittest.main()
