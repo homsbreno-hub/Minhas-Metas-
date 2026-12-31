@@ -314,5 +314,24 @@ class SimulationCompoundCountTest(unittest.TestCase):
                 self.assertIsNone(result['proposal'])
 
 
+class SpokenCountIsNotACompanyTest(unittest.TestCase):
+    """conversa-r2-09: "recebi 600 de dois freelas" não cria a empresa "Dois Freelas"; vale o mesmo de "de 3 turnos"."""
+
+    def test_spoken_count_asks_the_company(self):
+        expected = say('recebi 600 de 3 turnos')['reply']
+        self.assertEqual(expected, 'Anotei: R$ 600,00. De qual empresa?')
+        for text in ('recebi 600 de dois freelas', 'recebi 600 de tres turnos', 'recebi 600 de duas diárias', 'recebi 600 de duas diarias'):
+            with self.subTest(text=text):
+                result = say(text)
+                self.assertEqual(result['reply'], expected)
+                self.assertIsNone(result['draft'].get('source'))
+
+    def test_with_a_place_the_place_is_the_source(self):
+        self.assertEqual(say('recebi 600 de dois freelas na Pizzaria X')['draft']['source'], 'Pizzaria X')
+
+    def test_name_with_a_number_word_is_still_a_name(self):
+        self.assertEqual(say('recebi 600 do Bar Dois Irmãos')['draft']['source'], 'Bar Dois Irmãos')
+
+
 if __name__ == '__main__':
     unittest.main()

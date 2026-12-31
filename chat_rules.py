@@ -409,7 +409,8 @@ def _mask_non_money(norm, date_spans):
     work = _blank(norm, spans)
     thirteenth = [m.span() for m in re.finditer(r"\b(?:o|meu|do)\s+13[ºo°]?(?!\d)(?![.,]\d)(?!\s*(?:reais|real|mil)\b)|\b13[ºo°]\s|\b13[ºo°]?\s+salario", work)]
     work = _blank(work, thirteenth)
-    patterns = (r"(?<![\w.,/])\d{1,2}\s*(?:x|vezes|freelas?|freelances?|trabalhos?|turnos?|plantao|plantoes|diarias?|extras?|parcelas?|dias?|semanas?|meses|horas?|lancamentos?|comandas?)\b",
+    # A quantidade vale com algarismos e por extenso ("de dois freelas", "de tres turnos"): nunca vira valor nem nome (conversa-r2-09).
+    patterns = (r"(?:" + _COUNT_ALT + r")\s*(?:x|vezes|freelas?|freelances?|trabalhos?|turnos?|plantao|plantoes|diarias?|extras?|parcelas?|dias?|semanas?|meses|horas?|lancamentos?|comandas?)\b",
                 r"(?<![\w.,/])\d+\s*(?:mesas?|pessoas?|clientes?|convidados?|mensagens?)\b",
                 r"\b(?:os\s+|as\s+)?\d+\s+ultim[oa]s\b|\bultim[oa]s\s+\d+\b", r"\b\d{1,2}[oa°]\b", r"\bcomandas?\s+(?:n\S*\s*)?\d+")
     quantities = [m.span() for pattern in patterns for m in re.finditer(pattern, work)]
