@@ -16,6 +16,8 @@
  *  - [Remover] de A aberto e [Editar] de B com 4.555,00 digitado: depois do estado novo, os dois continuam abertos, o valor
  *    digitado fica e o foco continua no campo de B; na ordem inversa, o foco continua em [Manter] de B;
  *  - [Editar] de A e de B abertos, 3.999,00 digitado em B: os dois formulários continuam abertos e o foco continua em B.
+ * Confere (tela-r2-02, revisão 5), a 390 px: com o foco do teclado em [Remover] de A, em [Remover] de A com o [Editar] de A aberto
+ *  (Shift+Tab no Chrome) e em "Alterar forma de pagamento" de um local, o foco continua no mesmo botão depois do estado novo.
  * WebKit e Chrome; tema claro e, a 320 px, também o escuro.
  * Capturas em REI3_SALARIO_CAPTURAS (pasta), se definida.
  * Uso: NODE_PATH="$HOME/Library/Caches/metas-browser/node_modules" node tests/browser/rei3-salario.cjs
@@ -87,6 +89,23 @@ async function twoSalaries(browser,engine,origin,check){
   await other();
   seen=await look();
   check(seen.a.edit==='4.200,00'&&seen.b.edit==='3.999,00'&&seen.b.focus&&seen.tag==='INPUT',`${label}: dois [Editar] abertos ${JSON.stringify(seen)}`);
+  await b.getByRole('button',{name:'Voltar'}).click();await a.getByRole('button',{name:'Voltar'}).click();
+  // Foco num botão da linha (tela-r2-02): continua no mesmo botão depois do estado novo.
+  const focusAfter=async(locator,what)=>{await locator.focus();await other();
+   const now=await page.evaluate(()=>({tag:document.activeElement?.tagName,label:document.activeElement?.getAttribute('aria-label')||''}));
+   check(now.label===what,`${label}: foco em "${what}" depois do estado novo ${JSON.stringify(now)}`);};
+  await focusAfter(a.getByRole('button',{name:'Remover salário de '+TWO[0]}),'Remover salário de '+TWO[0]);
+  await a.getByRole('button',{name:'Editar salário de '+TWO[0]}).click();
+  // O foco sai do valor para o [Remover] da mesma linha (no Chrome, um Shift+Tab; o WebKit do macOS não leva o Tab aos botões).
+  if(engine==='chromium')await page.keyboard.press('Shift+Tab');else await a.getByRole('button',{name:'Remover salário de '+TWO[0]}).focus();
+  const shifted=await page.evaluate(()=>document.activeElement?.getAttribute('aria-label')||'');
+  check(shifted==='Remover salário de '+TWO[0],`${label}: do valor para ${shifted}`);
+  await other();
+  const kept=await page.evaluate(()=>({label:document.activeElement?.getAttribute('aria-label')||'',form:!!document.querySelector('#places .salary-edit')}));
+  check(kept.form&&kept.label==='Remover salário de '+TWO[0],`${label}: [Editar] aberto e foco em [Remover] ${JSON.stringify(kept)}`);
+  await a.getByRole('button',{name:'Voltar'}).click();
+  const client=page.locator('#places .client-row:not(.salary-row) button.client-edit').first();
+  await focusAfter(client,await client.getAttribute('aria-label'));
  }finally{
   await made.close();
   for(const name of TWO)if(keys[name])await post(origin,'/api/salary-source',{action:'remove',key:keys[name],request_key:'fim-'+Math.random().toString(16).slice(2)});

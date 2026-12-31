@@ -154,7 +154,11 @@ $('goal-start-form').addEventListener('submit',async event=>{event.preventDefaul
 function renderShift(){if(typeof renderLiveShift==='function')renderLiveShift();}
 // Clientes agrupados por tipo, cada um com a forma de pagamento e o botão para alterá-la.
 function renderClientList(){
- const list=$('places'),open=salaryOpenState(list);list.replaceChildren();
+ // Revisão 5 (tela-r2-02): o foco num botão da lista ([Editar], [Remover], "Alterar forma de pagamento") volta ao mesmo botão
+ // da linha redesenhada, pelo aria-label; o foco dentro de um painel aberto do salário é o de restoreSalaryState.
+ const list=$('places'),open=salaryOpenState(list),active=document.activeElement;
+ const focusLabel=active&&list.contains(active)&&!active.closest('.salary-edit,.inline-confirm')?active.getAttribute('aria-label'):null;
+ list.replaceChildren();
  for(const [category,title] of [['freelance','Freelance'],['project','Projeto']]){
   const group=state.workplaces.filter(p=>MetaPresentation.clientCategory(p)===category);if(!group.length)continue;
   list.append(node('h4','client-group-title',title));
@@ -165,6 +169,7 @@ function renderClientList(){
   }
  }
  renderSalarySources(list);restoreSalaryState(list,open);
+ if(focusLabel&&!list.contains(document.activeElement))[...list.querySelectorAll('button[aria-label]')].find(button=>button.getAttribute('aria-label')===focusLabel)?.focus();
  if(!state.workplaces.length&&!(state.salary_sources||[]).length)list.append(node('p','muted-note','Nenhum cliente cadastrado. Toque em “Novo cliente” e diga como ele paga.'));
 }
 /* Rei 3 (D3): salários que o Rei guarda (state.salary_sources, só os ativos): valor e dia viram botões ao lançar salário dessa
