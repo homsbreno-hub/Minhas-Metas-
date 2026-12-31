@@ -211,6 +211,22 @@ Mutações do relatório da D13 (`rei_place_off:base:`), rodadas de novo na S8.
 | M10 | Voltar a sugerir sem request_key | `static/rei-screens.js` | `tests/browser/rei3-local-off.cjs` | derrubou |
 | M11 | carry sem o nome | `rei_messages.py` | `tests/test_rei3_local_off.py`, `tests/test_rei3_rotas_meta.py` | derrubou |
 
+## D14: cada horário conta só o que já era a receber nele (31/12)
+
+Achado tempo-payday-fora-do-horario, decisão D14 do dono. Cada mutação aplicada sozinha, testes rodados e o código restaurado (script fora do repositório). Python 3.9.
+
+| # | Mutação | Arquivo | Testes rodados | 31/12 |
+| --- | --- | --- | --- | --- |
+| M1 | payday_items ignora o horário (`at`) | `rei_initiatives.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_payday_rota.py` | derrubou (12 testes) |
+| M2 | estado conta os itens de agora no último horário | `rei_state.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_payday_rota.py` | derrubou (7) |
+| M3 | mensagem do horário lista os itens de agora | `rei_messages.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_payday_rota.py` | derrubou (3) |
+| M4 | primeiro acesso depois das 19h com os itens de agora | `domain.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_payday_rota.py` | sobreviveu (equivalente, abaixo) |
+| M5 | `pending_since` sem o `changed_at` | `rei_initiatives.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_payday_rota.py` | derrubou (3) |
+| M6 | horário ilegível conta sempre | `rei_initiatives.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_payday_rota.py` | derrubou (2) |
+| M7 | `payday_schedule` ignora `slot_has_items` | `rei_initiatives.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_payday_rota.py` | derrubou (1) |
+| M8 | trava de defesa do estado com os itens de agora | `rei_state.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_payday_rota.py` | sobreviveu (equivalente, abaixo) |
+| M9 | lançado no instante do horário (13:00:00) não conta nele | `rei_initiatives.py` | `tests/test_rei3_pagamentos_dia.py`, `tests/test_rei3_payday_rota.py` | derrubou (1) |
+
 ## Terceira revisão (30/12): correções revertidas
 
 Para cada correção, o código do commit volta ao de antes (o patch aplicado ao contrário, só nos arquivos de código) e os testes do
@@ -264,5 +280,6 @@ As que protegem dinheiro, gravação e as decisões do dono, rodadas primeiro e 
   teste pela API consegue separar as duas versões sem apagar uma mensagem, o que o app nunca faz. Fica registrado, sem teste novo.
 - **S7, lista com `removed_at`:** no navegador com servidor real a mutação não muda a tela, porque o servidor já entrega só os
   apelidos ativos; o teste unitário da tela derruba. Fica como está.
+- **D14, M4 e M8:** equivalentes, segundas travas. M4: `compose_payday` já filtra pelo horário das 19:00, então os itens de agora no `_opening_payday` só decidem se há o que compor; sem item das 19:00 a mensagem volta None e nada é gravado. M8: `payday_schedule` já recebe `slot_has_items` e devolve `due` falso; a conferência repetida em `rei_state._payday` só protege contra um retorno estranho. Ficam registradas, sem teste novo.
 - Nenhuma mutação de dinheiro, de gravação em `meta` ou de decisão do dono sobreviveu.
 

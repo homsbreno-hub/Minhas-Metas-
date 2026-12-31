@@ -146,6 +146,62 @@ class ScheduleTest(unittest.TestCase):
         self.assertTrue(naive['due'])
 
 
+class PendingAtTheSlotTest(unittest.TestCase):
+    """D14: cada horário conta só o que já era a receber de hoje naquele horário (``pending_since`` <= horário)."""
+
+    def test_pending_since_is_the_latest_of_creation_and_change(self):
+        self.assertEqual(rei_initiatives.pending_since({'created_at': at(8).isoformat()}), at(8))
+        self.assertEqual(rei_initiatives.pending_since({'created_at': at(8).isoformat(), 'changed_at': at(10).isoformat()}), at(10))
+        self.assertEqual(rei_initiatives.pending_since({'created_at': at(8).isoformat(), 'changed_at': ''}), at(8))
+        # Outro fuso e sem fuso (horário de São Paulo) dão o mesmo instante.
+        self.assertEqual(rei_initiatives.pending_since({'created_at': '2026-12-30T13:00:00+00:00'}), at(10))
+        self.assertEqual(rei_initiatives.pending_since({'created_at': '2026-12-30T10:00:00'}), at(10))
+        # Sem horário ou ilegível: não dá para saber (não conta em horário nenhum; conservador).
+        for row_ in ({}, {'created_at': None}, {'created_at': 'ontem'}, {'created_at': at(8).isoformat(), 'changed_at': 'x'}):
+            self.assertIsNone(rei_initiatives.pending_since(row_), row_)
+
+    def test_items_at_a_slot(self):
+        early = today_row('cedo', 'Central Freela Exemplo', 20000, created=at(8).isoformat())
+        ten = today_row('dez', 'Bar Exemplo', 15000, created=at(10).isoformat())
+        moved = today_row('trocado', 'Clínica Sol', 30000, created=at(7).isoformat())
+        moved['changed_at'] = at(13, 30).isoformat()  # data trocada para hoje às 13h30
+        unknown = today_row('sem-hora', 'Clínica Sol', 10000, created='ilegível')
+        state = state_with(early, ten, moved, unknown)
+        ids = lambda found: [r['id'] for r in found]  # noqa: E731
+        self.assertEqual(ids(rei_initiatives.payday_items(state, at=rei_initiatives.slot_at(TODAY, '09'))), ['cedo'])
+        self.assertEqual(ids(rei_initiatives.payday_items(state, at=rei_initiatives.slot_at(TODAY, '13'))), ['cedo', 'dez'])
+        self.assertEqual(ids(rei_initiatives.payday_items(state, at=rei_initiatives.slot_at(TODAY, '19'))), ['trocado', 'cedo', 'dez'])  # ordem do lançamento
+        self.assertEqual(sorted(ids(rei_initiatives.payday_items(state))), ['cedo', 'dez', 'sem-hora', 'trocado'])  # agora: todos
+        self.assertEqual(ids(rei_initiatives.payday_items(state, at=at(13).isoformat())), ['cedo', 'dez'])  # ISO também vale
+        # Lançado no instante do horário (13:00:00) já conta nele.
+        exact = state_with(today_row('em-ponto', 'Bar Exemplo', 15000, created=at(13).isoformat()))
+        self.assertEqual(ids(rei_initiatives.payday_items(exact, at=rei_initiatives.slot_at(TODAY, '13'))), ['em-ponto'])
+
+    def test_compose_lists_only_the_slot_items(self):
+        state = state_with(today_row('cedo', 'Central Freela Exemplo', 20000, created=at(8).isoformat()),
+                           today_row('dez', 'Bar Exemplo', 15000, created=at(10).isoformat()))
+        nine = rei_messages.compose_payday(state, '09')
+        self.assertEqual(nine['entry_ids'], ['cedo'])
+        self.assertNotIn('Bar Exemplo', nine['reply'])
+        self.assertEqual(rei_messages.compose_payday(state, '13')['entry_ids'], ['cedo', 'dez'])
+        late = state_with(today_row('noite', 'Bar Exemplo', 15000, created=at(20).isoformat()))
+        self.assertIsNone(rei_messages.compose_payday(late, '19'))  # lançado depois das 19h: nada hoje
+        self.assertIsNone(rei_messages.compose_payday(state, '21'))
+
+    def test_schedule_due_only_with_items_at_the_slot(self):
+        """O lançado às 10h não deixa o horário das 9h devido às 10h; o próximo horário (13h) continua previsto."""
+        found = rei_initiatives.payday_schedule(TODAY, at(8), at(10), (), True, 'all', False)
+        self.assertEqual((found['slot'], found['due'], found['next_slot'], found['next_at']), ('09', False, '13', at(13)))
+        self.assertTrue(rei_initiatives.payday_schedule(TODAY, at(8), at(13), (), True, 'all', True)['due'])
+        after = rei_initiatives.payday_schedule(TODAY, at(8), at(20), (), True, 'all', False)
+        self.assertEqual((after['slot'], after['due'], after['next_slot']), ('19', False, None))
+        # D7: primeiro acesso às 19h30, só com o que já era a receber às 19h.
+        self.assertTrue(rei_initiatives.payday_schedule(TODAY, at(19, 30), at(19, 30), (), True, 'all', True)['due'])
+        self.assertFalse(rei_initiatives.payday_schedule(TODAY, at(19, 30), at(19, 40), (), True, 'all', False)['due'])
+        # Sem o 7º parâmetro, vale o 5º (como antes da D14).
+        self.assertTrue(rei_initiatives.payday_schedule(TODAY, at(8), at(9), (), True, 'all')['due'])
+
+
 class ComposeTest(unittest.TestCase):
     def test_one_item(self):
         state = state_with(today_row('a', 'Central Freela Exemplo', 20000))

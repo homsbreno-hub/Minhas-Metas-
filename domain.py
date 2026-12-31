@@ -655,8 +655,9 @@ class Store(Operations, MonthlyGoals, GeneralGoals, earnings.Earnings):
         ``rei_initiatives.payday_schedule`` (``after_last``, seção 4.2), e o texto e os botões, ``rei_messages.compose_payday``."""
         if reminders != "all":
             return None
-        items = rei_initiatives.payday_items(state) or []
-        schedule = rei_initiatives.payday_schedule(state["date"], moment, moment, frozenset(), bool(items), reminders)
+        # D14: só o que já era a receber de hoje às 19:00; o lançado depois das 19h fica para o bom dia seguinte (vencido).
+        items = rei_initiatives.payday_items(state, at=rei_initiatives.slot_at(state["date"], "19")) or []
+        schedule = rei_initiatives.payday_schedule(state["date"], moment, moment, frozenset(), bool(items), reminders, bool(items))
         if not items or not isinstance(schedule, dict) or not schedule.get("after_last"):
             return None
         composed = rei_messages.compose_payday(state, "19", carry or None)

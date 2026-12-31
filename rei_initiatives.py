@@ -203,18 +203,46 @@ IDLE_MAX_DAYS = 120
 _WORK_CATEGORIES = ("freelance", "project")
 
 
-def payday_items(state):
+def payday_items(state, at=None):
     """Pagamentos do dia (D5): linhas de ``state["ledger"]`` "a receber" (``pending``) com ``due_on`` igual a hoje, valor maior
     que 0 e sem ``checked_today`` (o "não recebi" confirmado hoje pela lista "Esperando você" tira o item do dia, como na Rei 2).
 
     Agendados (``scheduled``) nunca entram (C1: valor ainda estimado, turno por hora, RT166 sem comissão), nem cancelados. O
-    [Ainda não] não grava nada e por isso não tira o item (D6). Ordem: do lançamento mais antigo para o mais novo."""
+    [Ainda não] não grava nada e por isso não tira o item (D6). Ordem: do lançamento mais antigo para o mais novo.
+
+    ``at`` (D14): só os que já eram assim naquele instante (o horário 09:00, 13:00 ou 19:00), pela ``pending_since`` de cada
+    linha. Sem ``at``, todos os de agora."""
     today = str(state.get("date") or "")
     rows = [row for row in state.get("ledger") or []
             if isinstance(row, dict) and row.get("status") == "pending" and today and str(row.get("due_on") or "") == today
             and isinstance(row.get("amount_cents"), int) and not isinstance(row.get("amount_cents"), bool)
             and row["amount_cents"] > 0 and not row.get("checked_today")]
+    if at is not None:
+        limit = _moment(at)
+        rows = [row for row in rows if (since := pending_since(row)) is not None and since <= limit]
     return sorted(rows, key=lambda row: (str(row.get("created_at") or ""), str(row.get("id") or "")))
+
+
+def pending_since(row):
+    """Desde quando a linha está como está agora (D14), ou None quando não dá para saber.
+
+    O lançamento não tem "atualizado em"; o que existe é o ``created_at`` da linha e o ``changed_at`` do retrato (o
+    ``created_at`` da última ação registrada em ``action_events`` para ela, sem as desfeitas: toda mudança de valor, data,
+    situação ou origem passa por ``operations._ledger_change``, que registra a ação). Vale o mais novo dos dois: uma linha
+    que mudou depois de um horário (data trocada para hoje, programado que virou a receber, recebido desfeito) conta como
+    nova a partir da mudança, mesmo que já fosse "a receber" de hoje antes (conservador: a mensagem espera o próximo
+    horário, nunca sai antes). Horário ilegível ou ausente: None (a linha não conta em horário nenhum; aparece como vencida
+    no bom dia seguinte, como qualquer a receber)."""
+    found = []
+    for field in ("created_at", "changed_at"):
+        value = row.get(field)
+        if value in (None, ""):
+            continue
+        try:
+            found.append(_moment(value))
+        except (TypeError, ValueError):
+            return None
+    return max(found) if found else None
 
 
 def _moment(value):
@@ -235,18 +263,22 @@ def slot_at(day, slot):
     return datetime.combine(date.fromisoformat(str(day)), time(int(slot)), tzinfo=TZ)
 
 
-def payday_schedule(day, opening_at, now, done_slots, has_items, reminders):
+def payday_schedule(day, opening_at, now, done_slots, has_items, reminders, slot_has_items=None):
     """Seção 4.2 do contrato em função pura. ``opening_at``: o ``at`` da marca ``rei_initiative:<day>`` (o bom dia de hoje), ou
     None; ``now``: o relógio; ``done_slots``: os horários de ``day`` que já têm a marca ``rei_payday:base:<day>:<HH>``;
-    ``has_items``: ``payday_items`` não está vazio; ``reminders``: 'all' ou 'off'.
+    ``has_items``: ``payday_items`` (os de agora) não está vazio; ``reminders``: 'all' ou 'off'; ``slot_has_items`` (D14):
+    ``payday_items(state, at=<o último horário já passado>)`` não está vazio, ou seja, havia a receber de hoje já naquele
+    horário (None: o mesmo que ``has_items``).
 
     - ``slot``: o último horário já passado (``hora <= now``), ou None;
     - ``due``: ``slot`` é elegível agora: Lembretes em 'all', bom dia hoje, horário depois do bom dia (``hora > opening_at``),
-      sem marca e com item. Horários anteriores ao último já passado nunca valem (app fechado: só o último);
+      sem marca e com item que já era a receber de hoje NAQUELE horário (``slot_has_items``, D14: o lançado depois espera o
+      próximo horário; depois das 19h, o dia seguinte). Horários anteriores ao último já passado nunca valem (app fechado: só
+      o último);
     - ``after_last``: o bom dia foi a partir das 19:00 (inclusive 19:00 em ponto; D7). Nesse caso o horário 19 vale mesmo sem
       ser depois do bom dia: a mensagem dos pagamentos vem logo depois do bom dia (a S4 a grava dentro do ``open_day``);
     - ``next_slot``/``next_at``: o próximo horário de hoje que ainda pode ficar elegível (depois de agora e do bom dia), só
-      com item e Lembretes em 'all'.
+      com item agora (``has_items``: o que é a receber de hoje agora já o será no próximo horário) e Lembretes em 'all'.
     """
     out = {"slot": None, "due": False, "next_slot": None, "next_at": None, "after_last": False}
     now, opening = _moment(now), _moment(opening_at)
@@ -259,7 +291,8 @@ def payday_schedule(day, opening_at, now, done_slots, has_items, reminders):
         return out
     out["after_last"] = opening >= times[-1][1]
     active = reminders == "all" and bool(has_items)
-    if out["slot"] is not None and active and out["slot"] not in set(done_slots or ()):
+    counted = bool(has_items) if slot_has_items is None else bool(slot_has_items)
+    if out["slot"] is not None and active and counted and out["slot"] not in set(done_slots or ()):
         at = dict(times)[out["slot"]]
         out["due"] = at > opening or (out["after_last"] and out["slot"] == PAYDAY_SLOTS[-1])
     if active:

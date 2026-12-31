@@ -390,7 +390,9 @@ def compose_payday(state, slot, carry=None):
     texto é o mesmo nos três). ``carry``: os botões do bom dia de hoje, quando ele é a última mensagem do Rei e os botões dele
     ainda valem (a S4 decide com ``reminder_buttons_valid``); eles vão junto, sem repetir.
 
-    Devolve ``{"reply", "options", "entry_ids"}``. ``entry_ids``: todos os itens do dia (para a marca ``rei_payday``).
+    Devolve ``{"reply", "options", "entry_ids"}``. ``entry_ids``: os itens do horário (para a marca ``rei_payday``). D14: só
+    entram os que já eram a receber de hoje às 09:00, 13:00 ou 19:00 de ``slot`` (``payday_items(state, at=...)``); o lançado
+    depois do horário fica para o próximo.
     - 1 item: "Hoje tem R$ 200,00 de X para receber. Já caiu?" [Já recebi] [Ainda não];
     - 2 ou mais: a lista ("2 × R$ 200,00 de X" para a mesma empresa com o mesmo valor) e um [Recebi R$ … · Nome] por item
       (o repetido ganha [Ver na lista], link de painel), depois [Ainda não];
@@ -398,10 +400,12 @@ def compose_payday(state, slot, carry=None):
       [Ainda não]; se ainda passar de 8, saem os botões genéricos do bom dia a partir do último.
     Ordem: os recebimentos desta mensagem, o [Já recebi] do vencido do bom dia, [Ver na lista]/[Ver todos], [Ainda não] e os
     genéricos do bom dia. Cada botão de recebimento abre o cartão com a data de hoje; nada é gravado sem Confirmar."""
-    items = rei_initiatives.payday_items(state)
+    today = str(state["date"])
+    if slot not in rei_initiatives.PAYDAY_SLOTS:
+        return None
+    items = rei_initiatives.payday_items(state, at=rei_initiatives.slot_at(today, slot))
     if not items:
         return None
-    today = str(state["date"])
     carried, generic = _carried(carry)
     not_yet = chat_rules._option("Ainda não", NOT_YET_VALUE)
     for compact in (False, True):

@@ -60,7 +60,9 @@ class PureTest(unittest.TestCase):
         """Longe da frase do lembrete (mensagem dos pagamentos do dia que leva os botões do bom dia), o botão diz qual local."""
         state = idle_state()
         state['ledger'].append({'id': 'p1', 'source': 'Clínica Sol', 'amount_cents': 20000, 'status': 'pending', 'due_on': state['date'],
-                                'income_category': 'freelance'})
+                                'income_category': 'freelance',
+                                # D14: a receber de hoje desde as 08:00 (conta no horário das 13h).
+                                'created_at': state['date'] + 'T08:00:00-03:00'})
         carry = rei_messages.compose_day(idle_state(), 8)['options']
         options = rei_messages.compose_payday(state, '13', carry)['options']
         self.assertIn({'label': 'Não sugerir mais · Café Exemplo', 'value': 'não sugerir mais Café Exemplo'}, options)

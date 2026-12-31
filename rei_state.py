@@ -287,14 +287,19 @@ def _payday(state, db, now, reminders):
     opened = opening_at(db, day)
     if opened is None:
         return result, None
-    schedule = rei_initiatives.payday_schedule(day, opened, now, frozenset(marks), bool(items), reminders)
+    # D14: o último horário já passado só conta o que já era a receber de hoje naquele horário (o lançado depois espera o
+    # próximo horário; depois das 19h, o bom dia seguinte, como vencido).
+    current = rei_initiatives._moment(now)
+    passed = [slot for slot in rei_initiatives.PAYDAY_SLOTS if current is not None and rei_initiatives.slot_at(day, slot) <= current]
+    counted = bool(rei_initiatives.payday_items(state, at=rei_initiatives.slot_at(day, passed[-1]))) if passed else False
+    schedule = rei_initiatives.payday_schedule(day, opened, now, frozenset(marks), bool(items), reminders, counted)
     if not isinstance(schedule, dict):
         return result, None
     slot = schedule.get("slot") if schedule.get("slot") in rei_initiatives.PAYDAY_SLOTS else None
     following = schedule.get("next_slot") if schedule.get("next_slot") in rei_initiatives.PAYDAY_SLOTS else None
     upcoming = schedule.get("next_at") if isinstance(schedule.get("next_at"), datetime) and schedule["next_at"].tzinfo else None
     # A trava fica também aqui (defesa): horário já marcado, sem item ou com os Lembretes desligados nunca está devido.
-    due = bool(schedule.get("due")) and slot is not None and slot not in marks and bool(items) and reminders == "all"
+    due = bool(schedule.get("due")) and slot is not None and slot not in marks and counted and reminders == "all"
     result.update(slot=slot, due=due, next_slot=following, next_at=upcoming.isoformat() if upcoming else None)
     return result, (upcoming if following and reminders == "all" else None)
 

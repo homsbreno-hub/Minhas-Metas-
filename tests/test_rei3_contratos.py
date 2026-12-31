@@ -83,8 +83,9 @@ class ExtendedModulesTest(unittest.TestCase):
     def test_rei_initiatives(self):
         self.assertEqual(rei_initiatives.PAYDAY_SLOTS, ('09', '13', '19'))
         self.assertEqual(rei_initiatives.IDLE_PLACE_FROM, '2027-01-08')
-        self.assertEqual(params(rei_initiatives.payday_items), ['state'])
-        self.assertEqual(params(rei_initiatives.payday_schedule), ['day', 'opening_at', 'now', 'done_slots', 'has_items', 'reminders'])
+        self.assertEqual(params(rei_initiatives.payday_items), ['state', 'at'])  # D14: 'at' (só o que já era a receber no horário)
+        self.assertEqual(params(rei_initiatives.payday_schedule), ['day', 'opening_at', 'now', 'done_slots', 'has_items', 'reminders',
+                                                                         'slot_has_items'])  # D14
         self.assertEqual(params(rei_initiatives.idle_place), ['state', 'recent_place_keys'])
         self.assertEqual(set(rei_initiatives.payday_schedule('2026-12-30', None, None, (), False, 'all')),
                          {'slot', 'due', 'next_slot', 'next_at', 'after_last'})

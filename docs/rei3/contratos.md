@@ -37,6 +37,7 @@ Regras que valem para todas as fatias:
 - **D11** Tudo entra na 3.16.0, inclusive o que o plano cortava (seção 3).
 - **D12** "Quanto falta?": primeiro meta menos recebido, depois contando o que está a receber (igual ao bom dia e ao painel).
 - **D13** (30/12/2026, 19h40) [Não sugerir mais esse local] no lembrete do local sem trabalho recente: marca `rei_place_off:base:<chave do local>` em `meta`, só por acréscimo; o toque no botão é a confirmação (sem cartão); [Voltar a sugerir] nos Ajustes grava `removed_at`, nunca DELETE; marcar de novo reativa (seção 5.1).
+- **D14** (31/12/2026, achado tempo-payday-fora-do-horario, "No próximo horário") Cada horário (9h, 13h, 19h) só conta o que já era "a receber" de hoje naquele horário; o que é lançado depois espera o próximo horário; lançado depois das 19h não gera mensagem hoje e aparece como vencido no bom dia seguinte. Nada de mensagem fora de 9h, 13h e 19h, exceto a D7 (primeiro acesso a partir das 19h), que também só leva o que já era a receber às 19:00. Regra na seção 4.2.
 - Pedidos do dono 1 a 6 (`rei3-pedidos-dono.md`), obrigatórios. O pedido 6 é exceção à D4 da Rei 2: os lembretes de 9h, 13h e 19h valem só para pagamentos de hoje; o bom dia continua com no máximo um lembrete.
 
 ## 2. Arquivos por fatia (dono exclusivo)
@@ -130,15 +131,21 @@ Fora da 3.16.0 por regra (não é corte de escopo; dependem de decisão ou de da
 
 `rei_initiatives.payday_items(state)`: linhas de `state["ledger"]` com `status == "pending"`, `due_on == state["date"]`, `amount_cents > 0`, não canceladas, e sem `checked_today` (o cartão "não recebi" da lista "Esperando você" confirmado hoje continua tirando o item do dia, como na Rei 2). Agendados (`scheduled`) nunca entram (C1). O [Ainda não] não grava nada e por isso não tira o item (D6).
 
+`rei_initiatives.payday_items(state, at)` (D14): só as linhas acima que já eram assim no instante `at` (um horário), isto é, com `rei_initiatives.pending_since(row) <= at`. Sem `at`, as de agora.
+
+`rei_initiatives.pending_since(row)` (D14): desde quando a linha está como está. O lançamento não tem "atualizado em" e nada novo é gravado para isso; valem os dados que já existem: o mais novo entre o `created_at` da linha e o `changed_at` do retrato (`Store.snapshot`: o `created_at` da última ação não desfeita em `action_events` para o lançamento; toda mudança de valor, data, situação ou origem passa por `operations._ledger_change`, que registra a ação). Por isso uma linha que mudou depois do horário (data trocada para hoje, programado que virou a receber, recebido desfeito por correção) conta como nova a partir da mudança, mesmo que já fosse a receber de hoje antes: a mensagem espera o próximo horário e nunca sai antes (conservador). Horário ausente ou ilegível: `None`, e a linha não conta em horário nenhum (no dia seguinte é o vencido do bom dia). Limite conhecido: uma ação desfeita (Desfazer de 10 s) sai do `changed_at`; se a ação e o Desfazer ficarem dos dois lados de um horário, o estado nesses até 10 s não é visto.
+
 ### 4.2 Horários
 
 - `PAYDAY_SLOTS = ("09", "13", "19")`, às 09:00, 13:00 e 19:00 de São Paulo (`domain.TZ`).
 - `opening_at` = o `at` da marca `rei_initiative:<hoje>` (o bom dia de hoje). Sem bom dia hoje, não há payday: o primeiro acesso abre o dia antes.
-- Um horário `S` é **elegível** quando: os Lembretes do Rei estão em `'all'`; `S` é o último horário já passado (`hora(S) <= agora`); `hora(S) > opening_at`; não existe a marca `rei_payday:base:<hoje>:<S>`; e `payday_items` não está vazio.
-- Horários anteriores ao último já passado nunca geram mensagem nem marca (app fechado: ao abrir, vale só o último horário).
+- Um horário `S` é **elegível** quando: os Lembretes do Rei estão em `'all'`; `S` é o último horário já passado (`hora(S) <= agora`); `hora(S) > opening_at`; não existe a marca `rei_payday:base:<hoje>:<S>`; e `payday_items(state, at=hora(S))` não está vazio (D14: havia a receber de hoje já às `hora(S)`).
+- D14: o a receber de hoje lançado (ou que passou a ser a receber de hoje) depois de `hora(S)` não deixa `S` elegível; ele espera o próximo horário. Lançado depois das 19:00: nenhuma mensagem hoje; no dia seguinte, ele é o vencido do bom dia (lembrete `receivable` da Rei 2). A mensagem de `S` lista só os itens de `payday_items(state, at=hora(S))` (texto, botões e `entry_ids` da marca); os que entraram depois vêm no horário seguinte.
+- Horários anteriores ao último já passado nunca geram mensagem nem marca (app fechado: ao abrir, vale só o último horário, com o que já era a receber nele).
 - Por isso: primeiro acesso antes das 9h → pagamentos às 9h; entre 9h e 13h → às 13h; entre 13h e 19h → às 19h (D7).
-- **Primeiro acesso a partir das 19h** (`opening_at >= 19:00`, inclusive 19:00 em ponto): dentro da MESMA transação do `open_day`, logo depois da mensagem do bom dia, entra a mensagem dos pagamentos do horário `19` (se houver item e os Lembretes estiverem em `'all'`), com a marca `rei_payday:base:<hoje>:19`. As opções gravadas em `chat_options` são as da mensagem dos pagamentos, que já levam os botões do bom dia (`carry`, 4.4). A resposta de `/api/day-open` continua com `first`, `greeting`, `text` e `options` do bom dia e ganha `payday: {message_id, text, options}`.
-- `rei.next_expiry_at` passa a incluir o próximo horário de hoje que ainda pode ficar elegível (maior que agora e que `opening_at`, com item e Lembretes em `'all'`).
+- **Primeiro acesso a partir das 19h** (`opening_at >= 19:00`, inclusive 19:00 em ponto): dentro da MESMA transação do `open_day`, logo depois da mensagem do bom dia, entra a mensagem dos pagamentos do horário `19` (se houver item que já era a receber de hoje às 19:00, D14, e os Lembretes estiverem em `'all'`; o lançado entre 19:00 e o primeiro acesso, ou depois dele, não gera mensagem hoje), com a marca `rei_payday:base:<hoje>:19`. As opções gravadas em `chat_options` são as da mensagem dos pagamentos, que já levam os botões do bom dia (`carry`, 4.4). A resposta de `/api/day-open` continua com `first`, `greeting`, `text` e `options` do bom dia e ganha `payday: {message_id, text, options}`.
+- `rei.next_expiry_at` passa a incluir o próximo horário de hoje que ainda pode ficar elegível (maior que agora e que `opening_at`, com item agora e Lembretes em `'all'`; o que é a receber de hoje agora já o será no próximo horário, se não mudar).
+- **Momento da marca `rei_payday`** (D14): a marca `rei_payday:base:<hoje>:<S>` e a mensagem nascem juntas, só quando `S` é elegível: na chamada de `POST /api/rei-payday` a partir de `hora(S)` (app aberto: na hora, pelo `next_expiry_at`; app fechado: ao abrir, ainda antes do próximo horário; com a conversa em andamento, até 2 min depois, seção 4.3) ou, no caso das 19h, dentro do `open_day`. Nunca antes de `hora(S)`, nunca por item lançado depois de `hora(S)` e nunca depois das 19h por item lançado depois das 19:00. `at` da marca = o instante da gravação; `entry_ids` = os itens de `payday_items(state, at=hora(S))`.
 
 ### 4.3 Quando não interrompe
 
@@ -163,7 +170,7 @@ Fora da 3.16.0 por regra (não é corte de escopo; dependem de decisão ou de da
 
 | Chave | Valor | Quando | Como |
 | --- | --- | --- | --- |
-| `rei_payday:base:<AAAA-MM-DD>:<09/13/19>` | `{"message_id", "entry_ids", "at", "seen_at": null, "user": null}` | POST `/api/rei-payday` ou dentro do `open_day` (a partir das 19h) | `BEGIN IMMEDIATE` + `INSERT OR IGNORE`; a mensagem com `request_key` `payday:<dia>:<HH>`; depois só `seen_at` |
+| `rei_payday:base:<AAAA-MM-DD>:<09/13/19>` | `{"message_id", "entry_ids", "at", "seen_at": null, "user": null}` (`entry_ids`: os itens que já eram a receber de hoje no horário, D14) | POST `/api/rei-payday` a partir do horário, só com item que já era a receber nele, ou dentro do `open_day` (a partir das 19h, item a receber já às 19:00); seção 4.2 | `BEGIN IMMEDIATE` + `INSERT OR IGNORE`; a mensagem com `request_key` `payday:<dia>:<HH>`; depois só `seen_at` |
 | `rei_alias:base:<place_key do termo>` | `{"alias", "target", "target_key", "workplace_id", "proposal_id", "created_at", "user": null, "removed_at": null, "history": []}` | no apply do cartão que traz `alias` | `INSERT OR IGNORE`; ativo nunca é sobrescrito; [Remover] e o Desfazer do lançamento que o ensinou gravam `removed_at`; ensinar de novo um removido reativa e guarda o anterior em `history` |
 | `salary_source:base:<place_key>` | `{"name", "amount_cents", "pay_day", "proposal_id", "created_at", "user": null, "removed_at": null, "history": []}` | Confirmar do cartão de salário; [Editar] e [Remover] em Empresas e ajustes | criar: `INSERT`; editar ou reativar: guarda o anterior em `history`; Desfazer e [Remover]: `removed_at` |
 | `rei_record:base:<AAAA-MM>` | `{"request_key", "text", "entry_id", "at", "user": null}` | na escrita que bate o recorde | `INSERT OR IGNORE` em `BEGIN IMMEDIATE`; a repetição do mesmo pedido devolve o mesmo `text` |
@@ -268,14 +275,15 @@ near_goal(state) -> bool                         # "quase lá": recebido >= 90% 
 REMINDER_KINDS = ("receivable", "missing_shift", "idle_place")   # ordem = prioridade no bom dia (D4 da Rei 2)
 PAYDAY_SLOTS = ("09", "13", "19")
 IDLE_PLACE_FROM = "2027-01-08"
-payday_items(state) -> [row]
-payday_schedule(day, opening_at, now, done_slots, has_items, reminders) -> {"slot": "09"|"13"|"19"|None, "due": bool,
+payday_items(state, at=None) -> [row]                     # D14: at = horário; só o que já era a receber nele
+pending_since(row) -> datetime | None                     # D14: max(created_at, changed_at); ilegível ou ausente: None
+payday_schedule(day, opening_at, now, done_slots, has_items, reminders, slot_has_items=None) -> {"slot": "09"|"13"|"19"|None, "due": bool,
                                                                           "next_slot": "13"|"19"|None, "next_at": datetime | None,
                                                                           "after_last": bool}
 idle_place(state, recent_place_keys) -> {"kind": "idle_place", "place", "place_key", "last_work_on", "median_days", "idle_days"} | None
 opening_reminder(state, reminders="all", recent_place_keys=()) -> dict | None   # assinatura ganha o 3º parâmetro com padrão
 ```
-- `payday_schedule` é a seção 4.2 em função pura (relógio e marcas vêm de fora; `after_last` = primeiro acesso a partir das 19h).
+- `payday_schedule` é a seção 4.2 em função pura (relógio e marcas vêm de fora; `after_last` = primeiro acesso a partir das 19h). `has_items`: há item agora (vale para `next_slot`); `slot_has_items` (D14): havia item já no último horário passado (vale para `due`); `None` = o mesmo que `has_items`.
 - `idle_place` (A7, regra da S0, conservadora; só a partir de 08/01/2027): local de freela ou projeto com pelo menos 3 datas de trabalho distintas (não canceladas, até hoje); mediana dos intervalos `m` (dias); sem trabalho há `idle >= max(2*m, 14)` dias; último trabalho há no máximo 120 dias; nenhuma agenda ou lançamento futuro desse local; fora de `recent_place_keys` (os sugeridos nos últimos 7 dias, das marcas `rei_initiative:*`). Entre vários, o de maior `idle/m`; empate, pelo nome. Prioridade depois do vencido e do turno que faltou. Com Lembretes em `'off'`, nunca.
 - Texto (S5): "Faz {idle} dias sem trabalho em {Local}; você costuma ir a cada {m} dias. Quer uma mensagem pronta para mandar para lá?" com [Ver mensagem pronta] (valor "mensagem pronta para {Local}"), [Agora não] (valor "agora não", nada é gravado) e, pela D13, [Não sugerir mais esse local] (valor "não sugerir mais {Local}", seção 5.3). O app não envia nada.
 - D13: `idle_places` deixa de fora os locais de `state.places_off` (marcas `rei_place_off:base:*` ativas).
@@ -284,7 +292,7 @@ opening_reminder(state, reminders="all", recent_place_keys=()) -> dict | None   
 
 ```python
 compose_day(state, hour, reminders="all", recent_place_keys=())   # 4º parâmetro com padrão; o retorno ganha "lines" (até 3 bolhas)
-compose_payday(state, slot, carry=None) -> {"reply": str, "options": [{"label", "value"}], "entry_ids": [str]} | None
+compose_payday(state, slot, carry=None) -> {"reply": str, "options": [{"label", "value"}], "entry_ids": [str]} | None   # D14: itens de payday_items(state, at=hora(slot))
 payday_buttons_valid(state, reminders) -> [{"label", "value"}]
 place_message(place) -> str                    # mensagem pronta do A7, neutra, sem valores
 overview_receivables(state, month) -> [{"entry_id", "label", "value", "aria"}]   # C12: até 5 "a receber" do mês, botão [Caiu!]
@@ -417,7 +425,7 @@ Um botão cujo `value` começa com `#` não é enviado ao chat: o cliente navega
 
 - `tests/test_rei3_contratos.py` (S0): módulos e assinaturas desta seção 6, constantes, chaves da seção 5, `action_events.entity` sem CHECK e a §6 de `docs/rei2/contratos.md` com as chaves novas.
 - Teste obrigatório (S4): todas as rotas sobre um banco fictício, com a tabela `meta` antes e depois; só podem aparecer as chaves da seção 5.1, as da Rei 2 e as temporárias que já existiam; `ledger`, `workplaces` e agenda iguais, exceto o confirmado. GET não muda `version`.
-- Payday (S4 + S5): 08:59 não cria; 09:00 cria 1 (com bom dia antes das 9h); bom dia às 10h não cria às 10h01 e cria às 13h; bom dia às 19h30 cria logo depois do bom dia, com os botões do vencido; 2 chamadas simultâneas criam 1; às 20h só o das 19h; sem item, não cria; "Sem lembretes", não cria; rascunho vivo, não cria e devolve `retry_at`; [Ainda não] às 13h não grava nada e o item volta às 19h.
+- Payday (S4 + S5): 08:59 não cria; 09:00 cria 1 (com bom dia antes das 9h); bom dia às 10h não cria às 10h01 e cria às 13h; bom dia às 19h30 cria logo depois do bom dia, com os botões do vencido; 2 chamadas simultâneas criam 1; às 20h só o das 19h; sem item, não cria; "Sem lembretes", não cria; rascunho vivo, não cria e devolve `retry_at`; [Ainda não] às 13h não grava nada e o item volta às 19h. D14: lançado às 10h não cria às 10h e cria às 13h; lançado às 13h30 espera as 19h; lançado às 20h não cria nada hoje e é o vencido do bom dia seguinte; primeiro acesso às 19h30 só com o que já era a receber às 19:00 (o lançado às 19h10 ou às 19h40 não cria); app fechado vale o que era a receber no último horário; outro aparelho segue o servidor; data trocada para hoje conta a partir da troca (`OnlyWhatWasPendingAtTheSlotTest`, `PendingAtTheSlotTest`).
 
 ## 11. Divergências entre o plano e o código 3.15.0 (achadas pela S0)
 
