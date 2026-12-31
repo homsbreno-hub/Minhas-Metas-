@@ -298,7 +298,7 @@ class CadastroRefusingAFieldKeepsTheCadastroTest(unittest.TestCase):
         for words in ('não quero cadastrar prazo', 'não preciso cadastrar prazo, pode pular'):
             with self.subTest(words=words):
                 proposal = say('cadastrar freela', 'Bar Zeta', 'Valor fixo por trabalho', '200', words)['proposal'] or {}
-                self.assertEqual((proposal.get('kind'), proposal.get('name'), proposal.get('term')), ('workplace', 'Bar Zeta', None))
+                self.assertEqual((proposal.get('kind'), proposal.get('name'), proposal.get('payment_days')), ('workplace', 'Bar Zeta', None))
 
     def test_other_fields_repeat_the_question(self):
         for texts, step in ((('cadastrar freela', 'Bar Zeta', 'Valor fixo por trabalho', 'não vou cadastrar valor, varia'), 'rate'),
@@ -312,6 +312,25 @@ class CadastroRefusingAFieldKeepsTheCadastroTest(unittest.TestCase):
         for words in ('não quero mais esse cadastro', 'não quero mais cadastrar ninguém'):
             with self.subTest(words=words):
                 self.assertEqual(say('cadastrar freela', 'Bar Zeta', 'Valor fixo por trabalho', '200', words)['reply'], 'Tudo bem. Nada foi cadastrado.')
+
+
+class CadastroNaturalTermAnswersTest(unittest.TestCase):
+    """conversa-r3-12: "não tem prazo", "sem prazo combinado" respondem "Tem prazo combinado para pagar?" como [Pular]; "trinta dias" e
+    "dez dias" por extenso valem 30 e 10 dias."""
+
+    def card_after(self, words):
+        return say('cadastrar freela', 'Bar Zeta', 'Valor fixo por trabalho', '200', words)['proposal'] or {}
+
+    def test_no_term(self):
+        for words in ('não tem prazo', 'Não tem prazo.', 'sem prazo combinado', 'não tem prazo combinado'):
+            with self.subTest(words=words):
+                proposal = self.card_after(words)
+                self.assertEqual((proposal.get('kind'), proposal.get('payment_days')), ('workplace', None))
+
+    def test_spoken_days(self):
+        for words, days in (('trinta dias', 30), ('dez dias', 10), ('vinte e cinco dias', 25), ('30 dias', 30)):
+            with self.subTest(words=words):
+                self.assertEqual(self.card_after(words).get('payment_days'), days)
 
 
 if __name__ == '__main__':

@@ -5472,6 +5472,8 @@ _CAD_QUIT_NAME = re.compile(r"(?:(?:ah|entao|ok),? )?(?:nao quero|nao vou|deixa 
 # Nunca encerra o cadastro; no prazo, vale como [Pular]; nos outros campos, a pergunta se repete (conversa-r3-06).
 _CAD_FIELD_WORD = re.compile(r"\b(?:prazos?|valor(?:es)?|dias?|data|forma|preco|precos)\b")
 _CAD_NO_TERM = re.compile(r"(?:(?:ah|entao|ok),? )?nao (?:quero|vou|preciso)\b.*\bprazos?\b.*")
+# "não tem prazo", "sem prazo combinado": a resposta natural a "Tem prazo combinado para pagar?" vale como [Pular] (conversa-r3-12).
+_CAD_NO_TERM_SAID = re.compile(r"(?:nao|sem|nao tem|nao ha|nao existe|nao temos)(?: nenhum)? prazos?(?: combinados?| definidos?| fixos?)?(?: nao)?")
 _CAD_PULAR = re.compile(r"(?:pular|pula|nao tem|sem prazo|nao sei|nao|nenhum|nenhuma|tanto faz|depois vejo|sem dia)")
 _CAD_VARIA = re.compile(r"(?:varia|variavel|depende|nao sei|nao tem|a combinar|sem valor fixo)(?: .*)?")
 
@@ -5703,9 +5705,16 @@ def _cad_rate(d, text, msg):
 
 def _cad_term(d, text, msg):
     answer = msg.plain.strip(" .!")
-    if _CAD_PULAR.fullmatch(answer) or _CAD_NO_TERM.fullmatch(answer):
+    if _CAD_PULAR.fullmatch(answer) or _CAD_NO_TERM.fullmatch(answer) or _CAD_NO_TERM_SAID.fullmatch(answer):
         d["term"], d["term_done"] = None, True
         return True
+    spoken = re.fullmatch(r"(?:(?:em|de|com) )?(" + _COUNT_ALT + r"|um|uma)\s+dias?(?: depois| apos o trabalho)?", answer)
+    if spoken and not spoken[1].isdigit():
+        # "trinta dias", "dez dias": a quantidade por extenso vira o número de dias (conversa-r3-12).
+        days = 1 if spoken[1] in ("um", "uma") else _count_value(" ".join(spoken[1].split()))
+        text = f"{days} dias"
+        msg = _Message(text, msg.state)
+        answer = msg.plain
     if _s2_ready():
         found = _safe(rei_cadastro.check_term, text, default=None)
         if isinstance(found, dict) and found.get("ok") and isinstance(found.get("days"), int):
