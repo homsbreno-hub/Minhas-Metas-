@@ -5952,6 +5952,19 @@ _CAD_PAY_VERBS = frozenset("""cai caem cair caindo pago paga pagam pagos pagas e
 # Ligação ou data depois do valor ("3500 no dia 5", "desde janeiro", "a partir de 05/01", "em janeiro"): o nome acaba no número
 # (dados-r3-07).
 _CAD_AFTER_VALUE = frozenset("no na nos nas em desde a ate partir apartir".split())
+_CAD_SINCE = frozenset("desde partir apartir".split())
+
+
+def _cad_date_after_link(words, k):
+    """``words[k]`` é uma ligação seguida de data ("no dia 5", "em janeiro", "a partir de 05/01", "até 31/01"): o número antes dela é
+    o valor. Ligação seguida de palavra comum ("Casa 1 na Praia", "Buffet 100 em Festa") continua o nome (conferência final, dados-2)."""
+    word = words[k][0] if k < len(words) else ""
+    if word in _CAD_SINCE:
+        return True
+    if word not in _CAD_AFTER_VALUE:
+        return False
+    nxt = words[k + 1][0] if k + 1 < len(words) else ""
+    return nxt in ("dia", "dias") or nxt in _CAD_SINCE or nxt in _CAD_DATE_WORDS or bool(re.fullmatch(r"\d{1,2}(?:/\d{1,2}(?:/\d{2,4})?)?", nxt))
 
 
 def _cad_period_at(words, k):
@@ -6014,14 +6027,14 @@ def _cad_name_span(words, local=False, text=None):
         if word in ",;:" or word in ("r$", "$") or re.match(r"r?\$?\d", word):  # "R$ 3.500": o "R$" solto encerra o nome
             # Número no meio do nome ("Loja 2 Irmãos", "Padaria 24 horas"): o nome continua quando uma palavra vem logo depois.
             after = words[k + 1][0] if k + 1 < len(words) else ""
-            # Número de 3 ou mais algarismos seguido de palavra em minúscula é o valor ("Loja Sul 3500 desde janeiro"); com maiúscula,
-            # parte do nome ("Bar 100 Limites"). "dia N" logo depois também encerra o nome (dados-r3-07, conversa-r3-02).
-            lower_after = text is not None and len(word) >= 3 and k + 1 < len(words) and not text[words[k + 1][1]:words[k + 1][1] + 1].isupper()
+            # Número seguido de ligação e data é o valor ("Loja Sul 3500 desde janeiro", "3500 no dia 5"); seguido de palavra comum,
+            # inclusive ligação sem data, parte do nome ("Bar 100 Limites", "Casa 1 na Praia", "Estúdio 360 graus"). "dia N" logo
+            # depois também encerra o nome (dados-r3-07, conversa-r3-02; conferência final, dados-2).
             day_after = after == "dia" and k + 2 < len(words) and re.fullmatch(r"\d{1,2}", words[k + 2][0])
             if not (re.fullmatch(r"\d{1,4}", word) and end > start and re.fullmatch(r"[a-z]\w*", after)
                     and after not in _CAD_STOP and after not in _CAD_LINK and after not in _CAD_MONEY_WORDS
-                    and after not in _CAD_DATE_WORDS and after not in _CAD_PAY_VERBS and after not in _CAD_AFTER_VALUE
-                    and not lower_after and not day_after and not _cad_period_at(words, k + 1)):
+                    and after not in _CAD_DATE_WORDS and after not in _CAD_PAY_VERBS and not _cad_date_after_link(words, k + 1)
+                    and not day_after and not _cad_period_at(words, k + 1)):
                 break
             end += 1
             continue

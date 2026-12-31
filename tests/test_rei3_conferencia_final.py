@@ -55,5 +55,30 @@ class NewNameStartingWithDataOrAtrasoTest(unittest.TestCase):
                 self.assertEqual(source_of(say(text)), 'Empresa Beta')
 
 
+class CadastroNumberInsideTheNameTest(unittest.TestCase):
+    """dados-2: o número só encerra o nome antes de ligação seguida de data ("3500 no dia 5", "desde janeiro"). "Casa 1 na Praia",
+    "Estúdio 360 graus", "Espaço 2000 eventos" e "Buffet 100 em Festa" ficam inteiros, com o valor certo."""
+
+    def test_name_and_value_in_the_sentence(self):
+        for name in ('Casa 1 na Praia', 'Estúdio 360 graus', 'Espaço 2000 eventos', 'Buffet 100 em Festa'):
+            with self.subTest(name=name):
+                proposal = say(f'cadastrar freela {name} 300 fixo', 'pular')['proposal'] or {}
+                self.assertEqual((proposal.get('name'), proposal.get('mode'), proposal.get('amount')), (name, 'fixed', '300.00'))
+
+    def test_name_alone_then_the_questions(self):
+        for name in ('Casa 1 na Praia', 'Estúdio 360 graus'):
+            with self.subTest(name=name):
+                proposal = say(f'cadastrar freela {name}', 'Valor fixo por trabalho', '300', 'pular')['proposal'] or {}
+                self.assertEqual((proposal.get('name'), proposal.get('amount')), (name, '300.00'))
+
+    def test_value_before_a_date_still_ends_the_name(self):
+        for texts in (('cadastrar salário Loja Sul 3500 no dia 5',), ('cadastrar salário Loja Sul 3500 desde janeiro', '5'),
+                      ('cadastrar salário Loja Sul 3500 a partir de 05/01', '5'), ('cadastrar salário Loja Sul 3500 em janeiro', '5'),
+                      ('cadastrar salário Loja Sul 3500 até 31/01', '5')):
+            with self.subTest(texts=texts):
+                proposal = say(*texts)['proposal'] or {}
+                self.assertEqual((proposal.get('name'), proposal.get('amount'), proposal.get('pay_day')), ('Loja Sul', '3500.00', 5))
+
+
 if __name__ == '__main__':
     unittest.main()
