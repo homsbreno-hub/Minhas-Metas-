@@ -167,7 +167,7 @@
   if(expiryTimer!==null){hooks.clearTimer(expiryTimer);expiryTimer=null;}
   expiryAt=null;
   if(!Number.isFinite(when)||when<=expiryFired)return;
-  const delay=Math.min(DAY_MS,Math.max(1000,when-hooks.now()+500));
+  const delay=Math.min(DAY_MS,Math.max(1000,when-serverNow()+500));  // no relógio do servidor (revisão 3: tempo-relogio-atrasado)
   retries=0;owed=null;
   timer(when,delay);
  }

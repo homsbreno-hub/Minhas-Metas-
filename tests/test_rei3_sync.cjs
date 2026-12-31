@@ -117,3 +117,17 @@ test('revisão 3 (tempo-retry-relogio-adiantado): com o aparelho 1 h adiantado, 
  sync.apply(st(2,{payday:payday()}),'poll');await tick();
  assert.equal(past.timers.at(-1).ms,5000);
 });
+
+test('revisão 3 (tempo-relogio-atrasado): com o aparelho 5 min atrasado, o horário das 13h é pedido às 13h do servidor',()=>{
+ const server=Date.parse('2026-12-30T12:50:00-03:00');
+ const before={...st(1),generated_at:'2026-12-30T12:49:00.000000-03:00'};
+ const box=harness(before);
+ box.now=server-5*60000;  // relógio do aparelho 5 min atrás do servidor
+ sync.apply({...st(2,{next_expiry_at:'2026-12-30T13:00:00-03:00'}),generated_at:'2026-12-30T12:50:00.000000-03:00'},'poll');
+ assert.equal(box.timers.at(-1).ms,10*60000+500,'10 min do servidor, e não 15 min');
+ // Adiantado 1 h: o vencimento não vira o piso de 1 s.
+ const ahead=harness(before);
+ ahead.now=server+3600000;
+ sync.apply({...st(2,{next_expiry_at:'2026-12-30T13:00:00-03:00'}),generated_at:'2026-12-30T12:50:00.000000-03:00'},'poll');
+ assert.equal(ahead.timers.at(-1).ms,10*60000+500);
+});
