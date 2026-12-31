@@ -210,14 +210,14 @@
      "source": "Hospital Exemplo",
      "amount_cents": 25000,
      "alias": {
-      "term": "Hospital Exmplo",
+      "term": "hospital exmplo",
       "target": "Hospital Exemplo",
       "target_key": "hospital exemplo",
       "workplace_id": "w2"
      }
     },
     "resposta_contem": [
-     "Da próxima vez, “Hospital Exmplo” será Hospital Exemplo. Dá para remover em Ajustes."
+     "Da próxima vez, “hospital exmplo” será Hospital Exemplo. Dá para remover em Ajustes."
     ]
    },
    "status": "novo"

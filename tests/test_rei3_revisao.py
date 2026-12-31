@@ -438,5 +438,16 @@ class NearNameAsksTest(unittest.TestCase):
         self.assertTrue(say('quanto recebi da central?')['reply'].startswith('De Central Freela Exemplo'))
 
 
+class AliasAsTypedTest(unittest.TestCase):
+    """Pendência da integração: o apelido é guardado e mostrado como a pessoa digitou, sem trocar a inicial."""
+
+    def test_alias_keeps_the_typed_case(self):
+        for typed in ('centrl freela', 'Centrl freela', 'CENTRL'):
+            with self.subTest(typed=typed):
+                result = say(f'recebi 200 do {typed} hoje', 'sim, sempre')
+                self.assertEqual(result['proposal']['alias']['term'], typed)
+                self.assertIn(f'“{typed}” será Central Freela Exemplo', result['reply'])
+
+
 if __name__ == '__main__':
     unittest.main()

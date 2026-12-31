@@ -4824,8 +4824,11 @@ def _named_source(d, found, msg):
         return {"name": (entry or match)["name"], "known": bool(entry)}, False
     if resolved["kind"] == "approx" and match:
         entry = _entry_for(match.get("name"), msg.index)
+        # O apelido é guardado como a pessoa digitou ("centrl", não "Centrl"); o nome novo, se for o caso, segue com ``term``.
+        span = found.get("span")
+        typed = " ".join(msg.text[span[0]:span[1]].split()).strip(" .-") if span else ""
         d["approx"] = {"term": term[:60], "match": (entry or match)["name"], "learn": _learnable(term, match),
-                       "workplace_id": (entry or {}).get("workplace_id")}
+                       "workplace_id": (entry or {}).get("workplace_id"), "typed": (typed or term)[:60]}
         d["source"], d["source_known"], d["candidates"] = None, False, []
         return None, True
     if found.get("near") and resolved["kind"] == "none":
@@ -4866,7 +4869,7 @@ def _approx_answer(d, msg):
     if always or _JUST_ONCE.fullmatch(answer) or _key(answer) == _key(approx.get("match")):
         d["source"], d["source_known"], d["candidates"] = approx["match"], True, []
         if always and approx.get("learn"):
-            d["alias"] = {"term": approx["term"], "target": approx["match"], "target_key": _key(approx["match"]),
+            d["alias"] = {"term": approx.get("typed") or approx["term"], "target": approx["match"], "target_key": _key(approx["match"]),
                           "workplace_id": approx.get("workplace_id")}
     elif _NOT_THAT.fullmatch(answer):
         d["source"], d["source_known"], d["candidates"] = approx["term"], False, []

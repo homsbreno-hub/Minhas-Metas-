@@ -646,9 +646,9 @@ class NamesWiringTest(unittest.TestCase):
         with fake_names():
             card = say('recebi 150 do restaurante dleta hoje', 'sim, sempre')
         self.assertEqual(card['proposal']['source'], 'Restaurante Delta')
-        self.assertEqual(card['proposal']['alias'], {'term': 'Restaurante Dleta', 'target': 'Restaurante Delta', 'target_key': 'restaurante delta',
+        self.assertEqual(card['proposal']['alias'], {'term': 'restaurante dleta', 'target': 'Restaurante Delta', 'target_key': 'restaurante delta',
                                                      'workplace_id': None})
-        self.assertIn('Da próxima vez, “Restaurante Dleta” será Restaurante Delta. Dá para remover em Ajustes.', card['reply'])
+        self.assertIn('Da próxima vez, “restaurante dleta” será Restaurante Delta. Dá para remover em Ajustes.', card['reply'])
 
     def test_just_once_and_new_company(self):
         with fake_names():
