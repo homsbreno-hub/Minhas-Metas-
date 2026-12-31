@@ -4221,26 +4221,71 @@ def _q_where_most(msg):
     return _fit(["Onde você mais trabalha (freela com data):"] + [f"{name}: {_plural(n, 'trabalho', 'trabalhos')}" for name, n in top])
 
 
+def _c4_scope(msg):
+    """Local e período citados numa consulta C4 (conversa-04): (entrada ou None, período ou None, resultado que já responde ou None).
+    O local usa a mesma busca das consultas de recebido (``_query_source``: "Qual delas?" e "não achei"); o período, o mesmo leitor
+    de "quanto recebi" (``_past_period``). Nunca o total geral calado no lugar do que foi perguntado."""
+    source, asked = _query_source(msg)
+    if asked:
+        return None, None, asked
+    period = _past_period(msg)
+    if period == _UNKNOWN_PERIOD:
+        return None, None, _result("Não entendi o período. Diga como “em novembro”, “nesta semana” ou “ontem”.", intent="q_period")
+    return source, period, None
+
+
+def _c4_rows(rows, source, period):
+    if source:
+        rows = [r for r in rows if _key(r.get("source")) == source["key"]]
+    if period:
+        rows = [r for r in rows if period[0] <= str(r.get("work_on") or "") <= period[1]]
+    return rows
+
+
+def _c4_label(period, ref):
+    """"em novembro", "em dezembro até hoje", "nesta semana, de 21/12 a 23/12", "ontem, 22/12"."""
+    label = period[2]
+    if label.startswith("em ") and period[0] <= ref.isoformat() <= period[1] and period[0] != period[1]:
+        label += " até hoje"
+    return label
+
+
 def _q_per_turn(msg):
-    """"Quanto ganho por turno?" (C4): o ticket médio do painel (``rei_habits.ticket``, S3)."""
+    """"Quanto ganho por turno?" (C4): o ticket médio do painel (``rei_habits.ticket``, S3). Com local ou período citados, a média
+    só desses trabalhos, com a contagem."""
     import rei_habits
-    ticket = rei_habits.ticket(msg.state)
-    if not ticket:
-        return "Ainda não há trabalhos de freela com data para eu calcular a média."
-    return f"Em média, {_brl(ticket)} por trabalho de freela (a mesma média do painel)."
+    source, period, answered = _c4_scope(msg)
+    if answered:
+        return answered
+    if not source and not period:
+        ticket = rei_habits.ticket(msg.state)
+        if not ticket:
+            return _result("Ainda não há trabalhos de freela com data para eu calcular a média.", intent="q_per_turn")
+        return _result(f"Em média, {_brl(ticket)} por trabalho de freela (a mesma média do painel).", intent="q_per_turn")
+    rows = _c4_rows(rei_habits.worked(msg.state), source, period)
+    where = (f" em {source['name']}" if source else "") + (f" {_c4_label(period, msg.ref)}" if period else "")
+    if not rows:
+        return _result(f"Nenhum trabalho de freela com data{where} para calcular a média.", intent="q_per_turn")
+    average = rei_habits._round(sum(r["amount_cents"] for r in rows), len(rows))
+    return _result(f"Em média, {_brl(average)} por trabalho de freela{where} ({_plural(len(rows), 'trabalho', 'trabalhos')}).", intent="q_per_turn")
 
 
 def _q_turns_done(msg):
-    """"Quantos turnos fiz esse mês?" (C4): trabalhos de freela com data no mês (``worked`` do painel)."""
+    """"Quantos turnos fiz esse mês?" (C4): trabalhos de freela com data (``worked`` do painel), no mês corrente ou no período e
+    no local citados."""
+    source, period, answered = _c4_scope(msg)
+    if answered:
+        return answered
     ref = msg.ref
-    previous = bool(re.search(r"\bmes passado\b", msg.blank))
-    month = (ref.replace(day=1) - timedelta(days=1)) if previous else ref
-    key = f"{month.year}-{month.month:02d}"
-    rows = [r for r in _worked(msg.state) if r["work_on"][:7] == key]
-    label = MONTH_LABELS[month.month - 1]
+    period = period or (*_month_bounds(ref.year, ref.month), "em " + MONTH_LABELS[ref.month - 1], False)
+    rows = _c4_rows(_worked(msg.state), source, period)
+    label = _c4_label(period, ref)
+    where = f", em {source['name']}" if source else ""
     if not rows:
-        return f"Nenhum trabalho de freela com data em {label}."
-    return f"Em {label}{' até hoje' if not previous else ''}: {_plural(len(rows), 'trabalho', 'trabalhos')} de freela com data, {_brl(sum(r['amount_cents'] for r in rows))} no total."
+        return _result(f"Nenhum trabalho de freela com data {label}{where.replace(',', '')}.", intent="q_turns_done")
+    lead = label[:1].upper() + label[1:]
+    return _result(f"{lead}{where}: {_plural(len(rows), 'trabalho', 'trabalhos')} de freela com data, "
+                   f"{_brl(sum(r['amount_cents'] for r in rows))} no total.", intent="q_turns_done")
 
 
 def _rei3_queries(msg):
@@ -4257,9 +4302,9 @@ def _rei3_queries(msg):
     if _WHERE_MOST.search(text):
         return _result(_q_where_most(msg), intent="q_where_most")
     if _PER_TURN.search(text):
-        return _result(_q_per_turn(msg), intent="q_per_turn")
+        return _q_per_turn(msg)
     if _TURNS_DONE.search(text):
-        return _result(_q_turns_done(msg), intent="q_turns_done")
+        return _q_turns_done(msg)
     return None
 
 

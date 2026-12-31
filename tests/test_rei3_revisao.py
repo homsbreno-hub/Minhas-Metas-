@@ -314,5 +314,49 @@ class QueryWhichTypedTest(unittest.TestCase):
         self.assertIsNone(result['draft'])
 
 
+class TurnQueriesUseThePlaceAndPeriodTest(unittest.TestCase):
+    """conversa-04: as consultas C4 ("quantos turnos fiz…", "quanto ganho por turno…") usam o local e o período ditos; nunca o
+    total geral calado. Somas feitas à mão sobre ``clinics()`` (23/12/2026)."""
+
+    def test_count_by_place(self):
+        self.assertEqual(say('quantos turnos fiz na clínica sol?', st=clinics())['reply'],
+                         'Em dezembro até hoje, em Clínica Sol: 1 trabalho de freela com data, R$ 200,00 no total.')
+
+    def test_count_by_month_and_place(self):
+        st = clinics()
+        bar = [r for r in st['ledger'] if r['source'] == 'Bar Exemplo' and r.get('work_on', '')[:7] == '2026-12' and r['status'] in ('received', 'pending')]
+        reply = say('quantos trabalhos fiz no bar exemplo em dezembro?', st=st)['reply']
+        self.assertTrue(reply.startswith('Em dezembro até hoje, em Bar Exemplo:') or reply.startswith('Nenhum trabalho'), reply)
+        self.assertNotIn('R$ 1.', reply)
+        self.assertIn(str(len(bar)) if bar else 'Nenhum', reply)
+
+    def test_count_by_named_month_week_and_yesterday(self):
+        self.assertEqual(say('quantos trabalhos fiz em novembro?', st=clinics())['reply'], 'Nenhum trabalho de freela com data em novembro.')
+        week = say('quantos turnos fiz essa semana?', st=clinics())['reply']
+        self.assertTrue(week.startswith('Nesta semana, de 21/12 a 23/12: '), week)
+        self.assertIn('1 trabalho de freela com data, R$ 200,00 no total.', week)  # só Clínica Sol, em 21/12
+        yesterday = say('quantos freelas fiz ontem?', st=clinics())['reply']
+        self.assertTrue(yesterday.startswith('Nenhum trabalho de freela com data ontem'), yesterday)
+
+    def test_unknown_place_says_not_found(self):
+        reply = say('quantos turnos fiz na padaria fictícia?', st=clinics())['reply']
+        self.assertNotIn('Em dezembro até hoje:', reply)
+        self.assertIn('Não achei', reply)
+
+    def test_ambiguous_place_asks(self):
+        self.assertTrue(say('quantos turnos fiz na clínica?', st=clinics())['reply'].startswith('Qual delas'))
+
+    def test_average_by_place_and_period(self):
+        self.assertEqual(say('quanto ganho por turno na central?', st=clinics())['reply'],
+                         'Em média, R$ 300,00 por trabalho de freela em Central Freela Exemplo (1 trabalho).')
+        self.assertEqual(say('quanto ganho por turno em novembro?', st=clinics())['reply'],
+                         'Nenhum trabalho de freela com data em novembro para calcular a média.')
+
+    def test_without_place_or_period_nothing_changes(self):
+        self.assertEqual(say('quanto ganho por turno?', st=clinics())['reply'], 'Em média, R$ 213,33 por trabalho de freela (a mesma média do painel).')
+        self.assertEqual(say('quantos turnos fiz esse mês?', st=clinics())['reply'],
+                         'Em dezembro até hoje: 6 trabalhos de freela com data, R$ 1.280,00 no total.')
+
+
 if __name__ == '__main__':
     unittest.main()
