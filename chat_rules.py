@@ -5694,6 +5694,8 @@ _CAD_NEWS = frozenset("nova novo nov".split())
 _CAD_MONEY_WORDS = frozenset("reais real mil k centavos centavo conto contos pila pilas".split())
 _CAD_TIED = re.compile(r"\s*(?:reais |real )?(?:por hora|a hora|/\s*h\b|por (?:trabalho|entrega|mes)|fix[oa]\b)")
 _CAD_TIED_BEFORE = re.compile(r"(?:por hora|a hora|fix[oa]|por (?:trabalho|entrega|mes))\s*(?:de\s+)?,?\s*$")
+# Data do trabalho depois de um número ("Bar Novo 200 ontem", "150 sexta"): o número é o valor, não parte do nome (dados-r2-01).
+_CAD_DATE_WORDS = frozenset(("hoje", "hj", "ontem", "amanha", "anteontem", "feira") + tuple(WEEKDAYS) + MONTHS + MONTH_SHORT)
 _CAD_TYPES = {"salario": "salary", "salarios": "salary", "projeto": "project", "projetos": "project", "freela": "freelance",
               "freelas": "freelance", "freelance": "freelance", "freelances": "freelance", "frela": "freelance", "frila": "freelance"}
 
@@ -5748,7 +5750,7 @@ def _cad_name_span(words, local=False):
             after = words[k + 1][0] if k + 1 < len(words) else ""
             if not (re.fullmatch(r"\d{1,4}", word) and end > start and re.fullmatch(r"[a-z]\w*", after)
                     and after not in _CAD_STOP and after not in _CAD_LINK and after not in _CAD_MONEY_WORDS
-                    and not _cad_period_at(words, k + 1)):
+                    and after not in _CAD_DATE_WORDS and not _cad_period_at(words, k + 1)):
                 break
             end += 1
             continue
@@ -5840,9 +5842,10 @@ def _cadastro_start(msg, d=None):
     nd = _cadastro_new(msg.state)
     name = _cad_parse(nd, rest_norm, rest_text, plain, msg.state)
     if re.search(r"\d", rest_norm) and not re.search(r"\bpor hora\b|\ba hora\b|/\s*h\b|\bfix[oa]\b|\bsalarios?\b|\bdia \d|\b\d+ dias\b|\bpor (?:trabalho|entrega)\b", rest_norm) \
-            and not (name and _cad_new_name(name, msg)):
+            and not (name and not msg.dates and _cad_new_name(name, msg)):
         # "cadastrar um freela de 200": valor sem forma nem salário, sem nome novo, é um lançamento, não um cadastro. Com um nome
-        # novo ("cadastrar projeto Studio Exemplo 30 mil"), é o cadastro: a forma e o valor são perguntados (conversa-r1-02).
+        # novo ("cadastrar projeto Studio Exemplo 30 mil"), é o cadastro: a forma e o valor são perguntados (conversa-r1-02). Com
+        # a data de um trabalho ("cadastrar freela Bar Novo 200 ontem"), a frase fala do trabalho: não abre o cadastro (dados-r2-01).
         return None
     lead = ""
     if d and d.get("intent") == "cadastro":

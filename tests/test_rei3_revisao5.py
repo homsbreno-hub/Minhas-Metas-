@@ -1,0 +1,57 @@
+"""Rei 3 (3.16.0): achados confirmados da quinta revisão (rodada 2 da correção, 31/12/2026), um bloco por achado.
+
+Cada classe trava um achado do registro de erros (``docs/registro-de-erros.md``). Dados fictícios; a conversa usa o retrato de
+``tests/test_rei3_conversa.state()`` (23/12/2026), salvo quando o bloco diz outro.
+"""
+import os
+import re
+import sys
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, 'tests'))
+
+import chat_rules  # noqa: E402,F401
+from test_rei3_conversa import say, state  # noqa: E402
+
+
+def card(*texts, st=None):
+    """Cartão de cadastro ao fim da conversa (ou o rascunho, se ainda não houver cartão)."""
+    result = say(*texts, st=st)
+    return result['proposal'] or result['draft'] or {}
+
+
+def is_cadastro(result):
+    return (result['draft'] or {}).get('intent') == 'cadastro' or (result['proposal'] or {}).get('kind') == 'workplace'
+
+
+class CadastroWorkDateIsNotNameTest(unittest.TestCase):
+    """dados-r2-01: "cadastrar freela <nome novo> 200 ontem" não põe o valor nem a data no nome; a frase fala de um trabalho e
+    não abre o cadastro pelo caminho do nome novo."""
+
+    def test_work_date_does_not_open_the_cadastro(self):
+        for text in ('cadastrar freela Bar Novo 200 ontem', 'cadastrar freela Bar Novo 200 hoje', 'cadastrar local Bar Novo 150 sexta'):
+            with self.subTest(text=text):
+                result = say(text)
+                self.assertFalse(is_cadastro(result), result['reply'])
+                self.assertIsNone(result['proposal'])
+
+    def test_steps_never_reach_a_card_with_the_date_in_the_name(self):
+        for texts in (('cadastrar freela Bar Novo 200 ontem', 'Valor fixo', '200', 'pular'),
+                      ('cadastrar freela Bar Novo 200 hoje', 'Valor fixo', '200', 'pular'),
+                      ('cadastrar local Bar Novo 150 sexta', 'Valor fixo', '150', 'pular')):
+            with self.subTest(texts=texts):
+                proposal = say(*texts)['proposal'] or {}
+                self.assertFalse(re.search(r'\d|ontem|hoje|sexta', proposal.get('name') or '', re.I), proposal)
+
+    def test_with_the_form_the_name_stops_before_the_number(self):
+        self.assertEqual(say('cadastrar freela Bar Novo 200 hoje fixo')['draft']['name'], 'Bar Novo')
+
+    def test_number_inside_the_name_still_goes_on(self):
+        self.assertEqual(say('cadastrar salário Loja 2 Irmãos 3500 dia 5')['proposal']['name'], 'Loja 2 Irmãos')
+        self.assertEqual(say('cadastrar projeto Studio Exemplo 30 mil')['draft']['name'], 'Studio Exemplo')
+
+
+if __name__ == '__main__':
+    unittest.main()
