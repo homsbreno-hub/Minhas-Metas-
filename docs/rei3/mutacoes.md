@@ -273,6 +273,27 @@ As que protegem dinheiro, gravação e as decisões do dono, rodadas primeiro e 
 | D13 | [Voltar a sugerir] apaga a linha (DELETE) | `tests/test_rei3_local_off.py` | derrubou |
 | S7 | lista de apelidos mostra os removidos (sobrevivente no navegador) | `tests/browser/rei3-ajustes.cjs` | sobreviveu no navegador; no teste unitário `tests/test_rei3_ajustes.cjs` e `tests/test_rei2_telas.cjs`, derrubou |
 
+## Quarta revisão (31/12): correções revertidas
+
+Para cada correção, só o código do commit (`chat_rules.py` ou `static/app.js`) volta ao de antes, aplicado ao contrário sobre o
+HEAD da rodada de correção, e o teste do achado roda; depois o arquivo é restaurado. Python 3.9.
+
+| Commit | Achado e o que volta | Teste | 31/12 |
+| --- | --- | --- | --- |
+| `ea46479` | conversa-r1-03: "R$" solto volta a entrar no nome | `tests/test_rei3_revisao4.py` (`CadastroMoneySignEndsTheNameTest`) | o patch não volta sozinho (o trecho mudou em `5a6abb7`); refeita como mutação (tirar `word in ("r$", "$")`), derrubou |
+| `dfb1945` | conversa-r1-05: "todo dia" e "mensal" voltam ao nome | `tests/test_rei3_revisao4.py` (`CadastroPeriodIsNotNameTest`) | o patch não volta sozinho (o trecho mudou em `5a6abb7`); refeita como mutação (sem as duas paradas em `_cad_period_at`), derrubou |
+| `5a6abb7` | conversa-r1-04: "local" não diz freela e o tipo no meio corta o nome | `tests/test_rei3_revisao4.py` (`CadastroLocalNounTest`) | derrubou |
+| `7178b16` | conversa-r1-09: desistência só com a frase exata | `tests/test_rei3_revisao4.py` (`CadastroQuitWithComplementTest`) | derrubou |
+| `d4081a1` | conversa-r1-01: número do nome troca o valor | `tests/test_rei3_revisao4.py` (`OtherCompanyNameWithNumberTest`) | derrubou |
+| `ed74465` | dados-r4-02: frase de lançamento sem valor vira nome do cadastro | `tests/test_rei3_revisao4.py` (`LaunchSentenceLeavesTheCadastroTest`) | derrubou |
+| `53aac5d` | conversa-r1-02: nome novo com valor vira lançamento da única origem | `tests/test_rei3_revisao4.py` (`NewNameWithValueIsNotAnotherCompanyTest`) | derrubou |
+| `07b12d5` | conversa-r1-06: "até 10 de janeiro" sem prazo | `tests/test_rei3_revisao4.py` (`SimulationWrittenMonthDeadlineTest`) | derrubou |
+| `7ef0046` | conversa-r1-07: quantidade por extenso ignorada | `tests/test_rei3_revisao4.py` (`SimulationSpokenCountTest`) | derrubou |
+| `31a5206` | conversa-r1-08: "igual ao de sexta com 250" usa sexta como data | `tests/test_rei3_revisao4.py` (`LikeWithSaidValueTest`) | derrubou |
+| `d851375` | dados-r4-01: simulação abate da meta geral encerrada | `tests/test_rei3_revisao4.py` (`SimulationAfterTheGoalDeadlineTest`) | derrubou |
+| `dd39504` | tempo-ainda-nao-promete-19h: promessa com o horário devido | `tests/test_rei3_revisao4.py` (`NotYetWhileTheSlotIsDueTest`) | derrubou |
+| `fd890a9` | tela-salario-form-some-no-redesenho e dados-r4-04: redesenho fecha o [Editar] e o [Remover] | `tests/browser/rei3-salario.cjs` | derrubou (TimeoutError: o formulário some depois do estado novo) |
+
 ## Sobreviventes e o que fica
 
 - **S4, payday sem a marca do horário:** sobreviveu na integração e de novo na S8. É equivalente: a mensagem dos pagamentos do
