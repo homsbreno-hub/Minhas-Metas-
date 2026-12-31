@@ -5075,7 +5075,11 @@ def _like_day(word, ref):
 def _like_start(msg):
     """"Lança igual ao de sexta passada" (A6): copia só a origem e o valor de UM trabalho daquele dia; a situação e a data são
     sempre perguntadas. Por hora não copia o valor; com comissão por comanda, manda para o contador ou as comandas."""
-    if msg.amounts or msg.is_question:
+    if msg.is_question:
+        return None
+    # conversa-r1-08: "lança igual ao de sexta com 250": copia a origem e usa o valor dito; a situação e a data continuam perguntadas.
+    said = _choose_amount(msg.amounts)[0] if msg.amounts else None
+    if msg.amounts and not said:
         return None
     m = _LIKE.search(msg.plain)
     if not m or not (_IMPERATIVE_LAUNCH.search(msg.plain) or re.match(r"(?:e |o |um |uma )?(?:igual|mesmo|repet)", msg.plain)):
@@ -5092,9 +5096,10 @@ def _like_start(msg):
     if not distinct:
         return _result(f"Não achei trabalho{where} em {_day(day, ref)}. Nada foi lançado.", intent="like_none")
     if len(distinct) == 1:
-        return _like_build(distinct[0], day, msg)
+        return _like_build(distinct[0], day, msg, said)
     picks = distinct[:MAX_OPTIONS]
-    draft = {"v": DRAFT_VERSION, "intent": "like_pick", "day": ref, "turns": 0, "misses": 0, "candidates": [r["id"] for r in picks], "like_day": day}
+    draft = {"v": DRAFT_VERSION, "intent": "like_pick", "day": ref, "turns": 0, "misses": 0, "candidates": [r["id"] for r in picks], "like_day": day,
+             "like_amount": said}
     options = [_option(_clip(f"{_brl(r['amount_cents'])} · {r['source']}", ASKED_OPTION_LIMIT), str(i + 1)) for i, r in enumerate(picks)]
     return _result(f"Em {_day(day, ref)} há {len(picks)} trabalhos{where}. Qual deles?", draft=draft, intent="like_pick", options=options)
 
@@ -5112,7 +5117,8 @@ def _like_pick_answer(d, msg):
         row = named[0] if len(named) == 1 else None
     if row is None:
         return None
-    return _like_build(row, d.get("like_day") or row.get("work_on"), msg)
+    said = d.get("like_amount") if isinstance(d.get("like_amount"), int) and d["like_amount"] > 0 else None
+    return _like_build(row, d.get("like_day") or row.get("work_on"), msg, said)
 
 
 def _q_pick_answer(d, msg):
@@ -5134,7 +5140,7 @@ def _q_pick_answer(d, msg):
     return _respond(values[picked], msg.state, None)
 
 
-def _like_build(row, day, msg):
+def _like_build(row, day, msg, said=None):
     state, ref = msg.state, msg.state["date"]
     source = " ".join(str(row["source"]).split())
     place = next((p for p in state.get("workplaces") or [] if _key(p.get("name")) == _key(source)), None)
@@ -5152,10 +5158,15 @@ def _like_build(row, day, msg):
     d = _new_draft(None, state)
     d.update(source=source, source_known=True, category=row.get("income_category") or "freelance", ask_date=True,
              like_note=f"Copiei de {_clip(source, 48)} · {when}.")
-    if not hourly:
+    if said:
+        d["amount"] = _money_str(said)  # o valor dito na frase vence o copiado
+    elif not hourly:
         d["amount"] = _money_str(row["amount_cents"])
     result = _evaluate(d, msg)
-    lead = f"Copiei de {source} · {when}" + (f": {why}, então o valor deste trabalho é outro." if hourly else ".")
+    if said:
+        lead = f"Copiei de {source} · {when}, com o valor que você disse."
+    else:
+        lead = f"Copiei de {source} · {when}" + (f": {why}, então o valor deste trabalho é outro." if hourly else ".")
     result["reply"] = _clip(lead + " " + result["reply"])
     return result
 

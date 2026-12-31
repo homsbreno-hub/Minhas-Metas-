@@ -217,5 +217,26 @@ class SimulationSpokenCountTest(unittest.TestCase):
                 self.assertIsNone(result['proposal'])
 
 
+class LikeWithSaidValueTest(unittest.TestCase):
+    """conversa-r1-08: "lança igual ao de sexta com 250" copia a origem do trabalho de sexta com o valor dito, põe a nota "Copiei de"
+    e pergunta a situação e a data; o dia do trabalho copiado nunca vira a data do recebimento."""
+
+    def test_copies_source_with_the_said_value_and_asks(self):
+        asked = say('lança igual ao de sexta com 250')
+        self.assertTrue(asked['reply'].startswith('Copiei de Bar Exemplo · 18/12'), asked['reply'])
+        self.assertEqual((asked['draft']['source'], asked['draft']['amount']), ('Bar Exemplo', '250.00'))
+        self.assertIsNone(asked['proposal'])
+        for answers in (('já recebi',), ('Bar Exemplo', 'já recebi')):
+            with self.subTest(answers=answers):
+                result = say('lança igual ao de sexta com 250', *answers)
+                self.assertEqual(result['reply'], 'Em que dia o dinheiro entrou?')
+                self.assertIsNone(result['proposal'])
+
+    def test_card_uses_the_answered_date(self):
+        proposal = say('lança igual ao de sexta com 250', 'já recebi', 'hoje')['proposal']
+        self.assertEqual(proposal.get('date'), '2026-12-23')
+        self.assertNotEqual(proposal.get('date'), '2026-12-18')
+
+
 if __name__ == '__main__':
     unittest.main()
