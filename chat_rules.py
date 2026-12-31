@@ -5468,6 +5468,10 @@ _CAD_QUIT = re.compile(r"(?:(?:ah|entao|ok|nao|deixa (?:pra|para) la|esquece(?: 
 _CAD_QUIT_MORE = re.compile(r"(?:(?:ah|entao|ok),? )?nao (?:quero|vou|preciso)\b(?:(?! nao ).)*\b(?:cadastr\w*|ninguem)\b.*")
 _CAD_QUIT_NAME = re.compile(r"(?:(?:ah|entao|ok),? )?(?:nao quero|nao vou|deixa (?:pra|para|p) (?:depois|outra hora|outro dia)|outra hora|outro dia|depois eu (?:vejo|cadastro|faco)"
                             r"|desiste|desistir|esquece)\b")
+# "não quero cadastrar prazo", "não vou cadastrar valor", "não quero cadastrar o dia": fala de um campo, não do cadastro inteiro.
+# Nunca encerra o cadastro; no prazo, vale como [Pular]; nos outros campos, a pergunta se repete (conversa-r3-06).
+_CAD_FIELD_WORD = re.compile(r"\b(?:prazos?|valor(?:es)?|dias?|data|forma|preco|precos)\b")
+_CAD_NO_TERM = re.compile(r"(?:(?:ah|entao|ok),? )?nao (?:quero|vou|preciso)\b.*\bprazos?\b.*")
 _CAD_PULAR = re.compile(r"(?:pular|pula|nao tem|sem prazo|nao sei|nao|nenhum|nenhuma|tanto faz|depois vejo|sem dia)")
 _CAD_VARIA = re.compile(r"(?:varia|variavel|depende|nao sei|nao tem|a combinar|sem valor fixo)(?: .*)?")
 
@@ -5699,7 +5703,7 @@ def _cad_rate(d, text, msg):
 
 def _cad_term(d, text, msg):
     answer = msg.plain.strip(" .!")
-    if _CAD_PULAR.fullmatch(answer):
+    if _CAD_PULAR.fullmatch(answer) or _CAD_NO_TERM.fullmatch(answer):
         d["term"], d["term_done"] = None, True
         return True
     if _s2_ready():
@@ -5864,7 +5868,7 @@ def _cadastro(d, msg):
     d["turns"] += 1
     answer = msg.plain.strip(" .!")
     if _GIVE_UP_ONLY.fullmatch(answer) or _CANCEL_ALONE.fullmatch(msg.plain) or _CANCEL_THIS.fullmatch(answer) or _CAD_QUIT.fullmatch(answer) \
-            or _CAD_QUIT_MORE.fullmatch(answer) or (d.get("step") == "name" and not d.get("similar") and _CAD_QUIT_NAME.match(answer)):
+            or (_CAD_QUIT_MORE.fullmatch(answer) and not _CAD_FIELD_WORD.search(answer)) or (d.get("step") == "name" and not d.get("similar") and _CAD_QUIT_NAME.match(answer)):
         return _result("Tudo bem. Nada foi cadastrado.", intent="draft_cleared")
     restart = _cadastro_start(msg, d)
     if restart:

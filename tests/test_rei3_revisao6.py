@@ -290,5 +290,29 @@ class SalaryNameEndsAtTheValueTest(unittest.TestCase):
         self.assertEqual(say('cadastrar freela Bar 100 Limites fixo 200', 'pular')['proposal']['name'], 'Bar 100 Limites')
 
 
+class CadastroRefusingAFieldKeepsTheCadastroTest(unittest.TestCase):
+    """conversa-r3-06: "não quero cadastrar prazo" (ou "não preciso cadastrar prazo, pode pular") pula o prazo; "não vou cadastrar
+    valor, varia" e "não quero cadastrar o dia, varia" repetem a pergunta. Nenhuma delas apaga o cadastro."""
+
+    def test_term_is_skipped(self):
+        for words in ('não quero cadastrar prazo', 'não preciso cadastrar prazo, pode pular'):
+            with self.subTest(words=words):
+                proposal = say('cadastrar freela', 'Bar Zeta', 'Valor fixo por trabalho', '200', words)['proposal'] or {}
+                self.assertEqual((proposal.get('kind'), proposal.get('name'), proposal.get('term')), ('workplace', 'Bar Zeta', None))
+
+    def test_other_fields_repeat_the_question(self):
+        for texts, step in ((('cadastrar freela', 'Bar Zeta', 'Valor fixo por trabalho', 'não vou cadastrar valor, varia'), 'rate'),
+                            (('cadastrar salário', 'Loja Zeta', '3500', 'não quero cadastrar o dia, varia'), 'pay_day')):
+            with self.subTest(texts=texts):
+                result = say(*texts)
+                self.assertNotEqual(result['reply'], 'Tudo bem. Nada foi cadastrado.')
+                self.assertEqual((result['draft']['name'], result['draft']['step']), (texts[1], step))
+
+    def test_quitting_the_cadastro_still_works(self):
+        for words in ('não quero mais esse cadastro', 'não quero mais cadastrar ninguém'):
+            with self.subTest(words=words):
+                self.assertEqual(say('cadastrar freela', 'Bar Zeta', 'Valor fixo por trabalho', '200', words)['reply'], 'Tudo bem. Nada foi cadastrado.')
+
+
 if __name__ == '__main__':
     unittest.main()
