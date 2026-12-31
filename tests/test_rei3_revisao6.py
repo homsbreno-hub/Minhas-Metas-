@@ -188,5 +188,31 @@ class SimulationWrittenDayDeadlineAroundNewYearTest(unittest.TestCase):
         self.assertEqual(say('e se eu receber 2500 até 5 de dezembro?', st=st)['reply'], 'Esse prazo (05/12/2026) já passou. Só simulação, nada lançado.')
 
 
+def is_cadastro(result):
+    return (result['draft'] or {}).get('intent') == 'cadastro' or (result['proposal'] or {}).get('kind') == 'workplace'
+
+
+class CadastroWithADeadlineInTheSentenceTest(unittest.TestCase):
+    """dados-r3-01: "cadastrar projeto Studio Exemplo 30 mil até 31/01" (ou "prazo 15/02", "entrega em janeiro") abre o cadastro de
+    Studio Exemplo; nunca vira um lançamento de R$ 30.000,00 com um local de freelance."""
+
+    def test_the_cadastro_opens(self):
+        for words in ('até 31/01', 'prazo 15/02', 'entrega em janeiro'):
+            with self.subTest(words=words):
+                result = say(f'cadastrar projeto Studio Exemplo 30 mil {words}')
+                self.assertTrue(is_cadastro(result), result['reply'])
+                self.assertEqual((result['draft']['name'], result['draft']['category']), ('Studio Exemplo', 'project'))
+                self.assertEqual(result['reply'], 'Paga por hora ou valor fixo por entrega?')
+
+    def test_never_a_payment_card(self):
+        result = say('cadastrar projeto Studio Exemplo 30 mil até 31/01', 'Central Freela Exemplo', 'Sim', 'Sim')
+        self.assertNotEqual((result['proposal'] or {}).get('kind'), 'payment')
+
+    def test_work_date_still_does_not_open_it(self):
+        for text in ('cadastrar freela Bar Novo 200 ontem', 'cadastrar freela Bar Novo 200 31/01', 'cadastrar local Bar Novo 150 sexta'):
+            with self.subTest(text=text):
+                self.assertFalse(is_cadastro(say(text)))
+
+
 if __name__ == '__main__':
     unittest.main()

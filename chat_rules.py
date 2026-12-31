@@ -6060,6 +6060,17 @@ def _cad_new_name(name, msg):
     return not (entry and (entry["has_rows"] or entry["workplace_id"] or entry.get("salary_saved"))) and not _salary_source(msg.state, name)
 
 
+def _cad_work_date(msg):
+    """A frase tem a data de um trabalho: "hoje", "ontem", "amanhã", dia da semana ou uma data logo depois do número ("200 31/01",
+    "200 dia 5"). "até 31/01", "prazo 15/02" e "entrega em janeiro" são prazo, não trabalho (dados-r3-01)."""
+    for token in msg.dates:
+        if token["type"] in ("rel", "weekday"):
+            return True
+        if token["type"] in ("dm", "day") and re.search(r"\d\s*(?:reais|real|mil|k)?\s*(?:(?:em|no|dia|de)\s+)?$", msg.blank[:token["start"]]):
+            return True
+    return False
+
+
 def _cadastro_start(msg, d=None):
     """"cadastrar empresa", "nova empresa", "novo cliente", "novo local", "quero cadastrar um cliente" (pedido 5). Com um
     lançamento em andamento, só o verbo "cadastrar" começa o cadastro ("empresa nova" responde a pergunta do nome)."""
@@ -6073,10 +6084,11 @@ def _cadastro_start(msg, d=None):
     nd = _cadastro_new(msg.state)
     name = _cad_parse(nd, rest_norm, rest_text, plain, msg.state)
     if re.search(r"\d", rest_norm) and not re.search(r"\bpor hora\b|\ba hora\b|/\s*h\b|\bfix[oa]\b|\bsalarios?\b|\bdia \d|\b\d+ dias\b|\bpor (?:trabalho|entrega)\b", rest_norm) \
-            and not (name and not msg.dates and _cad_new_name(name, msg)):
+            and not (name and not _cad_work_date(msg) and _cad_new_name(name, msg)):
         # "cadastrar um freela de 200": valor sem forma nem salário, sem nome novo, é um lançamento, não um cadastro. Com um nome
         # novo ("cadastrar projeto Studio Exemplo 30 mil"), é o cadastro: a forma e o valor são perguntados (conversa-r1-02). Com
         # a data de um trabalho ("cadastrar freela Bar Novo 200 ontem"), a frase fala do trabalho: não abre o cadastro (dados-r2-01).
+        # O prazo do cadastro ("até 31/01", "prazo 15/02", "entrega em janeiro") não é data de trabalho (dados-r3-01).
         return None
     lead = ""
     if d and d.get("intent") == "cadastro":
