@@ -1158,22 +1158,40 @@ def _simulate(msg):
         value *= int(times[1])
     if not value:
         return _result("Só simulação, nada lançado. Diga o valor, por exemplo “e se eu receber 500?”.", intent="simulate")
+    # D12 (conversa-08): o que faltaria só com o recebido vem primeiro; o programado entra entre parênteses, como em "quanto falta?".
+    # Nunca "faltariam R$ 0,00": coberto vira "cobre" (conversa-05).
     month_gap = state.get("monthly_gap_cents")
-    general = f"faltariam {_brl(max(0, state['gap_cents'] - value))} na meta geral"
+    target = state.get("monthly_target_cents")
+    month_cash = max(0, target - (state.get("monthly_received_cents") or 0)) if target and month_gap is not None else month_gap
+    general_cash = state.get("cash_gap_cents", state["gap_cents"])
+    general = _sim_gap(general_cash - value, state["gap_cents"] - value, "na meta geral", "a meta geral")
     source = msg.known_source()
     category = _strong_category(msg.blank) or (source["category"] if source else None)
     if category in ("salary", "project") and month_gap is not None and not counts_in_monthly(category, state["date"]):
         # Salário nunca conta na meta do mês; projeto, só a partir de jan/2027 (#91, pelo mês do painel): mexem só na meta geral.
         rule = "não conta salário" if category == "salary" and projects_in_monthly(state["date"]) else "só conta freelance"
+        still = f"{_brl(month_cash)} faltando" + (f" só com o recebido ({_brl(month_gap)} contando o programado)" if month_cash != month_gap else "")
         reply = (f"Simulação (nada lançado): com mais {_brl(value)} de {CATEGORY_LABELS[category]}, {general}. "
-                 f"A meta do mês {rule} e continuaria com {_brl(month_gap)} faltando.")
+                 f"A meta do mês {rule} e continuaria com {still}.")
     elif month_gap is None:
         reply = f"Simulação (nada lançado): com mais {_brl(value)}, {general}."
-    elif month_gap - value <= 0:
-        reply = f"Simulação (nada lançado): com mais {_brl(value)} você cobre a meta do mês; {general}."
     else:
-        reply = f"Simulação (nada lançado): com mais {_brl(value)}, faltariam {_brl(month_gap - value)} no mês e {_brl(max(0, state['gap_cents'] - value))} na meta geral."
-    return _result(reply, intent="simulate")
+        month = _sim_gap(month_cash - value, month_gap - value, "no mês", "a meta do mês")
+        reply = f"Simulação (nada lançado): com mais {_brl(value)}, {month}; {general}."
+    return _result(_clip(reply), intent="simulate")
+
+
+def _sim_gap(cash, planned, where, goal):
+    """Parte da simulação para uma meta: "faltariam X no mês só com o recebido (Y contando o programado)", "você cobre a meta do
+    mês" ou "você cobre a meta do mês contando o programado (só com o recebido, faltariam X)"."""
+    cash, planned = max(0, cash), max(0, planned)
+    if not cash:
+        return f"você cobre {goal}"
+    if not planned:
+        return f"você cobre {goal} contando o programado (só com o recebido, faltariam {_brl(cash)})"
+    if cash == planned:
+        return f"faltariam {_brl(cash)} {where}"
+    return f"faltariam {_brl(cash)} {where} só com o recebido ({_brl(planned)} contando o programado)"
 
 
 def _progress(state):

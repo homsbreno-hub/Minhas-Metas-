@@ -188,9 +188,9 @@ class ChatTest(StoreTest):
         dez = self.reply('2026-12-31', 'e se eu receber 500 de projeto?')
         self.assertIn('A meta do mês só conta freelance e continuaria com R$ 2.900,00 faltando.', dez)
         jan = self.reply('2027-01-02', 'e se eu receber 500 de projeto?')
-        self.assertIn('faltariam R$ 1.630,00 no mês', jan)
+        self.assertIn('faltariam R$ 2.200,00 no mês só com o recebido (R$ 1.630,00 contando o programado)', jan)  # D12 (Rei 3)
         salario = self.reply('2027-01-02', 'e se eu receber 500 de salario?')
-        self.assertIn('A meta do mês não conta salário e continuaria com R$ 2.130,00 faltando.', salario)
+        self.assertIn('A meta do mês não conta salário e continuaria com R$ 2.700,00 faltando só com o recebido (R$ 2.130,00 contando o programado).', salario)
 
 
 class DocsTest(unittest.TestCase):

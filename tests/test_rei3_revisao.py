@@ -358,5 +358,27 @@ class TurnQueriesUseThePlaceAndPeriodTest(unittest.TestCase):
                          'Em dezembro até hoje: 6 trabalhos de freela com data, R$ 1.280,00 no total.')
 
 
+class SimulationSeparatesThePlannedTest(unittest.TestCase):
+    """conversa-08: a simulação segue a D12, como "quanto falta?": primeiro só com o recebido, depois contando o programado. Retrato de
+    ``test_chat_rules.make_state``: meta do mês R$ 3.000,00, recebido R$ 570,00, programado R$ 280,00 (somas à mão)."""
+
+    def test_ten_turns(self):
+        self.assertIn('faltariam R$ 430,00 no mês só com o recebido (R$ 150,00 contando o programado)',  # 3000-570-2000 e -280
+                      say('e se eu fizer 10 turnos de 200?')['reply'])
+
+    def test_how_much_is_missing_if(self):
+        reply = say('quanto falta pra bater a meta se eu receber 200?')['reply']
+        self.assertIn('faltariam R$ 2.230,00 no mês só com o recebido (R$ 1.950,00 contando o programado)', reply)  # 3000-570-200 e -280
+
+    def test_covered_only_with_the_planned(self):
+        reply = say('e se eu receber 2300?')['reply']  # 2430-2300 = 130 só com o recebido; 2150-2300 < 0 contando o programado
+        self.assertIn('você cobre a meta do mês contando o programado (só com o recebido, faltariam R$ 130,00)', reply)
+        self.assertNotIn('R$ 0,00', reply)
+
+    def test_salary_keeps_the_month_with_both_numbers(self):
+        reply = say('suponha que eu receba 900 da empresa beta')['reply']
+        self.assertIn('continuaria com R$ 2.430,00 faltando só com o recebido (R$ 2.150,00 contando o programado)', reply)
+
+
 if __name__ == '__main__':
     unittest.main()

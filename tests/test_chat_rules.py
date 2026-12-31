@@ -874,9 +874,10 @@ class QueryTest(unittest.TestCase):
 
     def test_simulations_answer_with_the_math_and_no_proposal(self):
         self.assertEqual(run('se eu receber 500 do bar exemplo bato a meta?')['reply'],
-                         'Simulação (nada lançado): com mais R$ 500,00, faltariam R$ 1.650,00 no mês e R$ 24.230,00 na meta geral.')
+                         'Simulação (nada lançado): com mais R$ 500,00, faltariam R$ 1.930,00 no mês só com o recebido (R$ 1.650,00 contando '
+                         'o programado); faltariam R$ 24.510,00 na meta geral só com o recebido (R$ 24.230,00 contando o programado).')  # D12
         self.assertIn('com mais R$ 600,00', run('e se eu fizer mais 3 freelas de 200?')['reply'])
-        self.assertIn('com mais R$ 3.000,00 você cobre a meta do mês', run('e se eu receber 3 mil?')['reply'])
+        self.assertIn('com mais R$ 3.000,00, você cobre a meta do mês', run('e se eu receber 3 mil?')['reply'])
         self.assertEqual(run('quanto preciso ganhar por dia pra chegar em 5 mil?')['reply'],
                          'Simulação (nada lançado): para R$ 5.000,00 em dezembro, faltam R$ 4.430,00 só com o recebido. Restam 9 dias: R$ 492,23 por dia.')
 
@@ -2429,9 +2430,10 @@ class ReviewQueryTest(unittest.TestCase):
 
     def test_simulation_with_salary_or_project_does_not_touch_the_month(self):
         reply = run('suponha que eu receba 900 da empresa beta')['reply']
-        self.assertEqual(reply, 'Simulação (nada lançado): com mais R$ 900,00 de salário, faltariam R$ 23.830,00 na meta geral. '
-                                'A meta do mês só conta freelance e continuaria com R$ 2.150,00 faltando.')
-        self.assertIn('faltariam R$ 1.650,00 no mês', run('se eu receber 500 do bar exemplo bato a meta?')['reply'])
+        self.assertEqual(reply, 'Simulação (nada lançado): com mais R$ 900,00 de salário, faltariam R$ 24.110,00 na meta geral só com o '
+                                'recebido (R$ 23.830,00 contando o programado). A meta do mês só conta freelance e continuaria com R$ 2.430,00 '
+                                'faltando só com o recebido (R$ 2.150,00 contando o programado).')  # D12 (Rei 3)
+        self.assertIn('(R$ 1.650,00 contando o programado)', run('se eu receber 500 do bar exemplo bato a meta?')['reply'])
 
 
 
