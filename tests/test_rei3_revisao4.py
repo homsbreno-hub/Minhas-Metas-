@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.join(ROOT, 'tests'))
 import chat_rules  # noqa: E402,F401
 from test_rei3_conversa import say, state  # noqa: E402
 from test_rei3_revisao import say as say_make  # noqa: E402
+from test_chat_rules import make_state  # noqa: E402
 
 
 def card(*texts, st=None):
@@ -236,6 +237,39 @@ class LikeWithSaidValueTest(unittest.TestCase):
         proposal = say('lança igual ao de sexta com 250', 'já recebi', 'hoje')['proposal']
         self.assertEqual(proposal.get('date'), '2026-12-23')
         self.assertNotEqual(proposal.get('date'), '2026-12-18')
+
+
+def january_state():
+    """Retrato do dia do deploy (05/01/2027) com a forma da base fictícia do dono: meta geral de R$ 30.000,00 encerrada em 31/12/2026,
+    R$ 11.330,00 recebidos nela (faltam R$ 18.670,00, soma à mão) e meta de janeiro de R$ 3.500,00 sem recebido."""
+    st = make_state()
+    st.update(date='2027-01-05', month='2027-01', month_end='2027-01-31', deadline='2026-12-31', goal_cents=3000000, received_cents=1133000,
+              pending_cents=0, mapped_cents=1133000, gap_cents=1867000, cash_gap_cents=1867000, goal_days_remaining=0, monthly_target_cents=350000,
+              monthly_received_cents=0, monthly_pending_cents=0, monthly_gap_cents=350000, monthly_goals={'2027-01': 350000})
+    return st
+
+
+class SimulationAfterTheGoalDeadlineTest(unittest.TestCase):
+    """dados-r4-01: depois do prazo da meta geral, a simulação não abate nada dela (o cálculo oficial conta só até o prazo)."""
+
+    def test_nothing_comes_off_the_ended_goal(self):
+        for text, month in (('e se eu receber 500?', 'R$ 3.000,00'), ('e se eu receber 500 em janeiro?', 'R$ 3.000,00'),
+                            ('e se eu receber 500 até 20/01?', 'R$ 3.000,00'), ('e se eu fizer 3 freelas de 200?', 'R$ 2.900,00')):
+            with self.subTest(text=text):
+                reply = say(text, st=january_state())['reply']
+                self.assertIn('a meta geral terminou em 31/12/2026 e não muda', reply)
+                self.assertIn(f'faltariam {month} no mês', reply)  # 3500-500 e 3500-600
+                self.assertNotIn('R$ 18.170,00', reply)
+                self.assertNotIn('R$ 18.070,00', reply)
+
+    def test_target_simulation_does_not_use_the_ended_goal(self):
+        reply = say('e se eu quiser 30 mil até abril?', st=january_state())['reply']
+        self.assertTrue(reply.startswith('A meta geral terminou em 31/12/2026: o que entrar agora não conta nela.'), reply)
+        self.assertNotIn('R$ 11.330,00', reply)
+        self.assertIn('Para juntar mais R$ 5.000,00 até 30/04', say('e se eu quiser juntar mais 5 mil até abril?', st=january_state())['reply'])
+
+    def test_before_the_deadline_the_goal_still_counts(self):
+        self.assertIn('na meta geral', say_make('e se eu receber 500?')['reply'])
 
 
 if __name__ == '__main__':

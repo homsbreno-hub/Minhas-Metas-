@@ -1185,7 +1185,12 @@ def _simulate(msg):
     target = state.get("monthly_target_cents")
     month_cash = max(0, target - (state.get("monthly_received_cents") or 0)) if target and month_gap is not None else month_gap
     general_cash = state.get("cash_gap_cents", state["gap_cents"])
-    general = _sim_gap(general_cash - value, state["gap_cents"] - value, "na meta geral", "a meta geral")
+    over = _goal_ended(state)
+    if over:
+        # dados-r4-01: o cálculo oficial conta a meta geral só até o prazo; depois dele, nada que entrar a muda.
+        general = f"a meta geral terminou em {_dmy(over.isoformat())} e não muda"
+    else:
+        general = _sim_gap(general_cash - value, state["gap_cents"] - value, "na meta geral", "a meta geral")
     source = msg.known_source()
     category = _strong_category(msg.blank) or (source["category"] if source else None)
     in_month = month_gap is not None and not (category in ("salary", "project") and not counts_in_monthly(category, state["date"]))
@@ -1204,6 +1209,16 @@ def _simulate(msg):
         month = _sim_gap(month_cash - value, month_gap - value, "no mês", "a meta do mês")
         reply = f"Simulação (nada lançado): com mais {_brl(value)}, {month}; {general}."
     return _result(_clip(reply), intent="simulate")
+
+
+def _goal_ended(state):
+    """Prazo da meta geral já passado (anterior ao dia do painel), ou None. O cálculo oficial (``calculations.goal_totals``) conta o
+    recebido só até o prazo: depois dele, uma simulação não pode abater nada da meta geral."""
+    try:
+        deadline = date.fromisoformat(state["deadline"]) if state.get("deadline") else None
+        return deadline if deadline and deadline < date.fromisoformat(state["date"]) else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _dated_simulation(msg, value, month_cash, month_gap, general_cash, general):
@@ -4546,6 +4561,12 @@ def _target_simulation(msg):
     if not want or not (value or (meta and end)) or re.search(r"\breceb\w+|\bcai\w*|\bentra\w*", text):
         return None
     ref = msg.ref
+    more = bool(re.search(r"\bmais\b|\ba mais\b|\boutros\b", text)) and value
+    over = _goal_ended(state)
+    if over and not more:
+        # dados-r4-01: com a meta geral encerrada, o recebido dela não serve de base para chegar a um valor.
+        return _result(f"A meta geral terminou em {_dmy(over.isoformat())}: o que entrar agora não conta nela. Para simular, diga quanto quer "
+                       "juntar, por exemplo “e se eu quiser juntar mais 5 mil até abril?”. Só simulação, nada lançado.", intent="simulate")
     if end is None:
         if not state.get("deadline"):
             return _result("Diga também o prazo, por exemplo “e se eu quiser 30 mil até abril?”. Só simulação, nada lançado.", intent="simulate")
@@ -4555,7 +4576,6 @@ def _target_simulation(msg):
     if end < ref:
         return _result(f"Esse prazo ({_dmy(end.isoformat())}) já passou. Só simulação, nada lançado.", intent="simulate")
     received = state.get("received_cents") or 0
-    more = bool(re.search(r"\bmais\b|\ba mais\b|\boutros\b", text)) and value
     if more:
         gap, lead = value, f"Para juntar mais {_brl(value)} {when}"
     else:
