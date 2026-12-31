@@ -1,8 +1,8 @@
-# Ensaio local da 3.16.0 (31/12/2026, refeito depois da quinta revisão)
+# Ensaio local da 3.16.0 (31/12/2026, refeito depois da sexta revisão)
 
 Ensaio feito no computador, na branch `feat/rei3`, só com a base fictícia do dono (`tests/homologacao/base_dono.py`, criada pelo código da 3.5.0, `4caafd9`). Nenhum acesso à hospedagem, nenhum dado real. **Nada foi publicado.** `<ensaio>` é uma pasta temporária de trabalho, fora do repositório.
 
-Código ensaiado: commit `2e26d0d`, com a D14 (`d88263e`) e as correções da quarta e da quinta revisão (rodadas 1 e 2). Os ensaios anteriores, sobre `f1669c0` e `6471e40`, ficaram para trás: a quinta revisão mudou `chat_rules.py` e `static/app.js` depois de `6471e40`. Depois de `2e26d0d`, a branch só ganhou o commit deste arquivo (que muda só `ENSAIO.md`, fora do pacote). Qualquer commit de código novo pede um ensaio novo.
+Código ensaiado: commit `68b3c0f`, com a D14 (`d88263e`) e as correções da quarta, da quinta e da sexta revisão (rodadas 1, 2 e 3 da correção). O ensaio anterior, sobre `2e26d0d`, ficou para trás: a sexta revisão mudou só `chat_rules.py` (e testes e documentos) depois dele. Sobre `68b3c0f` foram refeitos o pacote (seção 2), as três homologações (seção 3) e o ensaio do CI (regras e instalação, com instalar, reverter e reinstalar). A instalação manual com a restauração do banco (seção 4) é a de `2e26d0d`: `instalar.py`, `reverter.py` e os bancos não mudaram desde então. Depois de `68b3c0f`, a branch só ganha o commit deste arquivo (fora do pacote). Qualquer commit de código novo pede um ensaio novo.
 
 ## 1. Versão publicada e base fictícia
 
@@ -26,8 +26,8 @@ cmp <ensaio>/dist1/*.zip <ensaio>/dist2/*.zip
 
 | | |
 | --- | --- |
-| Pacote | `minhas-metas-3.16.0-2e26d0d.zip` |
-| sha256 (as duas vezes) | `55ddaa3e8eb0ee380d47350d41c165ee11b27e00b86082aadbb81b3e5db08f16` |
+| Pacote | `minhas-metas-3.16.0-68b3c0f.zip` |
+| sha256 (as duas vezes) | `d9bb188a068df8adb5b37654d04b4dd47930028703cbf32730c9fce38ceec492` |
 | `cmp` | idênticos byte a byte |
 | Arquivos | 61; `deixados_na_hospedagem` vazio |
 | Alterados | 25: os 21 da lista da 3.15.0 do `ROTEIRO.md` e os 4 novos (`rei_cadastro.py`, `rei_names.py`, `rei_habits.py`, `rei_voice.py`) |
@@ -52,7 +52,7 @@ python3 <ensaio>/pacote/scripts/homologar.py --dados <ensaio>/base-dono-0501 --p
 | Base de 24/12/2026, painel às 20:00 (depois do último horário dos pagamentos do dia) | `RESULTADO: APROVADO`, saída 0 |
 | Base de 05/01/2027, painel às 20:00 | `RESULTADO: APROVADO`, saída 0 |
 
-Nas três (refeitas sobre `2e26d0d`): abertura, acesso, totais (409 conferidos, 0 diferentes, publicada x candidata e publicada x reversão), lançamentos (16, nenhum mudou), outros_dados (em `meta`, 0 chave nova na troca para a candidata e na reversão), agenda, regra_45, turnos_abertos e gravacao (39 sondas da candidata e 40 da reversão, 0 diferentes) aprovadas. 23 mudanças declaradas, todas herdadas; nenhuma mudança nova foi preciso declarar para as gravações da Rei 3, porque nenhuma acontece em GET nem na abertura da base.
+Nas três (refeitas sobre `68b3c0f`, com as mesmas 9 conferências aprovadas; os números abaixo são os da rodada sobre `2e26d0d`, que a sexta revisão não muda porque não mexe em cálculo nem em gravação): abertura, acesso, totais (409 conferidos, 0 diferentes, publicada x candidata e publicada x reversão), lançamentos (16, nenhum mudou), outros_dados (em `meta`, 0 chave nova na troca para a candidata e na reversão), agenda, regra_45, turnos_abertos e gravacao (39 sondas da candidata e 40 da reversão, 0 diferentes) aprovadas. 23 mudanças declaradas, todas herdadas; nenhuma mudança nova foi preciso declarar para as gravações da Rei 3, porque nenhuma acontece em GET nem na abertura da base.
 
 O ensaio do CI também passou, com saída 0:
 
