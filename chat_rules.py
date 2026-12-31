@@ -5162,6 +5162,12 @@ def _like_start(msg):
     said = _choose_amount(msg.amounts)[0] if msg.amounts else None
     if msg.amounts and not said:
         return None
+    # conversa-r2-08: "com 10 a mais", "mais 50" ou "com 3 turnos de 200" não dizem o valor do trabalho: nada é presumido. Com
+    # "a mais", o Rei pergunta o valor; com quantidade, vale a dica do valor de cada um, como no lançamento comum.
+    unsure = bool(said and (re.search(r"\ba mais\b|\bmais\s+(?:r\$\s*)?\d|\ba menos\b|\bmenos\s+(?:r\$\s*)?\d", msg.blank)
+                              or msg.unit))
+    if unsure:
+        said = "ask"
     m = _LIKE.search(msg.plain)
     if not m or not (_IMPERATIVE_LAUNCH.search(msg.plain) or re.match(r"(?:e |o |um |uma )?(?:igual|mesmo|repet)", msg.plain)):
         return None
@@ -5198,7 +5204,7 @@ def _like_pick_answer(d, msg):
         row = named[0] if len(named) == 1 else None
     if row is None:
         return None
-    said = d.get("like_amount") if isinstance(d.get("like_amount"), int) and d["like_amount"] > 0 else None
+    said = d.get("like_amount") if (isinstance(d.get("like_amount"), int) and d["like_amount"] > 0) or d.get("like_amount") == "ask" else None
     return _like_build(row, d.get("like_day") or row.get("work_on"), msg, said)
 
 
@@ -5239,12 +5245,17 @@ def _like_build(row, day, msg, said=None):
     d = _new_draft(None, state)
     d.update(source=source, source_known=True, category=row.get("income_category") or "freelance", ask_date=True,
              like_note=f"Copiei de {_clip(source, 48)} · {when}.")
-    if said:
+    if said == "ask":
+        if msg.unit:
+            d["unit_hint"] = msg.unit  # "com 3 turnos de 200": a mesma dica do lançamento comum ("Qual o total?")
+    elif said:
         d["amount"] = _money_str(said)  # o valor dito na frase vence o copiado
     elif not hourly:
         d["amount"] = _money_str(row["amount_cents"])
     result = _evaluate(d, msg)
-    if said:
+    if said == "ask":
+        lead = f"Copiei de {source} · {when}, sem o valor: ele não ficou claro na frase."
+    elif said:
         lead = f"Copiei de {source} · {when}, com o valor que você disse."
     else:
         lead = f"Copiei de {source} · {when}" + (f": {why}, então o valor deste trabalho é outro." if hourly else ".")

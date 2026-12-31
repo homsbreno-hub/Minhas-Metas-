@@ -333,5 +333,33 @@ class SpokenCountIsNotACompanyTest(unittest.TestCase):
         self.assertEqual(say('recebi 600 do Bar Dois Irmãos')['draft']['source'], 'Bar Dois Irmãos')
 
 
+class LikeWithExtraOrCountTest(unittest.TestCase):
+    """conversa-r2-08: "lança igual ao de sexta com 10 a mais" ou "mais 50" não copiam com R$ 10,00 ou R$ 50,00; o Rei pergunta o
+    valor. "com 3 turnos de 200" dá a mesma dica de valor de cada um do lançamento comum."""
+
+    def test_extra_asks_the_value(self):
+        for text in ('lança igual ao de sexta com 10 a mais', 'lança igual ao de sexta mais 50', 'lança igual ao de sexta com 20 a menos'):
+            with self.subTest(text=text):
+                result = say(text)
+                self.assertNotIn('com o valor que você disse', result['reply'])
+                self.assertTrue(result['reply'].endswith('Qual o valor?'), result['reply'])
+                self.assertEqual(result['draft']['source'], 'Bar Exemplo')
+                self.assertIsNone(result['draft'].get('amount'))
+
+    def test_count_gives_the_total_hint(self):
+        result = say('lança igual ao de sexta com 3 turnos de 200')
+        self.assertIn('R$ 200,00 parece ser o valor de cada um', result['reply'])
+        self.assertIn('Se forem 3 × R$ 200,00, responda R$ 600,00', result['reply'])
+        self.assertIsNone(result['draft'].get('amount'))
+
+    def test_answered_value_goes_on(self):
+        result = say('lança igual ao de sexta com 10 a mais', '190')
+        self.assertEqual((result['draft']['source'], result['draft']['amount']), ('Bar Exemplo', '190.00'))
+        self.assertIsNone(result['proposal'])
+
+    def test_plain_said_value_still_works(self):
+        self.assertIn('com o valor que você disse', say('lança igual ao de sexta com 250')['reply'])
+
+
 if __name__ == '__main__':
     unittest.main()
