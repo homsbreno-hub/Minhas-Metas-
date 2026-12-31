@@ -125,7 +125,8 @@ test('cartão "Lançamento": [Confirmar] [Corrigir] e o link "Descartar" (B5); C
 test('cartão de cadastro (kind workplace, P5): resumo, nada gravado sem Confirmar, Corrigir manda só o que mudou',async()=>{
  const proposal={id:'w1',kind:'workplace',status:'pending',category:'freelance',name:'Bar Exemplo Centro',mode:'hourly',amount:'80.00',payment_days:15,pay_day:null,revision:2};
  const s=page(base());const root=s.renderStructuredProposal(proposal,true);
- assert.deepEqual(texts(root).slice(0,3),['Cadastro novo','Cadastro novo · Freelance · Bar Exemplo Centro · Por hora: R$ 80,00/h · Paga 15 dias depois do trabalho. Nenhum valor é lançado.','Nada é gravado até você confirmar.']);
+ assert.deepEqual(texts(root).slice(0,3),['Cadastro novo','Freelance · Bar Exemplo Centro · Por hora: R$ 80,00/h · Paga 15 dias depois do trabalho. Nenhum valor é lançado.','Nada é gravado até você confirmar.']);
+ assert.equal(texts(root).join(' ').split('Cadastro novo').length-1,1,'"Cadastro novo" só no título, não repetido no resumo (revisão 3)');
  const [confirm,fix,discard]=buttons(root);assert.deepEqual([confirm.textContent,fix.textContent,discard.textContent],['Confirmar','Corrigir','Descartar']);
  assert.deepEqual(s.calls.posted,[]);assert.deepEqual(s.calls.applied,[]);
  confirm.click();assert.deepEqual(s.calls.applied,['w1']);

@@ -306,7 +306,7 @@ class WorkplaceCardTest(Rei3Case):
         self.store.message('assistant', 'Cadastro novo · Bar Exemplo.', proposal_id=ident)
         self.store.edit_proposal(ident, {'name': 'Bar Exemplo Norte'}, 0)
         card = next(m for m in self.state()['messages'] if m.get('proposal_id') == ident)
-        self.assertEqual(card['text'], 'Cadastro novo · Freelance · Bar Exemplo Norte · Valor fixo por trabalho: varia a cada trabalho · '
+        self.assertEqual(card['text'], 'Freelance · Bar Exemplo Norte · Valor fixo por trabalho: varia a cada trabalho · '
                                        'Prazo habitual não informado. Nenhum valor é lançado.')
 
 

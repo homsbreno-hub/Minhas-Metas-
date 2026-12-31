@@ -430,7 +430,8 @@
   const workplaceCardSummary=p=>{
     const q=p&&typeof p==='object'?p:{},category=['freelance','project','salary'].includes(q.category)?q.category:'freelance';
     const name=String(q.name||'').trim().replace(/\s+/g,' ')||'nome a conferir',cents=moneyCents(q.amount===undefined||q.amount===null?'':String(q.amount));
-    const parts=['Cadastro novo',{freelance:'Freelance',project:'Projeto',salary:'Salário'}[category],name];
+    // Sem "Cadastro novo": é o título do cartão (revisão 3, o resumo não repete o título).
+    const parts=[{freelance:'Freelance',project:'Projeto',salary:'Salário'}[category],name];
     if(category==='salary'){
       parts.push(cents>0?brlText(cents)+' por mês':'valor varia');
       parts.push(Number.isInteger(q.pay_day)&&q.pay_day>=1&&q.pay_day<=31?'costuma cair no dia '+q.pay_day:'dia varia');

@@ -237,9 +237,10 @@ def _cents(amount):
 def summary(payload):
     """Texto do cartão kind 'workplace' (seção 7.4). Espelhado em ``MetaPresentation.workplaceCardSummary`` pela S6.
 
-    Freela ou projeto: "Cadastro novo · Freelance · Bar Exemplo Centro · Por hora: R$ 80,00/h · Paga 15 dias depois do
-    trabalho. Nenhum valor é lançado."
-    Salário: "Cadastro novo · Salário · Empresa Exemplo · R$ 3.000,00 por mês · costuma cair no dia 5. Nenhum valor é lançado."
+    Freela ou projeto: "Freelance · Bar Exemplo Centro · Por hora: R$ 80,00/h · Paga 15 dias depois do trabalho. Nenhum valor é
+    lançado."
+    Salário: "Salário · Empresa Exemplo · R$ 3.000,00 por mês · costuma cair no dia 5. Nenhum valor é lançado."
+    O título "Cadastro novo" é do cartão (``static/assistant.js``); o resumo não o repete (revisão 3).
     """
     payload = payload or {}
     category = payload.get("category") if payload.get("category") in CATEGORY_LABELS else "freelance"
@@ -250,4 +251,4 @@ def summary(payload):
     else:
         mode = payload.get("mode") if payload.get("mode") in ("hourly", "fixed") else "fixed"
         detail = pay_label(mode, cents, category) + " · " + term_label(payload.get("payment_days"))
-    return f"Cadastro novo · {CATEGORY_LABELS[category]} · {name} · {detail}. Nenhum valor é lançado."
+    return f"{CATEGORY_LABELS[category]} · {name} · {detail}. Nenhum valor é lançado."

@@ -218,12 +218,12 @@ class SummaryTest(unittest.TestCase):
         payload = {'kind': 'workplace', 'category': 'freelance', 'name': 'Bar Exemplo Centro', 'mode': 'hourly', 'amount': '80.00',
                    'payment_days': 15, 'pay_day': None}
         self.assertEqual(rei_cadastro.summary(payload),
-                         'Cadastro novo · Freelance · Bar Exemplo Centro · Por hora: R$ 80,00/h · Paga 15 dias depois do trabalho. Nenhum valor é lançado.')
+                         'Freelance · Bar Exemplo Centro · Por hora: R$ 80,00/h · Paga 15 dias depois do trabalho. Nenhum valor é lançado.')
 
     def test_project_and_terms(self):
         base = {'kind': 'workplace', 'category': 'project', 'name': 'Cliente Alfa', 'mode': 'fixed', 'amount': '500.00', 'pay_day': None}
         self.assertEqual(rei_cadastro.summary({**base, 'payment_days': None}),
-                         'Cadastro novo · Projeto · Cliente Alfa · Valor fixo por entrega: R$ 500,00 · Prazo habitual não informado. Nenhum valor é lançado.')
+                         'Projeto · Cliente Alfa · Valor fixo por entrega: R$ 500,00 · Prazo habitual não informado. Nenhum valor é lançado.')
         self.assertIn('Paga no dia do trabalho', rei_cadastro.summary({**base, 'payment_days': 0}))
         self.assertIn('Paga 1 dia depois do trabalho', rei_cadastro.summary({**base, 'payment_days': 1}))
         self.assertIn('Valor fixo por entrega: varia a cada trabalho', rei_cadastro.summary({**base, 'amount': '0.00'}))
@@ -231,9 +231,9 @@ class SummaryTest(unittest.TestCase):
     def test_salary(self):
         payload = {'kind': 'workplace', 'category': 'salary', 'name': 'Empresa Exemplo', 'mode': None, 'amount': '3000.00', 'payment_days': None, 'pay_day': 5}
         self.assertEqual(rei_cadastro.summary(payload),
-                         'Cadastro novo · Salário · Empresa Exemplo · R$ 3.000,00 por mês · costuma cair no dia 5. Nenhum valor é lançado.')
+                         'Salário · Empresa Exemplo · R$ 3.000,00 por mês · costuma cair no dia 5. Nenhum valor é lançado.')
         varies = rei_cadastro.summary({**payload, 'amount': '0.00', 'pay_day': None})
-        self.assertEqual(varies, 'Cadastro novo · Salário · Empresa Exemplo · valor varia · dia varia. Nenhum valor é lançado.')
+        self.assertEqual(varies, 'Salário · Empresa Exemplo · valor varia · dia varia. Nenhum valor é lançado.')
         # Salário não tem forma de pagamento: mesmo com "mode" no pedido, o cartão nunca fala de hora ou valor fixo.
         for mode in ('hourly', 'fixed'):
             text = rei_cadastro.summary({**payload, 'mode': mode})
