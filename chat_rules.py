@@ -55,8 +55,18 @@ _NOT_SOURCE = frozenset("""um uma uns umas outro outra algum alguma la aqui ali 
  mes semana ano meta volta vez que quem onde eles elas ele ela mim voce vc nao sim ok sei pular pula oi ola obrigado obrigada talvez depois
  conta banco pix dinheiro especie cartao maquininha mao bolso carteira total valor agora lista chat app sistema historico
  janeiro fevereiro marco abril maio junho julho agosto setembro outubro novembro dezembro segunda terca quarta quinta sexta sabado domingo
- hm hmm hum ah eh opa bom bem entao tipo acho kk kkk kkkk rs nada ninguem nenhum nenhuma qualquer
- data desconto descontos atraso atrasos""".split())  # "na data certa", "com desconto" (conversa-r3-07, conversa-r3-11)
+ hm hmm hum ah eh opa bom bem entao tipo acho kk kkk kkkk rs nada ninguem nenhum nenhuma qualquer""".split())
+# "na data certa", "com desconto", "sem atraso": o trecho não é nome (conversa-r3-07, conversa-r3-11). Só a expressão, não a palavra:
+# "Data Sul", "Data Vale" e "Atraso Zero Bar" continuam nomes, como na 3.15.0 (conferência final, dados-1 e conversa-3).
+_DATA_NOT_NAME = re.compile(r"datas?\b(?:\s+(?:certa|certinha|combinada|prevista|marcada|correta|normal|de\s+sempre)\b|(?!\s+(?!d[aeo]s?\b)[a-z]))")
+_WITH_NOT_NAME = re.compile(r"(?:descontos?|atrasos?)\b")
+
+
+def _not_name_start(norm, start):
+    """O trecho que começa em ``start`` é "data certa"/"data" sozinha, ou "desconto"/"atraso" logo depois de "com"/"sem"."""
+    if _DATA_NOT_NAME.match(norm, start):
+        return True
+    return bool(_WITH_NOT_NAME.match(norm, start) and re.search(r"\b(?:com|sem)\s+$", norm[:start]))
 
 # Primeira palavra de uma resposta curta que mostra que ela não é o nome de uma empresa ("pode ser", "espera", "fiz um freela").
 _NOT_A_NAME = frozenset("""pode podia espera espere calma pera perai tanto errei errado certo claro deixa pois isso esse essa este esta aquele aquela
@@ -655,7 +665,7 @@ def _clean_candidate(norm, start, end):
         if m:
             start = m.end()
     words = norm[start:end].split()
-    if not words or words[0] in _NOT_SOURCE or len(words) > 6 or end - start > 60 or not any(c.isalpha() for c in norm[start:end]):
+    if not words or words[0] in _NOT_SOURCE or _not_name_start(norm, start) or len(words) > 6 or end - start > 60 or not any(c.isalpha() for c in norm[start:end]):
         return None
     return start, end
 
@@ -1928,7 +1938,8 @@ def _apply_message(d, msg, weak=False, filling=False):
         fake = _Message(f"{bare[1]}/{bare[2]}" if bare[2] else "dia " + bare[1], msg.state)
         return _apply_dates(d, fake, weak, filling)
     if short_answer and d.get("amount") and not msg.dates and not msg.known and not _token_matches(msg.norm, msg.index) \
-            and re.fullmatch(r"[a-z][a-z0-9+&' -]*\s\d{1,4}", answer) and answer.split()[0] not in _NOT_SOURCE | _NOT_A_NAME:
+            and re.fullmatch(r"[a-z][a-z0-9+&' -]*\s\d{1,4}", answer) and answer.split()[0] not in _NOT_SOURCE | _NOT_A_NAME \
+            and not _not_name_start(answer, 0):
         # "Studio 54" como resposta a "De qual empresa?": o número faz parte do nome e o valor já anotado fica como está.
         d["source"], d["source_known"], d["candidates"] = _display(msg.text, 0, len(msg.text)), False, []
         d.pop("source_guess", None)
@@ -2008,7 +2019,7 @@ def _unknown_name_after_type(blank, text=None):
             and word not in ("no", "na", "nos", "nas", "em", "pra", "pro", "para", "pelo", "pela", "e", "mais", "meu", "minha", "sem", "com")
 
     for m in _AFTER_TYPE.finditer(blank):
-        if not plain_word(m[2]):
+        if not plain_word(m[2]) or _not_name_start(blank, m.start(2)):
             continue
         following = re.match(r"\s+([a-z][a-z0-9]+)\b", blank[m.end(2):])
         if m[1] or text is None or text[m.start(2):m.start(2) + 1].isupper() or (following and plain_word(following[1])) \
