@@ -318,6 +318,31 @@ HEAD da rodada, e o teste do achado roda; depois o arquivo é restaurado. Python
 | `fd22433` | tempo-r2-01 e tela-r2-01: só o primeiro painel do salário volta | `tests/browser/rei3-salario.cjs` (dois salários) | derrubou (TimeoutError: o formulário de B some depois do estado novo) |
 | `85e931e` | tela-r2-02: foco num botão da lista vai para o corpo da página | `tests/browser/rei3-salario.cjs` (foco na linha) | derrubou (6 falhas, Chrome e WebKit) |
 
+## Sexta revisão (31/12, rodada 3 da correção): correções revertidas
+
+Como na quinta revisão: só o `chat_rules.py` do commit volta ao de antes (`git apply -R` sobre o HEAD da rodada), o teste do achado
+em `tests/test_rei3_revisao6.py` roda e o arquivo é restaurado. Quando o patch não volta sozinho (um commit seguinte mexeu ao lado),
+a correção é refeita como mutação. Python 3.9.
+
+| Commit | Achado e o que volta | Teste | 31/12 |
+| --- | --- | --- | --- |
+| `92800c3` | dados-r3-05: verbo no passado volta a levar "dia 20" para o mês seguinte | `SimulationPastVerbDayTest` | o patch não volta sozinho (`868de33` mexeu ao lado); refeita como mutação (a direção vira sempre `"future"`), derrubou |
+| `868de33` | conversa-r3-01 e tela-r3-01: frase quebrada no dia deste mês depois do prazo da meta geral | `SimulationExactDayAfterTheGoalTest` | o patch não volta sozinho (`8093f89` mexeu ao lado); três mutações: (a) o dia deste mês volta ao ramo do dia certo, (b) sem a frase "fica fora da meta geral" na conta de sempre, (c) a meta do mês citada sem existir; as três derrubaram |
+| `8093f89` | tempo-r3-03: dia do mês anterior volta a abater da meta deste mês | `SimulationDayOfThePreviousMonthTest` | derrubou |
+| `1c406e8` | conversa-r3-04 e tempo-r3-02: "mês que vem", "semana que vem", "em jan" voltam a abater em 31/12 | `SimulationNextPeriodOnTheLastDayTest` | derrubou |
+| `3077226` | tempo-r3-04: o ano volta a ser um segundo valor | `SimulationYearIsNotAValueTest` | derrubou |
+| `0d8947f` | tempo-r3-01: "até 5 de dezembro" volta a pular para o ano seguinte em janeiro | `SimulationWrittenDayDeadlineAroundNewYearTest` | derrubou |
+| `82406e7` | dados-r3-01: qualquer data volta a bloquear o cadastro com nome novo | `CadastroWithADeadlineInTheSentenceTest` | derrubou |
+| `338c4a8` | dados-r3-02: "sim" volta a virar recebido de hoje com data futura | `YesToTheFutureIntentQuestionTest` | derrubou |
+| `7b20213` | dados-r3-06 e conversa-r3-03: "dez a mais", "+ 50", "desconto" voltam a copiar um valor | `LikeWithAChangeSaidOtherwiseTest` | derrubou |
+| `4de3703` | dados-r3-07 e conversa-r3-02: valor e data voltam ao nome do salário | `SalaryNameEndsAtTheValueTest` | derrubou |
+| `ad835c7` | conversa-r3-06: "não quero cadastrar prazo" volta a apagar o cadastro | `CadastroRefusingAFieldKeepsTheCadastroTest` | o patch não volta sozinho (`a9b2c00` mexeu ao lado); refeita como mutação (sem a conferência do campo na desistência), derrubou |
+| `a9b2c00` | conversa-r3-12: "não tem prazo" e "trinta dias" voltam a ser recusados | `CadastroNaturalTermAnswersTest` | derrubou |
+| `e6b6ece` | conversa-r3-07 e conversa-r3-11: "sem desconto", "pela manhã", "na data certa" voltam a virar empresa | `SalaryPhraseIsNotACompanyTest` | derrubou |
+| `6c03f7a` | tela-r3-02: o nome citado volta a ser cortado em 60 sem reticências | `CadastroQuotedNameIsNotCutTest` | derrubou |
+
+Das 14 correções da sexta revisão revertidas, todas derrubaram o teste do achado (3 refeitas como mutação).
+
 ## Sobreviventes e o que fica
 
 - **S4, payday sem a marca do horário:** sobreviveu na integração e de novo na S8. É equivalente: a mensagem dos pagamentos do
