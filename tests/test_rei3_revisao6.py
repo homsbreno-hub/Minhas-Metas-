@@ -333,5 +333,24 @@ class CadastroNaturalTermAnswersTest(unittest.TestCase):
                 self.assertEqual(self.card_after(words).get('payment_days'), days)
 
 
+class SalaryPhraseIsNotACompanyTest(unittest.TestCase):
+    """conversa-r3-07 e conversa-r3-11: "recebi o salário sem desconto/sem atraso" não pergunta a empresa, e "pela manhã", "na data
+    certa" e "com desconto" não viram a origem "Pela Manha", "Data Certa" ou "Desconto": vale a única origem de salário (Empresa
+    Beta), como na 3.15.0 para "sem desconto"."""
+
+    def test_the_single_salary_origin(self):
+        for text in ('recebi o salario sem desconto 2500', 'recebi o salário sem atraso 2500', 'recebi 2500 de salario pela manha',
+                     'recebi 2500 de salário pela manhã', 'recebi o salario na data certa 2500', 'recebi o salario com desconto 2500'):
+            with self.subTest(text=text):
+                result = say(text)
+                self.assertEqual((result['proposal'] or {}).get('source'), 'Empresa Beta', result['reply'])
+                self.assertIn('Usei Empresa Beta, única origem de salário', result['reply'])
+        self.assertEqual(say('recebi o salario sem desconto')['draft']['source'], 'Empresa Beta')
+
+    def test_a_new_name_before_the_phrase_stays_whole_and_alone(self):
+        self.assertEqual(say('recebi 200 do Bar Novo pela manhã')['draft']['source'], 'Bar Novo')
+        self.assertEqual((say('recebi o salario da Loja Nova 2500')['proposal'] or {}).get('source'), 'Loja Nova')
+
+
 if __name__ == '__main__':
     unittest.main()

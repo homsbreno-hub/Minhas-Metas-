@@ -55,7 +55,8 @@ _NOT_SOURCE = frozenset("""um uma uns umas outro outra algum alguma la aqui ali 
  mes semana ano meta volta vez que quem onde eles elas ele ela mim voce vc nao sim ok sei pular pula oi ola obrigado obrigada talvez depois
  conta banco pix dinheiro especie cartao maquininha mao bolso carteira total valor agora lista chat app sistema historico
  janeiro fevereiro marco abril maio junho julho agosto setembro outubro novembro dezembro segunda terca quarta quinta sexta sabado domingo
- hm hmm hum ah eh opa bom bem entao tipo acho kk kkk kkkk rs nada ninguem nenhum nenhuma qualquer""".split())
+ hm hmm hum ah eh opa bom bem entao tipo acho kk kkk kkkk rs nada ninguem nenhum nenhuma qualquer
+ data desconto descontos atraso atrasos""".split())  # "na data certa", "com desconto" (conversa-r3-07, conversa-r3-11)
 
 # Primeira palavra de uma resposta curta que mostra que ela não é o nome de uma empresa ("pode ser", "espera", "fiz um freela").
 _NOT_A_NAME = frozenset("""pode podia espera espere calma pera perai tanto errei errado certo claro deixa pois isso esse essa este esta aquele aquela
@@ -106,7 +107,8 @@ _WORK_MARK = re.compile(r"\b(?:freelas?|freelances?|trabalhos?|turnos?|extras?|e
 _PAY_MARK = re.compile(r"\b(?:pag\w+|cai|caem|cair|vence\w*|previs\w+|recebo|receber|recebimento)\b")
 _PAY_PREP = re.compile(r"\b(?:para|pra|ate)\s+(?:[oa]\s+)?(?:dia\s+)?$")
 _PREP_RE = re.compile(r"\b(d[aeo]s?|n[ao]s?|com(?:\s+[ao]s?)?|pel[ao]s?|para(?:\s+[ao]s?)?|pr[ao]s?)\s+")
-_CANDIDATE_STOP = re.compile(r"[,;:!?()\"]|\.(?:\s|$)|\s(?:dia|dias|pag\w*|vao|vai|cai|caiu|que|quando|ainda|ja|agora|total|me|eles|elas|n[ao]s?|para|pra|pro|ate|em|por|e\s+(?:pagam|vao|eles|elas))\b")
+# "pela manhã", "com desconto", "sem atraso", "na data certa" depois do nome encerram o trecho (conversa-r3-11).
+_CANDIDATE_STOP = re.compile(r"[,;:!?()\"]|\.(?:\s|$)|\s(?:pel[ao]\s+(?:manha|tarde|noite|madrugada)|(?:com|sem)\s+(?:descontos?|atrasos?)|dia|dias|pag\w*|vao|vai|cai|caiu|que|quando|ainda|ja|agora|total|me|eles|elas|n[ao]s?|para|pra|pro|ate|em|por|e\s+(?:pagam|vao|eles|elas))\b")
 _TYPE_PREFIX = re.compile(r"(?:(?:o|a|os|as|meu|minha)\s+)?(?:projeto|salario|adiantamento|freela|freelance|frela|frila|freella|freelancer|extra|trabalho|parcela|turno|pagamento|pix)\b\s*(?:(?:d[aeo]s?|n[ao]s?|com(?:\s+[ao])?)\s+)?")
 _GIVE_UP = re.compile(r"\b(?:deixa (?:pra|para) la|deixa quieto|esquece|desisto|nao precisa|cancela isso)\b")
 _CANCEL_ALONE = re.compile(r"(?:(?:quero|queria|gostaria de|preciso|pode) )?cancela(?:r)?[.!]*")
@@ -2003,7 +2005,7 @@ def _unknown_name_after_type(blank, text=None):
     tipo continua valendo (dados-r2-02, conversa-r2-10)."""
     def plain_word(word):
         return word not in _COMMON | _NOT_SOURCE | _NOT_COMPANY | _CATEGORY_NAMES | _CAD_LINK | _CAD_ARTICLES and len(word) > 1 \
-            and word not in ("no", "na", "nos", "nas", "em", "pra", "pro", "para", "pelo", "pela", "e", "mais", "meu", "minha")
+            and word not in ("no", "na", "nos", "nas", "em", "pra", "pro", "para", "pelo", "pela", "e", "mais", "meu", "minha", "sem", "com")
 
     for m in _AFTER_TYPE.finditer(blank):
         if not plain_word(m[2]):
