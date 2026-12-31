@@ -76,5 +76,39 @@ class CadastroLaunchWordIsNotNameTest(unittest.TestCase):
                 self.assertEqual((draft['intent'], draft['name'].lower()), ('cadastro', name.lower()))
 
 
+class SalaryAdjectiveKeepsTheSingleOriginTest(unittest.TestCase):
+    """dados-r2-02 e conversa-r2-10: palavra comum depois de "salário" ou "projeto" ("cheio", "integral", "hj", "entregue") não é
+    nome desconhecido; a única origem do tipo no histórico continua valendo. Nome de verdade ainda faz o Rei perguntar."""
+
+    def test_with_value_uses_the_single_origin(self):
+        for text, source in (('recebi o salário cheio 2500', 'Empresa Beta'), ('recebi o salário integral 2500', 'Empresa Beta'),
+                             ('recebi o salário líquido 2500', 'Empresa Beta'), ('recebi o salário completo 2500', 'Empresa Beta'),
+                             ('recebi 2500 salario desse mes', 'Empresa Beta'), ('recebi 2500 salario atual', 'Empresa Beta'),
+                             ('recebi 2500 salario base', 'Empresa Beta'), ('recebi 2500 salario bruto', 'Empresa Beta'),
+                             ('recebi 2500 salario finalmente', 'Empresa Beta'), ('recebi 1200 projeto entregue', 'Agencia Sigma')):
+            with self.subTest(text=text):
+                result = say(text)
+                self.assertIn(f'Usei {source}, única origem de', result['reply'])
+                self.assertFalse((result['draft'] or {}).get('named_unknown'))
+
+    def test_without_value_uses_the_single_origin(self):
+        for text in ('recebi salario hj', 'recebi meu salário completo', 'recebi o salário integral', 'recebi o salario normal',
+                     'recebi salário referente a dezembro', 'recebi o salario quinto dia util'):
+            with self.subTest(text=text):
+                result = say(text)
+                self.assertEqual(result['draft']['source'], 'Empresa Beta')
+                self.assertTrue(result['reply'].startswith('Anotei: Empresa Beta'), result['reply'])
+
+    def test_a_real_name_still_asks(self):
+        for text in ('recebi 30 mil projeto Studio Exemplo', 'recebi 30 mil projeto studio exemplo', 'recebi o salário da empresa exemplo',
+                     'recebi 2500 salario loja nova'):
+            with self.subTest(text=text):
+                result = say(text)
+                self.assertIsNone(result['proposal'])
+                self.assertIsNone(result['draft'].get('source'))
+                self.assertNotIn('Agencia Sigma', result['reply'])
+                self.assertNotIn('Empresa Beta', result['reply'])
+
+
 if __name__ == '__main__':
     unittest.main()

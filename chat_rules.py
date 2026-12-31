@@ -1831,7 +1831,7 @@ def _apply_message(d, msg, weak=False, filling=False):
     category = "salary" if msg.thirteenth else _strong_category(blank)
     if category:
         d["category"], used = category, True
-    if not (found and found.get("name")) and _unknown_name_after_type(blank):
+    if not (found and found.get("name")) and _unknown_name_after_type(blank, msg.text):
         d["named_unknown"] = True  # conversa-r1-02: a frase diz um nome que não é cadastro nem histórico; nada é presumido
     elif not d.get("weak_category") and _weak_category(blank):
         d["weak_category"] = _weak_category(blank)
@@ -1852,16 +1852,29 @@ def _category_of(d, index):
     return None
 
 
-_CATEGORY_NAMES = frozenset("passado passada inteiro inteira todo toda certinho atrasado atrasada adiantado adiantada mensal".split())
-_AFTER_TYPE = re.compile(r"\b(?:projetos?|salarios?|freelas?|freelances?)\s+(?:(?:do|da|de|dos|das|no|na|pro|pra|para|pelo|pela)\s+)?(?:(?:o|a)\s+)?([a-z][a-z0-9]+)")
+_CATEGORY_NAMES = frozenset("""passado passada inteiro inteira todo toda certinho atrasado atrasada adiantado adiantada mensal cheio cheia
+ integral liquido liquida bruto bruta completo completa base atual desse deste dessa desta normal referente hj quinto finalmente entregue
+ combinado combinada certo certa""".split())
+_BUSINESS_NOUNS = frozenset("loja lojas padaria pizzaria lanchonete mercado clinica studio estudio escritorio hotel cafe cafeteria academia escola".split())
+_AFTER_TYPE = re.compile(r"\b(?:projetos?|salarios?|freelas?|freelances?)\s+((?:do|da|de|dos|das|no|na|pro|pra|para|pelo|pela)\s+)?(?:(?:o|a)\s+)?([a-z][a-z0-9]+)")
 
 
-def _unknown_name_after_type(blank):
+def _unknown_name_after_type(blank, text=None):
     """"recebi 30 mil projeto Studio Exemplo", "salário da empresa exemplo": depois da palavra de tipo vem um nome que o Rei não
-    conhece. Datas, meses e palavras do próprio chat não contam ("salário de dezembro", "projeto que fiz")."""
+    conhece. Datas, meses e palavras do próprio chat não contam ("salário de dezembro", "projeto que fiz"). O trecho precisa parecer
+    nome: vem depois de uma ligação de origem ("da", "do", "de", "no"...), com maiúscula no texto ou com outra palavra de nome logo
+    depois ("projeto studio exemplo"); "salário cheio", "salário integral" ou "projeto entregue" não são nome, e a única origem do
+    tipo continua valendo (dados-r2-02, conversa-r2-10)."""
+    def plain_word(word):
+        return word not in _COMMON | _NOT_SOURCE | _NOT_COMPANY | _CATEGORY_NAMES | _CAD_LINK | _CAD_ARTICLES and len(word) > 1 \
+            and word not in ("no", "na", "nos", "nas", "em", "pra", "pro", "para", "pelo", "pela", "e", "mais", "meu", "minha")
+
     for m in _AFTER_TYPE.finditer(blank):
-        if m[1] not in _COMMON | _NOT_SOURCE | _NOT_COMPANY | _CATEGORY_NAMES | _CAD_LINK | _CAD_ARTICLES and len(m[1]) > 1 \
-                and m[1] not in ("no", "na", "nos", "nas", "em", "pra", "pro", "para", "pelo", "pela", "e", "mais", "meu", "minha"):
+        if not plain_word(m[2]):
+            continue
+        following = re.match(r"\s+([a-z][a-z0-9]+)\b", blank[m.end(2):])
+        if m[1] or text is None or text[m.start(2):m.start(2) + 1].isupper() or (following and plain_word(following[1])) \
+                or m[2] in _GENERIC_NOUNS | _BUSINESS_NOUNS:
             return True
     return False
 
