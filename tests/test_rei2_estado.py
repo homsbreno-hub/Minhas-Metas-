@@ -79,6 +79,12 @@ class ReiCase(unittest.TestCase):
     def today(self):
         return (datetime.now(TZ) + self.offset).date().isoformat()
 
+    def at_ten(self):
+        """O relógio do domínio passa a marcar 10h de hoje (e segue andando): o teste não depende da hora em que a suíte roda.
+        Perto da meia-noite, +29 min viravam o dia e o início de um turno de 30 min atrás caía no futuro (tempo-testes-meia-noite)."""
+        real = datetime.now(TZ)
+        self.offset = real.replace(hour=10, minute=0, second=0, microsecond=0) - real
+
     def post(self, path, payload):
         request = urllib.request.Request(f'http://{self.host}{path}', data=json.dumps(payload).encode(), method='POST',
                                          headers={'Content-Type': 'application/json', 'X-Meta-Request': '1'})
@@ -134,7 +140,10 @@ class VersionTest(ReiCase):
         self.assertEqual(self.state()['version'], first['version'])
         status, body = self.post('/api/workplaces', {'name': 'Plantão Norte', 'mode': 'hourly', 'amount': '50', 'category': 'freelance'})
         self.assertEqual(status, 200, body)
-        start = (datetime.now(TZ) + self.offset - timedelta(minutes=30)).strftime('%H:%M')
+        # A rota confere o início pelo relógio real: até 30 min atrás, sem voltar para ontem (entre 00:00 e 00:30, o início de
+        # "30 min atrás" caía no futuro do dia de hoje; tempo-testes-meia-noite).
+        moment = datetime.now(TZ) + self.offset
+        start = max(moment - timedelta(minutes=30), moment.replace(hour=0, minute=0, second=0, microsecond=0)).strftime('%H:%M')
         status, made = self.post('/api/propose', {'kind': 'start', 'date': self.today(), 'start_time': start, 'workplace_id': body['id'],
                                                   'request_key': 'turno-' + uuid.uuid4().hex})
         self.assertEqual(status, 200, made)
@@ -277,6 +286,7 @@ class GeneratedAtTest(ReiCase):
 # ---------------------------------------------------------------------- chat_options (P5) e rascunho (P6, limites)
 class ChatOptionsTest(ReiCase):
     def test_guided_options_vanish_when_the_draft_expires(self):
+        self.at_ten()
         body = self.chat('quero registrar')
         self.assertTrue(body['state']['chat_options'])
         self.offset += timedelta(minutes=29)
