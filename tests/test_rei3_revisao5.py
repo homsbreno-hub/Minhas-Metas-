@@ -191,5 +191,31 @@ class OtherCompanyNameStartingWithANumberTest(unittest.TestCase):
                 self.assertEqual(say('recebi 40 hoje', 'outra', answer)['draft']['amount'], amount)
 
 
+class CadastroOtherAndNewPrefixTest(unittest.TestCase):
+    """conversa-r2-04: "outro local", "outra empresa" e "mais um local" saem do nome; "Nova"/"Novo" depois do substantivo ou do tipo
+    ficam no nome ("Nova Era Eventos", "Novo Sabor")."""
+
+    def name(self, draft):
+        return draft.get('name') or draft.get('typed_name')
+
+    def test_other_and_one_more_leave_the_name(self):
+        for text, name, category in (('cadastrar outro local Bar Exemplo Sul', 'Bar Exemplo Sul', 'freelance'),
+                                     ('cadastrar outra empresa Bar Sul', 'Bar Sul', None),
+                                     ('cadastra mais um local Bar Sul', 'Bar Sul', 'freelance'),
+                                     ('cadastrar nova empresa Bar Sul', 'Bar Sul', None),
+                                     ('cadastrar empresa nova Bar Sul', 'Bar Sul', None)):
+            with self.subTest(text=text):
+                draft = say(text)['draft']
+                self.assertEqual((self.name(draft), draft['category']), (name, category))
+
+    def test_new_after_the_noun_or_type_stays_in_the_name(self):
+        self.assertEqual(self.name(say('cadastrar empresa Nova Era Eventos')['draft']), 'Nova Era Eventos')
+        self.assertEqual(self.name(say('cadastrar freela Novo Sabor 80 por hora')['draft']), 'Novo Sabor')
+
+    def test_card(self):
+        proposal = say('cadastrar outro local Bar Exemplo Sul', 'Por hora', '50', 'pular')['proposal']
+        self.assertEqual((proposal['name'], proposal['category'], proposal['mode'], proposal['amount']), ('Bar Exemplo Sul', 'freelance', 'hourly', '50.00'))
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -5727,6 +5727,7 @@ def _cadastro(d, msg):
 _CAD_ARTICLES = frozenset("o a os as um uma meu minha".split())
 _CAD_NOUNS = frozenset("empresa cliente local lugar".split())
 _CAD_NEWS = frozenset("nova novo nov".split())
+_CAD_OTHERS = frozenset("outro outra outros outras".split())
 _CAD_MONEY_WORDS = frozenset("reais real mil k centavos centavo conto contos pila pilas".split())
 _CAD_TIED = re.compile(r"\s*(?:reais |real )?(?:por hora|a hora|/\s*h\b|por (?:trabalho|entrega|mes)|fix[oa]\b)")
 _CAD_TIED_BEFORE = re.compile(r"(?:por hora|a hora|fix[oa]|por (?:trabalho|entrega|mes))\s*(?:de\s+)?,?\s*$")
@@ -5750,7 +5751,7 @@ def _cad_name_goes_on(words, k):
         and not _cad_period_at(words, k)
 
 
-def _cad_name_span(words, local=False):
+def _cad_name_span(words, local=False, text=None):
     """Começo e fim (índices em ``words``) do nome dito no atalho, e o tipo dito antes dele (ou None).
 
     Depois do verbo saem só o artigo, "nova"/"novo" e UM substantivo ("empresa", "cliente", "local") ou UMA palavra de tipo
@@ -5759,11 +5760,21 @@ def _cad_name_span(words, local=False):
 
     "local" ou "lugar" antes do nome dizem freelance (``local``: dito antes do trecho, como em "novo local ..."). Com um
     substantivo antes do nome, a palavra de tipo no meio dele fica no nome ("cadastrar novo local Bar Projeto Vida",
-    "cadastrar empresa Restaurante Freela Feliz"; conversa-r1-04)."""
+    "cadastrar empresa Restaurante Freela Feliz"; conversa-r1-04).
+
+    "outro", "outra" e "mais um" também só valem antes do substantivo ("cadastrar outro local Bar Sul"); "nova"/"novo" depois do
+    substantivo ou do tipo é parte do nome ("cadastrar empresa Nova Era Eventos"), salvo escrito em minúscula logo depois do
+    substantivo ("cadastrar empresa nova Bar Sul"; ``text``, o trecho original com as maiúsculas; conversa-r2-04)."""
     i, before, noun = 0, None, local
     while i < len(words):
         word = words[i][0]
-        if word in _CAD_ARTICLES or word in _CAD_NEWS:
+        nxt = words[i + 1][0] if i + 1 < len(words) else ""
+        if word in _CAD_ARTICLES or (word in _CAD_OTHERS and before is None and not noun):
+            i += 1
+        elif word == "mais" and nxt in ("um", "uma") and before is None and not noun:
+            i += 2
+        elif word in _CAD_NEWS and (before is None and not noun or (
+                i > 0 and words[i - 1][0] in _CAD_NOUNS and text is not None and not text[words[i][1]:words[i][1] + 1].isupper())):
             i += 1
         elif word in _CAD_TYPES and before is None and not noun:
             before, i = _CAD_TYPES[word], i + 1
@@ -5817,15 +5828,16 @@ def _cad_parse(d, rest_norm, rest_text, whole, state):
     """Atalho: "cadastrar o bar exemplo centro, freela, 80 por hora" pula o que a frase já disse. Valor sem a forma (por hora ou
     fixo) não é presumido: a forma é perguntada e o valor também."""
     words = [(m.group(), m.start(), m.end()) for m in re.finditer(r"[^\s,;:]+|[,;:]", rest_norm)]
-    local = bool(re.search(r"\b(?:nov[oa]|outro) (?:local|lugar)\b|\b(?:local|lugar) novo\b|^\s*cadastr\w* (?:um |o )?(?:novo )?(?:local|lugar)\b", whole))
-    first, last, before = _cad_name_span(words, local=local and not re.match(r"\s*(?:(?:o|a|um|uma|nov[oa]) )*(?:local|lugar)\b", rest_norm))
+    local = bool(re.search(r"\b(?:nov[oa]|outro|mais um) (?:local|lugar)\b|\b(?:local|lugar) novo\b|^\s*cadastr\w* (?:um |o )?(?:novo )?(?:local|lugar)\b", whole))
+    first, last, before = _cad_name_span(words, local=local and not re.match(r"\s*(?:(?:o|a|um|uma|nov[oa]|outr[oa]|mais) )*(?:local|lugar)\b", rest_norm),
+                                         text=rest_text if len(rest_text) == len(rest_norm) else None)
     # Tipo: o dito antes do nome; sem ele, o dito fora do nome. Dois tipos diferentes fora do nome: o Rei pergunta.
     outside = {_CAD_TYPES[w] for k, (w, _, _) in enumerate(words) if w in _CAD_TYPES and not first <= k < last}
     if before:
         d["category"] = before
     elif len(outside) == 1:
         d["category"] = outside.pop()
-    elif not outside and re.search(r"\b(?:novo|outro) (?:local|lugar)\b|\b(?:local|lugar) novo\b|^\s*cadastr\w* (?:um |o )?(?:local|lugar)\b", whole):
+    elif not outside and re.search(r"\b(?:novo|outro|mais um) (?:local|lugar)\b|\b(?:local|lugar) novo\b|^\s*cadastr\w* (?:um |o )?(?:local|lugar)\b", whole):
         d["category"] = "freelance"
     hourly = bool(re.search(r"\bpor hora\b|\ba hora\b|/\s*h\b|\bhora\b", rest_norm))
     fixed = bool(re.search(r"\bfix[oa]\b|\bpor (?:trabalho|entrega)\b", rest_norm))
