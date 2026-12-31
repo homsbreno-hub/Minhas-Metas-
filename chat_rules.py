@@ -5607,13 +5607,24 @@ def _cad_period_at(words, k):
     return word in ("mensal", "mensais", "mensalmente") or (word in ("todo", "toda", "todos", "todas") and after in ("dia", "dias", "mes", "meses", "semana", "semanas", "quinzena"))
 
 
-def _cad_name_span(words):
+def _cad_name_goes_on(words, k):
+    """A palavra ``words[k]`` continua um nome: palavra comum, que não é forma, valor, ligação nem frequência."""
+    word = words[k][0] if k < len(words) else ""
+    return bool(re.fullmatch(r"[a-z]\w*", word)) and word not in _CAD_STOP and word not in _CAD_LINK and word not in _CAD_MONEY_WORDS \
+        and not _cad_period_at(words, k)
+
+
+def _cad_name_span(words, local=False):
     """Começo e fim (índices em ``words``) do nome dito no atalho, e o tipo dito antes dele (ou None).
 
     Depois do verbo saem só o artigo, "nova"/"novo" e UM substantivo ("empresa", "cliente", "local") ou UMA palavra de tipo
     ("freela", "salário", "projeto"), além de "de"/"chamado". O que vem depois é o nome, inteiro: "cadastrar empresa Empresa Beta"
-    é "Empresa Beta", e em "cadastrar freela empresa salário exemplo" o "salário" é parte do nome (conversa-02)."""
-    i, before, noun = 0, None, False
+    é "Empresa Beta", e em "cadastrar freela empresa salário exemplo" o "salário" é parte do nome (conversa-02).
+
+    "local" ou "lugar" antes do nome dizem freelance (``local``: dito antes do trecho, como em "novo local ..."). Com um
+    substantivo antes do nome, a palavra de tipo no meio dele fica no nome ("cadastrar novo local Bar Projeto Vida",
+    "cadastrar empresa Restaurante Freela Feliz"; conversa-r1-04)."""
+    i, before, noun = 0, None, local
     while i < len(words):
         word = words[i][0]
         if word in _CAD_ARTICLES or word in _CAD_NEWS:
@@ -5621,7 +5632,7 @@ def _cad_name_span(words):
         elif word in _CAD_TYPES and before is None and not noun:
             before, i = _CAD_TYPES[word], i + 1
         elif word in _CAD_NOUNS and not noun and before is None:
-            noun, i = True, i + 1
+            noun, local, i = True, local or word in ("local", "lugar"), i + 1
         elif word == "fixo" and before is None and not noun:
             i += 1
         else:
@@ -5630,6 +5641,8 @@ def _cad_name_span(words):
         i += 1
         if i < len(words) and words[i][0] in _CAD_TYPES and before is None and i + 1 < len(words):
             before, i = _CAD_TYPES[words[i][0]], i + 1  # "cadastrar cliente de projeto Estúdio X"
+    if local and before is None:
+        before = "freelance"
     start, end = i, i
     for k, (word, _, _) in enumerate(words[i:], i):
         if word in ",;:" or word in ("r$", "$") or re.match(r"r?\$?\d", word):  # "R$ 3.500": o "R$" solto encerra o nome
@@ -5641,7 +5654,7 @@ def _cad_name_span(words):
                 break
             end += 1
             continue
-        if word in _CAD_STOP and not (before and word in _CAD_TYPES):
+        if word in _CAD_STOP and not (before and word in _CAD_TYPES) and not (noun and word in _CAD_TYPES and end > start and _cad_name_goes_on(words, k + 1)):
             break  # sem tipo antes do nome, a palavra de tipo depois dele diz o tipo ("bar exemplo centro freela")
         if end > start and _cad_period_at(words, k):
             break  # "3500 todo dia 5", "3500 mensal": a frequência fica fora do nome (conversa-r1-05)
@@ -5668,7 +5681,8 @@ def _cad_parse(d, rest_norm, rest_text, whole, state):
     """Atalho: "cadastrar o bar exemplo centro, freela, 80 por hora" pula o que a frase já disse. Valor sem a forma (por hora ou
     fixo) não é presumido: a forma é perguntada e o valor também."""
     words = [(m.group(), m.start(), m.end()) for m in re.finditer(r"[^\s,;:]+|[,;:]", rest_norm)]
-    first, last, before = _cad_name_span(words)
+    local = bool(re.search(r"\b(?:nov[oa]|outro) (?:local|lugar)\b|\b(?:local|lugar) novo\b|^\s*cadastr\w* (?:um |o )?(?:novo )?(?:local|lugar)\b", whole))
+    first, last, before = _cad_name_span(words, local=local and not re.match(r"\s*(?:(?:o|a|um|uma|nov[oa]) )*(?:local|lugar)\b", rest_norm))
     # Tipo: o dito antes do nome; sem ele, o dito fora do nome. Dois tipos diferentes fora do nome: o Rei pergunta.
     outside = {_CAD_TYPES[w] for k, (w, _, _) in enumerate(words) if w in _CAD_TYPES and not first <= k < last}
     if before:

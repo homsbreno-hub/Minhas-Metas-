@@ -49,5 +49,30 @@ class CadastroPeriodIsNotNameTest(unittest.TestCase):
                 self.assertEqual((proposal.get('name'), proposal.get('amount'), proposal.get('pay_day')), (name, '3500.00', 5))
 
 
+class CadastroLocalNounTest(unittest.TestCase):
+    """conversa-r1-04: "local" antes do nome diz freelance, e a palavra de tipo no meio do nome fica no nome."""
+
+    def test_local_keeps_the_whole_name_and_is_freelance(self):
+        for text, name in (('cadastrar novo local Bar Projeto Vida', 'Bar Projeto Vida'), ('cadastrar local Casa do Salário', 'Casa do Salário'),
+                           ('cadastrar novo local Restaurante Freela Feliz', 'Restaurante Freela Feliz'),
+                           ('novo local Bar Projeto Vida', 'Bar Projeto Vida')):
+            with self.subTest(text=text):
+                draft = say(text)['draft']
+                self.assertEqual((draft['name'], draft['category']), (name, 'freelance'))
+
+    def test_card_after_the_steps(self):
+        proposal = say('cadastrar novo local Bar Projeto Vida', 'Por hora', '50', 'pular')['proposal']
+        self.assertEqual((proposal['category'], proposal['name'], proposal['mode'], proposal['amount']), ('freelance', 'Bar Projeto Vida', 'hourly', '50.00'))
+
+    def test_company_noun_keeps_the_type_word_inside_the_name(self):
+        result = say('cadastrar empresa Restaurante Freela Feliz')
+        self.assertEqual(result['draft'].get('typed_name'), 'Restaurante Freela Feliz')
+        self.assertIsNone(result['draft']['category'])  # o tipo é perguntado
+
+    def test_type_word_at_the_end_still_says_the_type(self):
+        draft = say('cadastrar empresa Bar Fictício freela 80 por hora')['draft']
+        self.assertEqual((draft['name'], draft['category'], draft['mode'], draft['rate']), ('Bar Fictício', 'freelance', 'hourly', '80.00'))
+
+
 if __name__ == '__main__':
     unittest.main()
