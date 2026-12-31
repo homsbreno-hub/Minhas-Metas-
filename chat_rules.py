@@ -1235,7 +1235,7 @@ def _dated_simulation(msg, value, month_cash, month_gap, general_cash, general):
     else:
         named = re.search(r"\b(?:em|no mes de|para|durante)\s+(" + _MONTH_ALT + r")\b(?:\s+de\s+(\d{4}))?", msg.blank)
         if not named or MONTHS.index(named[1]) + 1 == ref.month:
-            return None
+            return _exact_day_simulation(msg, value, month_cash, month_gap, general, month_end, deadline)
         number = MONTHS.index(named[1]) + 1
         year = int(named[2]) if named[2] else ref.year if number > ref.month else ref.year + 1
         start, end = (date.fromisoformat(day) for day in _month_bounds(year, number))
@@ -1261,6 +1261,31 @@ def _dated_simulation(msg, value, month_cash, month_gap, general_cash, general):
     if month_cash is not None:
         month_part += f" Se tudo entrar até {_dm(month_end.isoformat())}, " + _sim_gap(month_cash - value, month_gap - value, "no mês", "a meta do mês") + "."
     return _result(_clip(lead + " ".join(part for part in (month_part, goal_part) if part)), intent="simulate")
+
+
+def _exact_day_simulation(msg, value, month_cash, month_gap, general, month_end, deadline):
+    """Hipótese num dia certo ("amanhã", "dia 02/01", "sexta"): o valor conta na meta do mês do dia em que entra e na meta geral
+    só se o dia não passar do prazo dela (dados-r2-04). Em 31/12, "e se eu receber 500 amanhã?" não abate nada da meta de dezembro
+    nem da meta geral que termina hoje. Sem um dia certo, ou com o dia dentro do mês e do prazo, None (a conta de sempre)."""
+    ref = msg.ref
+    days = {_resolve(token, ref, "future") for token in msg.dates}
+    days.discard(None)
+    if len(days) != 1:
+        return None
+    day = days.pop()
+    after_goal = bool(deadline and day > deadline)
+    if day <= ref or (day <= month_end and not after_goal):
+        return None
+    when = f"em {_dm(day.isoformat()) if day.year == ref.year else _dmy(day.isoformat())}"
+    month = MONTH_LABELS[ref.month - 1]
+    goal_part = f"Também ficam fora da meta geral, que vai até {_dmy(deadline.isoformat())}." if after_goal else f"Meta geral: {general}."
+    if day > month_end:
+        month_part = (f"{_brl(value)} {when} não mexem na meta de {month}"
+                      + (f", que continua com {_brl(month_cash)} faltando só com o recebido." if month_cash else "."))
+    else:
+        month_part = f"{_brl(value)} {when}: " + (_sim_gap(month_cash - value, month_gap - value, "no mês", "a meta do mês") + "."
+                                                   if month_cash is not None else "")
+    return _result(_clip("Simulação (nada lançado): " + " ".join(part for part in (month_part, goal_part) if part)), intent="simulate")
 
 
 def _sim_gap(cash, planned, where, goal):

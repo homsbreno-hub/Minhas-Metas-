@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.join(ROOT, 'tests'))
 
 import chat_rules  # noqa: E402,F401
 from test_rei3_conversa import say, state  # noqa: E402
+from test_chat_rules import make_state  # noqa: E402
 
 
 def card(*texts, st=None):
@@ -249,6 +250,40 @@ class SimulationWrittenDayDeadlineTest(unittest.TestCase):
                 reply = say(text)['reply']
                 self.assertEqual(reply, say(numeric)['reply'])
                 self.assertIn('na meta de dezembro só conta o que entrar até 31/12', reply)
+
+
+def december_31_state():
+    """Retrato de 31/12/2026 com a forma da base fictícia do dono: meta geral de R$ 30.000,00 com prazo em 31/12/2026 e R$ 11.330,00
+    recebidos (faltam R$ 18.670,00, soma à mão); meta de dezembro de R$ 3.500,00 com R$ 1.000,00 recebidos (faltam R$ 2.500,00)."""
+    st = make_state()
+    st.update(date='2026-12-31', month='2026-12', month_end='2026-12-31', deadline='2026-12-31', goal_cents=3000000, received_cents=1133000,
+              pending_cents=0, mapped_cents=1133000, gap_cents=1867000, cash_gap_cents=1867000, goal_days_remaining=0,
+              monthly_target_cents=350000, monthly_received_cents=100000, monthly_pending_cents=0, monthly_gap_cents=250000,
+              monthly_goals={'2026-12': 350000})
+    return st
+
+
+class SimulationOnAnExactDayTest(unittest.TestCase):
+    """dados-r2-04: em 31/12, "e se eu receber 500 amanhã?" (ou "dia 02/01", "sexta", "em 01/01") não abate nada da meta de dezembro
+    nem da meta geral, que terminam hoje."""
+
+    def test_next_year_day_comes_off_nothing(self):
+        for text, day in (('e se eu receber 500 amanhã?', '01/01/2027'), ('e se eu receber 500 dia 02/01?', '02/01/2027'),
+                          ('e se eu receber 500 sexta?', '01/01/2027'), ('e se eu receber 500 em 01/01?', '01/01/2027'),
+                          ('e se eu fizer 3 turnos de 200 amanhã?', '01/01/2027')):
+            with self.subTest(text=text):
+                reply = say(text, st=december_31_state())['reply']
+                self.assertIn(f'em {day} não mexem na meta de dezembro, que continua com R$ 2.500,00 faltando só com o recebido', reply)
+                self.assertIn('Também ficam fora da meta geral, que vai até 31/12/2026.', reply)
+                self.assertNotIn('R$ 18.170,00', reply)  # 18.670 - 500: nunca abatido
+                self.assertNotIn('R$ 2.000,00', reply)   # 2.500 - 500: nunca abatido
+
+    def test_today_still_counts(self):
+        reply = say('e se eu receber 500 hoje?', st=december_31_state())['reply']
+        self.assertIn('faltariam R$ 2.000,00 no mês; faltariam R$ 18.170,00 na meta geral', reply)  # 2500-500 e 18670-500
+
+    def test_day_inside_the_month_is_the_usual_count(self):
+        self.assertEqual(say('e se eu receber 500 amanhã?')['reply'], say('e se eu receber 500?')['reply'])
 
 
 if __name__ == '__main__':
