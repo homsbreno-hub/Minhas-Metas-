@@ -1184,7 +1184,10 @@ def _simulate(msg):
             return _result(f"Simulação (nada lançado): você já recebeu {_brl(target)} ou mais em {what} em {month}.", intent="simulate")
         return _result(f"Simulação (nada lançado): para {_brl(target)} em {month}, faltam {_brl(gap)} só com o recebido. "
                        f"Restam {_plural(days, 'dia', 'dias')}: {_brl(_per_day(gap, days))} por dia.", intent="simulate")
-    value, _ = _choose_amount(msg.amounts) if msg.amounts else (None, [])
+    # "em janeiro de 2027", "em 2027": o ano não é valor (tempo-r3-04).
+    amounts = [a for a in msg.amounts if not (not a[3] and 190000 <= a[0] <= 210000 and a[0] % 100 == 0
+                                               and re.search(r"(?:\bem|\bano de|(?:" + _MONTH_ALT + "|" + _MONTH_SHORT_ALT + r")\s+de)\s*$", msg.blank[:a[1]]))]
+    value, _ = _choose_amount(amounts) if amounts else (None, [])
     times = re.search(r"(" + _COUNT_ALT + r")\s*(?:(?:x|vezes)\s*(?:de\s+)?|(?:freelas?|freelances?|trabalhos?|turnos?|plantao|plantoes|diarias?|extras?)"
                       r"\s+(?:de|a)\s+)(?:r\$\s*)?\d", msg.blank)
     if value and times:

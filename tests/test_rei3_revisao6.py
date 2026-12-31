@@ -150,5 +150,20 @@ class SimulationNextPeriodOnTheLastDayTest(unittest.TestCase):
         self.assertNotIn('vai até 31/12/2026', reply)
 
 
+class SimulationYearIsNotAValueTest(unittest.TestCase):
+    """tempo-r3-04: "e se eu receber 500 em janeiro de 2027?" e "e se eu receber 500 em 2027?" não pedem o valor (o ano não é um
+    segundo valor)."""
+
+    def test_year_after_the_month_or_em(self):
+        for text, when in (('e se eu receber 500 em janeiro de 2027?', 'em janeiro de 2027'), ('e se eu receber 500 em 2027?', 'em 2027')):
+            with self.subTest(text=text):
+                reply = say(text, st=december_31_state())['reply']
+                self.assertNotIn('Diga o valor', reply)
+                self.assertIn(f'R$ 500,00 {when} não mexem na meta de dezembro', reply)
+
+    def test_a_value_like_a_year_is_still_a_value(self):
+        self.assertIn('com mais R$ 2.000,00', say('e se eu receber 2000?')['reply'])
+
+
 if __name__ == '__main__':
     unittest.main()
