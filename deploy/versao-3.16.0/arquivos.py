@@ -1,7 +1,7 @@
 """Lista explícita do pacote 3.16.0 e regras comuns aos scripts de publicação. Só biblioteca padrão (Python 3.9+).
 
 A 3.16.0 (Rei 3: cadastro pelo Rei, nomes que o Rei conhece, salário guardado, pagamentos do dia, Visão atual, local sem
-trabalho recente e o resto das decisões D1 a D13 de 30/12/2026) parte da 3.15.0 publicada (merge dd89b60, 30/12/2026) e NÃO
+trabalho recente e o resto das decisões D1 a D13 de 30/12/2026 e D14 de 31/12/2026) parte da 3.15.0 publicada (merge dd89b60, 30/12/2026) e NÃO
 muda o esquema de nenhum banco: nenhuma migração em data/metas.sqlite3 (esquema da 3.7.0, com ``entry_details``,
 ``client_agreements`` e a marca ``schema_trabalhos``) e nenhuma mudança em data/access.sqlite3, que já tem as tabelas da
 3.10.0 e o usuário 1 (da 3.10.1 à 3.15.0 ninguém mexeu no acesso). As escritas novas são linhas na tabela ``meta`` que já

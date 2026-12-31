@@ -1,6 +1,6 @@
 # Roteiro de publicação da versão 3.16.0
 
-Publica no PythonAnywhere a versão 3.16.0: **Rei 3**, pelo plano técnico da Rei 3 e com as decisões do dono D1 a D13 (30/12/2026): cadastro de freelance, projeto e salário pelo Rei, nomes que o Rei conhece, pagamentos do dia às 9h, 13h e 19h, Visão atual, local sem trabalho recente com [Não sugerir mais esse local], recorde do mês e o resto do que a D11 manteve. Nada desta versão foi publicado. O deploy está marcado para 05/01/2027 (D11) e, antes de qualquer passo na hospedagem, falta a confirmação específica do dono (`AGENTS.md`, "Preservação de dados e regras").
+Publica no PythonAnywhere a versão 3.16.0: **Rei 3**, pelo plano técnico da Rei 3 e com as decisões do dono D1 a D13 (30/12/2026) e D14 (31/12/2026): cadastro de freelance, projeto e salário pelo Rei, nomes que o Rei conhece, pagamentos do dia às 9h, 13h e 19h, Visão atual, local sem trabalho recente com [Não sugerir mais esse local], recorde do mês e o resto do que a D11 manteve. Nada desta versão foi publicado. O deploy está marcado para 05/01/2027 (D11) e, antes de qualquer passo na hospedagem, falta a confirmação específica do dono (`AGENTS.md`, "Preservação de dados e regras").
 
 A 3.16.0 **parte da 3.15.0 publicada** (merge `dd89b60`, 30/12/2026, registrado em `deploy/versao-3.15.0/publicacao.json`).
 
