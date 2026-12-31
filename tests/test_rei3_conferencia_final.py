@@ -16,6 +16,7 @@ from test_rei3_conversa import say  # noqa: E402
 from test_chat_rules import make_state  # noqa: E402
 from test_rei3_revisao4 import january_state  # noqa: E402
 from test_rei3_revisao5 import december_31_state  # noqa: E402
+from test_rei3_revisao6 import january_first_state  # noqa: E402
 
 
 def source_of(result):
@@ -110,6 +111,32 @@ class SimulationTenDaysIsNotDecemberTest(unittest.TestCase):
         self.assertIn('R$ 500,00 em dezembro não mexem na meta de janeiro', say('e se eu receber 500 em dez.?', st=january_state())['reply'])
         self.assertIn('R$ 500,00 em fevereiro não mexem na meta de janeiro', say('e se eu receber 500 em fev?', st=january_state())['reply'])
         self.assertIn('R$ 500,00 em janeiro de 2027 não mexem na meta de dezembro', say('e se eu receber 500 em jan?', st=december_31_state())['reply'])
+
+
+
+class SimulationRelativeClauseVerbTest(unittest.TestCase):
+    """conversa-2: "fiz"/"feito" numa oração relativa ("do trabalho que fiz", "do trabalho feito") não põe a hipótese no passado. Em
+    05/01/2027, "e se me pagarem 300 dia 28 do trabalho que fiz?" é 28/01 e conta na meta de janeiro, sem abater nada da meta geral
+    encerrada."""
+
+    def test_the_day_stays_in_january(self):
+        for text, gap in (('e se me pagarem 300 dia 28 do trabalho que fiz?', 'faltariam R$ 3.200,00 no mês'),  # 3.500 - 300
+                          ('e se o bar exemplo pagar 250 dia 28 do freela que fiz?', 'faltariam R$ 3.250,00 no mês'),  # 3.500 - 250
+                          ('e se eu receber 300 dia 28 do trabalho feito?', 'faltariam R$ 3.200,00 no mês')):
+            with self.subTest(text=text):
+                reply = say(text, st=january_state())['reply']
+                self.assertIn(gap, reply)
+                self.assertIn('a meta geral terminou em 31/12/2026 e não muda', reply)
+                self.assertNotIn('28/12/2026', reply)
+                self.assertNotIn('R$ 18.', reply)
+
+    def test_on_december_31_the_day_is_in_january(self):
+        reply = say('e se o bar exemplo pagar 250 dia 28 do freela que fiz?', st=december_31_state())['reply']
+        self.assertIn('R$ 250,00 em 28/01/2027 não mexem na meta de dezembro', reply)
+        self.assertNotIn('R$ 18.420,00', reply)  # 18.670 - 250: nunca abatido
+
+    def test_the_main_verb_in_the_past_still_counts(self):
+        self.assertIn('em 28/12/2026 não mexem na meta de janeiro', say('e se eu tivesse recebido 500 dia 28?', st=january_state())['reply'])
 
 
 if __name__ == '__main__':

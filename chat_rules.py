@@ -1307,11 +1307,23 @@ def _dated_simulation(msg, value, month_cash, month_gap, general_cash, general):
 
 # Verbo no passado numa hipótese ("e se eu tivesse recebido 500 dia 20?"): o dia só do mês é o que já passou (dados-r3-05).
 _PAST_SIM = re.compile(r"\b(?:tivesse|tinha|tivera|recebi|recebido|ganhei|ganhado|entrou|caiu|fiz|feito)\b")
+# Verbo no passado de uma oração relativa ("do trabalho que fiz", "do trabalho feito"): fala do trabalho, não da hipótese
+# (conferência final, conversa-2).
+_PAST_SIM_RELATIVE = re.compile(r"\bque\s+(?:(?:eu|ja|tinha|tenho|foi)\s+)*\w+$|\b(?:trabalhos?|freelas?|freelances?|turnos?|servicos?|eventos?"
+                                r"|projetos?|entregas?)\s+(?:ja\s+)?$")
+
+
+def _past_hypothesis(msg):
+    """A hipótese está no passado ("tivesse recebido", "recebi"), fora de oração relativa ("do trabalho que fiz")."""
+    for m in _PAST_SIM.finditer(msg.blank):
+        if not _PAST_SIM_RELATIVE.search(msg.blank[:m.start()] + m[0]) and not _PAST_SIM_RELATIVE.search(msg.blank[:m.start()]):
+            return True
+    return False
 
 
 def _sim_day(msg):
     """O dia certo de uma hipótese, ou None (nenhum ou mais de um). Com o verbo no passado, o dia só do mês vai para o passado."""
-    direction = "past" if _PAST_SIM.search(msg.blank) else "future"
+    direction = "past" if _past_hypothesis(msg) else "future"
     tokens = list(msg.dates)
     if not tokens and re.search(r"\b(?:no )?dia primeiro\b", msg.blank):
         tokens = [{"type": "day", "day": 1}]  # "dia primeiro" é o dia 1º (conversa-r3-04)
