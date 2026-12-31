@@ -5297,6 +5297,9 @@ def _cad_set_name(d, raw, state, forced=False):
     """Confere o nome dito (como o formulário) e guarda ou abre a dúvida. True, ou o texto do problema (a pergunta repete)."""
     for field in ("similar", "conflict", "registered"):
         d.pop(field, None)
+    if _LAUNCH_START.match(_norm(" ".join(str(raw or "").split()))):
+        # dados-r4-02: "recebi do bar exemplo" é um lançamento, não um nome; o nome é perguntado de novo.
+        return f"“{_cad_display(raw)[:60]}” parece um lançamento, não um nome. {_cad_name_question(d)}"
     found = _check_name(raw, d["category"], state)
     reason, match = found.get("reason"), found.get("match") if isinstance(found.get("match"), dict) else None
     if found.get("ok") or (forced and reason == "similar"):
@@ -5561,10 +5564,20 @@ def _cad_back(d):
     return True
 
 
+# Frase que começa como um lançamento ("recebi do bar exemplo", "fiz um freela no ...", "vou receber o salário da ..."): nunca é
+# nome de empresa (dados-r4-02).
+_LAUNCH_START = re.compile(r"(?:eu |ja |hoje |ontem )*(?:recebi|recebemos|fiz|fizemos|trabalhei|trabalhamos|vou receber|vai cair|caiu|cairam|entrou"
+                           r"|entraram|me pagaram|pagaram|lancei)\b")
+
+
 def _leaves_cadastro(msg):
-    """Um lançamento escrito por extenso no meio do cadastro: o cadastro fica de lado."""
+    """Um lançamento escrito por extenso no meio do cadastro: o cadastro fica de lado. Também sem valor, quando a frase começa por
+    um verbo de lançamento e diz de onde ("recebi o salário da empresa exemplo", "fiz um freela no bar exemplo ontem"; dados-r4-02)."""
     intent, weak = _launch_intent(msg)
-    return bool(_WANTS_TO_LAUNCH.search(msg.blank) or (intent and not weak and msg.amounts and (msg.known or msg.source())))
+    if _WANTS_TO_LAUNCH.search(msg.blank) or (intent and not weak and msg.amounts and (msg.known or msg.source())):
+        return True
+    return bool(intent and not weak and _LAUNCH_START.match(msg.plain)
+                and (msg.known or msg.source() or re.search(r"\b(?:do|da|dos|das|no|na|nos|nas|de|o|a|um|uma|meu|minha)\s+\w", msg.plain)))
 
 
 def _cadastro(d, msg):

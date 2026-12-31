@@ -12,7 +12,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
 
 import chat_rules  # noqa: E402,F401
-from test_rei3_conversa import say  # noqa: E402
+from test_rei3_conversa import say, state  # noqa: E402
 
 
 def card(*texts, st=None):
@@ -102,6 +102,38 @@ class OtherCompanyNameWithNumberTest(unittest.TestCase):
         proposal = say('recebi 40 hoje', 'outra', 'Bar 2 Irmãos', 'Freelance', 'valor fixo', 'o primeiro', 'pular')['proposal']
         self.assertEqual((proposal['source'], proposal['amounts'], proposal['new_workplace']),
                          ('Bar 2 Irmãos', ['40.00'], {'mode': 'fixed', 'amount': '40.00'}))
+
+
+class LaunchSentenceLeavesTheCadastroTest(unittest.TestCase):
+    """dados-r4-02: frase de lançamento sem valor no meio do cadastro deixa o cadastro de lado e segue para o lançamento; nunca vira
+    nome da empresa ou do salário."""
+
+    def test_launch_sentences_leave_the_cadastro(self):
+        for texts, source in ((('cadastrar freela', 'fiz um freela no bar exemplo ontem'), 'Bar Exemplo'),
+                              (('cadastrar freela', 'recebi do bar exemplo hoje'), 'Bar Exemplo'),
+                              (('cadastrar salário', 'recebi o salário da empresa exemplo'), None)):
+            with self.subTest(texts=texts):
+                result = say(*texts)
+                self.assertTrue(result['reply'].startswith('Deixei de lado o cadastro, incompleto.'), result['reply'])
+                self.assertNotEqual((result['draft'] or {}).get('intent'), 'cadastro')
+                self.assertIsNone(result['proposal'])
+                if source:
+                    self.assertEqual(result['draft']['source'], source)
+
+    def test_registered_salary_then_launch(self):
+        """O cenário do servidor: o recadastro esbarra no salário já guardado e a frase seguinte é o lançamento dele."""
+        st = state()
+        st['salary_sources'] = [{'key': 'loja nova exemplo', 'name': 'Loja Nova Exemplo', 'amount_cents': 350000, 'pay_day': 5}]
+        result = say('cadastrar salário Loja Nova Exemplo 3600 dia 5', 'recebi o salário da Loja Nova Exemplo', st=st)
+        self.assertTrue(result['reply'].startswith('Deixei de lado o cadastro, incompleto.'), result['reply'])
+        self.assertEqual((result['draft']['intent'], result['draft']['source'], result['draft']['category']), ('received', 'Loja Nova Exemplo', 'salary'))
+        self.assertIsNone(result['proposal'])
+
+    def test_name_step_refuses_a_launch_verb(self):
+        result = say('cadastrar freela', 'recebi')
+        self.assertIn('parece um lançamento, não um nome', result['reply'])
+        self.assertIsNone(result['draft']['name'])
+        self.assertEqual(say('cadastrar freela', 'Recebedoria Exemplo')['draft']['name'], 'Recebedoria Exemplo')
 
 
 if __name__ == '__main__':
