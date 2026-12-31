@@ -16,6 +16,7 @@ from test_rei3_conversa import say  # noqa: E402
 from test_chat_rules import make_state  # noqa: E402
 from test_rei3_revisao4 import january_state  # noqa: E402
 from test_rei3_revisao5 import december_31_state  # noqa: E402
+from test_rei3_revisao import say as say_make  # noqa: E402
 
 
 def deadline_25_state():
@@ -212,6 +213,26 @@ class CadastroWithADeadlineInTheSentenceTest(unittest.TestCase):
         for text in ('cadastrar freela Bar Novo 200 ontem', 'cadastrar freela Bar Novo 200 31/01', 'cadastrar local Bar Novo 150 sexta'):
             with self.subTest(text=text):
                 self.assertFalse(is_cadastro(say(text)))
+
+
+class YesToTheFutureIntentQuestionTest(unittest.TestCase):
+    """dados-r3-02: "Bar Exemplo 300 31/01" pergunta "É um pagamento que cai dia 31/01/2027 ou um trabalho agendado...?"; "sim" (ou
+    "já") não escolhe nenhuma das duas e nunca vira um recebido de hoje: a pergunta se repete. Retrato de ``make_state``."""
+
+    def test_yes_repeats_the_question(self):
+        for first, when in (('Bar Exemplo 300 31/01', 'dia 31/01/2027'), ('Bar Exemplo 300 amanhã', 'amanhã')):
+            for answer in ('Sim', 'sim', 'já'):
+                with self.subTest(first=first, answer=answer):
+                    result = say_make(first, answer)
+                    self.assertIsNone(result['proposal'])
+                    self.assertIn(f'É um pagamento que cai {when} ou um trabalho agendado para {when}?', result['reply'])
+                    self.assertIsNone(result['draft'].get('intent'))
+
+    def test_the_buttons_still_decide(self):
+        self.assertIn('pagamento em 31/01/2027', say_make('Bar Exemplo 300 31/01', 'Vou receber dia 31/01/2027')['reply'])
+
+    def test_with_a_past_date_yes_is_still_received(self):
+        self.assertIn('é do trabalho de 13/12', say_make('Bar Exemplo 300 ontem', 'sim')['reply'])
 
 
 if __name__ == '__main__':

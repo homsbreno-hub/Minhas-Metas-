@@ -2675,6 +2675,11 @@ def _direct_answer(d, msg):
                 # "Central 200 amanhã" + [Vou receber amanhã]: a data futura dita sem marca é a do pagamento (Rei 3, A1).
                 d["date"], d["work_date"] = d["work_date"], None
         elif re.search(r"\b(?:ja|recebi|recebido|sim)\b", text):
+            future, past = _intent_dates(d, msg.state["date"])
+            if future and not past and not re.search(r"\b(?:recebi|recebido)\b", text):
+                # "É um pagamento que cai dia 31/01 ou um trabalho agendado?" + "sim" (ou "já"): não escolhe nenhuma das duas, e
+                # previsto nunca vira recebido de hoje. A pergunta se repete (dados-r3-02).
+                return False
             d["intent"] = "received"
             if d.get("work_date") and not d.get("date") and d["work_date"] <= msg.state["date"]:
                 d["date"], d["work_date"] = d["work_date"], None  # a data dita antes de saber a situação era a do recebimento
