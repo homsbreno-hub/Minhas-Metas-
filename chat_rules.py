@@ -1277,16 +1277,26 @@ def _dated_simulation(msg, value, month_cash, month_gap, general_cash, general):
     return _result(_clip(lead + " ".join(part for part in (month_part, goal_part) if part)), intent="simulate")
 
 
+# Verbo no passado numa hipótese ("e se eu tivesse recebido 500 dia 20?"): o dia só do mês é o que já passou (dados-r3-05).
+_PAST_SIM = re.compile(r"\b(?:tivesse|tinha|tivera|recebi|recebido|ganhei|ganhado|entrou|caiu|fiz|feito)\b")
+
+
+def _sim_day(msg):
+    """O dia certo de uma hipótese, ou None (nenhum ou mais de um). Com o verbo no passado, o dia só do mês vai para o passado."""
+    direction = "past" if _PAST_SIM.search(msg.blank) else "future"
+    days = {_resolve(token, msg.ref, direction) for token in msg.dates}
+    days.discard(None)
+    return days.pop() if len(days) == 1 else None
+
+
 def _exact_day_simulation(msg, value, month_cash, month_gap, general, month_end, deadline):
     """Hipótese num dia certo ("amanhã", "dia 02/01", "sexta"): o valor conta na meta do mês do dia em que entra e na meta geral
     só se o dia não passar do prazo dela (dados-r2-04). Em 31/12, "e se eu receber 500 amanhã?" não abate nada da meta de dezembro
     nem da meta geral que termina hoje. Sem um dia certo, ou com o dia dentro do mês e do prazo, None (a conta de sempre)."""
     ref = msg.ref
-    days = {_resolve(token, ref, "future") for token in msg.dates}
-    days.discard(None)
-    if len(days) != 1:
+    day = _sim_day(msg)
+    if day is None:
         return None
-    day = days.pop()
     after_goal = bool(deadline and day > deadline)
     if day <= ref or (day <= month_end and not after_goal):
         return None
