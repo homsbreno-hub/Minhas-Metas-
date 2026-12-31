@@ -77,15 +77,25 @@ _UNIT_RE = re.compile(r"\bcada(?: um| uma)?\b|\bpor (?:hora|dia|turno|diaria|noi
 _COUNT_WORDS = {"dois": 2, "duas": 2, "tres": 3, "quatro": 4, "cinco": 5, "seis": 6, "sete": 7, "oito": 8, "nove": 9, "dez": 10, "onze": 11,
                 "doze": 12, "treze": 13, "catorze": 14, "quatorze": 14, "quinze": 15, "dezesseis": 16, "dezessete": 17, "dezoito": 18,
                 "dezenove": 19, "vinte": 20}
-_COUNT_ALT = r"(?<![\w.,/])\d{1,2}|\b(?:" + "|".join(_COUNT_WORDS) + r")"
+# Dezenas com a unidade ("vinte e dois", "trinta e cinco"): a quantidade inteira, nunca só a última palavra (conversa-r2-07).
+_COUNT_TENS = {"vinte": 20, "trinta": 30, "quarenta": 40, "cinquenta": 50, "sessenta": 60, "setenta": 70, "oitenta": 80, "noventa": 90}
+_COUNT_UNITS = {"um": 1, "uma": 1, "dois": 2, "duas": 2, "tres": 3, "quatro": 4, "cinco": 5, "seis": 6, "sete": 7, "oito": 8, "nove": 9}
+_COUNT_ALT = (r"(?<![\w.,/])\d{1,2}|\b(?:" + "|".join(_COUNT_TENS) + r")(?:\s+e\s+(?:" + "|".join(_COUNT_UNITS) + r"))?\b"
+              r"|(?<![a-z] e )\b(?:" + "|".join(_COUNT_WORDS) + r")")
 _UNIT_WORDS = r"(?:x|vezes|freelas?|freelances?|trabalhos?|turnos?|plantao|plantoes|diarias?|extras?|parcelas?|dias?|horas?|noites?|eventos?)"
 _UNIT_COUNT = re.compile(r"(" + _COUNT_ALT + r")\s*" + _UNIT_WORDS + r"\b")
-_UNIT_OF = re.compile(r"(" + _COUNT_ALT + r")\s*" + _UNIT_WORDS + r"\s+de\s+(?:r\$\s*)?\d")
+# Quantidade com o valor de cada um: "3 turnos de 200", "dez turnos a 200", "10x 200", "dez vezes 200" (conversa-r2-07).
+_UNIT_OF = re.compile(r"(" + _COUNT_ALT + r")\s*(?:(?:x|vezes)\s*(?:de\s+)?|" + _UNIT_WORDS + r"\s+(?:de|a)\s+)(?:r\$\s*)?\d")
 
 
 def _count_value(word):
-    """Quantidade de "10", "dez" ou "duas"."""
-    return int(word) if word.isdigit() else _COUNT_WORDS[word]
+    """Quantidade de "10", "dez", "duas" ou "vinte e dois"."""
+    if word.isdigit():
+        return int(word)
+    parts = word.split()
+    if parts[0] in _COUNT_TENS:
+        return _COUNT_TENS[parts[0]] + (_COUNT_UNITS[parts[-1]] if len(parts) > 1 else 0)
+    return _COUNT_WORDS[word]
 _TIME_RE = re.compile(r"\b(\d{1,2})\s*(?:h|hs|hrs?|horas?)\s*(\d{2})?\b|\b(\d{1,2}):(\d{2})\b")
 _MONTH_ALT = "|".join(MONTHS)
 _MONTH_SHORT_ALT = "|".join(MONTH_SHORT)
@@ -1174,9 +1184,12 @@ def _simulate(msg):
         return _result(f"Simulação (nada lançado): para {_brl(target)} em {month}, faltam {_brl(gap)} só com o recebido. "
                        f"Restam {_plural(days, 'dia', 'dias')}: {_brl(_per_day(gap, days))} por dia.", intent="simulate")
     value, _ = _choose_amount(msg.amounts) if msg.amounts else (None, [])
-    times = re.search(r"(" + _COUNT_ALT + r")\s*(?:x|vezes|freelas?|freelances?|trabalhos?|turnos?|plantao|plantoes|diarias?|extras?)\s+de\s+(?:r\$\s*)?\d", msg.blank)
+    times = re.search(r"(" + _COUNT_ALT + r")\s*(?:(?:x|vezes)\s*(?:de\s+)?|(?:freelas?|freelances?|trabalhos?|turnos?|plantao|plantoes|diarias?|extras?)"
+                      r"\s+(?:de|a)\s+)(?:r\$\s*)?\d", msg.blank)
     if value and times:
-        value *= _count_value(times[1])  # "10 turnos de 200", "dez turnos de 200", "5 plantões de 200" (conversa-r1-07)
+        # "10 turnos de 200", "dez turnos de 200", "5 plantões de 200" (conversa-r1-07); "vinte e dois turnos de 100", "10x 200",
+        # "dez vezes 200", "dez turnos a 200" (conversa-r2-07).
+        value *= _count_value(" ".join(times[1].split()))
     if not value:
         return _result("Só simulação, nada lançado. Diga o valor, por exemplo “e se eu receber 500?”.", intent="simulate")
     # D12 (conversa-08): o que faltaria só com o recebido vem primeiro; o programado entra entre parênteses, como em "quanto falta?".

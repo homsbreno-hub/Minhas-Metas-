@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.join(ROOT, 'tests'))
 import chat_rules  # noqa: E402,F401
 from test_rei3_conversa import say, state  # noqa: E402
 from test_chat_rules import make_state  # noqa: E402
+from test_rei3_revisao import say as say_make  # noqa: E402
 
 
 def card(*texts, st=None):
@@ -284,6 +285,33 @@ class SimulationOnAnExactDayTest(unittest.TestCase):
 
     def test_day_inside_the_month_is_the_usual_count(self):
         self.assertEqual(say('e se eu receber 500 amanhã?')['reply'], say('e se eu receber 500?')['reply'])
+
+
+class SimulationCompoundCountTest(unittest.TestCase):
+    """conversa-r2-07: quantidade composta por extenso ("vinte e dois") conta inteira, e "10x 200", "dez vezes 200" e "dez turnos a
+    200" multiplicam. Retrato de ``test_chat_rules.make_state``: meta do mês R$ 3.000,00, recebido R$ 570,00 (somas à mão)."""
+
+    def test_compound_written_count(self):
+        for text, total in (('e se eu fizer vinte e dois turnos de 100?', 'R$ 2.200,00'), ('e se eu fizer trinta e cinco turnos de 100?', 'R$ 3.500,00')):
+            with self.subTest(text=text):
+                self.assertIn(f'com mais {total}', say_make(text)['reply'])
+        self.assertEqual(say_make('e se eu fizer vinte e dois turnos de 100?')['reply'], say_make('e se eu fizer 22 turnos de 100?')['reply'])
+
+    def test_times_and_each(self):
+        expected = say_make('e se eu fizer 10 turnos de 200?')['reply']
+        self.assertIn('com mais R$ 2.000,00, faltariam R$ 430,00 no mês só com o recebido', expected)  # 3000-570-2000
+        for text in ('e se eu fizer 10x 200?', 'e se eu fizer 10 x 200?', 'e se eu fizer dez vezes 200?', 'e se eu fizer dez turnos a 200?'):
+            with self.subTest(text=text):
+                self.assertEqual(say_make(text)['reply'], expected)
+
+    def test_launch_hint(self):
+        for text, hint in (('fiz vinte e dois turnos de 100 no bar exemplo', 'Se forem 22 × R$ 100,00, responda R$ 2.200,00'),
+                           ('fiz 10x 200 no bar exemplo', 'Se forem 10 × R$ 200,00, responda R$ 2.000,00'),
+                           ('fiz dez turnos a 200 no bar exemplo', 'Se forem 10 × R$ 200,00, responda R$ 2.000,00')):
+            with self.subTest(text=text):
+                result = say_make(text)
+                self.assertIn(hint, result['reply'])
+                self.assertIsNone(result['proposal'])
 
 
 if __name__ == '__main__':
