@@ -272,5 +272,24 @@ class SimulationAfterTheGoalDeadlineTest(unittest.TestCase):
         self.assertIn('na meta geral', say_make('e se eu receber 500?')['reply'])
 
 
+class NotYetWhileTheSlotIsDueTest(unittest.TestCase):
+    """tempo-ainda-nao-promete-19h-e-pergunta-as-13h: com o horário das 13h devido e a mensagem dele ainda não gravada, o [Ainda não]
+    da mensagem das 9h não promete as 19h (a pergunta das 13h ainda vai sair)."""
+
+    def answer(self, due):
+        st = state()
+        st['rei'] = {'payday': {'date': '2026-12-23', 'slot': '13', 'due': due, 'next_slot': '19', 'items': ['e-sol']}}
+        st['messages'] = [{'id': 1, 'role': 'assistant', 'text': 'Hoje tem R$ 200,00 de Clínica Sol para receber. Já caiu?',
+                           'request_key': 'payday:2026-12-23:09', 'proposal': None},
+                          {'id': 2, 'role': 'user', 'text': 'ainda não recebi', 'request_key': 'k-user', 'proposal': None}]
+        return chat_rules.interpret('ainda não recebi', st, None)['reply']
+
+    def test_due_slot_promises_no_hour(self):
+        self.assertEqual(self.answer(True), 'Certo, nada foi lançado.')
+
+    def test_not_due_still_says_the_next_slot(self):
+        self.assertEqual(self.answer(False), 'Certo, nada foi lançado. Pergunto de novo às 19h.')
+
+
 if __name__ == '__main__':
     unittest.main()

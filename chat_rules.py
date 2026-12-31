@@ -4757,7 +4757,10 @@ def _not_yet(msg):
     last = next((m for m in reversed([m for m in msg.state.get("messages") or [] if isinstance(m, dict)])
                  if m.get("role") == "assistant" and not str(m.get("request_key") or "").startswith(_PANEL_KEYS)), None)
     asked_payday = bool(last) and str(last.get("request_key") or "").startswith("payday:")  # rei_messages.is_payday_message
-    tail = f" Pergunto de novo às {int(slot)}h." if asked_payday and isinstance(payday, dict) and payday.get("items") and slot in ("09", "13", "19") else ""
+    # Com o horário atual ainda devido (``rei.payday.due``: a mensagem dele não foi gravada, por exemplo no intervalo de nova tentativa),
+    # a próxima pergunta é a desse horário, não a de ``next_slot``: nenhuma promessa de horário (tempo-ainda-nao-promete-19h-e-pergunta-as-13h).
+    tail = f" Pergunto de novo às {int(slot)}h." if asked_payday and isinstance(payday, dict) and payday.get("items") and slot in ("09", "13", "19") \
+        and not payday.get("due") else ""
     return _result("Certo, nada foi lançado." + tail, intent="no_launch")
 
 
