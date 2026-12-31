@@ -1322,12 +1322,19 @@ def _past_hypothesis(msg):
 
 
 def _sim_day(msg):
-    """O dia certo de uma hipótese, ou None (nenhum ou mais de um). Com o verbo no passado, o dia só do mês vai para o passado."""
-    direction = "past" if _past_hypothesis(msg) else "future"
+    """O dia certo de uma hipótese, ou None (nenhum ou mais de um). Com o verbo no passado, o dia só do mês vai para o passado: o
+    último dia com esse número que já chegou (conferência final, tempo-2: "dia 20" em 05/01 é 20/12)."""
+    past = _past_hypothesis(msg)
     tokens = list(msg.dates)
     if not tokens and re.search(r"\b(?:no )?dia primeiro\b", msg.blank):
         tokens = [{"type": "day", "day": 1}]  # "dia primeiro" é o dia 1º (conversa-r3-04)
-    days = {_resolve(token, msg.ref, direction) for token in tokens}
+    days = set()
+    for token in tokens:
+        day = _resolve(token, msg.ref, "past" if past else "future")
+        if past and token["type"] == "day" and day and day > msg.ref:
+            months = [(msg.ref.year + (msg.ref.month - 1 - step) // 12, (msg.ref.month - 1 - step) % 12 + 1) for step in range(13)]
+            day = next((c for c in (_safe_date(y, m, token["day"]) for y, m in months) if c and c <= msg.ref), None)
+        days.add(day)
     days.discard(None)
     return days.pop() if len(days) == 1 else None
 

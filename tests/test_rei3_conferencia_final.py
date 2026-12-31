@@ -139,5 +139,25 @@ class SimulationRelativeClauseVerbTest(unittest.TestCase):
         self.assertIn('em 28/12/2026 não mexem na meta de janeiro', say('e se eu tivesse recebido 500 dia 28?', st=january_state())['reply'])
 
 
+class SimulationPastVerbDayIsAlwaysPastTest(unittest.TestCase):
+    """tempo-2: com o verbo da hipótese no passado, o dia só do mês é o último que já chegou. Em 05/01/2027, "dia 20" é 20/12/2026 (não
+    20/01, que ainda não chegou); em 01/01/2027, "dia 15" é 15/12/2026. Nenhum dos dois abate da meta de janeiro."""
+
+    def test_day_not_yet_arrived_goes_to_the_previous_month(self):
+        for st, text in ((january_state(), 'e se eu tivesse recebido 500 dia 20?'), (january_first_state(), 'e se eu tivesse recebido 500 dia 15?')):
+            with self.subTest(date=st['date'], text=text):
+                reply = say(text, st=st)['reply']
+                day = '20/12/2026' if '20' in text else '15/12/2026'
+                self.assertIn(f'R$ 500,00 em {day} não mexem na meta de janeiro', reply)
+                self.assertIn('faltariam R$ 18.170,00 nela', reply)  # 18.670 - 500
+
+    def test_day_already_arrived_stays_in_this_month(self):
+        reply = say('e se eu tivesse recebido 500 dia 2?', st=january_state())['reply']
+        self.assertIn('faltariam R$ 3.000,00 no mês', reply)  # 02/01/2027 já passou: conta em janeiro
+
+    def test_future_verb_keeps_the_next_day(self):
+        self.assertIn('faltariam R$ 3.000,00 no mês', say('e se eu receber 500 dia 20?', st=january_state())['reply'])
+
+
 if __name__ == '__main__':
     unittest.main()
