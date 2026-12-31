@@ -294,6 +294,30 @@ HEAD da rodada de correção, e o teste do achado roda; depois o arquivo é rest
 | `dd39504` | tempo-ainda-nao-promete-19h: promessa com o horário devido | `tests/test_rei3_revisao4.py` (`NotYetWhileTheSlotIsDueTest`) | derrubou |
 | `fd890a9` | tela-salario-form-some-no-redesenho e dados-r4-04: redesenho fecha o [Editar] e o [Remover] | `tests/browser/rei3-salario.cjs` | derrubou (TimeoutError: o formulário some depois do estado novo) |
 
+## Quinta revisão (31/12, rodada 2 da correção): correções revertidas
+
+Como na quarta revisão: só o código do commit (`chat_rules.py` ou `static/app.js`) volta ao de antes, aplicado ao contrário sobre o
+HEAD da rodada, e o teste do achado roda; depois o arquivo é restaurado. Python 3.9; navegador com o servidor real.
+
+| Commit | Achado e o que volta | Teste | 31/12 |
+| --- | --- | --- | --- |
+| `727eb27` | dados-r2-01: valor e data do trabalho voltam ao nome | `tests/test_rei3_revisao5.py` (`CadastroWorkDateIsNotNameTest`) | o patch não volta sozinho (o trecho mudou depois); refeita como mutação (sem `_CAD_DATE_WORDS` na continuação do nome e sem `not msg.dates`), derrubou |
+| `a4b4d4d` | conversa-r2-02: "diária", "gorjeta" e "extra" voltam a ser nome novo | `tests/test_rei3_revisao5.py` (`CadastroLaunchWordIsNotNameTest`) | derrubou |
+| `226f584` | dados-r2-02 e conversa-r2-10: palavra comum depois de "salário" volta a ser nome | `tests/test_rei3_revisao5.py` (`SalaryAdjectiveKeepsTheSingleOriginTest`) | derrubou |
+| `6278c14` | conversa-r2-01: ramo sem valor de `_leaves_cadastro` volta a valer em todas as etapas | `tests/test_rei3_revisao5.py` (`LaunchVerbInsideAnAnswerKeepsTheCadastroTest`) | o patch não volta sozinho (`08571b8` mexeu ao lado); refeita como mutação (a conferência da etapa vira `if False:`), derrubou |
+| `34de156` | dados-r2-05: verbo de lançamento no começo volta a recusar o nome sempre | `tests/test_rei3_revisao5.py` (`CadastroNameStartingWithAVerbTest`) | o patch não volta sozinho (`08571b8` mexeu ao lado); refeita como mutação (a condição vira `if launch:`), derrubou |
+| `dae67ef` | conversa-r2-03: número no começo do nome volta a trocar o valor | `tests/test_rei3_revisao5.py` (`OtherCompanyNameStartingWithANumberTest`) | derrubou |
+| `a28cdf3` | conversa-r2-04: "outro local" volta ao nome e "Nova" sai depois do substantivo | `tests/test_rei3_revisao5.py` (`CadastroOtherAndNewPrefixTest`) | derrubou |
+| `81a0d08` | conversa-r2-05: "3500 cai todo dia 5" volta ao nome | `tests/test_rei3_revisao5.py` (`CadastroPayVerbEndsTheNameTest`) | derrubou |
+| `b29ee09` | conversa-r2-06: "até 20 de dezembro" volta a ser do ano seguinte | `tests/test_rei3_revisao5.py` (`SimulationWrittenDayDeadlineTest`) | derrubou |
+| `93d3899` | dados-r2-04: dia certo do mês seguinte volta a abater da meta | `tests/test_rei3_revisao5.py` (`SimulationOnAnExactDayTest`) | derrubou |
+| `3d5bd03` | conversa-r2-07: "vinte e dois" volta a contar dois; "10x 200" sem multiplicar | `tests/test_rei3_revisao5.py` (`SimulationCompoundCountTest`) | derrubou |
+| `10b30f4` | conversa-r2-09: "de dois freelas" volta a ser nome | `tests/test_rei3_revisao5.py` (`SpokenCountIsNotACompanyTest`) | derrubou |
+| `b1bede5` | conversa-r2-08: "igual ao de sexta com 10 a mais" volta a copiar R$ 10,00 | `tests/test_rei3_revisao5.py` (`LikeWithExtraOrCountTest`) | derrubou |
+| `08571b8` | conversa-r2-11: desistência dita de outro jeito volta a virar nome | `tests/test_rei3_revisao5.py` (`CadastroQuitSaidOtherwiseTest`) | derrubou |
+| `fd22433` | tempo-r2-01 e tela-r2-01: só o primeiro painel do salário volta | `tests/browser/rei3-salario.cjs` (dois salários) | derrubou (TimeoutError: o formulário de B some depois do estado novo) |
+| `85e931e` | tela-r2-02: foco num botão da lista vai para o corpo da página | `tests/browser/rei3-salario.cjs` (foco na linha) | derrubou (6 falhas, Chrome e WebKit) |
+
 ## Sobreviventes e o que fica
 
 - **S4, payday sem a marca do horário:** sobreviveu na integração e de novo na S8. É equivalente: a mensagem dos pagamentos do
@@ -302,5 +326,5 @@ HEAD da rodada de correção, e o teste do achado roda; depois o arquivo é rest
 - **S7, lista com `removed_at`:** no navegador com servidor real a mutação não muda a tela, porque o servidor já entrega só os
   apelidos ativos; o teste unitário da tela derruba. Fica como está.
 - **D14, M4 e M8:** equivalentes, segundas travas. M4: `compose_payday` já filtra pelo horário das 19:00, então os itens de agora no `_opening_payday` só decidem se há o que compor; sem item das 19:00 a mensagem volta None e nada é gravado. M8: `payday_schedule` já recebe `slot_has_items` e devolve `due` falso; a conferência repetida em `rei_state._payday` só protege contra um retorno estranho. Ficam registradas, sem teste novo.
-- Nenhuma mutação de dinheiro, de gravação em `meta` ou de decisão do dono sobreviveu.
+- Nenhuma mutação de dinheiro, de gravação em `meta` ou de decisão do dono sobreviveu. Das 16 correções da quinta revisão revertidas, todas derrubaram (3 refeitas como mutação porque o trecho mudou depois).
 
