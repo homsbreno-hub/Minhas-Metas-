@@ -74,5 +74,19 @@ class CadastroLocalNounTest(unittest.TestCase):
         self.assertEqual((draft['name'], draft['category'], draft['mode'], draft['rate']), ('Bar Fictício', 'freelance', 'hourly', '80.00'))
 
 
+class CadastroQuitWithComplementTest(unittest.TestCase):
+    """conversa-r1-09: a desistência com complemento ("não quero mais cadastrar nada"), "parei" e "deixa pra lá, não quero mais"
+    encerram o cadastro em qualquer etapa; nunca viram nome nem "Não consegui identificar esse valor"."""
+
+    def test_quit_sentences_end_the_cadastro(self):
+        steps = (('cadastrar empresa', 'Freelance'), ('cadastrar empresa', 'Freelance', 'Padaria Fictícia'),
+                 ('cadastrar empresa', 'Freelance', 'Padaria Fictícia', 'por hora'))
+        for words in ('não quero mais cadastrar nada', 'parei', 'deixa pra lá, não quero mais', 'não quero cadastrar isso não', 'desisto'):
+            for before in steps:
+                with self.subTest(words=words, step=len(before)):
+                    result = say(*before, words)
+                    self.assertEqual((result['reply'], result['draft'], result['proposal']), ('Tudo bem. Nada foi cadastrado.', None, None))
+
+
 if __name__ == '__main__':
     unittest.main()

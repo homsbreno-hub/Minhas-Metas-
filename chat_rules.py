@@ -5200,8 +5200,11 @@ _CAD_NOT = re.compile(r"\s*(?:(?:o|a|um|uma|meu|minha|esse|essa|mais um|mais uma
 _CAD_SKIP = frozenset("o a os as um uma meu minha nova novo nov empresa cliente local lugar salario freela freelance projeto fixo".split())
 _CAD_LINK = frozenset("de do da dos das chamado chamada chamad com nome".split())
 _CAD_STOP = frozenset("freela freelance projeto salario por paga pagam pagando que valor fixo dia dias r como recebo ganho".split())
-_CAD_QUIT = re.compile(r"(?:ah |entao |ok |nao,? )?(?:nao quero(?: mais)?(?: cadastrar)?|nao vou (?:mais )?cadastrar|para|pare|parar|chega|sair|sai"
-                       r"|cancela(?:r)? (?:o )?cadastro)(?: por favor)?")
+# Desistência do cadastro, também com complemento ("não quero mais cadastrar nada") ou depois de "deixa pra lá," (conversa-r1-09).
+_CAD_QUIT = re.compile(r"(?:(?:ah|entao|ok|nao|deixa (?:pra|para) la|esquece(?: isso)?|desisto|melhor nao),? )?"
+                       r"(?:nao quero(?: mais)?(?: (?:cadastrar|fazer|o cadastro|fazer o cadastro|cadastro))?(?: (?:nada|isso|nao|agora|mais)){0,2}"
+                       r"|nao vou (?:mais )?cadastrar(?: (?:nada|isso))?(?: nao)?|nao precisa(?: mais)?(?: cadastrar)?|para|pare|parar|parei|chega"
+                       r"|sair|sai|desisto|desisti|cancela(?:r)? (?:o )?cadastro)(?:,? (?:por favor|obrigad[oa]|valeu))?")
 _CAD_PULAR = re.compile(r"(?:pular|pula|nao tem|sem prazo|nao sei|nao|nenhum|nenhuma|tanto faz|depois vejo|sem dia)")
 _CAD_VARIA = re.compile(r"(?:varia|variavel|depende|nao sei|nao tem|a combinar|sem valor fixo)(?: .*)?")
 
