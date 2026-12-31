@@ -53,15 +53,23 @@
  let stopped=false,unsupported=false,live=false,inflight=false,pendingBroadcast=false,started=false;
  // Pagamentos do dia: (data:horário) já pedidos nesta aba, o pedido em andamento e a nova tentativa marcada (retry_at).
  let paydayAsked=new Set(),paydayInflight=false,paydayTimer=null;
+ // Diferença entre o relógio do servidor e o do aparelho (generated_at do último estado recebido menos a hora em que chegou). Os
+ // instantes do servidor (retry_at, next_expiry_at) são medidos no relógio do servidor: aparelho adiantado ou atrasado não muda
+ // a hora do pedido (revisão 3: tempo-retry-relogio-adiantado, tempo-relogio-atrasado).
+ let skew=0;
+ const serverNow=()=>hooks.now()+skew;
  const stamp=s=>s&&typeof s.generated_at==='string'?s.generated_at:null;
  // Mais velho ou igual pelo generated_at (texto ISO, mesmo fuso). Sem generated_at (servidor antes da Rei 2), aplica.
  const older=(next,current)=>{const a=stamp(next),b=stamp(current);return !!(a&&b&&a<=b);};
 
- function apply(next,origin='action'){
+ function apply(next,origin='action',receivedAt){
   if(!next||typeof next!=='object'||Array.isArray(next))return 'ignored';
   const current=hooks.getState();
   if(older(next,current))return 'stale';
-  if(hooks.isBusy()){if(!queued||!older(next,queued.next))queued={next,origin};return 'queued';}
+  const arrived=Number.isFinite(receivedAt)?receivedAt:hooks.now();
+  if(hooks.isBusy()){if(!queued||!older(next,queued.next))queued={next,origin,arrived};return 'queued';}
+  const made=stamp(next)?Date.parse(stamp(next)):NaN;
+  if(Number.isFinite(made))skew=made-arrived;
   // P13: o estado do servidor substitui o otimista; a marca __optimistic (lida pelo Rei) sai junto.
   const merged=current?{...current,...next}:{...next};delete merged.__optimistic;
   hooks.setState(merged);
@@ -95,7 +103,8 @@
   * (rascunho vivo, cartão esperando, mensagem recente), nova tentativa nesse instante, depois de reler o painel (o horário pode
   * ter deixado de valer). Falha de rede: o mesmo em 30 s. Ação ou envio do chat em andamento: confere de novo em 5 s, para não
   * interromper. Lembretes desligados ou sem horário vencido: nada. */
- const PAYDAY_WAIT_MS=5000,PAYDAY_FAIL_MS=30000;
+ // PAYDAY_MIN_MS: piso de qualquer nova tentativa (antes, 1 s; com retry_at já vencido no relógio do aparelho virava um laço).
+ const PAYDAY_WAIT_MS=5000,PAYDAY_FAIL_MS=30000,PAYDAY_MIN_MS=5000;
  const paydayKeyOf=s=>{
   const rei=s&&s.rei,p=rei&&rei.payday;
   if(!p||p.due!==true||rei.reminders==='off'||!/^\d{4}-\d{2}-\d{2}$/.test(String(p.date||''))||!['09','13','19'].includes(p.slot))return null;
@@ -108,7 +117,7 @@
    if(!reread){payday(hooks.getState());return;}
    // A releitura passa por apply, que já confere o pagamento do dia; a conferência depois cobre a releitura ignorada.
    refreshNow('expiry').then(()=>payday(hooks.getState()),()=>paydayLater(PAYDAY_FAIL_MS,true));
-  },Math.max(1000,Math.min(DAY_MS,ms)));
+  },Math.max(PAYDAY_MIN_MS,Math.min(DAY_MS,ms)));
  }
  function payday(s){
   const key=paydayKeyOf(s);
@@ -122,7 +131,9 @@
    // Primeiro o estado (com a chave ainda marcada, o redesenho não pede de novo); depois, se for o caso, a nova tentativa.
    if(result&&result.state)apply(result.state,'payday');
    const retry=result&&result.created===false&&typeof result.retry_at==='string'?Date.parse(result.retry_at):NaN;
-   if(Number.isFinite(retry)){paydayAsked.delete(key);paydayLater(retry-hooks.now()+500,true);}
+   // No relógio do servidor: retry_at menos o generated_at da própria resposta (sem ele, o relógio do servidor estimado).
+   const made=result&&result.state&&stamp(result.state)?Date.parse(stamp(result.state)):NaN;
+   if(Number.isFinite(retry)){paydayAsked.delete(key);paydayLater(retry-(Number.isFinite(made)?made:serverNow())+500,true);}
   },()=>{paydayInflight=false;paydayAsked.delete(key);paydayLater(PAYDAY_FAIL_MS,true);});
   return 'asked';
  }
@@ -139,7 +150,7 @@
  // envio do chat vira uma releitura agora.
  function flush(){
   if(hooks.isBusy())return 'idle';
-  if(queued){const {next,origin}=queued;queued=null;return apply(next,origin);}
+  if(queued){const {next,origin,arrived}=queued;queued=null;return apply(next,origin,arrived);}
   if(pendingBroadcast&&!hooks.chatBusy()){pendingBroadcast=false;refreshNow('broadcast').catch(()=>{});}
   return 'idle';
  }
@@ -232,7 +243,7 @@
   if(expiryTimer!==null)defaults.clearTimer(expiryTimer);
   expiryTimer=null;expiryAt=null;expiryFired=-Infinity;retries=0;owed=null;stopped=false;unsupported=false;live=false;inflight=false;pendingBroadcast=false;
   if(paydayTimer!==null)defaults.clearTimer(paydayTimer);
-  paydayAsked=new Set();paydayInflight=false;paydayTimer=null;
+  paydayAsked=new Set();paydayInflight=false;paydayTimer=null;skew=0;
  }
  const api={apply,flush,restore,refreshNow,poll,wake,receive,start,configure,payday,tabId,ORIGINS,POLL_MS,CHANNEL,
   origin:()=>applying,

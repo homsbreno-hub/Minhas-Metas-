@@ -53,7 +53,8 @@ test('created false com retry_at: nada de novo pedido no redesenho; no instante 
  const box=harness(st(1),[{created:false,retry_at:retry,state:st(3,{payday:payday({due:false})})}]);
  sync.apply(st(2,{payday:payday()}),'poll');await tick();
  assert.equal(box.posts.length,1,'o estado da resposta não dispara outro pedido na hora');
- const timer=box.timers.at(-1);assert.equal(timer.ms,Date.parse(retry)-NOW+500,'tentativa marcada para retry_at');
+ // Medido no relógio do servidor: retry_at menos o generated_at da resposta (st(3)), não menos o relógio do aparelho.
+ const timer=box.timers.at(-1);assert.equal(timer.ms,Date.parse(retry)-Date.parse(at(3))+500,'tentativa marcada para retry_at');
  // No instante: a releitura diz que o horário ainda vale; o pedido sai uma vez só (apply e a conferência depois dele).
  box.answers.push({created:true,state:st(5,{payday:payday({due:false,message_id:7})})});box.reread=st(4,{payday:payday()});
  box.now=Date.parse(retry)+600;timer.fn();await tick();await tick();
@@ -96,4 +97,23 @@ test('sem ReiSync (app.js): a atualização de 1 minuto e a volta à aba também
  assert.equal(app.match(/\.then\(paydayFallback\)/g).length,2);
  assert.ok(app.includes("api('/api/rei-payday',{request_key:crypto.randomUUID()})"));
  assert.ok(app.includes("syncApply(result.state,'payday')"));
+});
+
+test('revisão 3 (tempo-retry-relogio-adiantado): com o aparelho 1 h adiantado, a nova tentativa fica para o retry_at do servidor, sem laço',async()=>{
+ const server=Date.parse('2026-12-30T13:00:05-03:00'),retry='2026-12-30T13:02:05-03:00';
+ const made='2026-12-30T13:00:05.000000-03:00';
+ const box=harness(st(1),[{created:false,retry_at:retry,state:{...st(3,{payday:payday({due:false})}),generated_at:made}}]);
+ box.now=server+3600000;  // relógio do aparelho 1 h à frente do servidor
+ sync.apply({...st(2,{payday:payday()}),generated_at:'2026-12-30T13:00:04.000000-03:00'},'poll');await tick();
+ assert.equal(box.posts.length,1);
+ assert.equal(box.timers.at(-1).ms,120500,'2 min do servidor, e não o piso de 1 s');
+ // Sem generated_at na resposta, vale o relógio do servidor estimado pelo último estado aplicado.
+ const bare=harness(st(1),[{created:false,retry_at:retry}]);
+ bare.now=server+3600000;
+ sync.apply({...st(2,{payday:payday()}),generated_at:made},'poll');await tick();
+ assert.equal(bare.timers.at(-1).ms,120500);
+ // Nunca abaixo de 5 s, mesmo com retry_at já vencido no servidor.
+ const past=harness(st(1),[{created:false,retry_at:'2026-12-30T12:00:00-03:00',state:{...st(3,{payday:payday({due:false})}),generated_at:made}}]);
+ sync.apply(st(2,{payday:payday()}),'poll');await tick();
+ assert.equal(past.timers.at(-1).ms,5000);
 });
