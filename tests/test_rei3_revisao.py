@@ -380,5 +380,34 @@ class SimulationSeparatesThePlannedTest(unittest.TestCase):
         self.assertIn('continuaria com R$ 2.430,00 faltando só com o recebido (R$ 2.150,00 contando o programado)', reply)
 
 
+class SimulationDeadlineTest(unittest.TestCase):
+    """conversa-05: "receber", "ganhar" e "fazer" com prazo ou em outro mês respeitam o prazo; nunca "faltariam R$ 0,00"."""
+
+    def test_never_zero(self):
+        for text in ('e se eu ganhar 30 mil até dezembro?', 'e se eu fizer 30 mil?', 'e se eu receber 30 mil?'):
+            with self.subTest(text=text):
+                reply = say(text)['reply']
+                self.assertNotIn('R$ 0,00', reply)
+                self.assertIn('você cobre a meta do mês', reply)
+
+    def test_deadline_after_the_month(self):
+        reply = say('e se eu receber 2500 até dia 10/01?')['reply']
+        self.assertNotIn('com mais R$ 2.500,00, você cobre a meta do mês', reply)
+        self.assertIn('na meta de dezembro só conta o que entrar até 31/12', reply)
+        self.assertIn('Na meta geral, só conta o que entrar até 31/12/2026', reply)
+
+    def test_other_month_does_not_touch_this_month(self):
+        reply = say('se eu fizer 3 turnos de 200 em janeiro?')['reply']
+        self.assertIn('R$ 600,00 em janeiro de 2027 não mexem na meta de dezembro', reply)
+        self.assertIn('R$ 2.430,00 faltando só com o recebido', reply)  # 3000 - 570, sem os R$ 600,00
+        self.assertNotIn('R$ 1.830,00', reply)
+
+    def test_past_deadline(self):
+        self.assertEqual(say('e se eu fizer 10 turnos de 200 até 20/12?')['reply'], 'Esse prazo (20/12/2026) já passou. Só simulação, nada lançado.')
+
+    def test_deadline_inside_the_month_keeps_the_usual_math(self):
+        self.assertEqual(say('e se eu receber 500 até 28/12?')['reply'], say('e se eu receber 500?')['reply'])
+
+
 if __name__ == '__main__':
     unittest.main()

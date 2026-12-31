@@ -1167,6 +1167,10 @@ def _simulate(msg):
     general = _sim_gap(general_cash - value, state["gap_cents"] - value, "na meta geral", "a meta geral")
     source = msg.known_source()
     category = _strong_category(msg.blank) or (source["category"] if source else None)
+    in_month = month_gap is not None and not (category in ("salary", "project") and not counts_in_monthly(category, state["date"]))
+    dated = _dated_simulation(msg, value, month_cash if in_month else None, month_gap if in_month else None, general_cash, general)
+    if dated:
+        return dated
     if category in ("salary", "project") and month_gap is not None and not counts_in_monthly(category, state["date"]):
         # Salário nunca conta na meta do mês; projeto, só a partir de jan/2027 (#91, pelo mês do painel): mexem só na meta geral.
         rule = "não conta salário" if category == "salary" and projects_in_monthly(state["date"]) else "só conta freelance"
@@ -1179,6 +1183,48 @@ def _simulate(msg):
         month = _sim_gap(month_cash - value, month_gap - value, "no mês", "a meta do mês")
         reply = f"Simulação (nada lançado): com mais {_brl(value)}, {month}; {general}."
     return _result(_clip(reply), intent="simulate")
+
+
+def _dated_simulation(msg, value, month_cash, month_gap, general_cash, general):
+    """Hipótese com prazo ("até 10/01") ou em outro mês ("em janeiro"), para "receber", "ganhar" e "fazer" (conversa-05). O recebido
+    conta na meta do mês pelo mês em que entra e na meta geral até o prazo dela: prazo já passado avisa; prazo depois do fim do mês
+    não diz que cobre a meta do mês; outro mês não mexe na meta deste. Sem prazo nem outro mês, None (a conta de sempre)."""
+    state, ref = msg.state, msg.ref
+    month_end = date.fromisoformat(_month_bounds(ref.year, ref.month)[1])
+    month = MONTH_LABELS[ref.month - 1]
+    deadline = date.fromisoformat(state["deadline"]) if state.get("deadline") else None
+    end, start, when = _deadline_of(msg), None, None
+    if end:
+        when = f"até {_dm(end.isoformat()) if end.year == ref.year else _dmy(end.isoformat())}"
+    else:
+        named = re.search(r"\b(?:em|no mes de|para|durante)\s+(" + _MONTH_ALT + r")\b(?:\s+de\s+(\d{4}))?", msg.blank)
+        if not named or MONTHS.index(named[1]) + 1 == ref.month:
+            return None
+        number = MONTHS.index(named[1]) + 1
+        year = int(named[2]) if named[2] else ref.year if number > ref.month else ref.year + 1
+        start, end = (date.fromisoformat(day) for day in _month_bounds(year, number))
+        when = "em " + MONTH_LABELS[number - 1] + (f" de {year}" if year != ref.year else "")
+    lead = "Simulação (nada lançado): "
+    if end < ref:
+        return _result(f"Esse prazo ({_dmy(end.isoformat())}) já passou. Só simulação, nada lançado.", intent="simulate")
+    if start is None and end <= month_end:
+        return None  # tudo dentro do mês: a conta de sempre vale
+    goal_part = ""
+    if deadline:
+        if (start or ref) > deadline:
+            goal_part = f"Também ficam fora da meta geral, que vai até {_dmy(deadline.isoformat())}."
+        elif end > deadline:
+            goal_part = f"Na meta geral, só conta o que entrar até {_dmy(deadline.isoformat())}."
+        else:
+            goal_part = f"Meta geral: {general}."
+    if start is not None:
+        month_part = (f"{_brl(value)} {when} não mexem na meta de {month}"
+                      + (f", que continua com {_brl(month_cash)} faltando só com o recebido." if month_cash else "."))
+        return _result(_clip(lead + _fit([month_part, goal_part]).replace("\n", " ")), intent="simulate")
+    month_part = f"{_brl(value)} {when} podem entrar depois de {month}: na meta de {month} só conta o que entrar até {_dm(month_end.isoformat())}."
+    if month_cash is not None:
+        month_part += f" Se tudo entrar até {_dm(month_end.isoformat())}, " + _sim_gap(month_cash - value, month_gap - value, "no mês", "a meta do mês") + "."
+    return _result(_clip(lead + " ".join(part for part in (month_part, goal_part) if part)), intent="simulate")
 
 
 def _sim_gap(cash, planned, where, goal):
