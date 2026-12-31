@@ -110,5 +110,33 @@ class SalaryAdjectiveKeepsTheSingleOriginTest(unittest.TestCase):
                 self.assertNotIn('Empresa Beta', result['reply'])
 
 
+class LaunchVerbInsideAnAnswerKeepsTheCadastroTest(unittest.TestCase):
+    """conversa-r2-01: nas etapas de forma, valor, prazo e dia, uma resposta com verbo de lançamento ("recebi no mesmo dia", "me
+    pagaram no dia 5") não deixa o cadastro de lado nem cria a origem "Mesmo"; a pergunta se repete ou a resposta vale."""
+
+    def test_answers_keep_the_cadastro(self):
+        for texts in (('cadastrar freela', 'Bar Zeta', 'Valor fixo por trabalho', '200', 'recebi no mesmo dia'),
+                      ('cadastrar salário', 'Loja Zeta', '3000', 'me pagaram no dia 5'),
+                      ('cadastrar freela', 'Bar Zeta', 'por hora', 'recebi 50 a hora'),
+                      ('cadastrar salário', 'Loja Zeta', 'recebi 3500 no mês passado'),
+                      ('cadastrar salário', 'Loja Zeta', 'entrou 3500 no mês')):
+            with self.subTest(texts=texts):
+                result = say(*texts)
+                self.assertNotIn('Deixei de lado o cadastro', result['reply'])
+                self.assertEqual(result['draft']['intent'], 'cadastro')
+                self.assertEqual(result['draft']['name'], texts[1])
+                self.assertIsNone(result['draft'].get('source'))
+                self.assertIsNone(result['proposal'])
+
+    def test_the_cadastro_goes_on_to_the_card(self):
+        proposal = say('cadastrar freela', 'Bar Zeta', 'Valor fixo por trabalho', '200', 'recebi no mesmo dia', 'no mesmo dia')['proposal']
+        self.assertEqual((proposal['name'], proposal['amount'], proposal['payment_days']), ('Bar Zeta', '200.00', 0))
+
+    def test_launch_with_a_known_place_still_leaves(self):
+        result = say('cadastrar freela', 'Bar Zeta', 'por hora', 'recebi 200 do bar exemplo hoje')
+        self.assertTrue(result['reply'].startswith('Deixei de lado o cadastro, incompleto.'), result['reply'])
+        self.assertTrue(say('cadastrar freela', 'fiz um freela no bar exemplo ontem')['reply'].startswith('Deixei de lado o cadastro'))
+
+
 if __name__ == '__main__':
     unittest.main()

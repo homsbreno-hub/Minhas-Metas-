@@ -5653,11 +5653,17 @@ _LAUNCH_START = re.compile(r"(?:eu |ja |hoje |ontem )*(?:recebi|recebemos|fiz|fi
                            r"|entraram|me pagaram|pagaram|lancei)\b")
 
 
-def _leaves_cadastro(msg):
+def _leaves_cadastro(msg, d=None):
     """Um lançamento escrito por extenso no meio do cadastro: o cadastro fica de lado. Também sem valor, quando a frase começa por
-    um verbo de lançamento e diz de onde ("recebi o salário da empresa exemplo", "fiz um freela no bar exemplo ontem"; dados-r4-02)."""
+    um verbo de lançamento e diz de onde ("recebi o salário da empresa exemplo", "fiz um freela no bar exemplo ontem"; dados-r4-02),
+    mas só nas etapas do tipo e do nome: nas etapas de forma, valor, prazo e dia, "recebi no mesmo dia" ou "me pagaram no dia 5" respondem a
+    pergunta (ou ela se repete), e nenhuma origem nova sai de "no mesmo dia" (conversa-r2-01)."""
     intent, weak = _launch_intent(msg)
-    if _WANTS_TO_LAUNCH.search(msg.blank) or (intent and not weak and msg.amounts and (msg.known or msg.source())):
+    if _WANTS_TO_LAUNCH.search(msg.blank):
+        return True
+    if d is not None and d.get("step") not in ("category", "name"):
+        return bool(intent and not weak and msg.amounts and msg.known)
+    if intent and not weak and msg.amounts and (msg.known or msg.source()):
         return True
     return bool(intent and not weak and _LAUNCH_START.match(msg.plain)
                 and (msg.known or msg.source() or re.search(r"\b(?:do|da|dos|das|no|na|nos|nas|de|o|a|um|uma|meu|minha)\s+\w", msg.plain)))
@@ -5676,7 +5682,7 @@ def _cadastro(d, msg):
         if not _cad_back(d):
             return _cadastro_ask(d, msg, "Essa é a primeira pergunta.")
         return _cadastro_ask(d, msg, "Voltei uma pergunta.")
-    if _leaves_cadastro(msg):
+    if _leaves_cadastro(msg, d):
         result = _without_draft(msg)
         result["reply"] = _fit(["Deixei de lado o cadastro, incompleto.", _clip(result["reply"], REPLY_LIMIT - 50)])
         return result
