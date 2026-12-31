@@ -1320,8 +1320,12 @@ def _sim_day(msg):
     return days.pop() if len(days) == 1 else None
 
 
-_SIM_NAMED_MONTH = re.compile(r"\b(?:em|no mes de|para|durante|(?:no|em|pelo) (?:comeco|inicio|meio|fim|final) de)\s+(?P<m>" + _MONTH_ALT + "|"
-                              + _MONTH_SHORT_ALT + r")\b\.?(?:\s+de\s+(?P<y>\d{4}))?")
+# Mês abreviado só fora de uma contagem ("em dez dias", "em dez vezes", "durante dez dias", "em set dias" não são meses); "dez" sozinho
+# é número, e só vale como dezembro com ponto ou ano ("em dez.", "em dez de 2027") (conferência final, conversa-1 e tempo-1).
+_SIM_COUNT_NOUN = r"(?:dias?|vezes|x|semanas?|meses|mes|anos?|horas?|turnos?|freelas?|trabalhos?|parcelas?|reais|real|mil)"
+_SIM_NAMED_MONTH = re.compile(r"\b(?:em|no mes de|para|durante|(?:no|em|pelo) (?:comeco|inicio|meio|fim|final) de)\s+(?:(?P<m>" + _MONTH_ALT
+                              + r")\b|(?P<s>" + "|".join(m for m in MONTH_SHORT if m != "dez") + r")\b(?!\s+" + _SIM_COUNT_NOUN
+                              + r"\b)|(?P<d>dez)(?=\.|\s+de\s+\d{4}\b))\.?(?:\s+de\s+(?P<y>\d{4}))?")
 
 
 def _sim_period(msg):
@@ -1345,7 +1349,8 @@ def _sim_period(msg):
         year = None
     named = _SIM_NAMED_MONTH.search(text)
     if named:
-        number = (MONTHS.index(named["m"]) if named["m"] in MONTHS else MONTH_SHORT.index(named["m"])) + 1
+        name = named["m"] or named["s"] or named["d"]
+        number = (MONTHS.index(name) if name in MONTHS else MONTH_SHORT.index(name)) + 1
         when_year = int(named["y"]) if named["y"] else year
         if number == ref.month and when_year in (None, ref.year):
             return None  # este mês: o dia certo ou a conta de sempre

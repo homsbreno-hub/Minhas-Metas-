@@ -14,6 +14,8 @@ sys.path.insert(0, os.path.join(ROOT, 'tests'))
 import chat_rules  # noqa: E402
 from test_rei3_conversa import say  # noqa: E402
 from test_chat_rules import make_state  # noqa: E402
+from test_rei3_revisao4 import january_state  # noqa: E402
+from test_rei3_revisao5 import december_31_state  # noqa: E402
 
 
 def source_of(result):
@@ -78,6 +80,36 @@ class CadastroNumberInsideTheNameTest(unittest.TestCase):
             with self.subTest(texts=texts):
                 proposal = say(*texts)['proposal'] or {}
                 self.assertEqual((proposal.get('name'), proposal.get('amount'), proposal.get('pay_day')), ('Loja Sul', '3500.00', 5))
+
+
+
+class SimulationTenDaysIsNotDecemberTest(unittest.TestCase):
+    """conversa-1 e tempo-1: em 05/01/2027 (meta de janeiro de R$ 3.500,00 sem recebido, meta geral encerrada em 31/12/2026), "em dez
+    dias", "durante dez dias", "para dez dias", "em dez vezes", "em set dias" e "em dez" contam no mês, como "em 10 dias"; não
+    viram dezembro."""
+
+    def test_counts_in_the_month(self):
+        for text, gap in (('e se eu receber 500 em dez dias?', 'faltariam R$ 3.000,00 no mês'),  # 3.500 - 500
+                          ('e se eu fizer 3 freelas de 200 em dez dias?', 'faltariam R$ 2.900,00 no mês'),  # 3.500 - 600
+                          ('e se eu receber 200 durante dez dias?', 'faltariam R$ 3.300,00 no mês'),  # 3.500 - 200
+                          ('e se eu receber 500 para dez dias?', 'faltariam R$ 3.000,00 no mês'),
+                          ('e se eu receber 500 em dez?', 'faltariam R$ 3.000,00 no mês'),
+                          ('e se eu receber 500 em set dias?', 'faltariam R$ 3.000,00 no mês'),
+                          ('e se eu receber 5000 em dez vezes?', 'você cobre a meta do mês')):
+            with self.subTest(text=text):
+                reply = say(text, st=january_state())['reply']
+                self.assertIn(gap, reply)
+                self.assertIn('a meta geral terminou em 31/12/2026 e não muda', reply)
+                self.assertNotIn('dezembro', reply)
+                self.assertNotIn('setembro', reply)
+        self.assertEqual(say('e se eu receber 500 em dez dias?', st=january_state())['reply'],
+                         say('e se eu receber 500 em 10 dias?', st=january_state())['reply'])
+
+    def test_month_names_still_work(self):
+        self.assertIn('R$ 500,00 em dezembro não mexem na meta de janeiro', say('e se eu receber 500 em dezembro?', st=january_state())['reply'])
+        self.assertIn('R$ 500,00 em dezembro não mexem na meta de janeiro', say('e se eu receber 500 em dez.?', st=january_state())['reply'])
+        self.assertIn('R$ 500,00 em fevereiro não mexem na meta de janeiro', say('e se eu receber 500 em fev?', st=january_state())['reply'])
+        self.assertIn('R$ 500,00 em janeiro de 2027 não mexem na meta de dezembro', say('e se eu receber 500 em jan?', st=december_31_state())['reply'])
 
 
 if __name__ == '__main__':
