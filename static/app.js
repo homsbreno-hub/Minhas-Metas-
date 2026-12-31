@@ -154,7 +154,7 @@ $('goal-start-form').addEventListener('submit',async event=>{event.preventDefaul
 function renderShift(){if(typeof renderLiveShift==='function')renderLiveShift();}
 // Clientes agrupados por tipo, cada um com a forma de pagamento e o botão para alterá-la.
 function renderClientList(){
- const list=$('places');list.replaceChildren();
+ const list=$('places'),open=salaryOpenState(list);list.replaceChildren();
  for(const [category,title] of [['freelance','Freelance'],['project','Projeto']]){
   const group=state.workplaces.filter(p=>MetaPresentation.clientCategory(p)===category);if(!group.length)continue;
   list.append(node('h4','client-group-title',title));
@@ -164,7 +164,7 @@ function renderClientList(){
    const edit=node('button','button client-edit','Alterar forma de pagamento');edit.type='button';edit.setAttribute('aria-label','Alterar forma de pagamento de '+place.name);edit.addEventListener('click',()=>openClientDialog({place}));const actions=node('div','client-actions');actions.append(edit);row.append(actions);
   }
  }
- renderSalarySources(list);
+ renderSalarySources(list);restoreSalaryState(list,open);
  if(!state.workplaces.length&&!(state.salary_sources||[]).length)list.append(node('p','muted-note','Nenhum cliente cadastrado. Toque em “Novo cliente” e diga como ele paga.'));
 }
 /* Rei 3 (D3): salários que o Rei guarda (state.salary_sources, só os ativos): valor e dia viram botões ao lançar salário dessa
@@ -184,6 +184,21 @@ async function salaryAction(body){
  try{const result=await api('/api/salary-source',{...body,request_key:crypto.randomUUID()});if(result&&result.state)syncApply(result.state,'action');else await refresh();return true;}
  catch(error){toast(error.message,true);return false;}
 }
+/* Revisão 4 (tela-salario-form-some-no-redesenho): cada estado novo aplicado (outro aparelho, vencimento, horários dos pagamentos
+ * do dia) redesenha a lista. O [Editar] ou o [Remover] aberto volta aberto, com o que a pessoa digitou e o foco no mesmo campo.
+ * O que está sendo salvo (data-saving) não volta: o resultado do servidor é que vale. */
+function salaryOpenState(list){
+ const panel=list.querySelector('.salary-row .salary-edit:not([data-saving]), .salary-row .inline-confirm:not([data-saving])');if(!panel)return null;
+ const row=panel.closest('.salary-row'),controls=[...panel.querySelectorAll('input,button')],active=document.activeElement;
+ return {key:row.dataset.salaryKey,kind:panel.classList.contains('salary-edit')?'edit':'remove',values:[...panel.querySelectorAll('input')].map(input=>input.value),
+  focus:panel.contains(active)?controls.indexOf(active):null};
+}
+function restoreSalaryState(list,open){
+ if(!open)return;const row=[...list.querySelectorAll('.salary-row')].find(item=>item.dataset.salaryKey===open.key);if(!row||!row._salaryOpen)return;
+ const panel=row._salaryOpen[open.kind](open.focus!==null);if(!panel)return;
+ [...panel.querySelectorAll('input')].forEach((input,i)=>{if(i<open.values.length)input.value=open.values[i];});
+ if(open.focus!==null&&open.focus>=0)[...panel.querySelectorAll('input,button')][open.focus]?.focus();
+}
 function renderSalarySources(list){
  const items=(Array.isArray(state.salary_sources)?state.salary_sources:[]).filter(item=>item&&typeof item.key==='string'&&typeof item.name==='string');if(!items.length)return;
  list.append(node('h4','client-group-title','Salário'));
@@ -192,25 +207,27 @@ function renderSalarySources(list){
   const actions=node('div','client-actions');
   const edit=node('button','button client-edit','Editar');edit.type='button';edit.setAttribute('aria-label','Editar salário de '+item.name);
   const remove=node('button','button client-edit','Remover');remove.type='button';remove.setAttribute('aria-label','Remover salário de '+item.name);
-  edit.addEventListener('click',()=>{
-   if(row.querySelector('.salary-edit'))return;row.querySelector('.inline-confirm')?.remove();
+  const openEdit=(focus=true)=>{
+   if(row.querySelector('.salary-edit'))return null;row.querySelector('.inline-confirm')?.remove();
    const form=node('form','salary-edit'),amount=MetaPresentation.moneyInput(centralField(form,'Valor do mês (R$); vazio = varia','text',item.amount_cents>0?MetaPresentation.moneyField(item.amount_cents):'')),day=centralField(form,'Dia do pagamento (1 a 31); vazio = varia','number',Number.isInteger(item.pay_day)?String(item.pay_day):'');
    day.min='1';day.max='31';day.step='1';
    const save=node('button','button primary','Salvar salário');save.type='submit';const back=node('button','button','Voltar');back.type='button';back.addEventListener('click',()=>{form.remove();edit.focus();});
-   form.append(save,back);form.addEventListener('submit',async event=>{event.preventDefault();save.disabled=true;
+   form.append(save,back);form.addEventListener('submit',async event=>{event.preventDefault();save.disabled=true;form.dataset.saving='1';
     const ok=await salaryAction({action:'edit',key:item.key,amount:amount.value.trim()||'0',pay_day:day.value===''?null:Number(day.value)});
-    if(ok){toast('Salário de '+item.name+' atualizado. Os lançamentos continuam iguais.');focusSalary(item.key);}else save.disabled=false;});
-   row.append(form);amount.focus();
-  });
-  remove.addEventListener('click',()=>{
-   if(row.querySelector('.inline-confirm'))return;row.querySelector('.salary-edit')?.remove();
+    if(ok){toast('Salário de '+item.name+' atualizado. Os lançamentos continuam iguais.');focusSalary(item.key);}else{save.disabled=false;delete form.dataset.saving;}});
+   row.append(form);if(focus)amount.focus();return form;
+  };
+  edit.addEventListener('click',()=>openEdit());
+  const openRemove=(focus=true)=>{
+   if(row.querySelector('.inline-confirm'))return null;row.querySelector('.salary-edit')?.remove();
    const confirm=node('div','inline-confirm cancel-confirm');confirm.setAttribute('role','group');confirm.setAttribute('aria-label','Remover salário de '+item.name);
    const yes=node('button','button danger','Remover salário');yes.type='button';const no=node('button','button','Manter');no.type='button';
-   yes.addEventListener('click',async()=>{yes.disabled=true;const index=[...document.querySelectorAll('#places .salary-row')].indexOf(row);
-    if(await salaryAction({action:'remove',key:item.key})){toast('Salário de '+item.name+' removido. Os lançamentos continuam iguais.');focusSalary(null,index);}else yes.disabled=false;});
+   yes.addEventListener('click',async()=>{yes.disabled=true;confirm.dataset.saving='1';const index=[...document.querySelectorAll('#places .salary-row')].indexOf(row);
+    if(await salaryAction({action:'remove',key:item.key})){toast('Salário de '+item.name+' removido. Os lançamentos continuam iguais.');focusSalary(null,index);}else{yes.disabled=false;delete confirm.dataset.saving;}});
    no.addEventListener('click',()=>{confirm.remove();remove.focus();});
-   confirm.append(node('span','','O Rei deixa de sugerir valor e dia do salário de '+item.name+'. Nenhum lançamento muda.'),yes,no);row.append(confirm);no.focus();
-  });
+   confirm.append(node('span','','O Rei deixa de sugerir valor e dia do salário de '+item.name+'. Nenhum lançamento muda.'),yes,no);row.append(confirm);if(focus)no.focus();return confirm;
+  };
+  remove.addEventListener('click',()=>openRemove());row._salaryOpen={edit:openEdit,remove:openRemove};
   actions.append(edit,remove);row.append(actions);
  }
 }

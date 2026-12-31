@@ -8,6 +8,10 @@
  * Confere (tela-salario-foco-vai-para-body), pelo teclado:
  *  - [Editar] › valor novo › Enter: o salário é salvo e o foco volta ao [Editar] da mesma linha (antes ia para o corpo da página);
  *  - [Remover] › [Remover salário]: a linha sai e o foco vai para o título da seção de clientes (sem outro salário na lista).
+ * Confere (tela-salario-form-some-no-redesenho e dados-r4-04, revisão 4), a 390 px:
+ *  - [Editar] aberto logo depois de carregar, valor digitado e outro aparelho grava um local fictício: o estado novo é aplicado
+ *    (a lista é redesenhada com o local novo) e o formulário continua aberto, com o valor digitado e o foco no campo;
+ *  - o mesmo com a confirmação de [Remover] aberta: continua aberta, com o foco em [Manter].
  * WebKit e Chrome; tema claro e, a 320 px, também o escuro.
  * Capturas em REI3_SALARIO_CAPTURAS (pasta), se definida.
  * Uso: NODE_PATH="$HOME/Library/Caches/metas-browser/node_modules" node tests/browser/rei3-salario.cjs
@@ -54,6 +58,24 @@ const measure=page=>page.evaluate(()=>{
       await page.goto(server.origin+'/');await loaded(page);
       await page.evaluate(()=>{document.querySelector('#opening-teaser')?.remove();if(typeof assistantOpen!=='undefined'&&assistantOpen)toggleAssistant(false,false);showView('settings');});
       const row=page.locator('#places .salary-row');await row.scrollIntoViewIfNeeded();
+      if(size.width===390){
+       // Estado novo aplicado com o formulário aberto: nada do que a pessoa digitou se perde (revisão 4).
+       const other=async()=>{const name='Local Fictício '+Math.random().toString(16).slice(2,8);
+        await post(server.origin,'/api/workplaces',{name,mode:'fixed',amount:'0',category:'freelance'});
+        await page.waitForFunction(n=>(document.querySelector('#places')?.textContent||'').includes(n),name,{timeout:30000});};
+       await row.getByRole('button',{name:'Editar salário de '+NAME}).click();
+       await row.locator('.salary-edit input').first().fill('4.555,00');
+       await other();
+       const kept=await page.evaluate(()=>{const form=document.querySelector('#places .salary-row .salary-edit');
+        return {form:!!form,value:form?.querySelector('input')?.value??null,focus:document.activeElement?.tagName,inForm:!!document.activeElement?.closest('.salary-edit')};});
+       check(kept.form&&kept.value==='4.555,00'&&kept.focus==='INPUT'&&kept.inForm,`${label}: [Editar] depois do estado novo ${JSON.stringify(kept)}`);
+       await row.getByRole('button',{name:'Voltar'}).click();
+       await row.getByRole('button',{name:'Remover salário de '+NAME}).click();
+       await other();
+       const confirmKept=await page.evaluate(()=>({confirm:!!document.querySelector('#places .salary-row .inline-confirm'),focus:(document.activeElement?.textContent||'').trim()}));
+       check(confirmKept.confirm&&confirmKept.focus==='Manter',`${label}: [Remover] depois do estado novo ${JSON.stringify(confirmKept)}`);
+       await row.getByRole('button',{name:'Manter'}).click();
+      }
       const shapes={fechada:await measure(page)};
       await row.getByRole('button',{name:'Editar salário de '+NAME}).click();shapes.editando=await measure(page);
       if(SHOTS){fs.mkdirSync(SHOTS,{recursive:true});await row.screenshot({path:path.join(SHOTS,label.replace(/ /g,'-')+'-editando.png')});}
