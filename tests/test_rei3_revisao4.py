@@ -36,5 +36,18 @@ class CadastroMoneySignEndsTheNameTest(unittest.TestCase):
         self.assertEqual(card('cadastrar salário Loja Exemplo de R$ 3.500 dia 5')['name'], 'Loja Exemplo')
 
 
+class CadastroPeriodIsNotNameTest(unittest.TestCase):
+    """conversa-r1-05: "todo dia 5" (ou "mensal") no atalho do salário não põe o valor no nome nem o perde."""
+
+    def test_every_day_keeps_name_and_amount(self):
+        for text, name in (('cadastrar salario LOJA 2 IRMAOS 3500 todo dia 5', 'LOJA 2 IRMAOS'),
+                           ('cadastrar salário Loja Exemplo 3500 todo dia 5', 'Loja Exemplo'),
+                           ('cadastrar salário Loja Exemplo 3500 toda dia 5', 'Loja Exemplo'),
+                           ('cadastrar salário Loja Exemplo 3500 mensal dia 5', 'Loja Exemplo')):
+            with self.subTest(text=text):
+                proposal = say(text)['proposal'] or {}
+                self.assertEqual((proposal.get('name'), proposal.get('amount'), proposal.get('pay_day')), (name, '3500.00', 5))
+
+
 if __name__ == '__main__':
     unittest.main()

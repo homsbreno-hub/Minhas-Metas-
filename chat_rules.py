@@ -5600,6 +5600,13 @@ _CAD_TYPES = {"salario": "salary", "salarios": "salary", "projeto": "project", "
               "freelas": "freelance", "freelance": "freelance", "freelances": "freelance", "frela": "freelance", "frila": "freelance"}
 
 
+def _cad_period_at(words, k):
+    """"todo dia", "toda semana", "todo mês", "mensal" a partir de ``words[k]``: a frequência do pagamento, que nunca é nome."""
+    word = words[k][0] if k < len(words) else ""
+    after = words[k + 1][0] if k + 1 < len(words) else ""
+    return word in ("mensal", "mensais", "mensalmente") or (word in ("todo", "toda", "todos", "todas") and after in ("dia", "dias", "mes", "meses", "semana", "semanas", "quinzena"))
+
+
 def _cad_name_span(words):
     """Começo e fim (índices em ``words``) do nome dito no atalho, e o tipo dito antes dele (ou None).
 
@@ -5629,12 +5636,15 @@ def _cad_name_span(words):
             # Número no meio do nome ("Loja 2 Irmãos", "Padaria 24 horas"): o nome continua quando uma palavra vem logo depois.
             after = words[k + 1][0] if k + 1 < len(words) else ""
             if not (re.fullmatch(r"\d{1,4}", word) and end > start and re.fullmatch(r"[a-z]\w*", after)
-                    and after not in _CAD_STOP and after not in _CAD_LINK and after not in _CAD_MONEY_WORDS):
+                    and after not in _CAD_STOP and after not in _CAD_LINK and after not in _CAD_MONEY_WORDS
+                    and not _cad_period_at(words, k + 1)):
                 break
             end += 1
             continue
         if word in _CAD_STOP and not (before and word in _CAD_TYPES):
             break  # sem tipo antes do nome, a palavra de tipo depois dele diz o tipo ("bar exemplo centro freela")
+        if end > start and _cad_period_at(words, k):
+            break  # "3500 todo dia 5", "3500 mensal": a frequência fica fora do nome (conversa-r1-05)
         end += 1
     return start, end, before
 
