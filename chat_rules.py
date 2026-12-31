@@ -5737,11 +5737,17 @@ _CAD_TYPES = {"salario": "salary", "salarios": "salary", "projeto": "project", "
               "freelas": "freelance", "freelance": "freelance", "freelances": "freelance", "frela": "freelance", "frila": "freelance"}
 
 
+_CAD_ORDINALS = frozenset("primeiro segundo terceiro quarto quinto sexto setimo oitavo nono decimo ultimo".split())
+# Verbo de pagamento depois do valor ("3500 cai todo dia 5", "3500 pago dia 5"): o número é o valor e o nome acaba antes (conversa-r2-05).
+_CAD_PAY_VERBS = frozenset("cai caem cair caindo pago paga pagam pagos pagas entra entram recebo recebe recebem depositado depositam".split())
+
+
 def _cad_period_at(words, k):
     """"todo dia", "toda semana", "todo mês", "mensal" a partir de ``words[k]``: a frequência do pagamento, que nunca é nome."""
     word = words[k][0] if k < len(words) else ""
     after = words[k + 1][0] if k + 1 < len(words) else ""
-    return word in ("mensal", "mensais", "mensalmente") or (word in ("todo", "toda", "todos", "todas") and after in ("dia", "dias", "mes", "meses", "semana", "semanas", "quinzena"))
+    return word in ("mensal", "mensais", "mensalmente") or (word in ("todo", "toda", "todos", "todas") and (
+        after in ("dia", "dias", "mes", "meses", "semana", "semanas", "quinzena") or after in _CAD_ORDINALS))  # "todo quinto dia útil"
 
 
 def _cad_name_goes_on(words, k):
@@ -5797,7 +5803,7 @@ def _cad_name_span(words, local=False, text=None):
             after = words[k + 1][0] if k + 1 < len(words) else ""
             if not (re.fullmatch(r"\d{1,4}", word) and end > start and re.fullmatch(r"[a-z]\w*", after)
                     and after not in _CAD_STOP and after not in _CAD_LINK and after not in _CAD_MONEY_WORDS
-                    and after not in _CAD_DATE_WORDS and not _cad_period_at(words, k + 1)):
+                    and after not in _CAD_DATE_WORDS and after not in _CAD_PAY_VERBS and not _cad_period_at(words, k + 1)):
                 break
             end += 1
             continue

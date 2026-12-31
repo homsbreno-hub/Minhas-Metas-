@@ -217,5 +217,21 @@ class CadastroOtherAndNewPrefixTest(unittest.TestCase):
         self.assertEqual((proposal['name'], proposal['category'], proposal['mode'], proposal['amount']), ('Bar Exemplo Sul', 'freelance', 'hourly', '50.00'))
 
 
+class CadastroPayVerbEndsTheNameTest(unittest.TestCase):
+    """conversa-r2-05: "3500 cai todo dia 5", "3500 pago dia 5" e "de 3500 todo quinto dia útil" não põem o valor no nome do salário
+    nem perdem o valor."""
+
+    def test_name_and_amount(self):
+        for texts, day in ((('cadastrar salário Loja Exemplo 3500 cai todo dia 5',), 5), (('cadastrar salário Loja Exemplo 3500 pago dia 5',), 5),
+                           (('cadastrar salário Loja Exemplo de 3500 todo quinto dia útil', '5'), 5),
+                           (('cadastrar salário Loja Exemplo 3500 que cai dia 5',), 5)):
+            with self.subTest(texts=texts):
+                proposal = say(*texts)['proposal'] or {}
+                self.assertEqual((proposal.get('name'), proposal.get('amount'), proposal.get('pay_day')), ('Loja Exemplo', '3500.00', day))
+
+    def test_number_inside_the_name_still_goes_on(self):
+        self.assertEqual(say('cadastrar salário Loja 2 Irmãos 3500 dia 5')['proposal']['name'], 'Loja 2 Irmãos')
+
+
 if __name__ == '__main__':
     unittest.main()
