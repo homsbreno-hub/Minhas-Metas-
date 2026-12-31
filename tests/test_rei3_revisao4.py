@@ -88,5 +88,21 @@ class CadastroQuitWithComplementTest(unittest.TestCase):
                     self.assertEqual((result['reply'], result['draft'], result['proposal']), ('Tudo bem. Nada foi cadastrado.', None, None))
 
 
+class OtherCompanyNameWithNumberTest(unittest.TestCase):
+    """conversa-r1-01: nome com número depois de "Outra empresa" ("Bar 2 Irmãos") é aceito inteiro e não troca o valor anotado."""
+
+    def test_number_inside_the_name_keeps_the_amount(self):
+        for name in ('Bar 2 Irmãos', 'Loja 2 Irmãos', 'Bar 3 Amigos', 'Casa 10 Sabores'):
+            with self.subTest(name=name):
+                result = say('recebi 40 hoje', 'outra', name)
+                self.assertIn(f'Primeira vez que vejo “{name}”', result['reply'])
+                self.assertNotIn('R$ 2,00', result['reply'])
+
+    def test_card_keeps_forty(self):
+        proposal = say('recebi 40 hoje', 'outra', 'Bar 2 Irmãos', 'Freelance', 'valor fixo', 'o primeiro', 'pular')['proposal']
+        self.assertEqual((proposal['source'], proposal['amounts'], proposal['new_workplace']),
+                         ('Bar 2 Irmãos', ['40.00'], {'mode': 'fixed', 'amount': '40.00'}))
+
+
 if __name__ == '__main__':
     unittest.main()
