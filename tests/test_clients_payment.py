@@ -443,9 +443,9 @@ class ManualLaunchTest(ClientCase):
         self.assertEqual(self.store.apply(ident, expected_revision=1), 'R$ 280,00 da Cliente Exemplo: a receber registrado.')
         entry = self.ledger()[0]
         self.assertEqual({k: self.terms(entry['id'])[k] for k in ('workplace_id', 'rate_cents', 'minutes')}, {'workplace_id': project, 'rate_cents': 8000, 'minutes': 210})
-        # A recusa de um valor diferente diz como corrigir: pelo Editar do cartão, que tem o campo de horas.
+        # A recusa de um valor diferente diz como corrigir: pelo Corrigir do cartão (Rei 3, "Editar" virou "Corrigir"), que tem o campo de horas.
         other = self.store.proposal({'kind': 'pending', 'date': DAY, 'income_category': 'project', 'workplace_id': project, 'hours': '1', 'amounts': ['80.00'], 'label': 'x'})
-        with self.assertRaisesRegex(ValueError, 'toque em Editar no cartão e corrija as horas ou o valor'):
+        with self.assertRaisesRegex(ValueError, 'toque em Corrigir no cartão e corrija as horas ou o valor'):
             self.store.apply(other, ['90'])
 
     def test_existing_records_never_gain_terms(self):

@@ -8,6 +8,9 @@ import uuid
 from datetime import datetime, timedelta
 
 import earnings
+import rei_state
+
+WORKPLACE_IN_USE='Esse cadastro já está em uso. Ajuste em Empresas e ajustes.'
 
 REUSED_KEY='Este identificador de ação já foi usado em outra solicitação. Atualize a página e confira os registros antes de repetir.'
 
@@ -1487,8 +1490,11 @@ class Operations:
         event=db.execute('SELECT * FROM action_events WHERE id=?',(a.get('event_id'),)).fetchone()
         if not event: raise ActionValidationError('Ação não encontrada.')
         if event['undone']: return {'repeated':True}
-        if event['entity'] not in ('ledger','agenda','shift','account','details'): raise ActionValidationError('Esta alteração não pode ser desfeita. Edite o cadastro de novo, se precisar.')
+        if event['entity'] not in ('ledger','agenda','shift','account','details','workplace_new','salary_new'): raise ActionValidationError('Esta alteração não pode ser desfeita. Edite o cadastro de novo, se precisar.')
         if datetime.now(TZ)>datetime.fromisoformat(event['undo_until']): raise ActionValidationError('O prazo de 10 segundos terminou. Você pode editar o registro.')
+        # Rei 3 (C5): cadastro feito pelo Rei. Entidades próprias, nunca 'workplace' (a troca da forma de pagamento, sem desfazer).
+        if event['entity']=='workplace_new': return self._undo_workplace_new(db,event)
+        if event['entity']=='salary_new': return self._undo_salary_new(db,event)
         before=json.loads(event['before_json']) if event['before_json'] is not None else None
         if event['entity']=='shift': return self._undo_close(db,event,a)
         if event['entity']=='details':
@@ -1521,6 +1527,7 @@ class Operations:
             result=self._ledger_change(db,row,before if before is not None else {'status':'cancelled'},a['request_key'])
             removed=self._remove_created_workplace(db,row['id']) if before is None else None
             self._undo_tickets(db,event['request_key'],a['request_key'])
+            self._forget_taught_alias(db,event['request_key'])
             if before is None: self._undo_workplace_change(db,'proposal:'+event['request_key'])
         else:
             removed=None
@@ -1630,6 +1637,58 @@ class Operations:
             raise ActionValidationError('A forma de pagamento do cliente mudou depois. Confira o cadastro antes de desfazer.')
         db.execute('UPDATE workplaces SET mode=?,amount_cents=? WHERE id=?',(before['mode'],before['amount_cents'],place['id']))
         db.execute('UPDATE action_events SET undone=1 WHERE id=?',(event['id'],))
+
+    def _workplace_in_use(self, db, place, since):
+        """O cadastro já é usado por algo além do cartão que o criou: turno, agenda ou condições que apontam para ele, lançamento
+        ativo com o nome dele feito depois de ``since``, ou forma de pagamento ou acordo alterados depois. Os mesmos testes de uso de
+        ``_remove_created_workplace``, sem o lançamento de origem (o cadastro pelo Rei não lança nada)."""
+        if db.execute('SELECT 1 FROM shifts WHERE workplace_id=? LIMIT 1',(place['id'],)).fetchone(): return True
+        if any(json.loads(job['payload']).get('workplace_id')==place['id'] for job in db.execute('SELECT payload FROM agenda').fetchall()): return True
+        if db.execute('SELECT 1 FROM entry_terms WHERE workplace_id=? LIMIT 1',(place['id'],)).fetchone(): return True
+        if db.execute("SELECT 1 FROM action_events WHERE entity IN ('workplace','agreement') AND entity_id=? LIMIT 1",(place['id'],)).fetchone(): return True
+        def later(other):
+            try: return datetime.fromisoformat(other['created_at'])>datetime.fromisoformat(since)
+            except (TypeError,ValueError): return False
+        return any(place_key(other['source'])==place_key(place['name']) and later(other) and self._effective_entry(db,other)['status']!='cancelled'
+                   for other in db.execute('SELECT * FROM ledger').fetchall())
+
+    def _undo_workplace_new(self, db, event):
+        """Desfazer de 10 s do cadastro de freelance ou projeto feito pelo Rei (D1, C5): se nada usa o cadastro, apaga a linha de
+        ``workplaces`` e a de ``client_agreements`` que aquele cartão criou (a exceção autorizada da D1). Em uso, recusa e nada muda.
+        A marca ``created_workplace_card:base:`` fica (é registro)."""
+        place=db.execute('SELECT * FROM workplaces WHERE id=?',(event['entity_id'],)).fetchone()
+        if place is None:
+            db.execute('UPDATE action_events SET undone=1 WHERE id=?',(event['id'],))
+            return {'undone':True}
+        if self._workplace_in_use(db,place,event['created_at']): raise ActionValidationError(WORKPLACE_IN_USE)
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='client_agreements'").fetchone():
+            db.execute('DELETE FROM client_agreements WHERE workplace_id=?',(place['id'],))
+        db.execute('DELETE FROM workplaces WHERE id=?',(place['id'],))
+        db.execute('UPDATE action_events SET undone=1 WHERE id=?',(event['id'],))
+        return {'undone':True,'removed_workplace':place['name']}
+
+    def _undo_salary_new(self, db, event):
+        """Desfazer de 10 s do salário guardado pelo Rei (D3): ``removed_at`` no salário que esse cartão gravou. Nunca DELETE."""
+        from domain import TZ
+        key=rei_state.SALARY_PREFIX+event['entity_id']
+        row=db.execute('SELECT value FROM meta WHERE key=?',(key,)).fetchone()
+        try: value=json.loads(row['value']) if row else None
+        except ValueError: value=None
+        if isinstance(value,dict) and value.get('proposal_id')==event['request_key'] and not value.get('removed_at'):
+            value['removed_at']=datetime.now(TZ).isoformat()
+            db.execute('UPDATE meta SET value=? WHERE key=?',(json.dumps(value,ensure_ascii=False),key))
+        db.execute('UPDATE action_events SET undone=1 WHERE id=?',(event['id'],))
+        return {'undone':True}
+
+    def _forget_taught_alias(self, db, proposal_id):
+        """Desfazer o lançamento que ensinou um apelido (D9) grava ``removed_at`` nesse apelido, se ele ainda é o daquele cartão."""
+        from domain import TZ
+        for row in db.execute('SELECT key,value FROM meta WHERE substr(key,1,?)=?',(len(rei_state.ALIAS_PREFIX),rei_state.ALIAS_PREFIX)).fetchall():
+            try: value=json.loads(row['value'])
+            except ValueError: continue
+            if isinstance(value,dict) and value.get('proposal_id')==proposal_id and not value.get('removed_at'):
+                value['removed_at']=datetime.now(TZ).isoformat()
+                db.execute('UPDATE meta SET value=? WHERE key=?',(json.dumps(value,ensure_ascii=False),row['key']))
 
     def _remove_created_workplace(self, db, entry_id):
         """Desfazer um lançamento do passo a passo (ou do formulário) também tira o cliente cadastrado junto com ele, se nada mais o usa.

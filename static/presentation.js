@@ -422,7 +422,73 @@
     if(noMonth.active_count>0)parts.push(cash(noMonth.mapped_cents)+' em '+noMonth.active_count+' lançamento(s) sem data nenhuma ficam fora de qualquer período.');
     return parts;
   };
-  const api={moneyField,moneyCentsLoose,moneyPaste,moneyBlur,moneyBlurLines,moneyTyping,moneyPasteDigits,moneyLiteral,moneyInput,undatedMonth,reportNotes,isoAddDays,agreementDueDate,agreementLabel,durationLabel,hourlyRateLabel,earningsCaption,clientCategory,clientPayLabel,usesCounter,hoursMinutes,hoursLabel,hourlyCents,moneyCents,placeKey,sourceCategory,isFixedIncome,incomeCategory,isFreelance,PROJETOS_NA_META_DO_MES_DESDE,projectsInMonthly,countsInMonthly,monthlyScope,monthlyRangeScope,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,agendaAwaitsShift,agendaPlace,jobPayMode,shiftConflict,agendaHourly,agendaUsesShift,agendaAwaitsPayment,agendaShiftLabel,agendaListed,shiftJob,shiftJobCents,cancelProposalView,quickReplies,dayOpeningPlan,dayOpeningDue,chatSignature,guidedSummary,recalculate,report};
+  /* Rei 3 (3.16.0). Contrato em docs/rei3/contratos.md, seções 7 e 9. Funções puras: nada aqui grava ou lê a rede. */
+  const MONTH_NAMES=['janeiro','fevereiro','março','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro'];
+  const monthName=month=>{const m=/^\d{4}-(\d{2})$/.exec(String(month||''));return m&&Number(m[1])>=1&&Number(m[1])<=12?MONTH_NAMES[Number(m[1])-1]:'';};
+  // Resumo do cartão kind 'workplace' (cadastro pelo Rei, pedido 5). Espelho de rei_cadastro.summary (paridade em
+  // tests/test_rei3_resumo.cjs). Forma igual a clients.pay_label; prazo e dia só quando informados. Nenhum valor é lançado.
+  const workplaceCardSummary=p=>{
+    const q=p&&typeof p==='object'?p:{},category=['freelance','project','salary'].includes(q.category)?q.category:'freelance';
+    const name=String(q.name||'').trim().replace(/\s+/g,' ')||'nome a conferir',cents=moneyCents(q.amount===undefined||q.amount===null?'':String(q.amount));
+    // Sem "Cadastro novo": é o título do cartão (revisão 3, o resumo não repete o título).
+    const parts=[{freelance:'Freelance',project:'Projeto',salary:'Salário'}[category],name];
+    if(category==='salary'){
+      parts.push(cents>0?brlText(cents)+' por mês':'valor varia');
+      parts.push(Number.isInteger(q.pay_day)&&q.pay_day>=1&&q.pay_day<=31?'costuma cair no dia '+q.pay_day:'dia varia');
+    }else{
+      const mode=q.mode==='hourly'?'hourly':'fixed';
+      parts.push(clientPayLabel({mode,category,amount_cents:cents>0?cents:0}));
+      parts.push(agreementLabel(q.payment_days));  // o mesmo rótulo da tela de Acordos (rei_cadastro.term_label)
+    }
+    return parts.join(' · ')+'. Nenhum valor é lançado.';
+  };
+  /* Visão atual (P2, D4): só na mensagem rei.overview.message_id que o servidor apontou. Números do retrato oficial: o ciclo do
+   * mês da Visão (monthly_cycles) ou, no mês do painel, os mesmos números do painel. Sem rei.overview (ou mensagem que não é a
+   * apontada), nada. "✓ Lançado. Meta de <mês>: R$ X de R$ Y" só depois de um lançamento confirmado (reason 'confirmed'), com o
+   * mês da meta do lançamento (C7: em 02/01, um recebido de 31/12 diz "Meta de dezembro"). */
+  const overviewView=(state,messageId)=>{
+    const o=state&&state.rei&&state.rei.overview;
+    if(!o||typeof o!=='object'||!Number.isInteger(o.message_id)||o.message_id!==messageId)return null;
+    const month=/^\d{4}-\d{2}$/.test(String(o.month||''))?o.month:String(state.month||'');
+    const cycle=(Array.isArray(state.monthly_cycles)?state.monthly_cycles:[]).find(c=>c&&c.month===month)||null;
+    const current=month===state.month;
+    const target=current?(Number(state.monthly_target_cents)||0):cycle?Number(cycle.target_cents)||0:0;
+    const received=current?(Number(state.monthly_received_cents)||0):cycle?Number(cycle.received_cents)||0:0;
+    const pending=current?(Number(state.monthly_pending_cents)||0):cycle?Number(cycle.pending_cents)||0:0;
+    const known=target>0,name=monthName(month),percent=known?Math.round(percentage(received,target)):null;
+    const gap=known?Math.max(0,target-received):null,confirmed=o.reason==='confirmed';
+    const goal=known?'Meta de '+name+': '+brlText(received)+' de '+brlText(target)+'.':'Meta de '+name+' ainda não definida.';
+    const receivables=(Array.isArray(o.receivables)?o.receivables:[]).filter(r=>r&&typeof r.label==='string'&&typeof r.value==='string'&&r.label.trim()&&r.value.trim()).slice(0,5)
+      .map(r=>({entry_id:r.entry_id,label:r.label,value:r.value,aria:typeof r.aria==='string'&&r.aria.trim()?r.aria:'Caiu: '+r.label}));
+    return {message_id:o.message_id,month,monthName:name,reason:confirmed?'confirmed':'question',line:confirmed?'✓ Lançado. '+goal:goal,
+      received,pending,target:known?target:null,gap,percent,receivables,
+      ring:known?percent+'% da meta de '+name+' recebidos':'Meta de '+name+' ainda não definida'};
+  };
+  // Opção que é link de painel (seção 9.3): valor começando com "#". O cliente navega; nada vai ao chat.
+  const PANEL_LINKS=Object.freeze({'#esperando-voce':'confirmations','#novo-lancamento':'new-entry'});  // new-entry: o menu ＋ (C1, [Abrir formulário])
+  const panelLink=value=>typeof value==='string'&&value.startsWith('#')?(PANEL_LINKS[value]||null):null;
+  // Bom dia em até 3 bolhas: uma por linha; o que passar da terceira fica na última. Linhas vazias saem.
+  const bubbleLines=text=>{const lines=String(text??'').split('\n').map(s=>s.trim()).filter(Boolean);return lines.length<=3?lines:[lines[0],lines[1],lines.slice(2).join(' ')];};
+  /* Tecla no campo do chat (P4, D8): Enter envia em todo aparelho; Shift+Enter quebra a linha; durante a composição de acento ou
+   * do teclado (isComposing ou keyCode 229) o Enter fica com o teclado ('compose': nada é enviado nem impedido, para o acento
+   * ou a palavra se completar); vazio sem foto não envia ('none'). Devolve 'send', 'newline', 'compose' ou 'none'. */
+  const composerKey=({key,shiftKey,isComposing,keyCode,text,photos}={})=>{
+    if(key!=='Enter')return 'none';
+    if(isComposing||keyCode===229)return 'compose';
+    if(shiftKey)return 'newline';
+    return String(text??'').trim()||Number(photos)>0?'send':'none';
+  };
+  /* Pagamentos do dia (P6, seção 9.1): a chave (data e horário) do pedido a /api/rei-payday quando o servidor diz que o horário
+   * venceu (rei.payday.due); senão null. Lembretes desligados, nunca. */
+  const paydayKey=state=>{
+    const rei=state&&state.rei,p=rei&&rei.payday;
+    if(!p||p.due!==true||!/^\d{4}-\d{2}-\d{2}$/.test(String(p.date||''))||!['09','13','19'].includes(p.slot))return null;
+    if(rei.reminders==='off')return null;
+    return p.date+':'+p.slot;
+  };
+  // Texto alternativo da foto anexada: com a data da mensagem (C13).
+  const photoAlt=(message,index,total)=>{const iso=message&&typeof message.created_at==='string'?message.created_at.slice(0,10):'',when=/^\d{4}-\d{2}-\d{2}$/.test(iso)?' em '+iso.slice(8,10)+'/'+iso.slice(5,7)+'/'+iso.slice(0,4):'';return 'Foto'+(total>1?' '+(index+1)+' de '+total:'')+' anexada à conversa'+when;};
+  const api={workplaceCardSummary,overviewView,panelLink,bubbleLines,composerKey,paydayKey,photoAlt,monthName,moneyField,moneyCentsLoose,moneyPaste,moneyBlur,moneyBlurLines,moneyTyping,moneyPasteDigits,moneyLiteral,moneyInput,undatedMonth,reportNotes,isoAddDays,agreementDueDate,agreementLabel,durationLabel,hourlyRateLabel,earningsCaption,clientCategory,clientPayLabel,usesCounter,hoursMinutes,hoursLabel,hourlyCents,moneyCents,placeKey,sourceCategory,isFixedIncome,incomeCategory,isFreelance,PROJETOS_NA_META_DO_MES_DESDE,projectsInMonthly,countsInMonthly,monthlyScope,monthlyRangeScope,categoryLabel,commissionDivisor,commissionFormula,percentage,inclusiveDays,metrics,status,agendaNeedsAction,scheduleStatus,agendaAwaitsShift,agendaPlace,jobPayMode,shiftConflict,agendaHourly,agendaUsesShift,agendaAwaitsPayment,agendaShiftLabel,agendaListed,shiftJob,shiftJobCents,cancelProposalView,quickReplies,dayOpeningPlan,dayOpeningDue,chatSignature,guidedSummary,recalculate,report};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   else root.MetaPresentation=Object.freeze(api);
 })(typeof window!=='undefined'?window:this);

@@ -482,9 +482,10 @@ main{
 .chat-composer textarea{
   width:100%;
   border:0;
-  resize:vertical;
-  min-height:66px;
-  max-height:180px;
+  resize:none;
+  min-height:44px;
+  max-height:calc(5 * 1.6em + 2 * var(--space-1));
+  overflow-y:auto;
   font-size:var(--text-small);
   color:var(--ink);
   background:var(--color-surface);
@@ -1213,3 +1214,46 @@ h1,h2,h3{font-family:var(--font-display)}
 .client-edit{min-height:44px;white-space:normal;text-align:left}
 .pay-line{margin-top:var(--space-2)}
 .hours-preview{font-variant-numeric:tabular-nums}
+
+/* Rei 3 (3.16.0), fatia S6: chat na tela. Contrato em docs/rei3/contratos.md, seção 9. */
+/* Visão atual com anel (B3, C12): só na mensagem apontada pelo servidor. */
+.assistant-overview .overview-line{margin:0 0 var(--space-2);font-weight:var(--weight-medium);color:var(--color-received-text)}
+.assistant-overview .overview-extra{margin:0 0 var(--space-2);color:var(--color-text)}
+.overview-body{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap}
+.overview-body .assistant-numbers{flex:1 1 200px;min-width:0}
+.overview-ring{--ring:0;flex:0 0 64px;width:64px;height:64px;border-radius:50%;display:grid;place-items:center;
+  background:conic-gradient(var(--color-received) calc(var(--ring) * 1%),var(--color-track) 0)}
+.overview-ring::before{content:'';grid-area:1/1;width:48px;height:48px;border-radius:50%;background:var(--color-surface)}
+.overview-ring-value{grid-area:1/1;position:relative;font-size:var(--text-micro);font-weight:var(--weight-medium);color:var(--color-text);font-variant-numeric:tabular-nums}
+.overview-receivables{display:flex;flex-direction:column;gap:var(--space-1);margin-top:var(--space-2)}
+.overview-receivable{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);border-top:1px solid var(--color-line-subtle);padding-top:var(--space-1)}
+.overview-receivable span{flex:1 1 auto;min-width:0;overflow-wrap:anywhere}
+.overview-receivable .button{flex:none;min-height:44px}
+/* Cartão "Lançamento": [Confirmar] [Corrigir] e o link "Descartar". */
+.button.link-button{min-height:44px;padding:8px 10px;border-color:transparent;background:transparent;box-shadow:none;color:var(--color-muted);text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+.button.link-button:hover{color:var(--color-text);background:transparent}
+.link-button:focus-visible{outline:3px solid var(--color-focus);outline-offset:2px;border-radius:var(--radius-small)}
+.link-button:disabled{opacity:.5;cursor:default}
+.workplace-summary{margin:var(--space-1) 0;line-height:1.5;overflow-wrap:anywhere}
+/* Bom dia em até 3 bolhas; a entrada é suave e some com movimento reduzido. */
+.message-bubbles{display:flex;flex-direction:column;gap:var(--space-1)}
+.message-bubbles .message-line{margin:0}
+.message-bubbles .message-line+.message-line{border-top:1px solid var(--color-line-subtle);padding-top:var(--space-1)}
+@media(prefers-reduced-motion:no-preference){
+  html:not([data-reduced-motion="true"]) .bubble-in{animation:rei-bubble-in var(--motion-normal) ease-out 1}
+  html:not([data-reduced-motion="true"]) #messages .message-in{animation:rei-bubble-in var(--motion-normal) ease-out 1}
+}
+@keyframes rei-bubble-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+/* Divisor "Nova" das mensagens que chegaram desde a última vez. */
+.rei-new-divider{display:flex;align-items:center;gap:var(--space-2);color:var(--color-confirmed-text);font-size:var(--text-micro);font-weight:var(--weight-medium)}
+.rei-new-divider::before,.rei-new-divider::after{content:'';flex:1;border-top:1px solid var(--color-confirmed)}
+/* Rascunho pela metade (C3): aviso, não mensagem. */
+.half-draft{border:1px dashed var(--color-control-border);border-radius:var(--radius-card);padding:var(--space-3);background:var(--color-surface-soft);color:var(--color-text)}
+.half-draft p{margin:0}
+/* Aviso do painel com a frase extra da escrita. */
+.toast .toast-extra{display:block;flex-basis:100%;font-size:var(--text-micro)}
+.toast{flex-wrap:wrap}
+/* Salário em Empresas e ajustes (D3). */
+.salary-row .client-actions{display:flex;gap:var(--space-2);flex-wrap:wrap}
+.salary-edit{display:flex;flex-wrap:wrap;gap:var(--space-2);align-items:flex-end;flex-basis:100%}
+.salary-edit .field{flex:1 1 140px;margin:0}

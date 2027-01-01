@@ -333,6 +333,9 @@ html[data-display-mode="mobile"] #places .data-line>span{grid-column:1;font-size
 html[data-display-mode="mobile"] #places .data-line>span>small{font-weight:400}
 html[data-display-mode="mobile"] #places .data-line>b{grid-column:2;max-width:150px;white-space:normal;text-align:right;line-height:1.4}
 html[data-display-mode="mobile"] #places .data-line>.company-insight{grid-column:1/-1;margin-top:2px}
+/* Salário (Rei 3, D3): a linha não tem valor à direita; os botões, o formulário de [Editar] e a confirmação de [Remover] ocupam a
+   linha inteira, embaixo do nome (antes, iam para a coluna "auto" e deixavam o nome com 0 px; revisão 3). */
+html[data-display-mode="mobile"] #places .salary-row>.client-actions,html[data-display-mode="mobile"] #places .salary-row>.salary-edit,html[data-display-mode="mobile"] #places .salary-row>.inline-confirm{grid-column:1/-1}
 html[data-display-mode="mobile"] section.panel:has(>#places){display:flex;flex-direction:column}
 html[data-display-mode="mobile"] section.panel:has(>#places)>.section-title{display:contents}
 html[data-display-mode="mobile"] section.panel:has(>#places) h3{font-size:23px;line-height:1.3;letter-spacing:-.6px}

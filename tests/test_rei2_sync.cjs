@@ -8,6 +8,8 @@ const vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
 const sync=require('../static/rei-sync.js');
 const STATIC=path.join(__dirname,'..','static');
 const at=n=>'2026-12-29T10:00:00.'+String(n).padStart(6,'0')+'-03:00';
+// generated_at de um estado feito no instante ``ms`` (relógio do servidor = relógio do aparelho), no formato do servidor.
+const atMs=(ms,n)=>{const local=new Date(ms-3*3600000).toISOString().slice(0,19);return local+'.'+String(n).padStart(6,'0')+'-03:00';};
 
 // Ganchos falsos: guardam tudo o que o ReiSync pediu ao painel.
 function harness(initial,extra={}){
@@ -139,10 +141,10 @@ test('next_expiry_at agenda uma releitura; o mesmo instante não dispara duas ve
  sync.apply({generated_at:at(3),rei:{waiting:{count:0,items:[]},next_expiry_at:soon}},'poll');assert.equal(box.timers.length,1,'mesmo instante: o temporizador fica');
  box.timers[0].fn();assert.deepEqual(box.refreshes,['expiry']);
  box.now=Date.parse(soon)+1000;
- sync.apply({generated_at:at(4),rei:{waiting:{count:0,items:[]},next_expiry_at:soon}},'expiry');assert.equal(box.timers.length,1,'instante já disparado não entra em laço');
- sync.apply({generated_at:at(5),rei:{waiting:{count:0,items:[]},next_expiry_at:'2026-12-30T00:00:00-03:00'}},'expiry');
+ sync.apply({generated_at:atMs(box.now,4),rei:{waiting:{count:0,items:[]},next_expiry_at:soon}},'expiry');assert.equal(box.timers.length,1,'instante já disparado não entra em laço');
+ sync.apply({generated_at:atMs(box.now,5),rei:{waiting:{count:0,items:[]},next_expiry_at:'2026-12-30T00:00:00-03:00'}},'expiry');
  assert.equal(box.timers.length,2);assert.equal(box.timers[1].ms,Date.parse('2026-12-30T00:00:00-03:00')-box.now+500);
- sync.apply({generated_at:at(6),rei:{waiting:{count:0,items:[]},next_expiry_at:null}},'poll');assert.ok(box.cleared.includes(2),'sem vencimento, o temporizador sai');
+ sync.apply({generated_at:atMs(box.now,6),rei:{waiting:{count:0,items:[]},next_expiry_at:null}},'poll');assert.ok(box.cleared.includes(2),'sem vencimento, o temporizador sai');
 });
 
 // Revisão da integração (servidor-01): a releitura do vencimento que chega antes do instante no servidor (relógio do aparelho
@@ -154,11 +156,11 @@ test('releitura do vencimento que chega cedo (relógio adiantado) tenta de novo 
  const box=harness({generated_at:at(1)},{refresh:r=>{box.refreshes.push(r);const next=replies.shift();if(next)sync.apply(next,r);return Promise.resolve();}});
  sync.apply({generated_at:at(2),rei:{waiting:{count:1,items:[]},next_expiry_at:soon}},'action');
  box.now=Date.parse(soon)-1000;  // o timer dispara 1 s antes do instante no relógio do servidor
- replies.push({generated_at:at(3),rei:{waiting:{count:1,items:[]},next_expiry_at:soon}});
+ replies.push({generated_at:atMs(box.now,3),rei:{waiting:{count:1,items:[]},next_expiry_at:soon}});
  box.timers[0].fn();await flushAsync();
  assert.deepEqual(box.refreshes,['expiry']);
  assert.equal(box.timers.length,2,'mesmo instante de volta: nova tentativa');assert.equal(box.timers[1].ms,2000);
- replies.push({generated_at:at(4),rei:{waiting:{count:0,items:[]},next_expiry_at:midnight}});
+ replies.push({generated_at:atMs(box.now,4),rei:{waiting:{count:0,items:[]},next_expiry_at:midnight}});
  box.timers[1].fn();await flushAsync();
  assert.deepEqual(box.refreshes,['expiry','expiry']);assert.equal(box.state.rei.waiting.count,0);
  assert.equal(box.timers.length,3,'a meia-noite fica agendada');assert.equal(box.timers[2].ms,Date.parse(midnight)-box.now+500);

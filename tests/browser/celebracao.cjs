@@ -2,15 +2,15 @@
  * base temporária, agente por regras, só dados fictícios):
  *  - meta do mês de R$ 8.000,00, R$ 7.000,00 já recebidos e R$ 1.000,00 a receber; "Recebi" em "Esperando você" (ou o cartão
  *    do chat) bate a meta do mês e, no mesmo recebimento, o marco de 25% da meta geral (R$ 30.000,00): abre UMA tela, a do mês;
- *  - a tela mostra primeiro o recebido e a meta (números do servidor), depois a frase e [Continuar]; fica aberta sem tempo;
+ *  - a tela mostra primeiro o recebido e a meta (números do servidor), depois a frase e [Manter meta] [Subir meta] (Rei 3, C9; antes [Continuar]); fica aberta sem tempo;
  *  - confete: o canvas-confetti de static/vendor/ só é pedido e pinta sem movimento reduzido; com movimento reduzido (do
  *    sistema ou do ajuste "Reduzir animações"), nem a biblioteca nem o canvas;
- *  - foco no [Continuar] ao abrir, Tab não sai da tela, Esc ou [Continuar] fecha e o foco volta para a página (campo do chat
+ *  - foco no [Manter meta] ao abrir, Tab não sai da tela, Esc ou [Manter meta] fecha e o foco volta para a página (campo do chat
  *    ou título de "Esperando você"), nunca para outro botão de ação; o marco geral não abre depois;
  *  - contraste de 4,5:1 ou mais em todos os textos da tela; sem rolagem lateral; recarregar não comemora de novo;
  *  - previsto (lançar um a receber que passaria a meta somado ao recebido) não abre nada.
- *  - o aviso com "Desfazer" nunca cobre a frase, os números nem [Continuar]; em 320x568 (revisão da 3.14.0), tocar em
- *    [Continuar] fecha a tela sem desfazer o recebimento.
+ *  - o aviso com "Desfazer" nunca cobre a frase, os números nem os botões; em 320x568 (revisão da 3.14.0), tocar em
+ *    [Manter meta] fecha a tela sem desfazer o recebimento. O [Subir meta] é conferido em rei3-meta-batida.cjs.
  * WebKit e Chrome, celular de 390 px e computador de 1440 px, temas claro e escuro, e o celular pequeno de 320x568. Capturas em CELEBRACAO_CAPTURAS (padrão:
  * pasta temporária), para conferir a olho.
  * Uso: NODE_PATH="$HOME/Library/Caches/metas-browser/node_modules" node tests/browser/celebracao.cjs
@@ -43,11 +43,11 @@ const dialogInfo=page=>page.evaluate(()=>{
   canvas:!!document.getElementById('celebration-confetti')};
 });
 
-// O aviso (com "Desfazer") não pode cobrir nada da tela do mês: nenhuma interseção com os textos e o [Continuar], e cada ponto
-// de [Continuar] cai nele mesmo (elementFromPoint), não no aviso.
+// O aviso (com "Desfazer") não pode cobrir nada da tela do mês: nenhuma interseção com os textos e os botões, e cada ponto
+// de [Manter meta] cai nele mesmo (elementFromPoint), não no aviso.
 const noticeClear=page=>page.evaluate(()=>{
  const t=document.getElementById('toast'),shown=t&&!t.hidden&&t.getClientRects().length>0,r=shown?t.getBoundingClientRect():null;
- const ids=['celebration-month-eyebrow','celebration-month-label','celebration-month-value','celebration-month-target','celebration-month-phrase','skip-celebration'];
+ const ids=['celebration-month-eyebrow','celebration-month-label','celebration-month-value','celebration-month-target','celebration-month-phrase','skip-celebration','celebration-raise'];
  const hit=id=>{const b=document.getElementById(id).getBoundingClientRect();return r&&r.left<b.right&&b.left<r.right&&r.top<b.bottom&&b.top<r.bottom;};
  const skip=document.getElementById('skip-celebration'),b=skip.getBoundingClientRect(),points=[];
  for(const fx of [.1,.5,.9])for(const fy of [.25,.75]){const x=b.left+b.width*fx,y=b.top+b.height*fy;if(y>0&&y<innerHeight){const e=document.elementFromPoint(x,y);points.push(e===skip||skip.contains(e)?'ok':(e&&(e.id||e.className))||'nada');}}
@@ -118,7 +118,7 @@ const painted=page=>page.evaluate(()=>{const c=document.getElementById('celebrat
      check(p['celebration-month-value'].text.replace(/\s/g,' ')==='R$ 8.000,00',`${label}: recebido ${p['celebration-month-value'].text}`);
      check(/^Meta de dezembro: R\$\s8\.000,00, batida com dinheiro recebido\.$/.test(p['celebration-month-target'].text),`${label}: meta ${p['celebration-month-target'].text}`);
      check(p['celebration-month-label'].text==='Recebido em dezembro'&&p['celebration-month-eyebrow'].text==='META DO MÊS BATIDA',`${label}: rótulos`);
-     check(p['skip-celebration'].text==='Continuar',`${label}: botão ${p['skip-celebration'].text}`);
+     check(p['skip-celebration'].text==='Manter meta',`${label}: botão ${p['skip-celebration'].text}`);
      check(p['celebration-month-phrase'].text.length>5&&!/undefined|\{/.test(p['celebration-month-phrase'].text),`${label}: frase ${p['celebration-month-phrase'].text}`);
      // Ordem: o que a pessoa fez (recebido e meta) antes da frase, e a frase antes do botão.
      check(p['celebration-month-label'].top<p['celebration-month-value'].top&&p['celebration-month-value'].bottom<=p['celebration-month-target'].top+2&&p['celebration-month-target'].bottom<=p['celebration-month-phrase'].top+2&&p['celebration-month-phrase'].bottom<=p['skip-celebration'].top+2,`${label}: ordem ${JSON.stringify(Object.fromEntries(Object.entries(p).map(([k,v])=>[k,v.top])))}`);
@@ -191,7 +191,7 @@ const painted=page=>page.evaluate(()=>{const c=document.getElementById('celebrat
     check(st.r===700000&&st.p===300000&&!st.open,`${engine}: previsto não comemora ${JSON.stringify(st)}`);
     await made.close();
    }finally{server.close();}
-   // Celular pequeno (320x568), claro e escuro: tocar em [Continuar] com o aviso visível fecha a tela e não desfaz o recebimento.
+   // Celular pequeno (320x568), claro e escuro: tocar em [Manter meta] com o aviso visível fecha a tela e não desfaz o recebimento.
    for(const theme of THEMES){
     const label=`${engine} 320 ${theme}`,small=await startRealServer(CLOCK);
     try{
@@ -211,7 +211,7 @@ const painted=page=>page.evaluate(()=>{const c=document.getElementById('celebrat
      await page.touchscreen.tap(box.x+20,box.y+box.height/2);
      await until(page,()=>!document.getElementById('celebration-dialog').open,null,5000);await page.waitForTimeout(600);
      const after=await page.evaluate(()=>({r:state.monthly_received_cents,toast:document.getElementById('toast').parentElement===document.body}));
-     check(after.r===800000,`${label}: tocar em [Continuar] não desfaz o recebimento (${after.r})`);
+     check(after.r===800000,`${label}: tocar em [Manter meta] não desfaz o recebimento (${after.r})`);
      check(after.toast,`${label}: o aviso volta para a página ao fechar`);
      check(errors.length===0,`${label}: erros na página ${errors.join(' | ')}`);
      await made.close();

@@ -34,7 +34,8 @@ class SignaturesTest(unittest.TestCase):
         self.assertEqual((rei_state.INITIATIVE_PREFIX, rei_state.MISSED_SHOWN_PREFIX), ('rei_initiative:', 'rei_missed_shown:'))
 
     def test_rei_messages(self):
-        self.assertEqual(params(rei_messages.compose_day), ['state', 'hour', 'reminders'])
+        # Rei 3 (docs/rei3/contratos.md, 6.7): o 4º parâmetro, com padrão, são os locais sugeridos nos últimos 7 dias (A7).
+        self.assertEqual(params(rei_messages.compose_day), ['state', 'hour', 'reminders', 'recent_place_keys'])
         self.assertEqual(params(rei_messages.compose_opening_live), ['state'])
         self.assertEqual(params(rei_messages.missed_month_text), ['missed', 'owner'])
 
@@ -61,7 +62,7 @@ class SignaturesTest(unittest.TestCase):
     def test_rei_initiatives(self):
         self.assertEqual(rei_initiatives.REI2_DEPLOY_MONTH, '2027-01')
         self.assertEqual(params(rei_initiatives.agenda_needs_action), ['job', 'ledger', 'workplaces'])
-        self.assertEqual(params(rei_initiatives.opening_reminder), ['state', 'reminders'])
+        self.assertEqual(params(rei_initiatives.opening_reminder), ['state', 'reminders', 'recent_place_keys'])  # Rei 3, 6.6
         self.assertEqual(params(rei_initiatives.missed_month), ['state', 'shown_months', 'deploy_month'])
 
     def test_rei_language(self):
@@ -90,8 +91,9 @@ class EnrichOnlyAddsTest(unittest.TestCase):
         self.assertTrue(set(out) >= {'version', 'generated_at', 'rei', 'chat_memory'})
         self.assertTrue(out['version'].startswith('v1:'))
         rei = out['rei']
+        # Rei 3 (docs/rei3/contratos.md, seção 7.2): payday, overview e half_draft entram ao lado dos campos da Rei 2.
         self.assertEqual(set(rei), {'waiting', 'draft', 'initiative', 'due', 'live_message', 'as_of', 'cards', 'reminders',
-                                    'next_expiry_at'})
+                                    'next_expiry_at', 'payday', 'overview', 'half_draft'})
         self.assertEqual(set(rei['waiting']), {'count', 'items'})
         self.assertIn(rei['reminders'], rei_state.REMINDERS)
 

@@ -1,0 +1,450 @@
+{
+ "versao": "rei3-corpus-1",
+ "observacao": "Dados fictícios. Rei 3 (3.16.0), fatia S1b. Mesmo fixture e mesmos campos de 'esperado' do rei2-corpus-2 (tests/test_rei2_corpus.py), com 'conversa' (mensagens em sequência, o rascunho de uma indo para a seguinte), 'contexto.mensagens' (histórico do chat), 'contexto.estado_extra' (campos a mais no retrato) e 'requer' ('s2' ou 's3': o caso só vale com o código real dessa fatia; com o stub, o teste pula). Datas relativas ao fixture (terça, 29/12/2026).",
+ "fixture": "rei2_corpus.json",
+ "casos": [
+  {
+   "id": "R3-01",
+   "tipo": "cadastro",
+   "pedido": "P5",
+   "entrada": "cadastrar empresa",
+   "esperado": {
+    "proposta": null,
+    "intent": "cadastro",
+    "botoes_incluem": [
+     "Freelance",
+     "Projeto",
+     "Salário"
+    ],
+    "rascunho": {
+     "intent": "cadastro",
+     "step": "category"
+    }
+   },
+   "status": "novo"
+  },
+  {
+   "id": "R3-02",
+   "tipo": "cadastro",
+   "pedido": "P5, D2",
+   "conversa": [
+    "cadastrar empresa",
+    "Freelance",
+    "Bar Novo Exemplo",
+    "por hora",
+    "80",
+    "15"
+   ],
+   "esperado": {
+    "proposta": {
+     "kind": "workplace",
+     "category": "freelance",
+     "name": "Bar Novo Exemplo",
+     "mode": "hourly",
+     "amount": "80.00",
+     "payment_days": 15,
+     "pay_day": null
+    }
+   },
+   "status": "novo"
+  },
+  {
+   "id": "R3-03",
+   "tipo": "cadastro",
+   "pedido": "P5, D2",
+   "nota": "Atalho: o que a frase já disse não é perguntado de novo; o prazo continua com [Pular].",
+   "entrada": "cadastrar o bar novo exemplo, freela, 80 por hora",
+   "esperado": {
+    "proposta": null,
+    "botoes_incluem": [
+     "No mesmo dia",
+     "Pular"
+    ],
+    "rascunho": {
+     "step": "term",
+     "name": "Bar Novo Exemplo",
+     "mode": "hourly",
+     "rate": "80.00"
+    }
+   },
+   "status": "novo"
+  },
+  {
+   "id": "R3-04",
+   "tipo": "cadastro",
+   "pedido": "P5, D3",
+   "conversa": [
+    "nova empresa",
+    "Salário",
+    "Empresa Exemplo Ltda",
+    "3000",
+    "dia 5"
+   ],
+   "esperado": {
+    "proposta": {
+     "kind": "workplace",
+     "category": "salary",
+     "name": "Empresa Exemplo Ltda",
+     "mode": null,
+     "amount": "3000.00",
+     "payment_days": null,
+     "pay_day": 5
+    }
+   },
+   "status": "novo"
+  },
+  {
+   "id": "R3-05",
+   "tipo": "cadastro",
+   "pedido": "P5",
+   "nota": "Nome igual do mesmo tipo: a mensagem do formulário, sem cartão.",
+   "conversa": [
+    "cadastrar empresa",
+    "Freelance",
+    "Clínica Sol"
+   ],
+   "esperado": {
+    "proposta": null,
+    "resposta_contem": [
+     "“Clínica Sol” já está cadastrado"
+    ],
+    "botoes_incluem": [
+     "Lançar trabalho",
+     "Outro nome"
+    ]
+   },
+   "status": "novo"
+  },
+  {
+   "id": "R3-06",
+   "tipo": "cadastro",
+   "pedido": "P5",
+   "conversa": [
+    "cadastrar empresa",
+    "freela",
+    "deixa pra lá"
+   ],
+   "esperado": {
+    "proposta": null,
+    "resposta_contem": [
+     "Tudo bem. Nada foi cadastrado."
+    ]
+   },
+   "status": "novo"
+  },
+  {
+   "id": "R3-07",
+   "tipo": "cadastro",
+   "pedido": "P5",
+   "nota": "Valor sem forma nem salário é um lançamento, nunca um cadastro.",
+   "entrada": "cadastrar um freela de 200",
+   "esperado": {
+    "nunca_kind": [
+     "workplace"
+    ],
+    "proposta": null
+   },
+   "status": "novo"
+  },
+  {
+   "id": "R3-08",
+   "tipo": "outra_empresa",
+   "pedido": "P1, D2",
+   "conversa": [
+    "recebi 300",
+    "outra",
+    "Padaria Exemplo",
+    "Freelance",
+    "valor fixo",
+    "R$ 300,00",
+    "pular"
+   ],
+   "esperado": {
+    "proposta": {
+     "kind": "payment",
+     "source": "Padaria Exemplo",
+     "amount_cents": 30000,
+     "new_workplace": {
+      "mode": "fixed",
+      "amount": "300.00"
+     }
+    },
+    "resposta_contem": [
+     "Local novo: valor fixo de R$ 300,00 por trabalho."
+    ]
+   },
+   "status": "novo"
+  },
+  {
+   "id": "R3-09",
+   "tipo": "nome_aproximado",
+   "pedido": "D9, A4",
+   "requer": "s2",
+   "entrada": "recebi 250 do hospital exmplo hoje",
+   "esperado": {
+    "proposta": null,
+    "pergunta": "approx",
+    "resposta_contem": [
+     "Você quis dizer Hospital Exemplo?"
+    ],
+    "botoes_incluem": [
+     "Sim, sempre",
+     "Só dessa vez",
+     "Empresa nova"
+    ]
+   },
+   "status": "novo"
+  },
+  {
+   "id": "R3-10",
+   "tipo": "nome_aproximado",
+   "pedido": "D9",
+   "requer": "s2",
+   "conversa": [
+    "recebi 250 do hospital exmplo hoje",
+    "sim, sempre"
+   ],
+   "esperado": {
+    "proposta": {
+     "kind": "payment",
+     "source": "Hospital Exemplo",
+     "amount_cents": 25000,
+     "alias": {
+      "term": "hospital exmplo",
+      "target": "Hospital Exemplo",
+      "target_key": "hospital exemplo",
+      "workplace_id": "w2"
+     }
+    },
+    "resposta_contem": [
+     "Da próxima vez, “hospital exmplo” será Hospital Exemplo. Dá para remover em Ajustes."
+    ]
+   },
+   "status": "novo"
+  },
+  {
+   "id": "R3-11",
+   "tipo": "nome_aproximado",
+   "pedido": "D9",
+   "requer": "s2",
+   "conversa": [
+    "recebi 250 do hospital exmplo hoje",
+    "empresa nova"
+   ],
+   "esperado": {
+    "proposta": null,
+    "pergunta": "category",
+    "rascunho": {
+     "source": "Hospital Exmplo"
+    }
+   },
+   "status": "novo"
+  },
+  {
+   "id": "R3-12",
+   "tipo": "igual_a_outro_dia",
+   "pedido": "A6, D11",
+   "requer": "s3",
+   "entrada": "lança igual ao de 20/12",
+   "esperado": {
+    "proposta": null,
+    "pergunta": "intent",
+    "resposta_contem": [
+     "Copiei de Clínica Sol · 20/12."
+    ],
+    "rascunho": {
+     "source": "Clínica Sol",
+     "amount": "200.00"
+    }
+   },
+   "status": "novo"
+  },
+  {
+   "id": "R3-13",
+   "tipo": "igual_a_outro_dia",
+   "pedido": "A6",
+   "entrada": "lança igual ao de 21/12",
+   "esperado": {
+    "proposta": null,
+    "resposta_contem": [
+     "Não achei trabalho em 21/12."
+    ]
+   },
+   "status": "novo"
+  },
+  {
+   "id": "R3-14",
+   "tipo": "ajuda",
+   "pedido": "C1",
+   "entrada": "blablá xyz",
+   "esperado": {
+    "proposta": null,
+    "resposta_contem": [
+     "Ainda não sei responder isso. Você quer lançar um valor, saber quanto falta ou cancelar um lançamento? Nada é gravado sem você confirmar no cartão."
+    ],
+    "intent": "unknown"
+   },
+   "status": "novo"
+  },
+  {
+   "id": "R3-15",
+   "tipo": "ajuda",
+   "pedido": "C1",
+   "contexto": {
+    "mensagens": [
+     {
+      "role": "user",
+      "text": "blablá"
+     },
+     {
+      "role": "assistant",
+      "text": "Ainda não sei responder isso. Você quer lançar um valor, saber quanto falta ou cancelar um lançamento? Nada é gravado sem você confirmar no cartão."
+     }
+    ]
+   },
+   "entrada": "xyz blablá",
+   "esperado": {
+    "proposta": null,
+    "resposta_contem": [
+     "Ainda não entendi. Tente assim"
+    ],
+    "botoes_incluem": [
+     "Quanto falta?",
+     "Fazer um registro"
+    ]
+   },
+   "status": "novo"
+  },
+  {
+   "id": "R3-16",
+   "tipo": "ajuda",
+   "pedido": "C1",
+   "entrada": "#novo-lancamento",
+   "esperado": {
+    "proposta": null,
+    "resposta_contem": [
+     "O formulário fica no painel"
+    ]
+   },
+   "status": "novo"
+  },
+  {
+   "id": "R3-17",
+   "tipo": "pela_metade",
+   "pedido": "C3",
+   "entrada": "terminar o lançamento",
+   "esperado": {
+    "proposta": null,
+    "resposta_contem": [
+     "Não há lançamento pela metade agora."
+    ]
+   },
+   "status": "novo"
+  },
+  {
+   "id": "R3-18",
+   "tipo": "pela_metade",
+   "pedido": "C3",
+   "contexto": {
+    "rascunho": {
+     "intent": "received",
+     "amount": 20000,
+     "asked": "source"
+    }
+   },
+   "entrada": "descartar o lançamento",
+   "esperado": {
+    "proposta": null,
+    "resposta_contem": [
+     "Certo, deixei de lado. Nada foi lançado."
+    ]
+   },
+   "status": "novo"
+  },
+  {
+   "id": "R3-19",
+   "tipo": "pagamentos_do_dia",
+   "pedido": "P6, D6",
+   "contexto": {
+    "mensagens": [
+     {
+      "role": "assistant",
+      "text": "Hoje tem R$ 200,00 de Clínica Sol para receber. Já caiu?",
+      "request_key": "payday:2026-12-29:13"
+     }
+    ],
+    "estado_extra": {
+     "rei": {
+      "payday": {
+       "date": "2026-12-29",
+       "next_slot": "19",
+       "items": [
+        "e9"
+       ]
+      }
+     }
+    }
+   },
+   "entrada": "ainda não recebi",
+   "esperado": {
+    "proposta": null,
+    "resposta_contem": [
+     "Certo, nada foi lançado. Pergunto de novo às 19h."
+    ]
+   },
+   "status": "novo"
+  },
+  {
+   "id": "R3-20",
+   "tipo": "conversa",
+   "pedido": "A9",
+   "entrada": "quem é você?",
+   "esperado": {
+    "proposta": null,
+    "intent": "who",
+    "resposta_nao_contem": [
+     "sem IA"
+    ]
+   },
+   "status": "novo"
+  },
+  {
+   "id": "R3-21",
+   "tipo": "conversa",
+   "pedido": "A9",
+   "entrada": "oi rei",
+   "esperado": {
+    "proposta": null,
+    "intent": "greeting"
+   },
+   "status": "novo"
+  },
+  {
+   "id": "R3-22",
+   "tipo": "salario_guardado",
+   "pedido": "D3",
+   "contexto": {
+    "estado_extra": {
+     "salary_sources": [
+      {
+       "key": "empresa exemplo ltda",
+       "name": "Empresa Exemplo Ltda",
+       "amount_cents": 300000,
+       "pay_day": 5,
+       "created_at": "2026-12-20T10:00:00-03:00"
+      }
+     ]
+    }
+   },
+   "entrada": "recebi o salário da Empresa Exemplo Ltda",
+   "esperado": {
+    "proposta": null,
+    "pergunta": "amount",
+    "botoes_incluem": [
+     "R$ 3.000,00 (cadastro)"
+    ]
+   },
+   "status": "novo"
+  }
+ ]
+}

@@ -14,7 +14,7 @@ function harness(initial,busy=false){
 test('ReiSync tem a forma do contrato',()=>{
  for(const name of ['apply','flush','refreshNow','configure'])assert.equal(typeof sync[name],'function',name);
  assert.equal(typeof sync.tabId,'string');assert.ok(sync.tabId.length>0);
- assert.deepEqual(sync.ORIGINS,['action','chat','poll','broadcast','day','seen','expiry']);
+ assert.deepEqual(sync.ORIGINS,['action','chat','poll','broadcast','day','seen','expiry','payday']);  // Rei 3 (seção 9.1): 'payday'
  assert.equal(typeof screens.check,'function');
 });
 

@@ -67,7 +67,21 @@ async function apiOnce(path,data){
  if(!r.ok){const error=Error(result.error||'Não foi possível concluir.');error.status=r.status;if(result.question)error.question=result.question;throw error;}
  // Meta do mês batida nesta escrita (#88, bloco B): o servidor decide; a tela abre quando o painel redesenhar com o estado novo.
  if(sending&&result&&result.celebrate&&typeof queueCelebration==='function')queueCelebration(result.celebrate);
+ // Rei 3: frase extra da escrita (rei_extra: recorde, primeiro trabalho num local, volta depois de parado) e som curto do Confirmar.
+ if(sending&&result&&(path==='/api/apply'||path==='/api/action'))reiWriteDone(path,data,result);
  return result;
+}
+/* Rei 3 (contrato, seções 7.3 e 9.2). rei_extra.text aparece na bolha "✓ Lançado" do cartão no chat (assistant.js) ou, quando o
+ * chat não está à vista, numa linha do aviso do painel. Nunca é gravado. O som curto do Confirmar (B6) só toca com Sons ligado. */
+function reiWriteDone(path,data,result){
+ if(path==='/api/apply'&&typeof playConfirmSound==='function')playConfirmSound();
+ const extra=result.rei_extra,id=data&&data.id!==undefined?data.id:null;
+ if(!extra||typeof extra.text!=='string'||!extra.text.trim())return;
+ if(typeof rememberReiExtra==='function'&&id!==null)rememberReiExtra(id,extra);
+ const inChat=typeof assistantOpen!=='undefined'&&assistantOpen&&id!==null&&(state?.messages||[]).some(m=>m.proposal&&String(m.proposal.id)===String(id));
+ if(inChat)return;
+ // O aviso do painel (centralNotice) é escrito logo depois desta resposta: a linha entra em seguida, sem apagar o Desfazer.
+ setTimeout(()=>{const box=$('toast');if(!box)return;box.querySelector('.toast-extra')?.remove();box.append(node('small','toast-extra',extra.text.trim()));if(box.hidden){box.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>box.hidden=true,6500);}},0);
 }
 function text(id,value){$(id).textContent=value;}
 
@@ -106,7 +120,7 @@ function render(){
  $('month-track').setAttribute('aria-label','Meta mensal: '+cash(state.monthly_received_cents)+' recebidos e '+cash(state.monthly_pending_cents)+' programados.');$('year-track').setAttribute('aria-label','Meta geral de '+goalName(state.goal_cents)+': '+cash(state.received_cents)+' recebidos e '+cash(state.pending_cents)+' programados.');
  const details=$('year-details');details.replaceChildren();addLine(details,'Dinheiro já recebido',cash(state.received_cents),null,{key:'received',label:'Recebido',icon:'✓'});for(const r of state.ledger.filter(r=>['pending','scheduled'].includes(r.status)&&r.due_on&&r.due_on>=state.goal_start&&r.due_on<=state.deadline)){const line=addLine(details,r.source+' · até '+dateLabel(r.due_on),cash(r.amount_cents),null,MetaPresentation.status(r,state.date));if(r.source.toLowerCase().includes('felhen')){const actions=node('div','composition-actions');actions.append(centralButton('Confirmar recebimento',()=>openReceiptConfirmation(r)),centralButton(r.notes?'Ver notas':'Adicionar notas',()=>openEntryNotes(r)));line.append(actions);}}
  text('year-pace',cash(view.goalPaceCents)+' / dia');text('days-left','Ritmo considerando hoje e os valores programados');text('felhen-total',cash(state.ledger.filter(r=>MetaPresentation.isFixedIncome(r.source)&&['pending','scheduled'].includes(r.status)).reduce((n,r)=>n+r.amount_cents,0)));simulate();renderDue();renderShift();renderPlaces();renderMessages();
- const agentStatus={connected:'Agente conectado · memória das metas',ready:'Agente pronto · envie sua mensagem',error:'Conexão interrompida · tente novamente',offline:'Assistente por regras'};
+ const agentStatus={connected:'Agente conectado · memória das metas',ready:'Agente pronto · envie sua mensagem',error:'Conexão interrompida · tente novamente',offline:'Responde na hora'};
  text('chat-status',!state.ai_available?agentStatus.offline:agentStatus[state.ai_status]||agentStatus.ready);
  if(!$('job-date').value)$('job-date').value=state.date;renderExperience();
 }
@@ -140,7 +154,11 @@ $('goal-start-form').addEventListener('submit',async event=>{event.preventDefaul
 function renderShift(){if(typeof renderLiveShift==='function')renderLiveShift();}
 // Clientes agrupados por tipo, cada um com a forma de pagamento e o botão para alterá-la.
 function renderClientList(){
- const list=$('places');list.replaceChildren();
+ // Revisão 5 (tela-r2-02): o foco num botão da lista ([Editar], [Remover], "Alterar forma de pagamento") volta ao mesmo botão
+ // da linha redesenhada, pelo aria-label; o foco dentro de um painel aberto do salário é o de restoreSalaryState.
+ const list=$('places'),open=salaryOpenState(list),active=document.activeElement;
+ const focusLabel=active&&list.contains(active)&&!active.closest('.salary-edit,.inline-confirm')?active.getAttribute('aria-label'):null;
+ list.replaceChildren();
  for(const [category,title] of [['freelance','Freelance'],['project','Projeto']]){
   const group=state.workplaces.filter(p=>MetaPresentation.clientCategory(p)===category);if(!group.length)continue;
   list.append(node('h4','client-group-title',title));
@@ -150,7 +168,80 @@ function renderClientList(){
    const edit=node('button','button client-edit','Alterar forma de pagamento');edit.type='button';edit.setAttribute('aria-label','Alterar forma de pagamento de '+place.name);edit.addEventListener('click',()=>openClientDialog({place}));const actions=node('div','client-actions');actions.append(edit);row.append(actions);
   }
  }
- if(!state.workplaces.length)list.append(node('p','muted-note','Nenhum cliente cadastrado. Toque em “Novo cliente” e diga como ele paga.'));
+ renderSalarySources(list);restoreSalaryState(list,open);
+ if(focusLabel&&!list.contains(document.activeElement))[...list.querySelectorAll('button[aria-label]')].find(button=>button.getAttribute('aria-label')===focusLabel)?.focus();
+ if(!state.workplaces.length&&!(state.salary_sources||[]).length)list.append(node('p','muted-note','Nenhum cliente cadastrado. Toque em “Novo cliente” e diga como ele paga.'));
+}
+/* Rei 3 (D3): salários que o Rei guarda (state.salary_sources, só os ativos): valor e dia viram botões ao lançar salário dessa
+ * empresa. [Editar] muda valor e dia (o anterior fica no histórico do servidor); [Remover] pede confirmação e só marca como
+ * removido. Nenhum lançamento muda. Rota POST /api/salary-source. */
+function salaryLine(item){return (item.amount_cents>0?cash(item.amount_cents)+' por mês':'Valor varia a cada mês')+' · '+(Number.isInteger(item.pay_day)?'costuma cair no dia '+item.pay_day:'dia do pagamento varia');}
+// Depois de salvar ou remover, a lista é redesenhada: o foco volta ao [Editar] da mesma linha, ou, sem ela, ao [Remover] do
+// salário seguinte (ou do anterior) e, por último, ao título da seção (revisão 3: tela-salario-foco-vai-para-body).
+function focusSalary(key,index){
+ const rows=[...document.querySelectorAll('#places .salary-row')];
+ let target=key?rows.find(row=>row.dataset.salaryKey===key)?.querySelector('.client-edit'):null;
+ if(!target){const removes=rows.map(row=>row.querySelectorAll('.client-edit')[1]).filter(Boolean);target=removes[Math.min(index||0,removes.length-1)]||null;}
+ if(!target){target=$('places').closest('section')?.querySelector('h3')||null;if(target)target.tabIndex=-1;}
+ target?.focus();
+}
+async function salaryAction(body){
+ try{const result=await api('/api/salary-source',{...body,request_key:crypto.randomUUID()});if(result&&result.state)syncApply(result.state,'action');else await refresh();return true;}
+ catch(error){toast(error.message,true);return false;}
+}
+/* Revisão 4 (tela-salario-form-some-no-redesenho): cada estado novo aplicado (outro aparelho, vencimento, horários dos pagamentos
+ * do dia) redesenha a lista. O [Editar] ou o [Remover] aberto volta aberto, com o que a pessoa digitou e o foco no mesmo campo.
+ * O que está sendo salvo (data-saving) não volta: o resultado do servidor é que vale. */
+/* Revisão 5 (tempo-r2-01, tela-r2-01): com painéis abertos em mais de um salário, todos voltam abertos, cada um com o que foi
+ * digitado; o foco volta só ao campo do painel que o tinha, depois de reabrir todos. */
+function salaryOpenState(list){
+ const panels=[...list.querySelectorAll('.salary-row .salary-edit:not([data-saving]), .salary-row .inline-confirm:not([data-saving])')];if(!panels.length)return null;
+ const active=document.activeElement;
+ return panels.map(panel=>{const row=panel.closest('.salary-row'),controls=[...panel.querySelectorAll('input,button')];
+  return {key:row.dataset.salaryKey,kind:panel.classList.contains('salary-edit')?'edit':'remove',values:[...panel.querySelectorAll('input')].map(input=>input.value),
+   focus:panel.contains(active)?controls.indexOf(active):null};});
+}
+function restoreSalaryState(list,open){
+ if(!open)return;let focused=null;
+ for(const item of open){
+  const row=[...list.querySelectorAll('.salary-row')].find(line=>line.dataset.salaryKey===item.key);if(!row||!row._salaryOpen)continue;
+  const panel=row._salaryOpen[item.kind](false);if(!panel)continue;
+  [...panel.querySelectorAll('input')].forEach((input,i)=>{if(i<item.values.length)input.value=item.values[i];});
+  if(item.focus!==null&&item.focus>=0)focused=[...panel.querySelectorAll('input,button')][item.focus]||null;
+ }
+ focused?.focus();
+}
+function renderSalarySources(list){
+ const items=(Array.isArray(state.salary_sources)?state.salary_sources:[]).filter(item=>item&&typeof item.key==='string'&&typeof item.name==='string');if(!items.length)return;
+ list.append(node('h4','client-group-title','Salário'));
+ for(const item of items){
+  const row=addLine(list,item.name,'',salaryLine(item));row.classList.add('client-row','salary-row');row.dataset.salaryKey=item.key;row.querySelector('b')?.remove();
+  const actions=node('div','client-actions');
+  const edit=node('button','button client-edit','Editar');edit.type='button';edit.setAttribute('aria-label','Editar salário de '+item.name);
+  const remove=node('button','button client-edit','Remover');remove.type='button';remove.setAttribute('aria-label','Remover salário de '+item.name);
+  const openEdit=(focus=true)=>{
+   if(row.querySelector('.salary-edit'))return null;row.querySelector('.inline-confirm')?.remove();
+   const form=node('form','salary-edit'),amount=MetaPresentation.moneyInput(centralField(form,'Valor do mês (R$); vazio = varia','text',item.amount_cents>0?MetaPresentation.moneyField(item.amount_cents):'')),day=centralField(form,'Dia do pagamento (1 a 31); vazio = varia','number',Number.isInteger(item.pay_day)?String(item.pay_day):'');
+   day.min='1';day.max='31';day.step='1';
+   const save=node('button','button primary','Salvar salário');save.type='submit';const back=node('button','button','Voltar');back.type='button';back.addEventListener('click',()=>{form.remove();edit.focus();});
+   form.append(save,back);form.addEventListener('submit',async event=>{event.preventDefault();save.disabled=true;form.dataset.saving='1';
+    const ok=await salaryAction({action:'edit',key:item.key,amount:amount.value.trim()||'0',pay_day:day.value===''?null:Number(day.value)});
+    if(ok){toast('Salário de '+item.name+' atualizado. Os lançamentos continuam iguais.');focusSalary(item.key);}else{save.disabled=false;delete form.dataset.saving;}});
+   row.append(form);if(focus)amount.focus();return form;
+  };
+  edit.addEventListener('click',()=>openEdit());
+  const openRemove=(focus=true)=>{
+   if(row.querySelector('.inline-confirm'))return null;row.querySelector('.salary-edit')?.remove();
+   const confirm=node('div','inline-confirm cancel-confirm');confirm.setAttribute('role','group');confirm.setAttribute('aria-label','Remover salário de '+item.name);
+   const yes=node('button','button danger','Remover salário');yes.type='button';const no=node('button','button','Manter');no.type='button';
+   yes.addEventListener('click',async()=>{yes.disabled=true;confirm.dataset.saving='1';const index=[...document.querySelectorAll('#places .salary-row')].indexOf(row);
+    if(await salaryAction({action:'remove',key:item.key})){toast('Salário de '+item.name+' removido. Os lançamentos continuam iguais.');focusSalary(null,index);}else{yes.disabled=false;delete confirm.dataset.saving;}});
+   no.addEventListener('click',()=>{confirm.remove();remove.focus();});
+   confirm.append(node('span','','O Rei deixa de sugerir valor e dia do salário de '+item.name+'. Nenhum lançamento muda.'),yes,no);row.append(confirm);if(focus)no.focus();return confirm;
+  };
+  remove.addEventListener('click',()=>openRemove());row._salaryOpen={edit:openEdit,remove:openRemove};
+  actions.append(edit,remove);row.append(actions);
+ }
 }
 // Contador: só os clientes que usam o contador (freelance e projeto por hora), separados por tipo. Nada vem escolhido.
 function fillShiftPlaces(){
@@ -367,7 +458,20 @@ async function sendChat(value,photos=[],sent=()=>{},fromField=false){
  }catch(err){await settle();typing?.remove();toast(err.message,true);await refresh('chat').catch(()=>{});}finally{typing?.remove();busy=false;syncFlush();$('send-chat').disabled=false;text('sending','');
   if(fromField&&assistantOpen&&!document.querySelector('dialog[open]'))$('message-input').focus({preventScroll:true});}
 }
-$('chat-form').addEventListener('submit',e=>{e.preventDefault();const input=$('message-input');sendChat(input.value.trim(),attached,()=>{input.value='';attached=[];renderAttachments();},true);});
+$('chat-form').addEventListener('submit',e=>{e.preventDefault();const input=$('message-input');sendChat(input.value.trim(),attached,()=>{input.value='';attached=[];renderAttachments();growComposer();},true);});
+/* Rei 3 (P4, D8): Enter envia em todo aparelho (o teclado do celular mostra "Enviar", enterKeyHint); Shift+Enter quebra a linha.
+ * Durante a composição de acento ou do teclado (isComposing, keyCode 229) e com o campo vazio sem foto, nada acontece. O envio
+ * passa pelo submit do formulário (requestSubmit; sem ele, um evento submit cancelável), o mesmo caminho do botão Enviar. */
+function submitComposer(){const form=$('chat-form');if(typeof form.requestSubmit==='function')form.requestSubmit();else form.dispatchEvent(new Event('submit',{cancelable:true}));}
+$('message-input').enterKeyHint='send';
+$('message-input').addEventListener('keydown',event=>{
+ const action=MetaPresentation.composerKey({key:event.key,shiftKey:event.shiftKey,isComposing:event.isComposing,keyCode:event.keyCode,text:event.target.value,photos:attached.length});
+ if(event.key!=='Enter'||action==='newline'||action==='compose')return;
+ event.preventDefault();if(action==='send'&&!busy)submitComposer();
+});
+// Campo de uma linha que cresce com o texto até 5 linhas; depois rola por dentro.
+function growComposer(){const input=$('message-input');if(!input||!input.style)return;input.style.height='auto';input.style.height=(input.scrollHeight+input.offsetHeight-input.clientHeight)+'px';}
+$('message-input').addEventListener('input',growComposer);
 // Abertura do dia: o servidor diz se este é o primeiro acesso da conta hoje. No computador o chat abre com a conversa;
 // no celular ele fica fechado e aparece só a pré-mensagem perto do botão do chat.
 // O pedido é feito uma vez por data do painel (o controle de "uma vez por conta" é do servidor): a aba que fica aberta de um dia
@@ -395,11 +499,20 @@ refresh().then(openDay).catch(e=>{showSyncError(e.message);toast('Não consegui 
 // ou ao voltar pelo histórico) e o aviso das outras abas trazem o que mudou, também com um diálogo aberto (o diálogo não é
 // redesenhado). A atualização completa de 1 minuto fica só para o servidor sem /api/version (ou sem o rei-sync.js).
 const versionLive=()=>typeof ReiSync!=='undefined'&&ReiSync.versionLive();
-setInterval(()=>{if(state&&!busy&&!versionLive())refresh('poll').then(openDay).catch(()=>{});},60000);
+/* Rei 3 (P6, seção 9.1): sem o rei-sync.js (ou servidor sem /api/version), a atualização de 1 minuto e a volta à aba também
+ * conferem os pagamentos do dia: com state.rei.payday.due, um POST /api/rei-payday por (data, horário) nesta aba. */
+const paydayAsked=new Set();let paydayWaiting=false;
+async function paydayFallback(){
+ const key=MetaPresentation.paydayKey(state);if(!key||paydayAsked.has(key)||paydayWaiting||busy||centralBusy)return;
+ paydayAsked.add(key);paydayWaiting=true;
+ try{const result=await api('/api/rei-payday',{request_key:crypto.randomUUID()});if(result&&result.state)syncApply(result.state,'payday');if(result&&result.created===false&&result.retry_at)paydayAsked.delete(key);}
+ catch{paydayAsked.delete(key);}finally{paydayWaiting=false;}
+}
+setInterval(()=>{if(state&&!busy&&!versionLive())refresh('poll').then(openDay).then(paydayFallback).catch(()=>{});},60000);
 if(typeof ReiSync!=='undefined')ReiSync.start();
 else{
  // Sem o rei-sync.js: aba que voltou do segundo plano (celular) ou do histórico atualiza na hora; se o dia virou, abre o novo dia.
- document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&state&&!busy)refresh('poll').then(openDay).catch(()=>{});});
+ document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&state&&!busy)refresh('poll').then(openDay).then(paydayFallback).catch(()=>{});});
  window.addEventListener('pageshow',event=>{if(event.persisted&&state&&!busy)refresh('poll').then(openDay).catch(()=>{});});
 }
 // Selo de pendências (#59): no celular de menos de 360 px, o número e o resto do texto ficam em partes separadas, para a tela mostrar

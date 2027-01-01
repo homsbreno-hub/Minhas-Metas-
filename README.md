@@ -2,6 +2,15 @@
 
 Aplicação pessoal de metas: Python 3.13, WSGI, SQLite e HTML/CSS/JavaScript.
 
+## Estado em 30/12/2026
+
+No ar no PythonAnywhere: **versão 3.15.0** (merge `dd89b60`, PR #101), publicada em 30/12/2026 às 13h02 sobre a 3.14.0 (merge `81e1277`, publicada em 29/12/2026 às 16h25). Rei 2 (#88): selo com o número do que o Rei pergunta, tempo real entre abas e aparelhos, bom dia com um lembrete, tela do mês não batido, Lembretes do Rei e a linguagem do chat. Sem migração; 57 arquivos (21 alterados e 7 novos). Registro: `deploy/versao-3.15.0/publicacao.json`.
+
+- Homologação na hospedagem aprovada; página pública 200, `/entrar` 200, API e `/api/version` sem sessão 401, `/health` ok, os arquivos novos do Rei respondem 303 ao visitante sem sessão e nenhum erro novo no log depois do Reload. Conferência do dono no app pendente.
+- Para voltar: `reverter.py` da pasta `/home/Behoms/backups/antes-3.15.0-20261230T155841007578Z` e Reload (volta o código da 3.14.0; as chaves `rei_` gravadas depois ficam e a 3.14.0 não as lê).
+- Conferências do dono da 3.11.0 e da 3.12.0 feitas em 29/12/2026.
+- Em preparação: 3.16.0, Rei 3 (#88), na branch `feat/rei3`, com as decisões do dono D1 a D13 de 30/12/2026; contratos em `docs/rei3/contratos.md`. Pacote, roteiro e ensaio local em `deploy/versao-3.16.0/` (61 arquivos: os 57 da 3.15.0, 21 alterados, e 4 novos; sem migração; as gravações novas são só acréscimos em `meta`, pelo uso do app); mutações em `docs/rei3/mutacoes.md`. Sai sem a D15 e a D16, que ficam para a 3.16.1. Deploy previsto para a noite de 31/12/2026, com aprovação do dono. Nada publicado.
+
 ## Estado em 29/12/2026
 
 No ar no PythonAnywhere: **versão 3.13.1** (merge `c0d5af5`, PR #98), publicada em 29/12/2026 às 12h16 sobre a 3.13.0 (merge `ddd210e`). Ajustes da landing pedidos pelo dono (#94): primeira dobra em uma tela, notebook no estilo MacBook e leão sem o anel dourado (também no cabeçalho do painel). Sem migração; o acesso não mudou; os mesmos 46 arquivos, 3 alterados e nenhum novo. Registro: `deploy/versao-3.13.1/publicacao.json`.

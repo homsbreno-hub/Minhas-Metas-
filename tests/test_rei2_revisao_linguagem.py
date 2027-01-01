@@ -237,14 +237,14 @@ class NoWithPendingCardTest(unittest.TestCase):
     def test_no_points_to_the_discard_button(self):
         result = interpret('não', pending_card_state())
         self.assertNotIn('Para gravar', result['reply'])
-        self.assertIn('“Cancelar” no cartão', result['reply'])
+        self.assertIn('“Descartar” no cartão', result['reply'])  # Rei 3: o cartão mostra "Descartar" no lugar de "Cancelar"
         self.assertIsNone(result['proposal'])
         self.assertIsNone(result['discard'], 'por mensagem, "não" sozinho não descarta: a pessoa toca no botão ou escreve "cancela"')
 
     def test_no_on_a_guided_card_names_its_button(self):
         state = pending_card_state()
         state['messages'][-1]['proposal']['guided'] = True
-        self.assertIn('“Desfazer” no cartão', interpret('não', state)['reply'])
+        self.assertIn('“Descartar” no cartão', interpret('não', state)['reply'])  # Rei 3: também no passo a passo
 
     def test_yes_keeps_the_confirm_guidance(self):
         self.assertIn('Para gravar, toque em “Confirmar” no cartão', interpret('sim', pending_card_state())['reply'])
@@ -371,7 +371,7 @@ class NoWithOtherCardsTest(unittest.TestCase):
         for kind in ('close', 'tickets', 'start'):
             result = interpret('não', card_state(kind))
             self.assertNotIn('Confirmar', result['reply'], kind)
-            self.assertIn('“Cancelar” no cartão', result['reply'], kind)
+            self.assertIn('“Descartar” no cartão', result['reply'], kind)  # Rei 3: o link "Descartar" de todo cartão
             self.assertIsNone(result['discard'], kind)
 
 
