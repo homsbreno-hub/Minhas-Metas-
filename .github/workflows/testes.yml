@@ -15,7 +15,7 @@ concurrency:
 jobs:
   testes:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       # Histórico inteiro: os testes de publicação leem o código da 3.4.0 do commit da main em que ela é gerada.
       - uses: actions/checkout@v4

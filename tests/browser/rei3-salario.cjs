@@ -133,7 +133,9 @@ const measure=page=>page.evaluate(()=>{
       const page=await made.newPage();
       await page.goto(server.origin+'/');await loaded(page);
       await page.evaluate(()=>{document.querySelector('#opening-teaser')?.remove();if(typeof assistantOpen!=='undefined'&&assistantOpen)toggleAssistant(false,false);showView('settings');});
-      const row=page.locator('#places .salary-row');await row.scrollIntoViewIfNeeded();
+      const row=page.locator('#places .salary-row');
+      // A lista de Ajustes pode ser redesenhada pelo primeiro estado que chega logo depois de abrir: tenta de novo se a linha foi trocada.
+      for(let i=0;;i++){try{await row.scrollIntoViewIfNeeded({timeout:5000});break;}catch(e){if(i>=4||!/not attached|detached/i.test(String(e&&e.message)))throw e;await page.waitForTimeout(300);}}
       if(size.width===390){
        // Estado novo aplicado com o formulário aberto: nada do que a pessoa digitou se perde (revisão 4).
        const other=async()=>{const name='Local Fictício '+Math.random().toString(16).slice(2,8);
